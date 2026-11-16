@@ -43,6 +43,8 @@ test("session overview is private and enriches active sessions from matching log
     username: "overviewadmin", password: "Detail-7d9Kpw9zL2xQ",
   }, { "User-Agent": ua, "CF-Connecting-IP": "192.0.2.10" })).status).toBe(200);
   const current = await db.prepare('SELECT id FROM "session" WHERE "userId" = ?').bind(userId).first<{ id: string }>();
+  // Exercise the legacy IP/agent fallback without a token-linked sign-in.
+  await db.prepare("UPDATE login_history SET session_token_hash = NULL WHERE user_id = ?").bind(userId).run();
   await db.prepare('UPDATE "session" SET "ipAddress" = ?, "userAgent" = ? WHERE id = ?')
     .bind("192.0.2.10", ua, current!.id).run();
   const now = new Date().toISOString();

@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1794806436-se6"
+type = "change"
+title = "Recover missing session IP and location from token-linked login history"
+description = "Update src/security/trusted-device-routes.ts to include history for active session hashes, prefer exact sign-in records and recover blank IP and user-agent values. Add tests/security/session-location.test.ts covering missing IP, IPv6, same-IP ambiguity, old history, and unknown location. Validation: 745 working-tree tests pass; typecheck and web build pass; web lint has no errors."
+status = "resolved"
+created_at = 2026-11-16T14:20:36+09:00
+updated_at = 2026-11-16T14:20:36+09:00
+
+[[relations]]
+to = "REQ-1794806436-sy9"
+type = "covers"

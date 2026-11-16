@@ -57,10 +57,15 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   if (!session) return context.json({ error: "Unauthorized" }, 401);
 
   const sessions = await activeSessions(context.env, session.user.id);
+  const hashes = new Map(await Promise.all(sessions.map(async (item) => [item.token, await hashSessionToken(item.token)] as const)));
+  const sessionHashes = [...hashes.values()];
   const history = await context.env.DB.prepare(
     `SELECT ip, user_agent, city, region, country, session_token_hash, visitor_digest FROM login_history
-     WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100`,
-  ).bind(session.user.id).all<{
+     WHERE user_id = ? AND (
+       session_token_hash IN (SELECT value FROM json_each(?)) OR
+       id IN (SELECT id FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100)
+     ) ORDER BY occurred_at DESC`,
+  ).bind(session.user.id, JSON.stringify(sessionHashes), session.user.id).all<{
     session_token_hash: string | null;
     visitor_digest: string | null;
     ip: string | null;
@@ -70,10 +75,12 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
     country: string | null;
   }>();
 
-  const hashes = new Map<string, string>();
-  for (const item of sessions) hashes.set(item.token, await hashSessionToken(item.token));
+  const historyBySession = new Map<string, (typeof history.results)[number]>();
   const digestBySession = new Map<string, string>();
   for (const row of history.results) {
+    if (row.session_token_hash && !historyBySession.has(row.session_token_hash)) {
+      historyBySession.set(row.session_token_hash, row);
+    }
     if (row.session_token_hash && row.visitor_digest && !digestBySession.has(row.session_token_hash)) {
       digestBySession.set(row.session_token_hash, row.visitor_digest);
     }
@@ -89,10 +96,14 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   }
 
   return context.json({ sessions: sessions.map((item) => {
-    const digest = digestBySession.get(hashes.get(item.token) ?? "");
+    const hash = hashes.get(item.token) ?? "";
+    const linked = historyBySession.get(hash);
+    const digest = digestBySession.get(hash);
     const observed = digest ? observations.get(digest) : undefined;
     const matches = item.ipAddress ? history.results.filter((row) => row.ip === item.ipAddress) : [];
-    const match = (item.userAgent ? matches.find((row) => row.user_agent === item.userAgent) : undefined) ?? matches[0];
+    // A token hash identifies this sign-in even when better-auth left its IP
+    // empty. Only older, unlinked sessions need the IP/agent fallback.
+    const match = linked ?? (item.userAgent ? matches.find((row) => row.user_agent === item.userAgent) : undefined) ?? matches[0];
     return {
       token: item.token,
       id: item.id,
@@ -100,9 +111,9 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       updatedAt: item.updatedAt ?? null,
       expiresAt: item.expiresAt ?? null,
       current: item.token === session.session.token,
-      ipAddress: item.ipAddress ?? null,
-      userAgent: item.userAgent ?? null,
-      label: describeDevice(item.userAgent ?? match?.user_agent).label,
+      ipAddress: linked?.ip || item.ipAddress || null,
+      userAgent: item.userAgent || linked?.user_agent || null,
+      label: describeDevice(item.userAgent || match?.user_agent).label,
       location: match ? { city: match.city, region: match.region, country: match.country } : null,
       trust: {
         ...(observed
