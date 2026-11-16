@@ -55,6 +55,10 @@ test("a risky device can be trusted only after fresh reverification, and never w
   await db.prepare(`INSERT INTO auth_device_observations (id, user_id, visitor_digest, occurred_at, risk_action, risk_reasons, signals)
     VALUES (?, ?, ?, ?, ?, ?, ?)`).bind("o2", userId, "digest-tampered", now, "deny", JSON.stringify(["tampering_detected"]), "{}").run();
 
+  // A sign-in older than better-auth's one-day freshness window must still list devices.
+  await db.prepare('UPDATE "session" SET "createdAt" = ? WHERE token NOT IN (?, ?, ?)')
+    .bind(new Date(Date.now() - 3 * 86400000).toISOString(), "risky-token", "tampered-token", "unlinked-token").run();
+
   const overview = async () => ((await (await call("/api/security/sessions/overview")).json()) as { sessions: Array<Record<string, any>> }).sessions;
   expect((await overview()).find((s) => s.id === "risky-session")!.trust).toMatchObject({ level: "review", trusted: false, canTrust: true });
   expect((await overview()).find((s) => s.id === "unlinked-session")!.trust).toMatchObject({ trusted: false, canTrust: false });

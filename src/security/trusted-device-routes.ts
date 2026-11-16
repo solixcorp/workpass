@@ -17,6 +17,38 @@ import {
 
 export const trustedDeviceRoutes = new Hono<{ Bindings: Env }>();
 
+interface ActiveSession {
+  id: string;
+  token: string;
+  createdAt: string;
+  updatedAt: string | null;
+  expiresAt: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+/**
+ * The account's unexpired sessions, read straight from the session table.
+ * better-auth's listSessions refuses a session older than its freshAge (one
+ * day), which turned the device list into a 500 for anyone signed in longer.
+ */
+async function activeSessions(env: Env, userId: string): Promise<ActiveSession[]> {
+  const rows = await env.DB.prepare(
+    `SELECT id, token, "createdAt" AS createdAt, "updatedAt" AS updatedAt, "expiresAt" AS expiresAt,
+            "ipAddress" AS ipAddress, "userAgent" AS userAgent
+     FROM "session" WHERE "userId" = ? ORDER BY "createdAt" DESC LIMIT 100`,
+  ).bind(userId).all<{ id: string; token: string; createdAt: string | number; updatedAt: string | number | null; expiresAt: string | number | null; ipAddress: string | null; userAgent: string | null }>();
+  const iso = (value: string | number | null): string | null => {
+    if (value === null || value === undefined) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  };
+  const now = Date.now();
+  return rows.results
+    .map((row) => ({ ...row, createdAt: iso(row.createdAt) ?? "", updatedAt: iso(row.updatedAt), expiresAt: iso(row.expiresAt) }))
+    .filter((row) => row.expiresAt !== null && Date.parse(row.expiresAt) > now);
+}
+
 trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   context.header("Cache-Control", "no-store");
   const auth = createAuth(context.env);
@@ -24,7 +56,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   const session = await auth.api.getSession({ headers });
   if (!session) return context.json({ error: "Unauthorized" }, 401);
 
-  const sessions = await auth.api.listSessions({ headers });
+  const sessions = await activeSessions(context.env, session.user.id);
   const history = await context.env.DB.prepare(
     `SELECT ip, user_agent, city, region, country, session_token_hash, visitor_digest FROM login_history
      WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100`,
@@ -305,7 +337,7 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
     return context.json({ error: "추가 인증이 필요합니다.", code: "verification_required" }, 403);
   }
 
-  const sessions = await auth.api.listSessions({ headers: context.req.raw.headers });
+  const sessions = await activeSessions(context.env, session.user.id);
   const target = sessions.find((item) => item.id === sessionId);
   if (!target) return context.json({ error: "Session not found" }, 404);
   const linked = await context.env.DB.prepare(
