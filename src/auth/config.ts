@@ -194,6 +194,11 @@ export function createAuth(env: Env) {
         scopes: [...STANDARD_SCOPES, ...WORKPASS_SCOPES],
         // WorkPass scopes are first-party only: keep them out of public discovery.
         advertisedMetadata: { scopes_supported: [...STANDARD_SCOPES] },
+        // The provider hands the standard profile claims out at UserInfo only.
+        // Relying parties that never call UserInfo (Cloudflare Access reads the
+        // ID token alone) need them in the ID token, so the scopes the user
+        // consented to also release them there.
+        customIdTokenClaims: ({ user, scopes }) => idTokenProfileClaims(user, scopes),
         rateLimit: { register: { window: 60, max: 3 } },
         allowDynamicClientRegistration:
           env.ENABLE_DYNAMIC_CLIENT_REGISTRATION === "true",
@@ -230,6 +235,23 @@ export function createAuth(env: Env) {
       }),
     ],
   });
+}
+
+/** Standard claims for the ID token, limited to the scopes that were granted. */
+export function idTokenProfileClaims(
+  user: { name?: unknown; email?: unknown; emailVerified?: unknown; image?: unknown },
+  scopes: readonly string[],
+): Record<string, unknown> {
+  const claims: Record<string, unknown> = {};
+  if (scopes.includes("email") && typeof user.email === "string" && user.email) {
+    claims.email = user.email;
+    claims.email_verified = user.emailVerified === true;
+  }
+  if (scopes.includes("profile")) {
+    if (typeof user.name === "string" && user.name) claims.name = user.name;
+    if (typeof user.image === "string" && user.image) claims.picture = user.image;
+  }
+  return claims;
 }
 
 /** Parse the RFC 8707 resource seed. Failing closed on malformed
