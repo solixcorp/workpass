@@ -44,8 +44,13 @@ export const ID_LIMIT = 128;
 const DESCRIPTION_LIMIT = 512;
 const USER_ID_LIMIT = 256;
 
-function badRequest(context: Context<{ Bindings: Env }>, message: string): Response {
-  return context.json({ error: message }, 400);
+function badRequest(context: Context<{ Bindings: Env }>, message: string, field?: string): Response {
+  return context.json({ error: message, ...(field ? { field } : {}) }, 400);
+}
+
+function isDisplayName(input: unknown): input is string {
+  return typeof input === "string" && input.length >= 1 && input.length <= 128 &&
+    !/[\u0000-\u001f\u007f]/.test(input);
 }
 
 function isDescription(input: unknown): boolean {
@@ -76,8 +81,8 @@ async function validApplicationIds(env: Env, input: unknown): Promise<string[] |
 async function deliverInvitation(env: Env, invitation: AccountInvitationRow, account: AccountRow, to: string): Promise<boolean> {
   try {
     await sendTransactionEmail(env, {
-      to, subject: `You are invited to join ${account.name}`,
-      text: [`You have been invited to join the account "${account.name}".`, "",
+      to, subject: `You are invited to join ${account.displayName}`,
+      text: [`You have been invited to join the organization "${account.displayName}" (${account.name}).`, "",
         "To accept, sign in at the identity provider and redeem this invitation code:", "", invitation.token, "",
         `Membership role: ${invitation.role}`, `The invitation expires at ${invitation.expiresAt}.`].join("\n"),
     });
@@ -125,23 +130,26 @@ accountAdminRoutes.post("/accounts", async (context) => {
   let body: unknown;
   try { body = await context.req.json(); } catch { return context.json({ error: "Invalid JSON body" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return context.json({ error: "Invalid body" }, 400);
-  const { name: rawName, description: rawDescription, kind = "internal", applicationIds = [] } = body as Record<string, unknown>;
+  const { name: rawName, displayName: rawDisplayName, description: rawDescription, kind = "internal", applicationIds = [] } = body as Record<string, unknown>;
   const name = typeof rawName === "string" ? rawName.trim() : rawName;
+  const displayName = rawDisplayName === undefined ? name : typeof rawDisplayName === "string" ? rawDisplayName.trim() : rawDisplayName;
   const description = typeof rawDescription === "string" ? rawDescription.trim() : rawDescription;
   if (typeof name !== "string" || !ACCOUNT_NAME_PATTERN.test(name)) {
-    return badRequest(context, "name must be 1-128 characters from [A-Za-z0-9_.-]");
+    return badRequest(context, "name must be 1-128 characters from [A-Za-z0-9_.-]", "name");
   }
+  if (!isDisplayName(displayName)) return badRequest(context, "displayName must be 1-128 characters without control characters", "displayName");
   if (description !== undefined && !isDescription(description)) {
-    return badRequest(context, "description must be a short text without control characters");
+    return badRequest(context, "description must be a short text without control characters", "description");
   }
-  if (kind !== "internal" && kind !== "external") return badRequest(context, "kind must be internal or external");
+  if (kind !== "internal" && kind !== "external") return badRequest(context, "kind must be internal or external", "kind");
   const apps = await validApplicationIds(context.env, applicationIds);
-  if (!apps) return badRequest(context, "applicationIds must name registered applications");
-  if (kind === "internal" && apps.length > 0) return badRequest(context, "Only external organizations have an application allowlist");
+  if (!apps) return badRequest(context, "applicationIds must name registered applications", "applicationIds");
+  if (kind === "internal" && apps.length > 0) return badRequest(context, "Only external organizations have an application allowlist", "applicationIds");
   return auditStandaloneOperation(context.env, "account.create", "/api/admin/accounts", async () => {
     try {
       const account = await createAccount(context.env, {
         name,
+        displayName,
         description: typeof description === "string" ? description : "",
         creatorUserId: actor.userId,
         kind,
@@ -162,7 +170,7 @@ accountAdminRoutes.post("/accounts", async (context) => {
       const message = error instanceof Error ? error.message : "";
       if (message.includes("UNIQUE constraint failed: accounts.name")) {
         return {
-          response: Response.json({ error: "An account with this name already exists" }, { status: 409 }),
+          response: Response.json({ error: "An organization with this ID already exists", field: "name" }, { status: 409 }),
           actorUserId: actor.userId,
         };
       }
@@ -180,22 +188,25 @@ accountAdminRoutes.patch("/accounts/:id", async (context) => {
   try { body = await context.req.json(); } catch { return context.json({ error: "Invalid JSON body" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return context.json({ error: "Invalid body" }, 400);
   if ("kind" in body) return badRequest(context, "Organization kind cannot be changed after creation");
-  const { name: rawName, description: rawDescription } = body as Record<string, unknown>;
+  const { name: rawName, displayName: rawDisplayName, description: rawDescription } = body as Record<string, unknown>;
   const name = typeof rawName === "string" ? rawName.trim() : rawName;
+  const displayName = typeof rawDisplayName === "string" ? rawDisplayName.trim() : rawDisplayName;
   const description = typeof rawDescription === "string" ? rawDescription.trim() : rawDescription;
-  if (name === undefined && description === undefined) {
-    return badRequest(context, "name or description is required");
+  if (name === undefined && displayName === undefined && description === undefined) {
+    return badRequest(context, "name, displayName or description is required");
   }
   if (name !== undefined && (typeof name !== "string" || !ACCOUNT_NAME_PATTERN.test(name))) {
-    return badRequest(context, "name must be 1-128 characters from [A-Za-z0-9_.-]");
+    return badRequest(context, "name must be 1-128 characters from [A-Za-z0-9_.-]", "name");
   }
+  if (displayName !== undefined && !isDisplayName(displayName)) return badRequest(context, "displayName must be 1-128 characters without control characters", "displayName");
   if (description !== undefined && !isDescription(description)) {
-    return badRequest(context, "description must be a short text without control characters");
+    return badRequest(context, "description must be a short text without control characters", "description");
   }
   return auditStandaloneOperation(context.env, "account.update", context.req.path, async () => {
     try {
       const account = await updateAccount(context.env, id, {
         name: typeof name === "string" ? name : undefined,
+        displayName: typeof displayName === "string" ? displayName : undefined,
         description: typeof description === "string" ? description : undefined,
       });
       if (!account) {
@@ -212,7 +223,7 @@ accountAdminRoutes.patch("/accounts/:id", async (context) => {
       const message = error instanceof Error ? error.message : "";
       if (message.includes("UNIQUE constraint failed: accounts.name")) {
         return {
-          response: Response.json({ error: "An account with this name already exists" }, { status: 409 }),
+          response: Response.json({ error: "An organization with this ID already exists", field: "name" }, { status: 409 }),
           actorUserId: actor.userId,
         };
       }

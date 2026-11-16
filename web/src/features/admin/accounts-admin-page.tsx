@@ -67,6 +67,23 @@ function reason(cause: unknown, fallback: string) {
   return cause instanceof ApiError ? cause.message : fallback
 }
 
+type OrganizationFormError = { field: 'name' | 'displayName' | 'description' | 'form'; message: string }
+
+function organizationFormError(cause: unknown, fallback: string): OrganizationFormError {
+  if (cause instanceof ApiError) {
+    if (cause.status === 409) return { field: 'name', message: '이미 사용 중인 조직 ID입니다. 다른 ID를 입력하세요.' }
+    if (cause.status === 400 && cause.body && typeof cause.body === 'object') {
+      const field = (cause.body as { field?: unknown }).field
+      if (field === 'name') return { field, message: '조직 ID는 영문, 숫자, 점, 밑줄, 하이픈으로 1~128자까지 입력하세요.' }
+      if (field === 'displayName') return { field, message: '조직 이름은 1~128자로 입력하세요. 줄바꿈과 제어 문자는 쓸 수 없습니다.' }
+      if (field === 'description') return { field, message: '설명은 제어 문자 없이 512자까지 입력하세요.' }
+      if (field === 'applicationIds') return { field: 'form', message: '선택한 앱을 확인하세요. 삭제되었거나 사용할 수 없는 앱이 있습니다.' }
+      if (field === 'kind') return { field: 'form', message: '조직 유형을 다시 선택하세요.' }
+    }
+  }
+  return { field: 'form', message: fallback }
+}
+
 export function AccountsAdminPage() {
   const queryClient = useQueryClient()
   const [createOpen, setCreateOpen] = useState(false)
@@ -138,7 +155,10 @@ export function AccountsAdminPage() {
             <TableBody>
               {accounts.map((account) => (
                 <TableRow key={account.id}>
-                  <TableCell className="font-medium">{account.name}</TableCell>
+                  <TableCell>
+                    <div className="font-medium">{account.displayName}</div>
+                    <div className="font-mono text-xs text-muted-foreground">{account.name}</div>
+                  </TableCell>
                   <TableCell className="whitespace-nowrap"><Badge variant="outline">{ORGANIZATION_KIND_LABELS[account.kind]}</Badge></TableCell>
                   <TableCell className="max-w-xs truncate text-muted-foreground">{account.description || '—'}</TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(account.createdAt)}</TableCell>
@@ -149,12 +169,12 @@ export function AccountsAdminPage() {
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={`${account.name} 속성`}
-                      onClick={() => setAttrTarget({ type: 'account', id: account.id, label: account.name })}
+                      aria-label={`${account.displayName} 속성`}
+                      onClick={() => setAttrTarget({ type: 'account', id: account.id, label: account.displayName })}
                     >
                       <TagsIcon />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={`${account.name} 삭제`} onClick={() => setPendingDelete(account)}>
+                    <Button variant="ghost" size="icon-sm" aria-label={`${account.displayName} 삭제`} onClick={() => setPendingDelete(account)}>
                       <Trash2Icon />
                     </Button>
                   </TableCell>
@@ -172,7 +192,7 @@ export function AccountsAdminPage() {
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{pendingDelete?.name} 조직을 삭제할까요?</AlertDialogTitle>
+            <AlertDialogTitle>{pendingDelete?.displayName} 조직을 삭제할까요?</AlertDialogTitle>
             <AlertDialogDescription>
               멤버 목록, 초대, 허용 앱, 활성 조직 선택과 조직 속성이 함께 지워집니다. 외부 구성원은 다른 외부 조직에서 허용한 앱만 계속 이용할 수 있습니다.
             </AlertDialogDescription>
@@ -199,20 +219,22 @@ export function AccountsAdminPage() {
 function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
+  const [displayName, setDisplayName] = useState('')
   const [description, setDescription] = useState('')
   const [kind, setKind] = useState<Account['kind']>('internal')
   const [applicationIds, setApplicationIds] = useState<string[]>([])
-  const [failure, setFailure] = useState<string | null>(null)
+  const [failure, setFailure] = useState<OrganizationFormError | null>(null)
 
   const create = useMutation({
     mutationFn: () =>
       apiFetch('/api/admin/accounts', {
         method: 'POST',
-        body: JSON.stringify({ name: name.trim(), description: description.trim(), kind, applicationIds: kind === 'external' ? applicationIds : [] }),
+        body: JSON.stringify({ name: name.trim(), displayName: displayName.trim(), description: description.trim(), kind, applicationIds: kind === 'external' ? applicationIds : [] }),
       }),
     onSuccess: async () => {
       toast.success('조직을 만들었습니다. 관리에서 멤버를 추가하거나 초대하세요.')
       setName('')
+      setDisplayName('')
       setDescription('')
       setKind('internal')
       setApplicationIds([])
@@ -220,11 +242,7 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: listKey })
     },
-    onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 조직이 이미 있습니다.')
-      else if (cause instanceof ApiError && cause.status === 400) setFailure('이름과 선택한 앱을 확인하세요. 이름은 영문, 숫자, 점, 밑줄, 하이픈으로 128자까지 쓸 수 있습니다.')
-      else setFailure('조직을 만들지 못했습니다.')
-    },
+    onError: (cause: unknown) => setFailure(organizationFormError(cause, '조직을 만들지 못했습니다. 잠시 후 다시 시도하세요.')),
   })
 
   function submit(event: FormEvent) {
@@ -242,11 +260,17 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         </DialogHeader>
         <form id="create-account" className="max-h-[60vh] overflow-y-auto pr-1" onSubmit={submit} noValidate>
           <FieldGroup>
-            <Field data-invalid={failure ? true : undefined}>
-              <FieldLabel htmlFor="account-name">이름</FieldLabel>
-              <Input id="account-name" autoComplete="off" spellCheck={false} maxLength={128} value={name} onChange={(event) => setName(event.target.value)} />
-              <FieldDescription>영문, 숫자, 점, 밑줄, 하이픈. 예: acme-korea</FieldDescription>
-              {failure ? <FieldError>{failure}</FieldError> : null}
+            <Field data-invalid={failure?.field === 'displayName' || undefined}>
+              <FieldLabel htmlFor="account-display-name">조직 이름</FieldLabel>
+              <Input id="account-display-name" autoComplete="off" maxLength={128} placeholder="시그모이드" value={displayName} onChange={(event) => setDisplayName(event.target.value)} aria-invalid={failure?.field === 'displayName'} aria-describedby={failure?.field === 'displayName' ? 'account-display-name-error' : 'account-display-name-help'} />
+              <FieldDescription id="account-display-name-help">화면과 초대 메일에 표시됩니다. 한글과 공백을 사용할 수 있습니다.</FieldDescription>
+              {failure?.field === 'displayName' ? <FieldError id="account-display-name-error">{failure.message}</FieldError> : null}
+            </Field>
+            <Field data-invalid={failure?.field === 'name' || undefined}>
+              <FieldLabel htmlFor="account-name">조직 ID</FieldLabel>
+              <Input id="account-name" autoComplete="off" spellCheck={false} maxLength={128} placeholder="sigmoid-inc" value={name} onChange={(event) => setName(event.target.value)} aria-invalid={failure?.field === 'name'} aria-describedby={failure?.field === 'name' ? 'account-name-error' : 'account-name-help'} />
+              <FieldDescription id="account-name-help">중복할 수 없는 식별자입니다. 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.</FieldDescription>
+              {failure?.field === 'name' ? <FieldError id="account-name-error">{failure.message}</FieldError> : null}
             </Field>
             <Field>
               <FieldLabel htmlFor="account-kind">조직 유형</FieldLabel>
@@ -259,18 +283,20 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               </Select>
               <FieldDescription>{kind === 'external' ? '협력사·외부 구성원용입니다. 허용 앱 제한은 조직을 전환하거나 탈퇴해도 유지됩니다.' : '기존 앱 접근 정책에 따라 이용하는 내부 구성원용입니다.'} 조직 유형은 만든 뒤 바꿀 수 없습니다.</FieldDescription>
             </Field>
-            <Field>
+            <Field data-invalid={failure?.field === 'description' || undefined}>
               <FieldLabel htmlFor="account-description">설명</FieldLabel>
-              <Input id="account-description" maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} />
+              <Input id="account-description" maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} aria-invalid={failure?.field === 'description'} aria-describedby={failure?.field === 'description' ? 'account-description-error' : undefined} />
+              {failure?.field === 'description' ? <FieldError id="account-description-error">{failure.message}</FieldError> : null}
             </Field>
             {kind === 'external' && open ? <OrganizationAppPicker value={applicationIds} onChange={setApplicationIds} disabled={create.isPending} /> : null}
+            {failure?.field === 'form' ? <Alert variant="destructive"><AlertDescription>{failure.message}</AlertDescription></Alert> : null}
           </FieldGroup>
         </form>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={create.isPending}>
             취소
           </Button>
-          <Button type="submit" form="create-account" disabled={create.isPending || !name.trim()}>
+          <Button type="submit" form="create-account" disabled={create.isPending || !name.trim() || !displayName.trim()}>
             {create.isPending ? <Spinner data-icon="inline-start" /> : null}
             추가
           </Button>
@@ -393,16 +419,19 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
     >
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {detail.data?.account.name ?? '조직'}
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            {detail.data?.account.displayName ?? '조직'}
             {detail.data ? <Badge variant="outline">{ORGANIZATION_KIND_LABELS[detail.data.account.kind]}</Badge> : null}
             {detail.data ? (
-              <Button variant="ghost" size="icon-sm" aria-label="조직 이름과 설명 수정" onClick={() => setEditing(true)}>
+              <Button variant="ghost" size="icon-sm" aria-label="조직 정보 수정" onClick={() => setEditing(true)}>
                 <PencilIcon />
               </Button>
             ) : null}
           </DialogTitle>
-          <DialogDescription>{detail.data?.account.description || '멤버와 초대를 관리합니다.'}</DialogDescription>
+          <DialogDescription>
+            {detail.data ? <>조직 ID: <span className="font-mono">{detail.data.account.name}</span> · </> : null}
+            {detail.data?.account.description || '멤버와 초대를 관리합니다.'}
+          </DialogDescription>
         </DialogHeader>
 
         {detail.error ? (
@@ -614,22 +643,24 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
 
 function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boolean; onOpenChange: (open: boolean) => void; account: Account; onSaved: () => Promise<unknown> }) {
   const [name, setName] = useState(account.name)
+  const [displayName, setDisplayName] = useState(account.displayName)
   const [description, setDescription] = useState(account.description ?? '')
-  const [failure, setFailure] = useState<string | null>(null)
+  const [failure, setFailure] = useState<OrganizationFormError | null>(null)
   const save = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), description: description.trim() }) }),
+    mutationFn: () => apiFetch(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), displayName: displayName.trim(), description: description.trim() }) }),
     onSuccess: async () => {
       toast.success('조직 정보를 저장했습니다.')
       await onSaved()
       onOpenChange(false)
     },
-    onError: (cause: unknown) => setFailure(reason(cause, '저장하지 못했습니다.')),
+    onError: (cause: unknown) => setFailure(organizationFormError(cause, '조직 정보를 저장하지 못했습니다. 잠시 후 다시 시도하세요.')),
   })
   return (
     <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <form
-          className="flex flex-col gap-4"
+          className="flex max-h-[80vh] flex-col gap-4 overflow-y-auto"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault()
             setFailure(null)
@@ -638,22 +669,31 @@ function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boo
         >
           <DialogHeader>
             <DialogTitle>조직 수정</DialogTitle>
-            <DialogDescription>이름은 영문자, 숫자, 점, 밑줄, 하이픈만 쓸 수 있습니다.</DialogDescription>
+            <DialogDescription>화면에 표시할 이름과 조직을 구분하는 ID를 각각 관리합니다.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
-            <Field data-invalid={failure ? true : undefined}>
-              <FieldLabel htmlFor="edit-account-name">이름</FieldLabel>
-              <Input id="edit-account-name" autoComplete="off" maxLength={128} value={name} onChange={(event) => setName(event.target.value)} />
-              {failure ? <FieldError>{failure}</FieldError> : null}
+            <Field data-invalid={failure?.field === 'displayName' || undefined}>
+              <FieldLabel htmlFor="edit-account-display-name">조직 이름</FieldLabel>
+              <Input id="edit-account-display-name" autoComplete="off" maxLength={128} value={displayName} onChange={(event) => setDisplayName(event.target.value)} aria-invalid={failure?.field === 'displayName'} aria-describedby={failure?.field === 'displayName' ? 'edit-account-display-name-error' : 'edit-account-display-name-help'} />
+              <FieldDescription id="edit-account-display-name-help">한글과 공백을 사용할 수 있습니다. 이름을 바꿔도 멤버와 허용 앱은 유지됩니다.</FieldDescription>
+              {failure?.field === 'displayName' ? <FieldError id="edit-account-display-name-error">{failure.message}</FieldError> : null}
             </Field>
-            <Field>
+            <Field data-invalid={failure?.field === 'name' || undefined}>
+              <FieldLabel htmlFor="edit-account-name">조직 ID</FieldLabel>
+              <Input id="edit-account-name" autoComplete="off" spellCheck={false} maxLength={128} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={failure?.field === 'name'} aria-describedby={failure?.field === 'name' ? 'edit-account-name-error' : 'edit-account-name-help'} />
+              <FieldDescription id="edit-account-name-help">영문, 숫자, 점, 밑줄, 하이픈으로 입력하세요. 다른 조직과 중복할 수 없습니다.</FieldDescription>
+              {failure?.field === 'name' ? <FieldError id="edit-account-name-error">{failure.message}</FieldError> : null}
+            </Field>
+            <Field data-invalid={failure?.field === 'description' || undefined}>
               <FieldLabel htmlFor="edit-account-description">설명</FieldLabel>
-              <Input id="edit-account-description" autoComplete="off" maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} />
+              <Input id="edit-account-description" autoComplete="off" maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} aria-invalid={failure?.field === 'description'} aria-describedby={failure?.field === 'description' ? 'edit-account-description-error' : undefined} />
+              {failure?.field === 'description' ? <FieldError id="edit-account-description-error">{failure.message}</FieldError> : null}
             </Field>
           </FieldGroup>
+          {failure?.field === 'form' ? <Alert variant="destructive"><AlertDescription>{failure.message}</AlertDescription></Alert> : null}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={save.isPending} onClick={() => onOpenChange(false)}>취소</Button>
-            <Button type="submit" disabled={save.isPending || !name.trim()}>
+            <Button type="submit" disabled={save.isPending || !name.trim() || !displayName.trim()}>
               {save.isPending ? <Spinner data-icon="inline-start" /> : null}
               저장
             </Button>

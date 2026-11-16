@@ -1,0 +1,16 @@
+schema = 1
+id = "CHG-1794819403-yyh"
+type = "change"
+title = "Separate organization display labels and identifiers throughout administration"
+description = "Add accounts.display_name with an idempotent backfill and additive displayName API field; retain name as the existing unique identifier. Update all account projections, invitations, administration and membership UI. Validate and report errors per field. QA: 735 isolated tests pass, typecheck and web build pass, web lint has zero errors; synthetic local Aside browser checks cover Korean names, invalid and duplicate IDs, display-name edits with stable identifiers and members, and desktop/mobile rendering."
+status = "resolved"
+created_at = 2026-11-16T17:56:43+09:00
+updated_at = 2026-11-16T17:56:43+09:00
+
+[[relations]]
+to = "REQ-1794159215-t17"
+type = "covers"
+
+[[relations]]
+to = "REQ-1794819403-6tz"
+type = "covers"

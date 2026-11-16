@@ -70,11 +70,14 @@ export function AccountsPage() {
                 </ItemMedia>
                 <ItemContent>
                   <ItemTitle>
-                    {membership.account.name}
+                    {membership.account.displayName}
                     <Badge variant="outline">{ORGANIZATION_KIND_LABELS[membership.account.kind]}</Badge>
                     <Badge variant="outline">{ROLE_LABELS[membership.role]}</Badge>
                     {membership.active ? <Badge>사용 중</Badge> : null}
                   </ItemTitle>
+                  <ItemDescription>
+                    조직 ID: {membership.account.name}
+                  </ItemDescription>
                   <ItemDescription>
                     {membership.account.description || `${formatDateTime(membership.grantedAt)}에 참여`}
                   </ItemDescription>
@@ -111,12 +114,12 @@ function JoinSection() {
 
   const join = useMutation({
     mutationFn: () =>
-      apiFetch<{ account: { name: string } }>('/api/accounts/join', {
+      apiFetch<{ account: { displayName: string } }>('/api/accounts/join', {
         method: 'POST',
         body: JSON.stringify({ token: token.trim() }),
       }),
     onSuccess: async (result) => {
-      toast.success(`${result.account.name} 조직에 참여했습니다.`)
+      toast.success(`${result.account.displayName} 조직에 참여했습니다.`)
       setToken('')
       setFailure(null)
       await queryClient.invalidateQueries({ queryKey: accountsKey })

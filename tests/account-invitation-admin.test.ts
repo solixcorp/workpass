@@ -41,7 +41,7 @@ test("administrators manage invitation IDs, reissue, delivery and account pages"
   expect((await call("/_internal/migrate", "POST", undefined, { Authorization: `Bearer ${env.MIGRATION_TOKEN}` })).status).toBe(200);
   expect((await call("/api/admin/bootstrap", "POST", { username: "invadmin", email: "admin@inv.test", name: "Admin", password: "TestOnly-7d9Kpw9zL2" }, { Authorization: `Bearer ${env.ADMIN_BOOTSTRAP_TOKEN}` })).status).toBe(201);
   expect((await call("/api/auth/sign-in/username", "POST", { username: "invadmin", password: "TestOnly-7d9Kpw9zL2" })).status).toBe(200);
-  const account = (await (await call("/api/admin/accounts", "POST", { name: " team ", description: " info " })).json() as any).account;
+  const account = (await (await call("/api/admin/accounts", "POST", { name: " team ", displayName: "협력 팀", description: " info " })).json() as any).account;
   const other = (await (await call("/api/admin/accounts", "POST", { name: "other" })).json() as any).account;
   expect(account.name).toBe("team");
   const path = `/api/admin/accounts/${account.id}/invitations`;
@@ -64,6 +64,9 @@ test("administrators manage invitation IDs, reissue, delivery and account pages"
     const result = await reissue.json() as any;
     expect(result.delivered).toBe(true);
     expect(mail.to).toBe("new@example.test");
+    expect(mail.subject).toContain("협력 팀");
+    expect(mail.text).toContain("협력 팀");
+    expect(mail.text).toContain("team");
     expect(mail.text).toContain(result.invitation.token);
     expect((await redeemAccountInvitation(env, invitation.token, "new-user"))).toEqual({ reason: "invalid_token" });
     expect(await redeemAccountInvitation(env, result.invitation.id, "new-user")).toEqual({ reason: "invalid_token" });

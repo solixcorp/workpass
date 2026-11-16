@@ -13,7 +13,9 @@ export const DESCRIPTION_LIMIT = 512;
 
 export interface AccountRow {
   id: string;
+  /** Unique organization identifier; retained as `name` for API compatibility. */
   name: string;
+  displayName: string;
   description: string;
   kind: "internal" | "external";
   createdBy: string;
@@ -29,15 +31,16 @@ export interface AccountMembership {
 /** Create an account and grant its creator the admin member role atomically. */
 export async function createAccount(
   env: Env,
-  input: { name: string; description: string; creatorUserId: string; kind?: AccountRow["kind"]; applicationIds?: string[] },
+  input: { name: string; displayName?: string; description: string; creatorUserId: string; kind?: AccountRow["kind"]; applicationIds?: string[] },
 ): Promise<AccountRow | null> {
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
+  const displayName = input.displayName ?? input.name;
   const inserted = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO accounts (id, name, description, kind, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(id, input.name, input.description, input.kind ?? "internal", input.creatorUserId, now, now),
+      `INSERT INTO accounts (id, name, display_name, description, kind, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(id, input.name, displayName, input.description, input.kind ?? "internal", input.creatorUserId, now, now),
     env.DB.prepare(
       `INSERT INTO account_members (account_id, user_id, role, granted_by, granted_at)
        VALUES (?, ?, 'admin', ?, ?)`,
@@ -46,20 +49,24 @@ export async function createAccount(
       SELECT ?, value FROM json_each(?)`).bind(id, JSON.stringify([...new Set(input.applicationIds ?? [])])),
   ]);
   if (inserted[0]!.meta.changes !== 1) return null;
-  return { id, name: input.name, description: input.description, kind: input.kind ?? "internal", createdBy: input.creatorUserId, createdAt: now };
+  return { id, name: input.name, displayName, description: input.description, kind: input.kind ?? "internal", createdBy: input.creatorUserId, createdAt: now };
 }
 
-/** Update an account's unique name and/or description. Returns the row. */
+/** Update organization labels and/or description without changing its UUID. */
 export async function updateAccount(
   env: Env,
   id: string,
-  updates: { name?: string; description?: string },
+  updates: { name?: string; displayName?: string; description?: string },
 ): Promise<AccountRow | null> {
   const sets: string[] = ["updated_at = ?"];
   const bindings: Array<string | null> = [new Date().toISOString()];
   if (updates.name !== undefined) {
     sets.push("name = ?");
     bindings.push(updates.name);
+  }
+  if (updates.displayName !== undefined) {
+    sets.push("display_name = ?");
+    bindings.push(updates.displayName);
   }
   if (updates.description !== undefined) {
     sets.push("description = ?");
@@ -95,7 +102,7 @@ export async function updateAccountMemberRole(
 
 export async function getAccount(env: Env, id: string): Promise<AccountRow | null> {
   const row = await env.DB.prepare(
-    `SELECT id, name, description, kind, created_by AS createdBy, created_at AS createdAt
+    `SELECT id, name, display_name AS displayName, description, kind, created_by AS createdBy, created_at AS createdAt
      FROM accounts WHERE id = ?`,
   ).bind(id).first<AccountRow>();
   return row ?? null;
@@ -107,7 +114,7 @@ export async function listAccounts(
   cursor: string | null,
 ): Promise<{ accounts: AccountRow[]; nextCursor: string | null }> {
   const result = await env.DB.prepare(
-    `SELECT id, name, description, kind, created_by AS createdBy, created_at AS createdAt
+    `SELECT id, name, display_name AS displayName, description, kind, created_by AS createdBy, created_at AS createdAt
      FROM accounts WHERE (? IS NULL OR id > ?) ORDER BY id ASC LIMIT ?`,
   ).bind(cursor, cursor, limit + 1).all<AccountRow>();
   const accounts = result.results.slice(0, limit);
@@ -198,7 +205,7 @@ export async function listUserAccountMemberships(
   sessionToken: string | null,
 ): Promise<{ memberships: Array<AccountMembership & { active: boolean }>; activeAccountId: string | null }> {
   const rows = await env.DB.prepare(
-    `SELECT a.id, a.name, a.description, a.kind, a.created_by AS createdBy, a.created_at AS createdAt,
+    `SELECT a.id, a.name, a.display_name AS displayName, a.description, a.kind, a.created_by AS createdBy, a.created_at AS createdAt,
             m.role, m.granted_at AS grantedAt
      FROM account_members m JOIN accounts a ON a.id = m.account_id
      WHERE m.user_id = ? ORDER BY a.created_at ASC, a.id ASC LIMIT 200`,
@@ -217,6 +224,7 @@ export async function listUserAccountMemberships(
       account: {
         id: row.id,
         name: row.name,
+        displayName: row.displayName,
         description: row.description,
         kind: row.kind,
         createdBy: row.createdBy,
@@ -242,7 +250,7 @@ export async function switchActiveAccount(
   accountId: string,
 ): Promise<AccountRow | null> {
   const row = await env.DB.prepare(
-    `SELECT a.id, a.name, a.description, a.kind, a.created_by AS createdBy, a.created_at AS createdAt
+    `SELECT a.id, a.name, a.display_name AS displayName, a.description, a.kind, a.created_by AS createdBy, a.created_at AS createdAt
      FROM accounts a JOIN account_members m ON m.account_id = a.id
      WHERE a.id = ? AND m.user_id = ?`,
   ).bind(accountId, userId).first<AccountRow>();
@@ -265,7 +273,7 @@ export async function getSessionAccountContext(
   sessionId: string,
 ): Promise<{ account: AccountRow; role: "admin" | "member" } | null> {
   const row = await env.DB.prepare(
-    `SELECT a.id, a.name, a.description, a.kind, a.created_by AS createdBy, a.created_at AS createdAt,
+    `SELECT a.id, a.name, a.display_name AS displayName, a.description, a.kind, a.created_by AS createdBy, a.created_at AS createdAt,
             m.role
      FROM account_session_contexts c
      JOIN accounts a ON a.id = c.account_id

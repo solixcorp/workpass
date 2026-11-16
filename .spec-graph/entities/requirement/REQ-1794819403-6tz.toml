@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1794819403-6tz"
+type = "requirement"
+title = "Organization display names are separate from unique identifiers"
+description = "Administrators can create and edit a Unicode organization display name separately from the unique ASCII organization identifier. Lists, membership screens and invitation messages show the display name. Existing UUIDs, membership, session context, application grants and protocol identifier claims remain compatible. Existing rows backfill their display name from the identifier. Invalid fields and duplicate identifiers are reported beside the relevant form field."
+status = "active"
+created_at = 2026-11-16T17:56:43+09:00
+updated_at = 2026-11-16T17:56:43+09:00

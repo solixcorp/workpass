@@ -1,6 +1,7 @@
 export type Account = {
   id: string
   name: string
+  displayName: string
   description: string
   kind: 'internal' | 'external'
   createdBy: string
