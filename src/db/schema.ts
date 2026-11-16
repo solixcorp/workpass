@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { ensureExternalAccountTables } from "../accounts/external-access";
 
 export async function ensureApplicationTables(env: Env): Promise<void> {
   // Some isolated callers initialise application tables without Better Auth.
@@ -515,6 +516,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS account_members_user_idx ON account_members (user_id)",
   ).run();
+  await ensureExternalAccountTables(env);
   // The active account is bound per session token, mirroring the
   // session_mfa_proofs pattern, so two sessions of the same user may hold
   // different account contexts and no Better Auth schema change is needed.

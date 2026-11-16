@@ -9,6 +9,7 @@ import { auditAuthRequest } from "../audit/auth-middleware";
 import { logoutScreenRedirect } from "./logout-pages";
 import { evaluateAppAccess, loadAppAccessPolicy } from "../access/policies";
 import { insertAuditEvent } from "../audit/store";
+import { externalOrganizationAllows } from "../accounts/external-access";
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -121,6 +122,7 @@ async function checkRefreshEntitlement(request: Request, env: Env, resolvedUser:
       .bind(hash).first<{ userId: string; clientId: string }>();
     if (!row?.userId || !row.clientId) return invalid();
     resolvedUser(row.userId);
+    if (!(await externalOrganizationAllows(env, row.userId, `oidc:${row.clientId}`))) return invalid();
     const policy = await loadAppAccessPolicy(env, `oidc:${row.clientId}`);
     // Refresh has no trustworthy session-bound MFA proof. We deliberately
     // enforce access only; MFA is checked at interactive authorization, not

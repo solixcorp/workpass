@@ -12,7 +12,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, 
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
-import { ROLE_LABELS, type Membership } from '@/lib/accounts'
+import { ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Membership } from '@/lib/accounts'
 import { formatDateTime } from '@/lib/format'
 
 export const accountsKey = ['accounts'] as const
@@ -33,31 +33,31 @@ export function AccountsPage() {
     mutationFn: (accountId: string) =>
       apiFetch('/api/accounts/switch', { method: 'POST', body: JSON.stringify({ accountId }) }),
     onSuccess: async () => {
-      toast.success('활성 계정을 바꿨습니다.')
+      toast.success('활성 조직을 바꿨습니다.')
       await queryClient.invalidateQueries({ queryKey: accountsKey })
     },
-    onError: () => toast.error('계정을 바꾸지 못했습니다.'),
+    onError: () => toast.error('조직을 바꾸지 못했습니다.'),
   })
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <h1 className="text-2xl font-semibold">계정</h1>
+      <h1 className="text-2xl font-semibold">조직</h1>
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-medium text-muted-foreground">내 계정</h2>
+        <h2 className="text-sm font-medium text-muted-foreground">내 조직</h2>
         <p className="text-sm text-muted-foreground">
-          여러 계정(조직 단위)에 속해 있으면 지금 일하는 계정을 고릅니다. 선택은 이 로그인 세션에만 적용됩니다.
+          지금 일하는 조직을 고릅니다. 선택은 이 로그인 세션에만 적용됩니다. 외부 구성원의 허용 앱 제한은 조직 선택과 관계없이 유지됩니다.
         </p>
         {error ? (
           <Alert variant="destructive">
-            <AlertDescription>계정 목록을 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>조직 목록을 불러오지 못했습니다.</AlertDescription>
           </Alert>
         ) : isPending ? (
           <Skeleton className="h-20 rounded-xl" />
         ) : data.accounts.length === 0 ? (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>속한 계정이 없습니다</EmptyTitle>
+              <EmptyTitle>속한 조직이 없습니다</EmptyTitle>
               <EmptyDescription>초대 코드를 받았다면 아래에서 입력해 참여하세요.</EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -71,6 +71,7 @@ export function AccountsPage() {
                 <ItemContent>
                   <ItemTitle>
                     {membership.account.name}
+                    <Badge variant="outline">{ORGANIZATION_KIND_LABELS[membership.account.kind]}</Badge>
                     <Badge variant="outline">{ROLE_LABELS[membership.role]}</Badge>
                     {membership.active ? <Badge>사용 중</Badge> : null}
                   </ItemTitle>
@@ -88,7 +89,7 @@ export function AccountsPage() {
                       disabled={switchTo.isPending}
                       onClick={() => switchTo.mutate(membership.account.id)}
                     >
-                      이 계정으로 전환
+                      이 조직으로 전환
                     </Button>
                   )}
                 </ItemActions>
@@ -115,7 +116,7 @@ function JoinSection() {
         body: JSON.stringify({ token: token.trim() }),
       }),
     onSuccess: async (result) => {
-      toast.success(`${result.account.name} 계정에 참여했습니다.`)
+      toast.success(`${result.account.name} 조직에 참여했습니다.`)
       setToken('')
       setFailure(null)
       await queryClient.invalidateQueries({ queryKey: accountsKey })

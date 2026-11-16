@@ -11,6 +11,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
 import { evaluateAppAccess, hasRecentAppIssuance, loadAppAccessPolicy } from "../access/policies";
+import { externalOrganizationAllows } from "../accounts/external-access";
 
 export const consentRoutes = new Hono<{ Bindings: Env }>();
 
@@ -28,11 +29,12 @@ consentRoutes.get("/api/consent/context", async (context) => {
   const subject = `oidc:${clientId}`;
   let allowed = true;
   try {
+    allowed = await externalOrganizationAllows(context.env, session.user.id, subject);
     const policy = await loadAppAccessPolicy(context.env, subject);
     if (policy) {
       const evaluation = await evaluateAppAccess(context.env, policy, session.user.id);
       await hasRecentAppIssuance(context.env, subject, session.user.id, policy.bypassWindowSeconds);
-      allowed = evaluation.allowed;
+      allowed = allowed && evaluation.allowed;
     }
   } catch {
     return context.json({ error: "Authorization policy unavailable" }, 503);

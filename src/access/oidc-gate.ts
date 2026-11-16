@@ -6,6 +6,7 @@ import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
 import { userMustUseMfa, workpassMfaRequired } from "../mfa/policy";
 import { appMfaChallenge, usableSecondFactors } from "../security/step-up";
 import { workpassClientId } from "../auth/workpass";
+import { externalOrganizationAllows } from "../accounts/external-access";
 
 /** Check every external authorization continuation, not just the consent UI. */
 export async function enforceOidcPolicy(request: Request, env: Env, auth: AuthInstance): Promise<Response | null> {
@@ -52,6 +53,9 @@ export async function checkOidcAccess(env: Env, clientId: string, session: { use
       "SELECT 1 AS ok FROM applications WHERE protocol = 'oidc' AND binding = ? LIMIT 1",
     ).bind(clientId).first<{ ok: number }>();
     if (!registered) return Response.json({ error: "access_denied", reason: "application_not_registered" }, { status: 403 });
+    if (!(await externalOrganizationAllows(env, sessionUser.id, `oidc:${clientId}`))) {
+      return Response.json({ error: "access_denied", reason: "external_organization_restricted" }, { status: 403 });
+    }
     if (clientId === (await workpassClientId(env))) {
       // WorkPass itself: a user who can complete a second factor must have done
       // so. One with no factor yet is let in to enroll.

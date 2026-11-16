@@ -1,10 +1,25 @@
-# Multi-account switching design
+# Organizations and account switching
 
-**Status:** implemented backend foundation; active-account claims gate behind operator flags and release into OIDC, the JWT payload, and SAML attributes.
+**Status:** implemented organization administration, membership, switching, and external-organization application allowlists. Active-account claims remain behind operator flags.
 
 ## Goal and non-goals
 
-Accounts (tenant-like workspaces) let one Better Auth user belong to several isolated units and switch the active one in a session. This design covers account definition, membership, and per-session switching in D1. Non-goals for this phase: portal UI, per-account branding, and delivering the active account as a claim in OIDC/SAML/WS-Federation tokens.
+Accounts are called **organizations** in the portal. They let one Better Auth user belong to several workspaces and switch the active one in a session. They share the identity directory and issuer; they are not independent identity providers. This design covers organization administration, membership, per-session switching, and restricting external members to selected applications. Per-organization branding remains outside this feature.
+
+## Creating an external organization
+
+Platform administrators can open **Management → Organizations → Add organization**, choose **External**, select allowed applications, and create the organization. The **Manage** dialog supports changing the allowed applications and adding members or issuing invitations. These controls do not require database or policy editing.
+
+- `kind` is `internal` or `external`; it cannot be changed after creation. Existing organizations migrate to `internal` and retain their prior behavior.
+- An external organization's empty allowlist grants no business applications. WorkPass itself remains available for profile, security settings, and enrollment. This exception uses the actual first-party OIDC client binding, not an application's display name or slug.
+- A member can use the union of applications granted by their current external organizations, subject to the application's existing access and MFA policies. Selecting another active organization, including an internal one, does not bypass this boundary.
+- Adding or inviting a person into an external organization permanently classifies that identity as externally restricted. Removing their last membership or deleting the organization therefore revokes its grants instead of restoring the platform's open-application default. Membership in an internal organization alone does not remove this classification.
+- Platform administrators are exempt from the external boundary so that creating or managing an external organization does not restrict the creator's own access. An organization's `admin` member role does not grant this exemption.
+- Grants reference immutable application IDs. Deleting an application also deletes its grants; recreating one with the same name, slug, or protocol binding does not inherit them.
+
+The boundary applies to the portal's application list, entitlement evaluation, OIDC authorization and consent, refresh-token rotation, SAML, WS-Federation, and SWA issuance. It runs even when no application policy exists, before observe mode or temporal grants can allow access. Already-issued tokens and sessions at downstream applications are not revoked by an allowlist edit; their existing expiration and revocation behavior still applies.
+
+Storage uses `accounts.kind`, `account_applications(account_id, application_id)`, and `external_account_users(user_id, restricted_at)`. A membership-insert trigger and migration backfill make external classification atomic for both direct additions and invitation redemption. Run the normal schema migration before serving this version against an existing database.
 
 ## Identity model
 
@@ -21,9 +36,10 @@ All routes live under `/api/admin/accounts`, require an administrator session an
 | Method and path | Behavior |
 |---|---|
 | `GET /api/admin/accounts` | Cursor list (`limit` 1–100, default 50), omits members. |
-| `POST /api/admin/accounts` | `{name, description?}` → 201 with the account; the creator becomes its first `admin` member; 409 when the unique name exists; 400 on invalid input. |
-| `PATCH /api/admin/accounts/{id}` | `{name?, description?}` → 200 with the updated account; 404 when absent; 409 when the unique name is taken. Audited (`account.update`). |
-| `GET /api/admin/accounts/{id}` | Account detail with members (admin session). |
+| `POST /api/admin/accounts` | `{name, description?, kind?, applicationIds?}` → 201 with the account including `kind`; defaults to `internal` and no grants. External creation atomically saves the application IDs and creator membership. Unknown application IDs, nonempty internal allowlists, and invalid types return 400; duplicate names return 409. |
+| `PATCH /api/admin/accounts/{id}` | `{name?, description?}` → 200 with the updated account; changing `kind` is rejected with 400; 404 when absent; 409 when the unique name is taken. Audited (`account.update`). |
+| `GET /api/admin/accounts/{id}` | Account detail with members and `applicationIds` (admin session). |
+| `PUT /api/admin/accounts/{id}/applications` | `{applicationIds: string[]}` atomically replaces an external organization's allowlist, including an empty list. Unknown IDs and internal organizations return 400; absent organizations return 404. Audited (`account.applications.update`). |
 | `DELETE /api/admin/accounts/{id}` | 200 and removal of the account with its memberships, session contexts, and custom attributes in one D1 batch; 404 when absent. |
 | `POST /api/admin/accounts/{id}/members` | `{userId, role?}` (default `member`) → 201; rejects unknown users (404), duplicate membership (409). Self-grants are allowed. |
 | `POST /api/admin/accounts/{id}/invitations` | `{role?, ttlDays?, email?}` (default `member`, 7 days; 1–30 days) → 201 with ID and token. Optional email sends immediately; `delivered` reports success. Audited (`account.invitation.create`). |

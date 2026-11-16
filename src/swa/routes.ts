@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { requireAdministrator } from "../security/authorization";
 import type { Env } from "../env";
+import { externalOrganizationAllows } from "../accounts/external-access";
 import { createAuth } from "../auth/config";
 import {
   evaluateAppAccess,
@@ -187,6 +188,7 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
     return context.json({ error: GENERIC_REJECTION }, 403);
   }
   const policySubject = `swa:${application.origin}`;
+  if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return context.json({ error: GENERIC_REJECTION }, 403);
   const policy = await loadAppAccessPolicy(context.env, policySubject);
   if (policy) {
     // requireMfa honors session-bound proofs, not enrollment.

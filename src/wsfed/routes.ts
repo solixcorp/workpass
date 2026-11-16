@@ -11,6 +11,7 @@ import type { Context } from "hono";
 import { requireAdministrator } from "../security/authorization";
 import { createAuth } from "../auth/config";
 import type { Env } from "../env";
+import { externalOrganizationAllows } from "../accounts/external-access";
 import { auditStandaloneOperation } from "../audit/store";
 import {
   createWsfedRelyingParty,
@@ -178,6 +179,7 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       return rejectSignin(context, "mfa-required");
     }
     const policySubject = `wsfed:${party.realm}`;
+    if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return rejectSignin(context, "external-organization-restricted");
     const location = await locationGate(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject });
     if (!location.allowed) return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
     const policy = await loadAppAccessPolicy(context.env, policySubject);

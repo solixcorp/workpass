@@ -36,6 +36,7 @@ import {
   updateAccountMemberRole,
 } from "./store";
 import type { AccountInvitationRow, AccountRow } from "./store";
+import { accountApplicationIds, setAccountApplications } from "./external-access";
 
 export const accountAdminRoutes = new Hono<{ Bindings: Env }>();
 
@@ -62,6 +63,14 @@ function isRole(input: unknown): boolean {
 
 function emailAddress(input: unknown): input is string {
   return typeof input === "string" && input.trim().length <= 256 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.trim());
+}
+
+async function validApplicationIds(env: Env, input: unknown): Promise<string[] | null> {
+  if (!Array.isArray(input) || input.length > 1000 || input.some((id) => typeof id !== "string" || id.length < 1 || id.length > ID_LIMIT)) return null;
+  const ids = [...new Set(input as string[])];
+  const known = await env.DB.prepare("SELECT COUNT(*) AS count FROM applications WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(ids)).first<{ count: number }>();
+  return known?.count === ids.length ? ids : null;
 }
 
 async function deliverInvitation(env: Env, invitation: AccountInvitationRow, account: AccountRow, to: string): Promise<boolean> {
@@ -116,7 +125,7 @@ accountAdminRoutes.post("/accounts", async (context) => {
   let body: unknown;
   try { body = await context.req.json(); } catch { return context.json({ error: "Invalid JSON body" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return context.json({ error: "Invalid body" }, 400);
-  const { name: rawName, description: rawDescription } = body as Record<string, unknown>;
+  const { name: rawName, description: rawDescription, kind = "internal", applicationIds = [] } = body as Record<string, unknown>;
   const name = typeof rawName === "string" ? rawName.trim() : rawName;
   const description = typeof rawDescription === "string" ? rawDescription.trim() : rawDescription;
   if (typeof name !== "string" || !ACCOUNT_NAME_PATTERN.test(name)) {
@@ -125,12 +134,18 @@ accountAdminRoutes.post("/accounts", async (context) => {
   if (description !== undefined && !isDescription(description)) {
     return badRequest(context, "description must be a short text without control characters");
   }
+  if (kind !== "internal" && kind !== "external") return badRequest(context, "kind must be internal or external");
+  const apps = await validApplicationIds(context.env, applicationIds);
+  if (!apps) return badRequest(context, "applicationIds must name registered applications");
+  if (kind === "internal" && apps.length > 0) return badRequest(context, "Only external organizations have an application allowlist");
   return auditStandaloneOperation(context.env, "account.create", "/api/admin/accounts", async () => {
     try {
       const account = await createAccount(context.env, {
         name,
         description: typeof description === "string" ? description : "",
         creatorUserId: actor.userId,
+        kind,
+        applicationIds: apps,
       });
       if (!account) {
         return { response: Response.json({ error: "Account could not be created" }, { status: 500 }), actorUserId: actor.userId };
@@ -164,6 +179,7 @@ accountAdminRoutes.patch("/accounts/:id", async (context) => {
   let body: unknown;
   try { body = await context.req.json(); } catch { return context.json({ error: "Invalid JSON body" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return context.json({ error: "Invalid body" }, 400);
+  if ("kind" in body) return badRequest(context, "Organization kind cannot be changed after creation");
   const { name: rawName, description: rawDescription } = body as Record<string, unknown>;
   const name = typeof rawName === "string" ? rawName.trim() : rawName;
   const description = typeof rawDescription === "string" ? rawDescription.trim() : rawDescription;
@@ -426,7 +442,26 @@ accountAdminRoutes.get("/accounts/:id", async (context) => {
   if (!id || id.length > ID_LIMIT) return context.json({ error: "Account not found" }, 404);
   const account = await getAccount(context.env, id);
   if (!account) return context.json({ error: "Account not found" }, 404);
-  return context.json({ account, members: await listAccountMembers(context.env, id) });
+  return context.json({ account, members: await listAccountMembers(context.env, id), applicationIds: await accountApplicationIds(context.env, id) });
+});
+
+accountAdminRoutes.put("/accounts/:id/applications", async (context) => {
+  const actor = await requireAdministrator(context);
+  if (actor instanceof Response) return actor;
+  const id = context.req.param("id");
+  if (!id || id.length > ID_LIMIT) return context.json({ error: "Organization not found" }, 404);
+  const account = await getAccount(context.env, id);
+  if (!account) return context.json({ error: "Organization not found" }, 404);
+  if (account.kind !== "external") return badRequest(context, "Only external organizations have an application allowlist");
+  let body: unknown;
+  try { body = await context.req.json(); } catch { return badRequest(context, "Invalid JSON body"); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return badRequest(context, "Invalid body");
+  const ids = await validApplicationIds(context.env, (body as Record<string, unknown>).applicationIds);
+  if (!ids) return badRequest(context, "applicationIds must name registered applications");
+  return auditStandaloneOperation(context.env, "account.applications.update", context.req.path, async () => {
+    await setAccountApplications(context.env, id, ids);
+    return { response: Response.json({ applicationIds: ids }), actorUserId: actor.userId, targetUserId: id };
+  });
 });
 
 accountAdminRoutes.delete("/accounts/:id", async (context) => {

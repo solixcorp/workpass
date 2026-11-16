@@ -34,7 +34,8 @@ import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
-import { ROLE_LABELS, type Account } from '@/lib/accounts'
+import { ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } from '@/lib/accounts'
+import { OrganizationApplications, OrganizationAppPicker } from './organization-applications'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
 
@@ -82,12 +83,12 @@ export function AccountsAdminPage() {
     mutationFn: (id: string) => apiFetch(`/api/admin/accounts/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
       setPendingDelete(null)
-      toast.success('계정을 삭제했습니다.')
+      toast.success('조직을 삭제했습니다.')
       await queryClient.invalidateQueries({ queryKey: listKey })
     },
     onError: (cause: unknown) => {
       setPendingDelete(null)
-      toast.error(reason(cause, '계정을 삭제하지 못했습니다.'))
+      toast.error(reason(cause, '조직을 삭제하지 못했습니다.'))
     },
   })
 
@@ -95,19 +96,19 @@ export function AccountsAdminPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">계정</h1>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-semibold">조직</h1>
         <Button onClick={() => setCreateOpen(true)}>
-          <PlusIcon data-icon="inline-start" />계정 추가
+          <PlusIcon data-icon="inline-start" />조직 추가
         </Button>
       </div>
       <p className="-mt-3 text-sm text-muted-foreground">
-        계정은 조직 단위의 작업 공간입니다. 사용자는 여러 계정에 속할 수 있고, 앱 접근 정책이 특정 계정의 멤버만 허용하도록 제한할 수 있습니다.
+        구성원을 조직별로 관리합니다. 외부 조직을 만들면 구성원이 이용할 앱을 직접 지정할 수 있습니다.
       </p>
 
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>계정 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>조직 목록을 불러오지 못했습니다.</AlertDescription>
         </Alert>
       ) : isPending ? (
         <div className="flex flex-col gap-2">
@@ -118,8 +119,8 @@ export function AccountsAdminPage() {
       ) : accounts.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>계정이 없습니다</EmptyTitle>
-            <EmptyDescription>계정을 만들면 만든 사람이 첫 관리자 멤버가 됩니다.</EmptyDescription>
+            <EmptyTitle>조직이 없습니다</EmptyTitle>
+            <EmptyDescription>내부 팀이나 외부 협력사 조직을 추가하고 멤버와 허용 앱을 관리하세요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -128,6 +129,7 @@ export function AccountsAdminPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>이름</TableHead>
+                <TableHead>유형</TableHead>
                 <TableHead>설명</TableHead>
                 <TableHead>만든 날짜</TableHead>
                 <TableHead className="w-32 sticky right-0 bg-background" />
@@ -137,6 +139,7 @@ export function AccountsAdminPage() {
               {accounts.map((account) => (
                 <TableRow key={account.id}>
                   <TableCell className="font-medium">{account.name}</TableCell>
+                  <TableCell className="whitespace-nowrap"><Badge variant="outline">{ORGANIZATION_KIND_LABELS[account.kind]}</Badge></TableCell>
                   <TableCell className="max-w-xs truncate text-muted-foreground">{account.description || '—'}</TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(account.createdAt)}</TableCell>
                   <TableCell className="whitespace-nowrap sticky right-0 bg-background">
@@ -169,9 +172,9 @@ export function AccountsAdminPage() {
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{pendingDelete?.name} 계정을 삭제할까요?</AlertDialogTitle>
+            <AlertDialogTitle>{pendingDelete?.name} 조직을 삭제할까요?</AlertDialogTitle>
             <AlertDialogDescription>
-              멤버 목록, 초대, 세션별 활성 계정 선택, 계정 속성이 함께 지워집니다. 이 계정을 조건으로 쓰는 앱 접근 정책은 계정이 없어진 상태로 남습니다.
+              멤버 목록, 초대, 허용 앱, 활성 조직 선택과 조직 속성이 함께 지워집니다. 외부 구성원은 다른 외부 조직에서 허용한 앱만 계속 이용할 수 있습니다.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -197,26 +200,30 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [kind, setKind] = useState<Account['kind']>('internal')
+  const [applicationIds, setApplicationIds] = useState<string[]>([])
   const [failure, setFailure] = useState<string | null>(null)
 
   const create = useMutation({
     mutationFn: () =>
       apiFetch('/api/admin/accounts', {
         method: 'POST',
-        body: JSON.stringify({ name: name.trim(), description: description.trim() }),
+        body: JSON.stringify({ name: name.trim(), description: description.trim(), kind, applicationIds: kind === 'external' ? applicationIds : [] }),
       }),
     onSuccess: async () => {
-      toast.success('계정을 만들었습니다.')
+      toast.success('조직을 만들었습니다. 관리에서 멤버를 추가하거나 초대하세요.')
       setName('')
       setDescription('')
+      setKind('internal')
+      setApplicationIds([])
       setFailure(null)
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: listKey })
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 계정이 이미 있습니다.')
-      else if (cause instanceof ApiError && cause.status === 400) setFailure('이름은 영문, 숫자, 점, 밑줄, 하이픈으로 64자까지 쓸 수 있습니다.')
-      else setFailure('계정을 만들지 못했습니다.')
+      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 조직이 이미 있습니다.')
+      else if (cause instanceof ApiError && cause.status === 400) setFailure('이름과 선택한 앱을 확인하세요. 이름은 영문, 숫자, 점, 밑줄, 하이픈으로 128자까지 쓸 수 있습니다.')
+      else setFailure('조직을 만들지 못했습니다.')
     },
   })
 
@@ -228,23 +235,35 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   return (
     <Dialog open={open} onOpenChange={(next) => !create.isPending && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>계정 추가</DialogTitle>
-          <DialogDescription>만든 사람이 이 계정의 첫 관리자 멤버가 됩니다.</DialogDescription>
+          <DialogTitle>조직 추가</DialogTitle>
+          <DialogDescription>만든 사람이 첫 관리자 멤버가 됩니다. 외부 조직은 허용할 앱을 선택해 주세요.</DialogDescription>
         </DialogHeader>
-        <form id="create-account" onSubmit={submit} noValidate>
+        <form id="create-account" className="max-h-[60vh] overflow-y-auto pr-1" onSubmit={submit} noValidate>
           <FieldGroup>
             <Field data-invalid={failure ? true : undefined}>
               <FieldLabel htmlFor="account-name">이름</FieldLabel>
-              <Input id="account-name" autoComplete="off" spellCheck={false} maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
+              <Input id="account-name" autoComplete="off" spellCheck={false} maxLength={128} value={name} onChange={(event) => setName(event.target.value)} />
               <FieldDescription>영문, 숫자, 점, 밑줄, 하이픈. 예: acme-korea</FieldDescription>
               {failure ? <FieldError>{failure}</FieldError> : null}
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="account-kind">조직 유형</FieldLabel>
+              <Select value={kind} onValueChange={(next) => setKind(next as Account['kind'])}>
+                <SelectTrigger id="account-kind" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectGroup>
+                  <SelectItem value="internal">내부 조직</SelectItem>
+                  <SelectItem value="external">외부 조직</SelectItem>
+                </SelectGroup></SelectContent>
+              </Select>
+              <FieldDescription>{kind === 'external' ? '협력사·외부 구성원용입니다. 허용 앱 제한은 조직을 전환하거나 탈퇴해도 유지됩니다.' : '기존 앱 접근 정책에 따라 이용하는 내부 구성원용입니다.'} 조직 유형은 만든 뒤 바꿀 수 없습니다.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="account-description">설명</FieldLabel>
               <Input id="account-description" maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} />
             </Field>
+            {kind === 'external' && open ? <OrganizationAppPicker value={applicationIds} onChange={setApplicationIds} disabled={create.isPending} /> : null}
           </FieldGroup>
         </form>
         <DialogFooter>
@@ -276,7 +295,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
   const detail = useQuery({
     queryKey: detailKey,
     enabled: accountId !== null,
-    queryFn: () => apiFetch<{ account: Account; members: Member[] }>(`/api/admin/accounts/${accountId}`),
+    queryFn: () => apiFetch<{ account: Account; members: Member[]; applicationIds: string[] }>(`/api/admin/accounts/${accountId}`),
   })
   const invitations = useQuery({
     queryKey: invitesKey,
@@ -375,9 +394,10 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            {detail.data?.account.name ?? '계정'}
+            {detail.data?.account.name ?? '조직'}
+            {detail.data ? <Badge variant="outline">{ORGANIZATION_KIND_LABELS[detail.data.account.kind]}</Badge> : null}
             {detail.data ? (
-              <Button variant="ghost" size="icon-sm" aria-label="계정 이름과 설명 수정" onClick={() => setEditing(true)}>
+              <Button variant="ghost" size="icon-sm" aria-label="조직 이름과 설명 수정" onClick={() => setEditing(true)}>
                 <PencilIcon />
               </Button>
             ) : null}
@@ -387,12 +407,15 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
 
         {detail.error ? (
           <Alert variant="destructive">
-            <AlertDescription>계정 정보를 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>조직 정보를 불러오지 못했습니다.</AlertDescription>
           </Alert>
         ) : detail.isPending ? (
           <Skeleton className="h-40 rounded-lg" />
         ) : (
           <div className="flex max-h-[60vh] flex-col gap-6 overflow-y-auto pr-1">
+            {detail.data.account.kind === 'external' ? (
+              <OrganizationApplications key={`${accountId}-${detail.data.applicationIds.join(',')}`} accountId={detail.data.account.id} applicationIds={detail.data.applicationIds} />
+            ) : null}
             <div className="flex flex-col gap-2">
               <h3 className="text-sm font-medium">
                 멤버 <Badge variant="secondary">{detail.data.members.length}</Badge>
@@ -422,8 +445,8 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                           </SelectContent>
                         </Select>
                         <ConfirmAction
-                          title="이 멤버를 계정에서 내보낼까요?"
-                          description="내보내면 이 계정의 자원에 바로 접근할 수 없게 됩니다. 다시 넣으려면 초대해야 합니다."
+                          title="이 멤버를 조직에서 내보낼까요?"
+                          description="이 조직을 통해 얻은 앱 권한이 회수됩니다. 외부 구성원은 다른 외부 조직에서 허용한 앱만 이용할 수 있습니다."
                           details={[{ label: '멤버', value: person?.email ?? member.userId }]}
                           confirmLabel="내보내기"
                           onConfirm={() => drop.mutate(member.userId)}
@@ -480,7 +503,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
             <div className="flex flex-col gap-2">
               <h3 className="text-sm font-medium">초대 코드</h3>
               <p className="text-sm text-muted-foreground">
-                코드를 받은 사람은 "계정" 화면에서 입력해 참여합니다. 코드는 한 번만 쓸 수 있고, 만든 직후 한 번만 볼 수 있습니다.
+                코드를 받은 사람은 "조직" 화면에서 입력해 참여합니다. 코드는 한 번만 쓸 수 있고, 만든 직후 한 번만 볼 수 있습니다.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Select value={inviteRole} onValueChange={(role) => setInviteRole(role as 'admin' | 'member')}>
@@ -596,7 +619,7 @@ function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boo
   const save = useMutation({
     mutationFn: () => apiFetch(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), description: description.trim() }) }),
     onSuccess: async () => {
-      toast.success('계정 정보를 저장했습니다.')
+      toast.success('조직 정보를 저장했습니다.')
       await onSaved()
       onOpenChange(false)
     },
@@ -614,7 +637,7 @@ function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boo
           }}
         >
           <DialogHeader>
-            <DialogTitle>계정 수정</DialogTitle>
+            <DialogTitle>조직 수정</DialogTitle>
             <DialogDescription>이름은 영문자, 숫자, 점, 밑줄, 하이픈만 쓸 수 있습니다.</DialogDescription>
           </DialogHeader>
           <FieldGroup>

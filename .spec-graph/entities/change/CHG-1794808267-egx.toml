@@ -1,0 +1,16 @@
+schema = 1
+id = "CHG-1794808267-egx"
+type = "change"
+title = "Add self-service external organization administration and enforce application allowlists"
+description = "Add accounts.kind, immutable application-ID grants and durable external-identity classification. Provide organization creation and allowed-app selection in the existing admin UI. Enforce across the portal, entitlements, OIDC, refresh, consent, SAML, WS-Federation and SWA. Tests: tests/access/external-organizations.test.ts and tests/access/external-organization-routes.test.ts. QA: 733 tests pass, typecheck and web build pass, web lint has zero errors; synthetic local Aside browser checks cover creation, app selection/save, and desktop/mobile rendering. Already-issued downstream tokens/sessions retain their existing expiration and revocation behavior."
+status = "resolved"
+created_at = 2026-11-16T14:51:07+09:00
+updated_at = 2026-11-16T14:51:07+09:00
+
+[[relations]]
+to = "REQ-1794159215-t17"
+type = "covers"
+
+[[relations]]
+to = "REQ-1794808267-anm"
+type = "covers"

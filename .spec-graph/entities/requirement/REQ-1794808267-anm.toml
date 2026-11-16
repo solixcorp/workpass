@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1794808267-anm"
+type = "requirement"
+title = "Administrators can create external organizations restricted to selected applications"
+description = "The organization administration UI supports immutable internal/external kinds, membership and invitation management, and application allowlists. External identities may access only applications granted by their external memberships, plus the first-party portal. Active organization switching, observe policies, temporal grants, and membership removal cannot restore unrestricted access. Apply the boundary to app visibility and OIDC, refresh, SAML, WS-Federation and SWA issuance. Global platform administrators are exempt. Existing organizations migrate to internal."
+status = "active"
+created_at = 2026-11-16T14:51:07+09:00
+updated_at = 2026-11-16T14:51:07+09:00

@@ -16,6 +16,7 @@ import { hasActiveTemporalGrant } from "./requests";
 import { evaluateBoundPolicies, loadUserSnapshot } from "../policies/engine";
 import type { PolicyEvaluationContext } from "../policies/types";
 import { APP_MFA_METHODS, availableAppMfaMethods } from "../mfa/app-methods";
+import { externalOrganizationAllows } from "../accounts/external-access";
 
 export interface AppAccessPolicy {
   subject: string;
@@ -203,6 +204,9 @@ export async function evaluateAppAccess(
   userId: string,
   runtime: AccessPolicyRuntimeContext = {},
 ): Promise<PolicyEvaluation> {
+  if (!(await externalOrganizationAllows(env, userId, policy.subject))) {
+    return { allowed: false, observedOnly: false, reason: "the application is not allowed for this external organization member" };
+  }
   // The account gate is a membership requirement, not a group grant, so a
   // temporal grant bypasses only the group side, never this gate.
   if (!(await userFulfillsAccountGate(env, policy, userId))) {

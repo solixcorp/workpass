@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { locationGate } from "../security/location-gate";
 import type { Context } from "hono";
 import type { Env } from "../env";
+import { externalOrganizationAllows } from "../accounts/external-access";
 import { createAuth } from "../auth/config";
 import { auditStandaloneOperation } from "../audit/store";
 import { verifySamlRedirectSignature } from "./redirect-signature";
@@ -115,6 +116,7 @@ samlProtocolRoutes.get(SAML_SSO_PATH, async (context) => {
       return reject(context, "mfa-required");
     }
     const policySubject = `saml:${provider.entityId}`;
+    if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return reject(context, "external-organization-restricted");
     const location = await locationGate(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject });
     if (!location.allowed) return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
     const policy = await loadAppAccessPolicy(context.env, policySubject);
