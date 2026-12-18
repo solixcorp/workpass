@@ -26,11 +26,25 @@ function commonName(cn: string = "sp"): number[] {
   const attributeType = tlv(0x06, COMMON_NAME_OID);
   const value = tlv(0x0c, Array.from(cn, (char) => char.charCodeAt(0)));
   const attribute = tlv(0x30, [...attributeType, ...value]);
-  return tlv(0x31, attribute);
+  return tlv(0x30, tlv(0x31, attribute));
 }
 
+/** AlgorithmIdentifier for rsaEncryption; the NULL parameters are required by RFC 3279. */
+function rsaEncryptionAlgorithm(): number[] {
+  return tlv(0x30, [...oid(RSA_ENCRYPTION_OID), 0x05, 0x00]);
+}
+
+/** AlgorithmIdentifier for sha256WithRSAEncryption; RFC 4055 requires the explicit NULL parameters. */
 function sha256RsaAlgorithm(): number[] {
-  return tlv(0x30, oid(SHA256_RSA_OID));
+  return tlv(0x30, [...oid(SHA256_RSA_OID), 0x05, 0x00]);
+}
+
+/** Minimal positive DER INTEGER content: no redundant leading zeros, a 0x00 pad when the top bit is set. */
+function positiveIntegerContent(bytes: number[]): number[] {
+  let start = 0;
+  while (start < bytes.length - 1 && bytes[start] === 0) start += 1;
+  const trimmed = bytes.slice(start);
+  return trimmed[0]! >= 0x80 ? [0, ...trimmed] : trimmed;
 }
 
 export function buildCertificateDer(modulus: Uint8Array, exponent: Uint8Array): number[] {
@@ -41,7 +55,7 @@ export function buildCertificateDer(modulus: Uint8Array, exponent: Uint8Array): 
     : tlv(0x02, modulusBytes);
   const rsaPublicKey = tlv(0x30, [...modulusInteger, ...tlv(0x02, exponentBytes)]);
   const spki = tlv(0x30, [
-    ...tlv(0x30, oid(RSA_ENCRYPTION_OID)),
+    ...rsaEncryptionAlgorithm(),
     ...tlv(0x03, [0, ...rsaPublicKey]),
   ]);
   const validity = tlv(0x30, [
@@ -84,20 +98,20 @@ export function buildTbsCertificateDer(options: {
     : tlv(0x02, modulusBytes);
   const rsaPublicKey = tlv(0x30, [...modulusInteger, ...tlv(0x02, exponentBytes)]);
   const spki = tlv(0x30, [
-    ...tlv(0x30, oid(RSA_ENCRYPTION_OID)),
+    ...rsaEncryptionAlgorithm(),
     ...tlv(0x03, [0, ...rsaPublicKey]),
   ]);
-  const name = tlv(0x31, tlv(0x30, [
+  const name = tlv(0x30, tlv(0x31, tlv(0x30, [
     ...tlv(0x06, COMMON_NAME_OID),
-    ...tlv(0x0c, Array.from(options.commonName, (char) => char.charCodeAt(0))),
-  ]));
+    ...tlv(0x0c, Array.from(new TextEncoder().encode(options.commonName))),
+  ])));
   const validity = tlv(0x30, [
     ...tlv(0x17, utctime(options.notBeforeUtc)),
     ...tlv(0x17, utctime(options.notAfterUtc)),
   ]);
   const tbs = tlv(0x30, [
     ...tlv(0xa0, tlv(0x02, [0x02])),
-    ...tlv(0x02, options.serial),
+    ...tlv(0x02, positiveIntegerContent(options.serial)),
     ...sha256RsaAlgorithm(),
     ...name,
     ...validity,

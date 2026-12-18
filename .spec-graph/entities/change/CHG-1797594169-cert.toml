@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797594169-cert"
+type = "change"
+title = "Make the saml:keygen certificate a well-formed X.509 certificate"
+description = "Fix the DER encoding in tests/saml/saml-x509.ts: issuer and subject are now a SEQUENCE of RDN SETs, both AlgorithmIdentifiers carry the NULL parameters, and the serial is a minimal positive INTEGER. In scripts/generate-saml-key.ts the validity times are real UTCTime strings (YYMMDDHHMMSSZ), the TBSCertificate is signed as raw bytes instead of a UTF-8 re-encoding of them, a validity reaching 2050 is refused, and the script checks the certificate with node:crypto before printing. The key format, secret names, signature algorithm and metadata layout are unchanged. Add tests/saml/keygen-certificate.test.ts, which runs the script and checks the certificate with node:crypto and with xml-crypto through verifyAsServiceProvider on the certificate as the metadata builder publishes it, that a certificate made by the old script is still accepted by workpass, and that the fixture certificate parses. Validation: 842 tests pass in 131 files, typecheck passes; before the fix 3 of the 4 new script tests failed with DECODE_ERROR."
+status = "resolved"
+created_at = 2026-12-18T11:42:49+00:00
+updated_at = 2026-12-18T11:42:49+00:00
+
+[[relations]]
+to = "REQ-1797594169-cert"
+type = "covers"

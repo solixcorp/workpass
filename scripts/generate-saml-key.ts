@@ -11,6 +11,7 @@
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { X509Certificate, createPrivateKey } from "node:crypto";
 import { join } from "node:path";
 import {
   buildTbsCertificateDer,
@@ -72,8 +73,12 @@ const pkcs8Bytes = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair
 const now = new Date();
 const notBefore = new Date(now.getTime() - 5 * 60_000);
 const notAfter = new Date(now.getTime() + options.days * 24 * 60 * 60_000);
-// A positive serial: the first byte stays below 0x80 for DER INTEGER encoding.
+if (notAfter.getUTCFullYear() >= 2050) {
+  throw new Error("--days reaches 2050 or later, which a UTCTime validity cannot encode");
+}
+// A positive serial: the first byte stays below 0x80 and is never zero, as DER INTEGER requires.
 const serial = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte & 0x7f);
+serial[0] = serial[0]! || 1;
 const tbsBytes = buildTbsCertificateDer({
   modulus: new Uint8Array(modulusBytes),
   exponent: new Uint8Array(exponentBytes),
@@ -83,7 +88,7 @@ const tbsBytes = buildTbsCertificateDer({
   serial,
 });
 const signature = new Uint8Array(
-  await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, keyPair.privateKey, new TextEncoder().encode(String.fromCharCode(...tbsBytes))),
+  await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, keyPair.privateKey, new Uint8Array(tbsBytes)),
 );
 const certificateDer = finalizeCertificateDer(tbsBytes, Array.from(signature));
 const certificatePem = derToPem(certificateDer);
@@ -103,6 +108,13 @@ const probeAgain = await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, impor
 const verifiedAgain = await crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, trustedKey, new Uint8Array(probeAgain), probe);
 if (!verifiedAgain) throw new Error("Imported private key does not match the certificate");
 
+// A standard parser (OpenSSL via node:crypto) must accept the certificate too,
+// because a service provider verifies signatures with it.
+const parsedCertificate = new X509Certificate(certificatePem);
+if (!parsedCertificate.checkPrivateKey(createPrivateKey(privateKeyPem)) || !parsedCertificate.verify(parsedCertificate.publicKey)) {
+  throw new Error("Generated certificate is not a valid self-signed certificate for the private key");
+}
+
 console.log("\nAdd these to your Worker secret/environment configuration:\n");
 const entityOption = readOption("entity");
 const entityId = typeof entityOption === "string" && entityOption.startsWith("https://") && entityOption.length <= 2048
@@ -113,7 +125,7 @@ console.log("\nSAML_IDP_SIGNING_CERTIFICATE:");
 console.log(certificatePem.trim());
 console.log("\nSAML_IDP_SIGNING_PRIVATE_KEY:");
 console.log(privateKeyPem.trim());
-console.log("\nThe key pair was self-checked: the certificate imports as a trusted verify key and both the exported and imported private keys sign correctly against it.");
+console.log("\nThe key pair was self-checked: the certificate imports as a trusted verify key and both the exported and imported private keys sign correctly against it. node:crypto (OpenSSL) also parses the certificate and confirms it is self-signed by this key.");
 
 if (options.outDir) {
   const directory = options.outDir;
@@ -138,6 +150,6 @@ function pemBytesBase64(bytes: Uint8Array): string {
 }
 
 function toUtcTime(date: Date): string {
-  const iso = date.toISOString().replace(/\.\d{3}Z$/, "Z");
-  return iso.slice(2, 20).replace(/[-:]/g, "");
+  // YYMMDDHHMMSSZ
+  return `${date.toISOString().slice(2, 19).replace(/[-:T]/g, "")}Z`;
 }
