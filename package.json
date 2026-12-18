@@ -32,7 +32,9 @@
     "hono": "4.11.5"
   },
   "devDependencies": {
+    "@xmldom/xmldom": "0.8.15",
     "typescript": "5.9.3",
-    "wrangler": "4.158.0"
+    "wrangler": "4.158.0",
+    "xml-crypto": "6.4.0"
   }
 }

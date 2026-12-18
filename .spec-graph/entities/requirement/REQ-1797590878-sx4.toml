@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797590878-sx4"
+type = "requirement"
+title = "A SAML Assertion signature verifies under real exclusive canonicalization"
+description = "Every SAML Response signs the Assertion with RSA-SHA256, SHA-256 and exclusive C14N, with and without an AttributeStatement, so a standard XML-DSig implementation verifies it using the certificate published in the IdP metadata. The canonical form of the signed Assertion declares every prefix it uses, including the xs prefix inside the xsi:type QName of attribute values. A Response signed only at the Response level is not accepted by the service provider."
+status = "active"
+created_at = 2026-12-18T19:47:58+09:00
+updated_at = 2026-12-18T19:47:58+09:00

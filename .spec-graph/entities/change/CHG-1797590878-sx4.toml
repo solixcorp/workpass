@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797590878-sx4"
+type = "change"
+title = "Serialize the SAML attribute statement the way exclusive canonicalization renders it"
+description = "In src/saml/assertion.ts, declare xmlns:xsi on each AttributeValue instead of on the AttributeStatement, keep xmlns:xs on the statement, and add an InclusiveNamespaces PrefixList of xs to the Assertion reference's exclusive C14N transform when attributes are released, so the xs prefix used by xsi:type=xs:string survives canonicalization. Responses without attributes are unchanged byte for byte. Add tests/saml/assertion-signature-interop.test.ts, which verifies the Assertion signature with xml-crypto against the metadata certificate for no attributes, several attributes (XML-escaped, Korean, multi-valued) and a rejected Response-only signature. Add xml-crypto and @xmldom/xmldom as devDependencies only. Validation: 744 tests pass, typecheck passes; the new attribute cases failed with "invalid signature" before the change."
+status = "resolved"
+created_at = 2026-12-18T19:47:58+09:00
+updated_at = 2026-12-18T19:47:58+09:00
+
+[[relations]]
+to = "REQ-1797590878-sx4"
+type = "covers"

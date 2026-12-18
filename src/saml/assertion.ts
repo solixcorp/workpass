@@ -24,6 +24,8 @@ const ATTRIBUTE_NAME_FORMAT_URI = "urn:oasis:names:tc:SAML:2.0:attrname-format:u
 const XSI_URN = "http://www.w3.org/2001/XMLSchema-instance";
 const XS_URN = "http://www.w3.org/2001/XMLSchema";
 const ATTRIBUTE_VALUE_TYPE = "xs:string";
+/** The prefix of the xsi:type QName value, which canonicalization cannot see as used. */
+const XS_INCLUSIVE_PREFIXES = "xs";
 
 export interface SamlSigningMaterial {
   entityId: string;
@@ -82,9 +84,13 @@ function generateXmlId(): string {
 
 /**
  * Build the attribute statement for released claims. Namespaced names use
- * the SAML `uri` NameFormat; the statement declares the XSI/XS namespaces it
- * visibly uses, and callers pass attributes already sorted by name so the
- * built bytes stay canonical.
+ * the SAML `uri` NameFormat. Exclusive canonicalization renders `xmlns:xsi`
+ * on each `AttributeValue` that uses it and drops `xmlns:xs`, which only
+ * appears inside the `xsi:type` QName. So `xmlns:xsi` is declared on the
+ * values, and `xmlns:xs` stays on the statement and is named in the
+ * reference's InclusiveNamespaces PrefixList (see XS_INCLUSIVE_PREFIXES) so
+ * it survives canonicalization. Entries are sorted by name so the built bytes
+ * stay canonical.
  */
 function buildAttributeStatement(
   attributes: NonNullable<SamlResponseParams["attributes"]>,
@@ -92,13 +98,13 @@ function buildAttributeStatement(
   const entries = [...attributes].sort((left, right) => left.name.localeCompare(right.name));
   if (entries.length === 0) return "";
   return (
-    `<saml:AttributeStatement xmlns:xs="${XS_URN}" xmlns:xsi="${XSI_URN}">` +
+    `<saml:AttributeStatement xmlns:xs="${XS_URN}">` +
     entries
       .filter((attribute, index) => index === 0 || entries[index - 1]!.name !== attribute.name)
       .map((attribute) =>
         `<saml:Attribute Name="${escapeSamlAttribute(attribute.name)}" NameFormat="${ATTRIBUTE_NAME_FORMAT_URI}">` +
         entries.filter((entry) => entry.name === attribute.name).map((entry) =>
-          `<saml:AttributeValue xsi:type="${ATTRIBUTE_VALUE_TYPE}">${escapeSamlText(entry.value)}</saml:AttributeValue>`).join("") +
+          `<saml:AttributeValue xmlns:xsi="${XSI_URN}" xsi:type="${ATTRIBUTE_VALUE_TYPE}">${escapeSamlText(entry.value)}</saml:AttributeValue>`).join("") +
         `</saml:Attribute>`,
       )
       .join("") +
@@ -141,6 +147,10 @@ export async function buildSignedSamlResponse(
     `</saml:AuthnStatement>` +
     `</saml:Assertion>`;
 
+  const inclusiveNamespaces = attributeStatement
+    ? `<ec:InclusiveNamespaces xmlns:ec="${C14N_URN}" PrefixList="${XS_INCLUSIVE_PREFIXES}"></ec:InclusiveNamespaces>`
+    : "";
+
   const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(coreAssertion));
   const digestValue = btoa(String.fromCharCode(...new Uint8Array(digestBytes)));
   const signedInfo =
@@ -150,7 +160,7 @@ export async function buildSignedSamlResponse(
     `<ds:Reference URI="#${assertionId}">` +
     `<ds:Transforms>` +
     `<ds:Transform Algorithm="${ENVELOPED_TRANSFORM_URN}"></ds:Transform>` +
-    `<ds:Transform Algorithm="${C14N_URN}"></ds:Transform>` +
+    `<ds:Transform Algorithm="${C14N_URN}">${inclusiveNamespaces}</ds:Transform>` +
     `</ds:Transforms>` +
     `<ds:DigestMethod Algorithm="${SHA256_DIGEST_URN}"></ds:DigestMethod>` +
     `<ds:DigestValue>${digestValue}</ds:DigestValue>` +
