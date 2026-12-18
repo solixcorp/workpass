@@ -243,10 +243,44 @@ describe("telegram column on older and existing databases", () => {
     const failing = { ...h.db, prepare: (sql: string) => (/telegramUsername/.test(sql) && /^SELECT/.test(sql) ? (() => { throw new Error("D1_ERROR: database is locked"); })() : h.db.prepare(sql)) } as D1Database;
     const { readTelegramUsername } = await import("../../src/users/profile");
     await expect(readTelegramUsername({ ...h.env, DB: failing }, adminId)).rejects.toThrow("database is locked");
-    const missing = { ...h.db, prepare: (sql: string) => (/telegramUsername/.test(sql) ? (() => { throw new Error("D1_ERROR: no such column: telegramUsername: SQLITE_ERROR"); })() : h.db.prepare(sql)) } as D1Database;
-    expect(await readTelegramUsername({ ...h.env, DB: missing }, adminId)).toBeNull();
-    const other = { ...h.db, prepare: (sql: string) => (/telegramUsername/.test(sql) ? (() => { throw new Error("D1_ERROR: no such column: telegramUsernameX: SQLITE_ERROR"); })() : h.db.prepare(sql)) } as D1Database;
-    await expect(readTelegramUsername({ ...h.env, DB: other }, adminId)).rejects.toThrow("telegramUsernameX");
+    const failWith = (message: string) => ({ ...h.db, prepare: (sql: string) => (/telegramUsername/.test(sql) ? (() => { throw new Error(message); })() : h.db.prepare(sql)) } as D1Database);
+    // The text D1 returns, with the offset of the column in the statement, and the plain SQLite text.
+    for (const message of [
+      "D1_ERROR: no such column: telegramUsername at offset 7: SQLITE_ERROR",
+      "D1_ERROR: no such column: telegramUsername at offset 123: SQLITE_ERROR",
+      "D1_ERROR: no such column: telegramUsername: SQLITE_ERROR",
+      "no such column: telegramUsername",
+    ]) expect(await readTelegramUsername({ ...h.env, DB: failWith(message) }, adminId)).toBeNull();
+    for (const message of [
+      "D1_ERROR: no such column: telegramUsernameX at offset 7: SQLITE_ERROR",
+      "D1_ERROR: no such column: otherColumn at offset 7: SQLITE_ERROR",
+      "D1_ERROR: no such column: telegramUsername at offset 7: SQLITE_ERROR extra",
+      "D1_ERROR: no such column: telegramUsername at offset x: SQLITE_ERROR",
+      "D1_ERROR: no such table: user at offset 7: SQLITE_ERROR",
+    ]) await expect(readTelegramUsername({ ...h.env, DB: failWith(message) }, adminId)).rejects.toThrow(message);
+  });
+
+  test("9. with the column absent and the error worded as D1 words it, both profile GETs answer 200 with null", async () => {
+    const h = harness("d1");
+    const adminId = await h.bootstrap();
+    await h.sqlite.exec('ALTER TABLE "user" DROP COLUMN "telegramUsername"');
+    const real = h.env.DB;
+    const asD1 = { ...real, prepare: (sql: string) => {
+      if (!/telegramUsername/.test(sql)) return real.prepare(sql);
+      const fail = async () => { throw new Error("D1_ERROR: no such column: telegramUsername at offset 7: SQLITE_ERROR"); };
+      return { bind: () => ({ first: fail, all: fail, run: fail }), first: fail, all: fail, run: fail };
+    } } as unknown as D1Database;
+    (h.env as { DB: D1Database }).DB = asD1;
+    try {
+      const admin = await h.call(`/api/admin/users/${adminId}/profile`);
+      expect(admin.status).toBe(200);
+      expect((await h.json(admin)).telegramUsername).toBeNull();
+      const me = await h.call("/api/me/profile");
+      expect(me.status).toBe(200);
+      expect((await h.json(me)).telegramUsername).toBeNull();
+    } finally {
+      (h.env as { DB: D1Database }).DB = real;
+    }
   });
 
   test("10. migrating twice succeeds, and users that existed before the column have none", async () => {

@@ -634,6 +634,19 @@ describe("registration scope", () => {
     expect(await rowsOf(i.id)).toEqual([]);
   });
 
+  test("35. deleting a disabled provider that has mapping rows reports success, audits success and leaves no rows", async () => {
+    await addProvider("sp-k", "https://k.sp.test/metadata", 0);
+    await insertRow("sp-k", 0, "name", "displayName");
+    await insertRow("sp-k", 1, "phoneNumber", "mobile");
+    const response = await call("/api/admin/saml-service-providers/sp-k", { method: "DELETE" });
+    expect(response.status).toBe(200);
+    expect(await json(response)).toEqual({ deleted: true });
+    expect(await rowsOf("sp-k")).toEqual([]);
+    expect(await realDb.prepare("SELECT id FROM saml_service_providers WHERE id = 'sp-k'").first()).toBeNull();
+    const audit = await realDb.prepare("SELECT outcome FROM audit_events WHERE event_type = 'saml.service_provider.delete' AND target_user_id = 'sp-k'").all<{ outcome: string }>();
+    expect(audit.results).toEqual([{ outcome: "success" }]);
+  });
+
   test("35. deleting the provider itself removes its rows and no other provider's", async () => {
     await addProvider("sp-j", "https://j.sp.test/metadata", 0);
     await insertRow("sp-j", 0, "name", "displayName");

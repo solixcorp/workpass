@@ -77,8 +77,9 @@ samlAdminRoutes.delete("/saml-service-providers/:id", async (context) => {
     const removed = await context.env.DB.prepare(
       "DELETE FROM saml_service_providers WHERE id = ? AND enabled = 0",
     ).bind(id).run();
+    // On D1 the rows removed by ON DELETE CASCADE are added to meta.changes.
     return {
-      response: removed.meta.changes === 1
+      response: removed.meta.changes >= 1
         ? Response.json({ deleted: true })
         : Response.json({ error: "Service provider not found or enabled" }, { status: 409 }),
       actorUserId: adminSession.userId,

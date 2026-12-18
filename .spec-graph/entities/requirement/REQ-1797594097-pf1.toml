@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797594097-pf1"
+type = "requirement"
+title = "Profile and SAML provider administration work on D1 before and after migration"
+description = "An unmigrated database still serves both profile reads, with a null Telegram username, whatever offset D1 reports in the missing-column error. An administrator can save a profile without touching the Telegram field before migration. Deleting a SAML service provider that has attribute mappings reports success when the delete happened, and the audit records success. The API and design documents describe the behaviour that is built."
+status = "active"
+created_at = 2026-12-18T20:41:37+09:00
+updated_at = 2026-12-18T20:41:37+09:00

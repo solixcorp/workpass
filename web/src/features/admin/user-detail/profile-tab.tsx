@@ -56,7 +56,12 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
     mutationFn: () =>
       apiFetch(`/api/admin/users/${id}/profile`, {
         method: 'PUT',
-        body: JSON.stringify({ name: name.trim(), phoneNumber: phone.trim(), telegramUsername: telegram.trim(), fields }),
+        body: JSON.stringify({
+          name: name.trim(),
+          phoneNumber: phone.trim(),
+          ...(telegram.trim() !== (profile.telegramUsername ?? '') ? { telegramUsername: telegram.trim() } : {}),
+          fields,
+        }),
       }),
     onSuccess: async () => {
       setFailure(null)

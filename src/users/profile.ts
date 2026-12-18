@@ -80,7 +80,7 @@ export function normalizeTelegramUsername(value: unknown): string | null | undef
   return trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
 }
 
-const MISSING_TELEGRAM_COLUMN = /^(?:D1_ERROR: )?no such column: telegramUsername(?:: SQLITE_ERROR)?$/;
+const MISSING_TELEGRAM_COLUMN = /^(?:D1_ERROR: )?no such column: telegramUsername(?: at offset \d+)?(?:: SQLITE_ERROR)?$/;
 
 /**
  * Reads the handle in a statement of its own, so a database that has not run
