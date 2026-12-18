@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797605358-ops"
+type = "requirement"
+title = "Closing an operator window is confirmed without calling the route with its valid token"
+description = "The operator procedures that end with redeploying a flag off state tell the operator that a deployment or secret change reaches isolates over up to about a minute, and to confirm the flag is off with a request that carries no token or a wrong one, never the valid token, until several consecutive answers are 404."
+status = "active"
+created_at = 2026-12-18T14:49:18+00:00
+updated_at = 2026-12-18T14:49:18+00:00
