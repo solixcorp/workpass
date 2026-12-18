@@ -454,6 +454,12 @@ See [SAML status](../feasibility/saml-backend-status.md) and [SCIM status](../fe
 
 Not found unless `ENABLE_MIGRATIONS=true` and `MIGRATION_TOKEN` are configured. The run is audited as `admin.migration.executed` (no session actor, token-protected route); a first-run migration writes the audit after creating the schema, so a missing audit row only applies to the very first run. Requires `Authorization: Bearer <MIGRATION_TOKEN>`. Runs Better Auth D1 schema migrations and creates the application audit, Fingerprint event-claim, trusted-device, risk-decision, and lookup-budget tables/indexes. Prefer a one-time operator-controlled deployment window; disable and remove the token afterward. Do not expose the route publicly or place its token in a repository.
 
+### `POST /_internal/saml/reissue-certificate`
+
+Gated exactly like `POST /_internal/migrate`: not found unless `ENABLE_MIGRATIONS=true` and `MIGRATION_TOKEN` are configured, 401 without `Authorization: Bearer <MIGRATION_TOKEN>`. No request body and no options. Issues a self-signed RSA/SHA-256 X.509 certificate over the configured `SAML_IDP_SIGNING_PRIVATE_KEY`, for a deployment whose stored certificate was made by the malformed output of an older `saml:keygen`. The private key is not extractable, is never returned or logged, and the route changes no configuration and no data besides one audit event, `admin.saml_certificate.reissued` (no session actor; it records the certificate's SHA-256 and subject, never key material).
+
+Response `200`: `{ "certificate": "<PEM>", "sha256": "<hex of the DER>", "subject": "<CN>", "notBefore": "<ISO>", "notAfter": "<ISO>" }`. The subject and issuer CN are the CN of the configured certificate when it can be read, otherwise the host name of `AUTH_BASE_URL`. The certificate is valid from five minutes ago for 1095 days. Every call returns a new certificate with a new random serial. The operator stores the PEM as `SAML_IDP_SIGNING_CERTIFICATE`; see the production checklist. `503 {"error":"SAML single sign-on is not available"}` when the SAML signing secrets are not configured or do not pair (the answer of the other SAML endpoints); `500 {"error":"SAML certificate reissue failed"}` when a self-check fails or the validity would reach 2050, with no certificate in the body.
+
 ## Backend implementation notes
 
 - Better Auth, the OAuth provider, passkey, username, and admin plugins are instantiated against the request's Worker bindings; no separate application service or runtime is introduced.

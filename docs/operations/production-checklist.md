@@ -48,6 +48,18 @@
 - Data: D1 Time Travel (30 days) is the recovery mechanism; it is NOT the one-year audit-backup requirement — the backup design remains the recorded open question.
 - Break-glass: the bootstrap and migration endpoints fail closed when their flags are off; re-enabling them is a deliberate redeploy.
 
+## 4a. Reissue the SAML signing certificate (the key stays)
+
+Use this when the configured `SAML_IDP_SIGNING_CERTIFICATE` was made by an older `saml:keygen` and standard parsers reject it (`openssl x509` fails on the certificate in `$ORIGIN/saml/metadata`, see step 4 for how to extract it). The private key stays; only the certificate is replaced, so signatures made by the IdP stay valid.
+
+1. Redeploy with the temporary override `ENABLE_MIGRATIONS=true` (and `MIGRATION_TOKEN` set).
+2. `curl -s -X POST -H "Authorization: Bearer $MIGRATION_TOKEN" $ORIGIN/_internal/saml/reissue-certificate`. The JSON answer carries `certificate` (PEM), `sha256`, `subject`, `notBefore` and `notAfter`. Keep the PEM; no private key is in the answer. Calling again returns a different certificate.
+3. Store it: `wrangler secret put SAML_IDP_SIGNING_CERTIFICATE`, pasting the PEM.
+4. Confirm: take the `ds:X509Certificate` text from `$ORIGIN/saml/metadata`, wrap it in `-----BEGIN CERTIFICATE-----` / `-----END CERTIFICATE-----` lines and check `openssl x509 -noout -subject -dates -fingerprint -sha256`; the fingerprint equals the `sha256` of the answer. The audit log holds one `admin.saml_certificate.reissued` event.
+5. Redeploy with `ENABLE_MIGRATIONS` back to `false` and confirm the route answers 404.
+
+Relying parties that pinned the old certificate must import the new metadata (or the new certificate). The key is unchanged, so signatures stay valid for any party that trusts the key itself or follows the metadata. If the previous-pair rotation settings are in use, replace only the active certificate this way.
+
 ## 5. Known limits at first deploy
 
 - Audit tamper-evidence is detection-only (content hashes + log positions); D1 is not immutable.

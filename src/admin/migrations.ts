@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { getMigrations } from "better-auth/db/migration";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
-import { constantTimeTokenMatches } from "../security/tokens";
+import { rejectUnlessMigrationAuthorized } from "./migration-gate";
 import { ensureApplicationTables } from "../db/schema";
 import { ensureWorkPassApplication, ensureWorkPassClient } from "../auth/workpass";
 import { installOidcOffboardingGuards } from "../db/oidc-offboarding";
@@ -11,18 +11,8 @@ import { insertAuditEvent } from "../audit/store";
 export const migrationRoutes = new Hono<{ Bindings: Env }>();
 
 migrationRoutes.post("/migrate", async (context) => {
-  const { ENABLE_MIGRATIONS, MIGRATION_TOKEN } = context.env;
-  if (ENABLE_MIGRATIONS !== "true" || !MIGRATION_TOKEN) {
-    return context.notFound();
-  }
-
-  const authorization = context.req.header("authorization") ?? "";
-  const providedToken = authorization.startsWith("Bearer ")
-    ? authorization.slice("Bearer ".length)
-    : "";
-  if (!constantTimeTokenMatches(providedToken, MIGRATION_TOKEN)) {
-    return context.json({ error: "Unauthorized" }, 401);
-  }
+  const denied = await rejectUnlessMigrationAuthorized(context);
+  if (denied) return denied;
 
   // The migration mutates the schema and creates the audit table itself, so a
   // first-run migration cannot have a preceding audit row; the completed event

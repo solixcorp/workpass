@@ -13,11 +13,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { X509Certificate, createPrivateKey } from "node:crypto";
 import { join } from "node:path";
-import {
-  buildTbsCertificateDer,
-  finalizeCertificateDer,
-  derToPem,
-} from "../tests/saml/saml-x509";
+import { buildSelfSignedCertificate } from "../src/saml/x509-certificate";
 import {
   importSamlIdpPrivateKey,
   importSamlServiceProviderTrustedKey,
@@ -76,22 +72,14 @@ const notAfter = new Date(now.getTime() + options.days * 24 * 60 * 60_000);
 if (notAfter.getUTCFullYear() >= 2050) {
   throw new Error("--days reaches 2050 or later, which a UTCTime validity cannot encode");
 }
-// A positive serial: the first byte stays below 0x80 and is never zero, as DER INTEGER requires.
-const serial = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte & 0x7f);
-serial[0] = serial[0]! || 1;
-const tbsBytes = buildTbsCertificateDer({
+const { pem: certificatePem } = await buildSelfSignedCertificate({
   modulus: new Uint8Array(modulusBytes),
   exponent: new Uint8Array(exponentBytes),
+  privateKey: keyPair.privateKey,
   commonName: options.commonName,
-  notBeforeUtc: toUtcTime(notBefore),
-  notAfterUtc: toUtcTime(notAfter),
-  serial,
+  notBefore,
+  notAfter,
 });
-const signature = new Uint8Array(
-  await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, keyPair.privateKey, new Uint8Array(tbsBytes)),
-);
-const certificateDer = finalizeCertificateDer(tbsBytes, Array.from(signature));
-const certificatePem = derToPem(certificateDer);
 const privateKeyPem = `-----BEGIN PRIVATE KEY-----\n${(pemBytesBase64(pkcs8Bytes).match(/.{1,64}/g) ?? []).join("\n")}\n-----END PRIVATE KEY-----\n`;
 
 // Self-check: the produced material must import and verify in the same
@@ -147,9 +135,4 @@ function pemBytesBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
-}
-
-function toUtcTime(date: Date): string {
-  // YYMMDDHHMMSSZ
-  return `${date.toISOString().slice(2, 19).replace(/[-:T]/g, "")}Z`;
 }

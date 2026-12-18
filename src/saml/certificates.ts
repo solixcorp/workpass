@@ -240,3 +240,115 @@ export async function importSamlIdpPrivateKey(privateKeyPem: string): Promise<Cr
   }
   return key;
 }
+
+const COMMON_NAME_OID = new Uint8Array([0x55, 0x04, 0x03]);
+const MAX_COMMON_NAME_LENGTH = 128;
+
+/**
+ * The first commonName (the issuer's) of a PEM certificate, or null when none
+ * can be read. Deliberately lenient about structure: certificates made by the
+ * saml:keygen script before its encoding fix carry the name as a bare SET
+ * instead of a SEQUENCE of SETs, and must still yield their CN.
+ */
+export function extractCertificateCommonName(certificatePem: string): string | null {
+  try {
+    if (certificatePem.length > MAX_PEM_LENGTH) return null;
+    const header = certificatePem.indexOf(PEM_CERTIFICATE_HEADER);
+    const footer = certificatePem.lastIndexOf(PEM_CERTIFICATE_FOOTER);
+    if (header < 0 || footer < header) return null;
+    const bytes = decodeBase64Strict(
+      certificatePem.slice(header + PEM_CERTIFICATE_HEADER.length, footer).replace(/\s+/g, ""),
+      MAX_CERTIFICATE_BYTES,
+    );
+    if (!bytes) return null;
+    const certificate = readDerNode(bytes, 0);
+    if (!certificate || certificate.tag !== 0x30) return null;
+    const tbs = collectDerChildren(bytes, certificate)?.[0];
+    if (!tbs || tbs.tag !== 0x30) return null;
+    const fields = collectDerChildren(bytes, tbs);
+    if (!fields) return null;
+    for (const field of fields) {
+      const name = findCommonName(bytes, field, 0);
+      if (name !== undefined) return name;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** undefined: not found below this node; null: found but unusable. */
+function findCommonName(bytes: Uint8Array, node: DerNode, depth: number): string | null | undefined {
+  if ((node.tag !== 0x30 && node.tag !== 0x31) || depth > 4) return undefined;
+  const children = collectDerChildren(bytes, node);
+  if (!children) return undefined;
+  if (
+    node.tag === 0x30 &&
+    children.length === 2 &&
+    children[0]!.tag === 0x06 &&
+    isOidEqual(bytes.subarray(children[0]!.contentStart, children[0]!.contentEnd), COMMON_NAME_OID)
+  ) {
+    const value = children[1]!;
+    const raw = bytes.subarray(value.contentStart, value.contentEnd);
+    let text: string;
+    if (value.tag === 0x0c) {
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+      } catch {
+        return null;
+      }
+    } else if (value.tag === 0x13 || value.tag === 0x16) {
+      text = String.fromCharCode(...raw);
+    } else {
+      return null;
+    }
+    // eslint-disable-next-line no-control-regex
+    return text.length >= 1 && text.length <= MAX_COMMON_NAME_LENGTH && !/[\u0000-\u001f\u007f]/.test(text) ? text : null;
+  }
+  for (const child of children) {
+    const found = findCommonName(bytes, child, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/**
+ * The RSA public key (modulus and exponent) carried inside a PKCS#8 PEM
+ * private key, read from the DER without importing the key as extractable.
+ * The caller proves the result belongs to the key by checking a signature.
+ */
+export function extractRsaPublicKeyFromPkcs8Pem(privateKeyPem: string): { modulus: Uint8Array; exponent: Uint8Array } {
+  const failure = "SAML identity provider private key is not an RSA PKCS#8 key";
+  if (privateKeyPem.length > MAX_PEM_LENGTH) throw new Error(failure);
+  const header = privateKeyPem.indexOf(PEM_PRIVATE_KEY_HEADER);
+  const footer = privateKeyPem.lastIndexOf(PEM_PRIVATE_KEY_FOOTER);
+  if (header < 0 || footer < header) throw new Error(failure);
+  const bytes = decodeBase64Strict(
+    privateKeyPem.slice(header + PEM_PRIVATE_KEY_HEADER.length, footer).replace(/\s+/g, ""),
+    MAX_CERTIFICATE_BYTES,
+  );
+  if (!bytes) throw new Error(failure);
+  const outer = readDerNode(bytes, 0);
+  const parts = outer && outer.tag === 0x30 && outer.contentEnd === bytes.length ? collectDerChildren(bytes, outer) : null;
+  // PrivateKeyInfo: version INTEGER, AlgorithmIdentifier, OCTET STRING holding the RSAPrivateKey.
+  if (!parts || parts.length < 3 || parts[0]!.tag !== 0x02 || parts[1]!.tag !== 0x30 || parts[2]!.tag !== 0x04) {
+    throw new Error(failure);
+  }
+  const algorithm = collectDerChildren(bytes, parts[1]!);
+  if (
+    !algorithm || algorithm.length < 1 || algorithm[0]!.tag !== 0x06 ||
+    !isOidEqual(bytes.subarray(algorithm[0]!.contentStart, algorithm[0]!.contentEnd), RSA_ENCRYPTION_OID)
+  ) {
+    throw new Error(failure);
+  }
+  const rsaPrivateKey = readDerNode(bytes, parts[2]!.contentStart);
+  const fields = rsaPrivateKey && rsaPrivateKey.tag === 0x30 && rsaPrivateKey.contentEnd === parts[2]!.contentEnd
+    ? collectDerChildren(bytes, rsaPrivateKey)
+    : null;
+  // RSAPrivateKey: version, modulus, publicExponent, then the private fields.
+  if (!fields || fields.length < 3 || fields.slice(0, 3).some((field) => field.tag !== 0x02)) throw new Error(failure);
+  const modulus = readIntegerBytes(bytes, fields[1]!);
+  const exponent = readIntegerBytes(bytes, fields[2]!);
+  if (!modulus || !exponent || modulus.length < MIN_MODULUS_BYTES) throw new Error(failure);
+  return { modulus: modulus.slice(), exponent: exponent.slice() };
+}

@@ -3,6 +3,7 @@ import type { Env } from "./env";
 import { adminRoutes } from "./admin/routes";
 import { bootstrapRoutes } from "./admin/bootstrap";
 import { migrationRoutes } from "./admin/migrations";
+import { samlCertificateReissueRoutes } from "./saml/reissue-routes";
 import { inboundScimRoutes } from "./scim/server";
 import { authRoutes } from "./auth/routes";
 import { webfingerRoutes } from "./oidc/webfinger";
@@ -145,6 +146,7 @@ app.route("/api/security", stepUpRoutes);
 // see src/security/account-recovery.ts.
 app.route("/api/security", recoveryRoutes);
 app.route("/_internal", migrationRoutes);
+app.route("/_internal", samlCertificateReissueRoutes);
 app.route("/", inboundScimRoutes);
 // OAuth 1.0a and SSF routers fail closed on every request; they are reachable
 // only when their feature flags are set.

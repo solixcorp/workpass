@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797604058-rei"
+type = "change"
+title = "Reissue the SAML signing certificate over the configured key"
+description = "Add POST /_internal/saml/reissue-certificate, gated like /_internal/migrate through the shared rejectUnlessMigrationAuthorized in src/admin/migration-gate.ts (migrate's answers are unchanged). It issues a self-signed RSA SHA-256 certificate over the configured SAML_IDP_SIGNING_PRIVATE_KEY and answers certificate, sha256, subject, notBefore and notAfter. The public key is read from the key's own PKCS#8 DER (extractRsaPublicKeyFromPkcs8Pem), so the private key is never imported as extractable; the subject is the CN of the configured certificate (extractCertificateCommonName reads old malformed ones) or the AUTH_BASE_URL host; validity is five minutes ago for 1095 days, refused at 2050. The route verifies the self-signature and the Worker's own pairing check before answering, returns 503 like the other SAML endpoints when the secrets are unusable, and records admin.saml_certificate.reissued like migrate records its event. The DER encoder moves from tests/saml/saml-x509.ts to src/saml/x509-certificate.ts, shared with scripts/generate-saml-key.ts, whose output is unchanged. Docs: backend-api-v1.md and an operator procedure in production-checklist.md. Validation: 861 tests pass in 132 files, typecheck and build:check pass; before the change 13 of the 17 new tests failed (the route answered 404)."
+status = "resolved"
+created_at = 2026-12-18T14:27:38+00:00
+updated_at = 2026-12-18T14:27:38+00:00
+
+[[relations]]
+to = "REQ-1797604058-rei"
+type = "covers"
