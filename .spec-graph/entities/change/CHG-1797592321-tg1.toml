@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797592321-tg1"
+type = "change"
+title = "Add a Telegram username to user profiles and tighten profile writes"
+description = "Add \"user\".\"telegramUsername\" TEXT NULL in ensureApplicationTables, added once and left empty for existing users. Add it to the admin and self-service profile routes: validated as 5 to 32 letters, digits or underscores after one leading @ is stripped, null or blank clears it, and the profile GETs return null when the column is missing. Export normalizeName, normalizePhoneNumber and normalizeTelegramUsername from src/users/profile.ts. Both PUT routes now validate every field first, write name and Telegram username in one statement, then the phone, then the admin-only fields, and reset phoneNumberVerified only when the normalized number differs from the stored one. Close POST /api/auth/update-user through disabledPaths, since it skipped validation and the self-service audit and the application never calls it. Add tests/users/profile-telegram.test.ts. Validation: 760 tests pass in 128 files, typecheck passes; the new tests failed before the change because the field was ignored, the phone reset ran on every save and update-user answered 200."
+status = "resolved"
+created_at = 2026-12-18T20:12:12+09:00
+updated_at = 2026-12-18T20:12:12+09:00
+
+[[relations]]
+to = "REQ-1797592321-tg1"
+type = "covers"

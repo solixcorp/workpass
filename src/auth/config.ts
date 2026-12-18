@@ -54,8 +54,11 @@ export function createAuth(env: Env) {
     // login path, and the wire must carry zero password material. The routes
     // 404 here unless the operator explicitly opts back in via deployment
     // env (dev-only escape hatch; see ALLOW_PLAINTEXT_PASSWORD_LOGIN).
+    // /update-user is closed too: it skips validateProfile and the self-service
+    // audit, and the SPA edits the profile through /api/me/profile.
     disabledPaths: [
       "/token",
+      "/update-user",
       ...(env.ALLOW_PLAINTEXT_PASSWORD_LOGIN === "true"
         ? []
         : ["/sign-in/email", "/sign-in/username"]),

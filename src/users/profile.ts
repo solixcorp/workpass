@@ -52,7 +52,78 @@ export async function readProfile(env: Env, userId: string): Promise<Record<stri
 export interface ProfileUpdate {
   name?: string;
   phoneNumber?: string | null;
+  telegramUsername?: string | null;
   fields?: Record<string, string>;
+}
+
+/**
+ * Canonical forms of the three user-column fields. The self-service lock
+ * compares these, so a resubmitted value that differs only by spacing or a
+ * leading @ counts as unchanged. A value that is not a string (or null, where
+ * null is allowed) returns undefined, which callers must treat as equal to
+ * nothing, including another undefined.
+ */
+export function normalizeName(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() : undefined;
+}
+
+export function normalizePhoneNumber(value: unknown): string | null | undefined {
+  if (value === null || value === "") return null;
+  return typeof value === "string" ? value.replace(/[\s-]/g, "") : undefined;
+}
+
+export function normalizeTelegramUsername(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
+}
+
+const MISSING_TELEGRAM_COLUMN = /^(?:D1_ERROR: )?no such column: telegramUsername(?:: SQLITE_ERROR)?$/;
+
+/**
+ * Reads the handle in a statement of its own, so a database that has not run
+ * the migration yet still serves the rest of the profile. The column is named
+ * without quotes: SQLite treats a double-quoted name that matches no column as
+ * a string literal when double-quoted strings are enabled, which would return
+ * the column's own name as the value.
+ */
+export async function readTelegramUsername(env: Env, userId: string): Promise<string | null> {
+  try {
+    const row = await env.DB.prepare('SELECT telegramUsername FROM "user" WHERE id = ?').bind(userId).first<{ telegramUsername: string | null }>();
+    return row?.telegramUsername ?? null;
+  } catch (error) {
+    if (error instanceof Error && MISSING_TELEGRAM_COLUMN.test(error.message)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Writes name and handle in one statement, then the phone, and only when it
+ * differs from the stored one: a different number is unverified again, the
+ * same number keeps its verification. A phone the database refuses (taken by
+ * another user) returns "phone_conflict" after the first statement has run.
+ */
+export async function writeUserColumns(env: Env, userId: string, update: ProfileUpdate): Promise<"ok" | "phone_conflict"> {
+  const db = env.DB;
+  const now = new Date().toISOString();
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  if (update.name !== undefined) { sets.push("name = ?"); values.push(update.name); }
+  if (update.telegramUsername !== undefined) { sets.push('"telegramUsername" = ?'); values.push(update.telegramUsername); }
+  if (sets.length) await db.prepare(`UPDATE "user" SET ${sets.join(", ")}, "updatedAt" = ? WHERE id = ?`).bind(...values, now, userId).run();
+  if (update.phoneNumber !== undefined) {
+    const current = await db.prepare('SELECT "phoneNumber" AS phoneNumber FROM "user" WHERE id = ?').bind(userId).first<{ phoneNumber: string | null }>();
+    if ((current?.phoneNumber ?? null) !== update.phoneNumber) {
+      try {
+        await db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 0, "updatedAt" = ? WHERE id = ?').bind(update.phoneNumber, now, userId).run();
+      } catch {
+        return "phone_conflict";
+      }
+    }
+  }
+  return "ok";
 }
 
 /** Checks a profile update; the message is shown to the person who sent it. */
@@ -64,12 +135,17 @@ export function validateProfile(body: unknown): ProfileUpdate | { error: string 
     if (typeof value.name !== "string" || !value.name.trim() || value.name.trim().length > 128 || CONTROL.test(value.name)) {
       return { error: "이름은 1자에서 128자 사이여야 합니다." };
     }
-    out.name = value.name.trim();
+    out.name = normalizeName(value.name);
   }
   if (value.phoneNumber !== undefined) {
-    if (value.phoneNumber === null || value.phoneNumber === "") out.phoneNumber = null;
-    else if (typeof value.phoneNumber === "string" && /^010\d{8}$/.test(value.phoneNumber.replace(/[\s-]/g, ""))) out.phoneNumber = value.phoneNumber.replace(/[\s-]/g, "");
+    const phone = normalizePhoneNumber(value.phoneNumber);
+    if (phone === null || (phone !== undefined && /^010\d{8}$/.test(phone))) out.phoneNumber = phone;
     else return { error: "휴대전화 번호는 01012345678처럼 010으로 시작하는 숫자 11자리로 넣으세요." };
+  }
+  if (value.telegramUsername !== undefined) {
+    const handle = normalizeTelegramUsername(value.telegramUsername);
+    if (handle === null || (handle !== undefined && /^[A-Za-z0-9_]{5,32}$/.test(handle))) out.telegramUsername = handle;
+    else return { error: "텔레그램 사용자 이름은 @ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 넣으세요." };
   }
   if (value.fields !== undefined) {
     if (!value.fields || typeof value.fields !== "object" || Array.isArray(value.fields)) return { error: "프로필 항목 형식이 올바르지 않습니다." };

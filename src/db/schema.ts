@@ -25,6 +25,13 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       WHEN COALESCE(OLD.banned, 0) = 0 AND ${isAdmin('OLD.role')} AND NOT ${otherAdmin}
       BEGIN SELECT RAISE(ABORT, 'last administrator'); END`).run();
   }
+  // Telegram username shown to applications; better-auth never sees it.
+  if (userColumns.results.some((column) => column.name === "id") && !userColumns.results.some((column) => column.name === "telegramUsername")) {
+    try { await env.DB.prepare('ALTER TABLE "user" ADD COLUMN "telegramUsername" TEXT').run(); }
+    catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("duplicate column")) throw error;
+    }
+  }
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS opaque_server_material (
       id TEXT PRIMARY KEY NOT NULL,

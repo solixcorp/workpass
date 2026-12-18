@@ -11,7 +11,7 @@ import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { describeDevice } from "./device";
-import { PROFILE_FIELDS, readProfile, validateProfile } from "./profile";
+import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
 import { effectiveEntitlements } from "../entitlements/store";
 
 export const userDetailRoutes = new Hono<{ Bindings: Env }>();
@@ -244,6 +244,7 @@ userDetailRoutes.get("/users/:id/profile", async (context) => {
   if (!user) return context.json({ error: "사용자를 찾을 수 없습니다." }, 404);
   return context.json({
     login: user.username ?? user.email, name: user.name, email: user.email, phoneNumber: user.phoneNumber,
+    telegramUsername: await readTelegramUsername(context.env, id),
     fields: await readProfile(context.env, id),
     schema: PROFILE_FIELDS,
   });
@@ -260,14 +261,8 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
   if ("error" in checked) return context.json({ error: checked.error }, 400);
   return auditStandaloneOperation(context.env, "identity.user.profile_update", context.req.path, async () => {
     const db = context.env.DB;
-    if (checked.name !== undefined) await db.prepare('UPDATE "user" SET name = ?, "updatedAt" = ? WHERE id = ?').bind(checked.name, new Date().toISOString(), id).run();
-    if (checked.phoneNumber !== undefined) {
-      try {
-        await db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 0, "updatedAt" = ? WHERE id = ?')
-          .bind(checked.phoneNumber, new Date().toISOString(), id).run();
-      } catch {
-        return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), actorUserId: admin.userId, targetUserId: id };
-      }
+    if (await writeUserColumns(context.env, id, checked) === "phone_conflict") {
+      return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), actorUserId: admin.userId, targetUserId: id };
     }
     if (checked.fields) {
       const merged = { ...(await readProfile(context.env, id)), ...checked.fields };

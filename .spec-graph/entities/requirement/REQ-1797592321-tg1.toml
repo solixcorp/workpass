@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797592321-tg1"
+type = "requirement"
+title = "Users have a validated Telegram username, and only the profile routes change profile fields"
+description = "Administrators and users can store a Telegram username without its leading @, as 5 to 32 letters, digits or underscores, and clear it. A profile save is rejected as a whole when any field is invalid, and a save that resends the stored phone number keeps it verified while a different number is unverified again. Name, phone and Telegram username change only through the validated, audited profile routes, so the better-auth update-user route answers 404. Databases without the column still serve both profile reads."
+status = "active"
+created_at = 2026-12-18T20:12:12+09:00
+updated_at = 2026-12-18T20:12:12+09:00
