@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797605017-cnc"
+type = "change"
+title = "Reject invisible characters in a reissued certificate's CN"
+description = "isAcceptableCommonName in src/saml/certificates.ts now refuses control (Cc), format (Cf), line separator (Zl) and paragraph separator (Zp) characters through a Unicode property class, replacing the hand-written list that let U+200E, U+200F, U+061C, U+200B, U+FEFF and U+2028 through. The length rule is unchanged. tests/saml/reissue-certificate.test.ts adds U+200F and U+200B cases that fall back to the AUTH_BASE_URL host. The production checklist cache-busting example uses $RANDOM instead of the GNU-only date +%s%N. Validation: 881 tests pass in 132 files, typecheck and build:check pass."
+status = "resolved"
+created_at = 2026-12-18T14:43:37+00:00
+updated_at = 2026-12-18T14:43:37+00:00
+
+[[relations]]
+to = "REQ-1797605017-cnc"
+type = "covers"

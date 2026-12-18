@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797605017-cnc"
+type = "requirement"
+title = "A reissued SAML certificate's CN contains no invisible or control characters"
+description = "The common name placed in a certificate issued by the reissue route is 1 to 64 characters and contains no control, format, line separator or paragraph separator character, so no bidirectional control, zero-width character or line separator reaches the subject. A configured CN that fails the rule is replaced by the AUTH_BASE_URL host under the same rule."
+status = "active"
+created_at = 2026-12-18T14:43:37+00:00
+updated_at = 2026-12-18T14:43:37+00:00

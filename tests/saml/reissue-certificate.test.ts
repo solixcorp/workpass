@@ -270,6 +270,8 @@ describe("subject", () => {
   const unusable: Array<{ title: string; cn: string }> = [
     { title: "longer than 64 characters", cn: "a".repeat(65) },
     { title: "containing U+202E", cn: "auth.example\u202Etest" },
+    { title: "containing U+200F", cn: "auth.example\u200Ftest" },
+    { title: "containing U+200B", cn: "auth.example\u200Btest" },
     { title: "containing U+2066", cn: "auth\u2066.example.test" },
     { title: "containing a C1 control", cn: "auth\u0085.example.test" },
     { title: "containing a C0 control", cn: "auth\u0007.example.test" },

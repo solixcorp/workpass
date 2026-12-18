@@ -246,13 +246,13 @@ const MAX_COMMON_NAME_LENGTH = 64;
 
 /**
  * A commonName that may be placed in an issued certificate: 1 to 64
- * characters, with no control characters (C0, DEL, C1) and no bidirectional
- * controls (U+202A-U+202E, U+2066-U+2069).
+ * characters, with no control (Cc), format (Cf), line separator (Zl) or
+ * paragraph separator (Zp) characters. Cf covers the bidirectional controls
+ * and zero-width characters.
  */
 export function isAcceptableCommonName(value: string): boolean {
   const length = [...value].length;
-  // eslint-disable-next-line no-control-regex
-  return length >= 1 && length <= MAX_COMMON_NAME_LENGTH && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value);
+  return length >= 1 && length <= MAX_COMMON_NAME_LENGTH && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 }
 
 /**
