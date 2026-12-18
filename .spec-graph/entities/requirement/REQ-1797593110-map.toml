@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797593110-map"
+type = "requirement"
+title = "A SAML application receives profile attributes only when an administrator mapped them for its registration"
+description = "An administrator can map a user's name, e-mail, phone number and Telegram username to attribute Names for one SAML service provider registration, and that application then reads them by exact Name: the phone as +82 followed by the stored number without its leading 0, blank values omitted. Every registration without a mapping receives exactly what it received before, and no other registration receives anything from a mapping. Every assertion that carries a mapped attribute still verifies under real exclusive canonicalization, so a value or Name that canonicalization would render differently is never released. A mapping goes away with the last application bound to its registration, and databases without the mapping table keep issuing assertions as before."
+status = "active"
+created_at = 2026-12-18T20:25:10+09:00
+updated_at = 2026-12-18T20:25:10+09:00

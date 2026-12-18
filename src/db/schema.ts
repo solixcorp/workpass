@@ -481,6 +481,17 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     )`,
   ).run();
   await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS saml_attribute_mappings (
+      provider_id TEXT NOT NULL REFERENCES saml_service_providers (id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      attribute_name TEXT NOT NULL,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (provider_id, attribute_name)
+    )`,
+  ).run();
+  await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS saml_request_claims (
       provider_id TEXT NOT NULL,
       request_id TEXT NOT NULL,

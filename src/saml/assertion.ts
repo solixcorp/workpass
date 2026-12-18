@@ -20,7 +20,8 @@ const STATUS_SUCCESS = "urn:oasis:names:tc:SAML:2.0:status:Success";
 const NAMEID_EMAIL_URN = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress";
 const BEARER_URN = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 const UNSPECIFIED_AUTHN_CONTEXT = "urn:oasis:names:tc:SAML:2.0:ac:classes:unspecified";
-const ATTRIBUTE_NAME_FORMAT_URI = "urn:oasis:names:tc:SAML:2.0:attrname-format:uri";
+export const ATTRIBUTE_NAME_FORMAT_URI = "urn:oasis:names:tc:SAML:2.0:attrname-format:uri";
+export const ATTRIBUTE_NAME_FORMAT_BASIC = "urn:oasis:names:tc:SAML:2.0:attrname-format:basic";
 const XSI_URN = "http://www.w3.org/2001/XMLSchema-instance";
 const XS_URN = "http://www.w3.org/2001/XMLSchema";
 const ATTRIBUTE_VALUE_TYPE = "xs:string";
@@ -61,9 +62,10 @@ export interface SamlResponseParams {
   /**
    * Attribute release (active account, custom user attributes); simple
    * string values, sorted by name for canonical construction. Omitted when
-   * claim release is disabled or nothing matches.
+   * claim release is disabled or nothing matches. `nameFormat` defaults to
+   * the `uri` format.
    */
-  attributes?: Array<{ name: string; value: string }>;
+  attributes?: Array<{ name: string; value: string; nameFormat?: string }>;
 }
 
 export interface IssuedSamlResponse {
@@ -83,14 +85,14 @@ function generateXmlId(): string {
 }
 
 /**
- * Build the attribute statement for released claims. Namespaced names use
- * the SAML `uri` NameFormat. Exclusive canonicalization renders `xmlns:xsi`
- * on each `AttributeValue` that uses it and drops `xmlns:xs`, which only
- * appears inside the `xsi:type` QName. So `xmlns:xsi` is declared on the
- * values, and `xmlns:xs` stays on the statement and is named in the
- * reference's InclusiveNamespaces PrefixList (see XS_INCLUSIVE_PREFIXES) so
- * it survives canonicalization. Entries are sorted by name so the built bytes
- * stay canonical.
+ * Build the attribute statement for released claims. An attribute without a
+ * `nameFormat` uses the SAML `uri` NameFormat. Exclusive canonicalization
+ * renders `xmlns:xsi` on each `AttributeValue` that uses it and drops
+ * `xmlns:xs`, which only appears inside the `xsi:type` QName. So `xmlns:xsi`
+ * is declared on the values, and `xmlns:xs` stays on the statement and is
+ * named in the reference's InclusiveNamespaces PrefixList (see
+ * XS_INCLUSIVE_PREFIXES) so it survives canonicalization. Entries are sorted
+ * by name so the built bytes stay canonical.
  */
 function buildAttributeStatement(
   attributes: NonNullable<SamlResponseParams["attributes"]>,
@@ -102,7 +104,7 @@ function buildAttributeStatement(
     entries
       .filter((attribute, index) => index === 0 || entries[index - 1]!.name !== attribute.name)
       .map((attribute) =>
-        `<saml:Attribute Name="${escapeSamlAttribute(attribute.name)}" NameFormat="${ATTRIBUTE_NAME_FORMAT_URI}">` +
+        `<saml:Attribute Name="${escapeSamlAttribute(attribute.name)}" NameFormat="${escapeSamlAttribute(attribute.nameFormat ?? ATTRIBUTE_NAME_FORMAT_URI)}">` +
         entries.filter((entry) => entry.name === attribute.name).map((entry) =>
           `<saml:AttributeValue xmlns:xsi="${XSI_URN}" xsi:type="${ATTRIBUTE_VALUE_TYPE}">${escapeSamlText(entry.value)}</saml:AttributeValue>`).join("") +
         `</saml:Attribute>`,

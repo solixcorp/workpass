@@ -239,6 +239,8 @@ export async function oidcClaimReleaseForSubject(
 export interface SamlReleasedAttribute {
   name: string;
   value: string;
+  /** Absent means the `uri` NameFormat. */
+  nameFormat?: string;
 }
 
 /** SAML names use the full attribute URNs (NameFormat `uri`). */

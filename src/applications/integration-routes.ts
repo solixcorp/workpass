@@ -7,6 +7,7 @@
 
 import { appAudience, notifyUsers } from "../users/notifications";
 import { Hono } from "hono";
+import type { Context } from "hono";
 import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
@@ -20,6 +21,7 @@ import {
   validateSamlServiceProvider,
 } from "../saml/service-providers";
 import { importSamlServiceProviderTrustedKey } from "../saml/certificates";
+import { MAPPING_SOURCES, readMappings, replaceMappingStatements, validateMappingBody } from "../saml/attribute-mapping";
 import { setWsfedRelyingPartyEnabled, validateWsfedRelyingParty } from "../wsfed/relying-parties";
 import { setSwaApplicationEnabled } from "../swa/applications";
 import { revokeOidcTokens } from "../db/oidc-offboarding";
@@ -193,6 +195,56 @@ integrationRoutes.put("/applications/:slug/integration", async (context) => {
     });
   }
   return context.json({ error: "이 방식은 여기서 바꿀 수 있는 설정이 없습니다." }, 409);
+});
+
+/** The SAML registration behind a SAML app, or the error the attribute routes answer with. */
+async function samlRegistrationOf(context: Context<{ Bindings: Env }>, slug: string) {
+  const app = await getApplication(context.env, slug);
+  if (!app) return context.json({ error: "앱을 찾을 수 없습니다." }, 404);
+  if (app.protocol !== "saml") return context.json({ error: "SAML 앱이 아닙니다." }, 409);
+  const provider = app.binding ? await samlByEntity(context.env, app.binding) : null;
+  if (!provider) return context.json({ error: "SAML 서비스 제공자를 찾을 수 없습니다." }, 404);
+  return { app, provider };
+}
+
+/** The mapping belongs to the registration, so every app bound to the same entity id shares it. */
+async function samlAttributesBody(env: Env, app: ApplicationRow, providerId: string) {
+  const shared = await env.DB.prepare(
+    "SELECT slug, name FROM applications WHERE protocol = 'saml' AND binding = ? AND slug != ? ORDER BY name ASC, slug ASC",
+  ).bind(app.binding, app.slug).all<{ slug: string; name: string }>();
+  return {
+    sources: [...MAPPING_SOURCES],
+    mappings: await readMappings(env, providerId),
+    sharedWith: shared.results,
+  };
+}
+
+/** Which user fields the app's SAML registration releases, and under which attribute Names. */
+integrationRoutes.get("/applications/:slug/saml-attributes", async (context) => {
+  const admin = await requireAdministrator(context);
+  if (admin instanceof Response) return admin;
+  const found = await samlRegistrationOf(context, context.req.param("slug"));
+  if (found instanceof Response) return found;
+  return context.json(await samlAttributesBody(context.env, found.app, found.provider.id));
+});
+
+integrationRoutes.put("/applications/:slug/saml-attributes", async (context) => {
+  const admin = await requireAdministrator(context);
+  if (admin instanceof Response) return admin;
+  const found = await samlRegistrationOf(context, context.req.param("slug"));
+  if (found instanceof Response) return found;
+  const checked = validateMappingBody(context.env, await context.req.json().catch(() => null));
+  if ("reason" in checked) return context.json(checked, 400);
+  const { app, provider } = found;
+  return auditStandaloneOperation(context.env, "saml.service_provider.attribute_mapping.update", context.req.path, async () => {
+    await context.env.DB.batch(replaceMappingStatements(context.env, provider.id, checked.mappings, admin.userId));
+    return {
+      response: Response.json(await samlAttributesBody(context.env, app, provider.id)),
+      actorUserId: admin.userId,
+      targetUserId: provider.id,
+      eventContext: { slug: app.slug, mappings: checked.mappings },
+    };
+  });
 });
 
 /** Who gets the app: everyone who signs in, or members of chosen groups. */

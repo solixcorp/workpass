@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797593110-map"
+type = "change"
+title = "Add per-application SAML attribute mapping"
+description = "Add the saml_attribute_mappings table (cascading with the service provider) in ensureApplicationTables and src/saml/attribute-mapping.ts with the sources, the Name rule, the release and the phone format. Add GET and PUT /api/admin/applications/:slug/saml-attributes, audited as saml.service_provider.attribute_mapping.update. After samlAttributeRelease the SAML route appends the mapped attributes of the provider that signed in; with no rows it returns the existing list untouched and reads nothing else, and only the exact missing-table error counts as no rows. Attributes carry an optional nameFormat that buildAttributeStatement writes: uri-shaped mapped Names use uri and others basic. updateApplication removes a registration's rows in the same batch as a rebinding when no other application still binds it. Values that are blank, contain a carriage return, NEL, line separator or a character outside XML 1.0 are omitted, as are Names under the existing claim paths. Move createIdp and verifyAsServiceProvider into tests/saml/signature-verifier.ts and add tests/saml/saml-attribute-mapping.test.ts, which verifies every released assertion with the xml-crypto verifier. Validation: 813 tests pass in 129 files, typecheck passes; before the change 47 of the 50 new mapping tests failed (the routes answered 404 and no table existed) and the new NameFormat interop case failed because every attribute was written as uri. Values with U+0085 or U+2028 made the real verifier report an invalid signature, so they are not released."
+status = "resolved"
+created_at = 2026-12-18T20:25:10+09:00
+updated_at = 2026-12-18T20:25:10+09:00
+
+[[relations]]
+to = "REQ-1797593110-map"
+type = "covers"

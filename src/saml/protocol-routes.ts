@@ -29,6 +29,7 @@ import { importSamlIdpPrivateKey, importSamlServiceProviderTrustedKey } from "./
 import { buildSignedSamlResponse, type SamlSigningMaterial } from "./assertion";
 import { buildSamlIdpMetadata } from "./metadata";
 import { samlAttributeRelease } from "../claims/protocol-claims";
+import { mappedSamlAttributes } from "./attribute-mapping";
 import { cachedProtocolDocument, storeProtocolDocument } from "../web/protocol-cache";
 import { redirectToSignIn } from "../pages/sso-login";
 
@@ -157,13 +158,17 @@ samlProtocolRoutes.get(SAML_SSO_PATH, async (context) => {
       }
       // Attribute release fails closed on the operator flags; disabled flags
       // yield an empty list and an assertion without an AttributeStatement.
-      const attributes = await samlAttributeRelease(
+      const released = await samlAttributeRelease(
         context.env,
         protocolSessionToken(session),
         sessionUserId(session),
         session.user.id,
         `saml:${provider.entityId}`,
       );
+      // The administrator's mapping for this registration only adds to the
+      // release; it ignores the operator flags and the release policy, and a
+      // registration without rows gets `released` back unchanged.
+      const attributes = await mappedSamlAttributes(context.env, provider.id, session.user.id, released);
       const issued = await buildSignedSamlResponse({
         requestId: request.id,
         acsUrl: provider.acsUrl,

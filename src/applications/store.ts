@@ -10,6 +10,7 @@
 
 import type { Env } from "../env";
 import { evaluateAppAccess, loadAppAccessPolicy } from "../access/policies";
+import { isMissingMappingTable } from "../saml/attribute-mapping";
 
 export const APPLICATION_PROTOCOLS = ["bookmark", "saml", "wsfed", "oidc", "swa"] as const;
 export type ApplicationProtocol = (typeof APPLICATION_PROTOCOLS)[number];
@@ -279,14 +280,36 @@ export async function updateApplication(
     categoryGroup: updates.categoryGroup !== undefined ? updates.categoryGroup : existing.categoryGroup,
   };
   const protocol = await finalizeProtocol(env, merged);
-  const result = await env.DB.prepare(
+  const update = () => env.DB.prepare(
     `UPDATE applications SET name = ?, description = ?, binding = ?, launch_url = ?,
        icon_url = ?, category_group = ?, hide_from_dashboard = ?, updated_at = ? WHERE slug = ?`,
   ).bind(
     merged.name!, merged.description ?? "", merged.binding ?? null, merged.launchUrl ?? null,
     merged.iconUrl ?? null, merged.categoryGroup ?? null,
     (merged.hideFromDashboard ?? false) ? 1 : 0, new Date().toISOString(), slug,
-  ).run();
+  );
+  let result: D1Result;
+  if (existing.protocol === "saml" && existing.binding && merged.binding !== existing.binding) {
+    // The attribute mapping belongs to the registration the app was bound to.
+    // It goes with the last application that binds it, in the same batch as
+    // the rebinding so the two cannot disagree.
+    try {
+      [result] = await env.DB.batch([
+        update(),
+        env.DB.prepare(
+          `DELETE FROM saml_attribute_mappings
+           WHERE provider_id IN (SELECT id FROM saml_service_providers WHERE entity_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM applications WHERE protocol = 'saml' AND binding = ?)`,
+        ).bind(existing.binding, existing.binding),
+      ]);
+    } catch (error) {
+      // A database that predates the table has no rows to remove.
+      if (!isMissingMappingTable(error)) throw error;
+      result = await update().run();
+    }
+  } else {
+    result = await update().run();
+  }
   if (result.meta.changes !== 1) return null;
   return await getApplication(env, slug);
 }
