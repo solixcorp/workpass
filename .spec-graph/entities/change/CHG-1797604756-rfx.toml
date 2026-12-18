@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797604756-rfx"
+type = "change"
+title = "Harden the SAML certificate reissue after review"
+description = "The reissue route now takes the CN from the certificate's subject, found as the Name after the Validity SEQUENCE in both the standard and the old bare-SET shape, instead of the issuer's. A CN must be 1 to 64 characters without C0, DEL, C1 or bidirectional controls, otherwise the AUTH_BASE_URL host is used under the same rule, otherwise the route answers 500. The audit event is written before the answer and a failed write answers 500 without a certificate (migrate is unchanged). The public exponent goes through the same positive-INTEGER normalisation as the modulus. Tests: CA-issued and unusable CNs, the fail-closed audit, both self-check failures, the exact 2050 refusal, GET, trailing slash and flag-off answering like an unknown path, the encoder exponent, and a genuine key pair made by the pre-fix generator (tests/saml/legacy-certificate.ts, a throwaway test key) in the main success test. Docs: the checklist procedure tells operators to inform hand-configured relying parties before storing, to confirm with a cache-busting request, and that an old-shaped previous certificate stays published. Adds the audit label admin.saml_certificate.reissued in web/src/lib/audit-labels.ts. Validation: 879 tests pass in 132 files, typecheck, web lint and build:check pass."
+status = "resolved"
+created_at = 2026-12-18T14:39:16+00:00
+updated_at = 2026-12-18T14:39:16+00:00
+
+[[relations]]
+to = "REQ-1797604756-rfx"
+type = "covers"

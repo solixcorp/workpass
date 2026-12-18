@@ -242,13 +242,26 @@ export async function importSamlIdpPrivateKey(privateKeyPem: string): Promise<Cr
 }
 
 const COMMON_NAME_OID = new Uint8Array([0x55, 0x04, 0x03]);
-const MAX_COMMON_NAME_LENGTH = 128;
+const MAX_COMMON_NAME_LENGTH = 64;
 
 /**
- * The first commonName (the issuer's) of a PEM certificate, or null when none
- * can be read. Deliberately lenient about structure: certificates made by the
- * saml:keygen script before its encoding fix carry the name as a bare SET
- * instead of a SEQUENCE of SETs, and must still yield their CN.
+ * A commonName that may be placed in an issued certificate: 1 to 64
+ * characters, with no control characters (C0, DEL, C1) and no bidirectional
+ * controls (U+202A-U+202E, U+2066-U+2069).
+ */
+export function isAcceptableCommonName(value: string): boolean {
+  const length = [...value].length;
+  // eslint-disable-next-line no-control-regex
+  return length >= 1 && length <= MAX_COMMON_NAME_LENGTH && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value);
+}
+
+/**
+ * The commonName of the certificate's subject, or null when it cannot be read
+ * or is not acceptable. The subject is the Name that follows the Validity
+ * SEQUENCE (two times), never the issuer before it. Deliberately lenient about
+ * structure: certificates made by the saml:keygen script before its encoding
+ * fix carry each name as a bare SET instead of a SEQUENCE of SETs, and must
+ * still yield their CN.
  */
 export function extractCertificateCommonName(certificatePem: string): string | null {
   try {
@@ -267,17 +280,21 @@ export function extractCertificateCommonName(certificatePem: string): string | n
     if (!tbs || tbs.tag !== 0x30) return null;
     const fields = collectDerChildren(bytes, tbs);
     if (!fields) return null;
-    for (const field of fields) {
-      const name = findCommonName(bytes, field, 0);
-      if (name !== undefined) return name;
-    }
-    return null;
+    const validity = fields.findIndex((field) => {
+      if (field.tag !== 0x30) return false;
+      const times = collectDerChildren(bytes, field);
+      return times !== null && times.length === 2 && times.every((time) => time.tag === 0x17 || time.tag === 0x18);
+    });
+    const subject = validity >= 0 ? fields[validity + 1] : undefined;
+    if (!subject) return null;
+    const name = findCommonName(bytes, subject, 0);
+    return typeof name === "string" && isAcceptableCommonName(name) ? name : null;
   } catch {
     return null;
   }
 }
 
-/** undefined: not found below this node; null: found but unusable. */
+/** undefined: not found below this node; null: found but not decodable. */
 function findCommonName(bytes: Uint8Array, node: DerNode, depth: number): string | null | undefined {
   if ((node.tag !== 0x30 && node.tag !== 0x31) || depth > 4) return undefined;
   const children = collectDerChildren(bytes, node);
@@ -290,20 +307,15 @@ function findCommonName(bytes: Uint8Array, node: DerNode, depth: number): string
   ) {
     const value = children[1]!;
     const raw = bytes.subarray(value.contentStart, value.contentEnd);
-    let text: string;
     if (value.tag === 0x0c) {
       try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+        return new TextDecoder("utf-8", { fatal: true }).decode(raw);
       } catch {
         return null;
       }
-    } else if (value.tag === 0x13 || value.tag === 0x16) {
-      text = String.fromCharCode(...raw);
-    } else {
-      return null;
     }
-    // eslint-disable-next-line no-control-regex
-    return text.length >= 1 && text.length <= MAX_COMMON_NAME_LENGTH && !/[\u0000-\u001f\u007f]/.test(text) ? text : null;
+    if (value.tag === 0x13 || value.tag === 0x16) return String.fromCharCode(...raw);
+    return null;
   }
   for (const child of children) {
     const found = findCommonName(bytes, child, depth + 1);

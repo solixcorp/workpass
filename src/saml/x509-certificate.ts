@@ -48,12 +48,9 @@ export function asciiBytes(value: string): number[] {
 
 /** SubjectPublicKeyInfo around an RSA modulus and exponent. */
 export function rsaSubjectPublicKeyInfo(modulus: Uint8Array, exponent: Uint8Array): number[] {
-  const modulusBytes = Array.from(modulus, (byte) => byte & 0xff);
-  const exponentBytes = Array.from(exponent, (byte) => byte & 0xff);
-  const modulusInteger = modulusBytes[0]! >= 0x80
-    ? tlv(0x02, [0, ...modulusBytes])
-    : tlv(0x02, modulusBytes);
-  const rsaPublicKey = tlv(0x30, [...modulusInteger, ...tlv(0x02, exponentBytes)]);
+  const modulusInteger = tlv(0x02, positiveIntegerContent(Array.from(modulus, (byte) => byte & 0xff)));
+  const exponentInteger = tlv(0x02, positiveIntegerContent(Array.from(exponent, (byte) => byte & 0xff)));
+  const rsaPublicKey = tlv(0x30, [...modulusInteger, ...exponentInteger]);
   return tlv(0x30, [
     ...rsaEncryptionAlgorithm(),
     ...tlv(0x03, [0, ...rsaPublicKey]),

@@ -53,6 +53,7 @@ const EXACT: Record<string, string> = {
   'app.icon.delete': '앱 로고 삭제',
   'admin.setting.updated': '설정 변경',
   'admin.migration.executed': '데이터베이스 마이그레이션',
+  'admin.saml_certificate.reissued': 'SAML 서명 인증서 재발급',
   'directory.group.create': '그룹 생성',
   'directory.group.delete': '그룹 삭제',
   'directory.member.add': '그룹에 멤버 추가',

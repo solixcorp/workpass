@@ -7,15 +7,16 @@
  */
 
 import { afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
-import { X509Certificate, createHash } from "node:crypto";
+import { X509Certificate, createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import worker from "../../src/index";
 import type { Env } from "../../src/env";
 import { buildSignedSamlResponse } from "../../src/saml/assertion";
 import * as certificates from "../../src/saml/certificates";
 import { buildSamlIdpMetadata } from "../../src/saml/metadata";
 import { loadSamlIdpSigningMaterial } from "../../src/saml/protocol-routes";
+import { rsaSubjectPublicKeyInfo } from "../../src/saml/x509-certificate";
 import { createTestD1 } from "../test-d1";
-import { LEGACY_CERTIFICATE_CN, LEGACY_CERTIFICATE_PEM, buildLegacyCertificatePem } from "./legacy-certificate";
+import { LEGACY_CERTIFICATE_CN, LEGACY_CERTIFICATE_PEM, LEGACY_PRIVATE_KEY_PEM, buildLegacyCertificatePem } from "./legacy-certificate";
 import { verifyAsServiceProvider } from "./signature-verifier";
 
 const ORIGIN = "https://auth.example.test";
@@ -24,6 +25,7 @@ const MIGRATION_TOKEN = "migration-token-0123456789abcdef-0123456789";
 const PATH = "/_internal/saml/reissue-certificate";
 const DAY_MS = 24 * 60 * 60_000;
 const UNAVAILABLE = { error: "SAML single sign-on is not available" };
+const FAILED = "SAML certificate reissue failed";
 
 const { db } = createTestD1();
 let baseEnv: Env;
@@ -64,6 +66,7 @@ async function reissue(env: Env = baseEnv): Promise<Reissued> {
 const captured: string[] = [];
 const realConsole = { error: console.error, log: console.log, warn: console.warn, info: console.info, debug: console.debug };
 function captureConsole() {
+  captured.length = 0;
   for (const level of Object.keys(realConsole) as Array<keyof typeof realConsole>) {
     console[level] = (...args: unknown[]) => {
       captured.push(args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
@@ -80,15 +83,11 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
-    true,
-    ["sign", "verify"],
-  );
-  privateKeyPem = pemOf(new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)));
+  // A genuine pair made by the pre-fix generator (see legacy-certificate.ts).
+  privateKeyPem = LEGACY_PRIVATE_KEY_PEM;
   keyBody = privateKeyPem.replace(/-----[A-Z ]+-----|\s+/g, "");
-  publicJwkN = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)).n!;
-  legacyPem = await buildLegacyCertificatePem(keyPair, LEGACY_CERTIFICATE_CN);
+  publicJwkN = createPublicKey(createPrivateKey(privateKeyPem)).export({ format: "jwk" }).n!;
+  legacyPem = LEGACY_CERTIFICATE_PEM;
   baseEnv = {
     DB: db,
     AUTH_SECRET: "reissue-secret-0123456789abcdef-0123456789abc",
@@ -223,19 +222,23 @@ describe("reissue over a configured key whose certificate is malformed", () => {
   });
 });
 
+async function newKeyEnv(certificate: (keyPair: CryptoKeyPair) => Promise<string>, extra: Partial<Env> = {}): Promise<Env> {
+  const keyPair = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
+    true,
+    ["sign", "verify"],
+  );
+  return {
+    ...baseEnv,
+    SAML_IDP_SIGNING_CERTIFICATE: await certificate(keyPair),
+    SAML_IDP_SIGNING_PRIVATE_KEY: pemOf(new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey))),
+    ...extra,
+  } as Env;
+}
+
 describe("subject", () => {
   test("falls back to the host of AUTH_BASE_URL when the configured certificate has no readable CN", async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
-      true,
-      ["sign", "verify"],
-    );
-    const pem = pemOf(new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)));
-    const env = {
-      ...baseEnv,
-      SAML_IDP_SIGNING_CERTIFICATE: await buildLegacyCertificatePem(keyPair, null),
-      SAML_IDP_SIGNING_PRIVATE_KEY: pem,
-    } as Env;
+    const env = await newKeyEnv((keyPair) => buildLegacyCertificatePem(keyPair, null));
     const body = await reissue(env);
     expect(body.subject).toBe("auth.example.test");
     expect(new X509Certificate(body.certificate).subject).toBe("CN=auth.example.test");
@@ -244,6 +247,58 @@ describe("subject", () => {
   test("reads the CN of a certificate the old script printed, which OpenSSL rejects", () => {
     expect(() => new X509Certificate(LEGACY_CERTIFICATE_PEM)).toThrow();
     expect(certificates.extractCertificateCommonName(LEGACY_CERTIFICATE_PEM)).toBe(LEGACY_CERTIFICATE_CN);
+  });
+
+  for (const shape of ["legacy", "standard"] as const) {
+    test(`takes the subject's CN, not the issuer's, from a CA-issued certificate (${shape} encoding)`, async () => {
+      const names = { issuer: "Corp Root CA", subject: "auth.solixllc.com" };
+      const env = await newKeyEnv((keyPair) => buildLegacyCertificatePem(keyPair, names, shape));
+      expect(certificates.extractCertificateCommonName(env.SAML_IDP_SIGNING_CERTIFICATE!)).toBe("auth.solixllc.com");
+      const body = await reissue(env);
+      expect(body.subject).toBe("auth.solixllc.com");
+      const certificate = new X509Certificate(body.certificate);
+      expect(certificate.subject).toBe("CN=auth.solixllc.com");
+      expect(certificate.issuer).toBe("CN=auth.solixllc.com");
+    });
+  }
+
+  test("does not fall back to the issuer when the subject has no CN", async () => {
+    const env = await newKeyEnv((keyPair) => buildLegacyCertificatePem(keyPair, { issuer: "Corp Root CA", subject: null }, "standard"));
+    expect((await reissue(env)).subject).toBe("auth.example.test");
+  });
+
+  const unusable: Array<{ title: string; cn: string }> = [
+    { title: "longer than 64 characters", cn: "a".repeat(65) },
+    { title: "containing U+202E", cn: "auth.example\u202Etest" },
+    { title: "containing U+2066", cn: "auth\u2066.example.test" },
+    { title: "containing a C1 control", cn: "auth\u0085.example.test" },
+    { title: "containing a C0 control", cn: "auth\u0007.example.test" },
+  ];
+  for (const item of unusable) {
+    test(`falls back to the host when the configured CN is ${item.title}`, async () => {
+      const env = await newKeyEnv((keyPair) => buildLegacyCertificatePem(keyPair, item.cn, "standard"));
+      expect(certificates.extractCertificateCommonName(env.SAML_IDP_SIGNING_CERTIFICATE!)).toBeNull();
+      expect((await reissue(env)).subject).toBe("auth.example.test");
+    });
+  }
+
+  test("accepts a CN of exactly 64 characters", async () => {
+    const cn = "a".repeat(64);
+    const env = await newKeyEnv((keyPair) => buildLegacyCertificatePem(keyPair, cn, "standard"));
+    expect((await reissue(env)).subject).toBe(cn);
+  });
+
+  test("answers 500 without a certificate when there is no usable CN and the host is empty", async () => {
+    const env = await newKeyEnv((keyPair) => buildLegacyCertificatePem(keyPair, null), { AUTH_BASE_URL: "file:///" });
+    expect(new URL(env.AUTH_BASE_URL).hostname).toBe("");
+    captureConsole();
+    const response = await call(PATH, env, "POST", authorized);
+    const text = await response.text();
+    restoreConsole();
+    expect(response.status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(text).not.toContain("BEGIN CERTIFICATE");
+    expect(captured.join("\n")).toContain("no-usable-common-name");
   });
 });
 
@@ -262,14 +317,105 @@ describe("refusals", () => {
     }
   });
 
-  test("answers 500 without a certificate when the validity would reach 2050", async () => {
+  test("answers 500 with the failure body and the logged reason when the validity would reach 2050", async () => {
     setSystemTime(new Date("2047-06-01T00:00:00Z"));
     captureConsole();
     const response = await call(PATH, baseEnv, "POST", authorized);
     const text = await response.text();
     restoreConsole();
     expect(response.status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toContain("SAML certificate reissue refused");
+    expect(captured[0]).toContain('"reason":"validity-reaches-2050"');
+  });
+
+  /** Make the nth call of crypto.subtle.verify during one request answer false. */
+  async function withVerifyFailingAt(nth: number): Promise<{ response: Response; text: string }> {
+    const real = crypto.subtle.verify.bind(crypto.subtle);
+    let calls = 0;
+    (crypto.subtle as { verify: unknown }).verify = async (...args: Parameters<typeof real>) => {
+      calls += 1;
+      return calls === nth ? false : real(...args);
+    };
+    try {
+      captureConsole();
+      const response = await call(PATH, baseEnv, "POST", authorized);
+      const text = await response.text();
+      restoreConsole();
+      return { response, text };
+    } finally {
+      (crypto.subtle as { verify: unknown }).verify = real;
+    }
+  }
+
+  test("answers 500 without a certificate when the self-signature does not verify", async () => {
+    const { response, text } = await withVerifyFailingAt(2);
+    expect(response.status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ error: FAILED });
     expect(text).not.toContain("BEGIN CERTIFICATE");
-    expect(JSON.parse(text)).toHaveProperty("error");
+    expect(captured.join("\n")).toContain("self-signature-does-not-verify");
+  });
+
+  test("answers 500 without a certificate when the pairing check rejects the new certificate", async () => {
+    const { response, text } = await withVerifyFailingAt(3);
+    expect(response.status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(text).not.toContain("BEGIN CERTIFICATE");
+    expect(captured.join("\n")).toContain("pairing-check-rejects-certificate");
+  });
+
+  test("answers 500 without a certificate, logging only the error name, when the audit event cannot be recorded", async () => {
+    const unmigrated = { ...baseEnv, DB: createTestD1().db } as Env;
+    captureConsole();
+    const response = await call(PATH, unmigrated, "POST", authorized);
+    const text = await response.text();
+    restoreConsole();
+    expect(response.status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(text).not.toContain("certificate\"");
+    expect(captured).toHaveLength(1);
+    expect(JSON.parse(captured[0]!.replace("SAML certificate reissue failed ", ""))).toEqual({ name: "SQLiteError" });
+    expect(captured[0]).not.toContain("audit_events");
+  });
+});
+
+describe("the route is invisible when it cannot be used", () => {
+  const unknown = "/_internal/saml/no-such-route";
+  test("GET answers what an unknown path answers", async () => {
+    const expected = await call(unknown, baseEnv, "GET", authorized);
+    const actual = await call(PATH, baseEnv, "GET", authorized);
+    expect(actual.status).toBe(expected.status);
+    expect(await actual.text()).toBe(await expected.text());
+  });
+
+  test("a trailing slash answers what an unknown path answers", async () => {
+    const expected = await call(unknown, baseEnv, "POST", authorized);
+    const actual = await call(`${PATH}/`, baseEnv, "POST", authorized);
+    expect(actual.status).toBe(expected.status);
+    expect(await actual.text()).toBe(await expected.text());
+  });
+
+  test("the flag off answers what an unknown path answers", async () => {
+    const env = { ...baseEnv, ENABLE_MIGRATIONS: "false" } as Env;
+    const expected = await call(unknown, env, "POST", authorized);
+    const actual = await call(PATH, env, "POST", authorized);
+    expect(actual.status).toBe(expected.status);
+    expect(await actual.text()).toBe(await expected.text());
+  });
+});
+
+describe("encoder", () => {
+  test("a public exponent with the top bit set is encoded as a positive INTEGER", () => {
+    const spki = rsaSubjectPublicKeyInfo(new Uint8Array([0x80, 0x01, 0x02]), new Uint8Array([0x81, 0x01]));
+    const hex = spki.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    expect(hex).toContain("020400800102"); // modulus: 00 pad added
+    expect(hex).toContain("020300" + "8101"); // exponent: 00 pad added
+    expect(hex).not.toContain("02028101");
+  });
+
+  test("redundant leading zeros are removed from an exponent", () => {
+    const spki = rsaSubjectPublicKeyInfo(new Uint8Array([0x7f, 0x01]), new Uint8Array([0x00, 0x01, 0x00, 0x01]));
+    expect(spki.map((byte) => byte.toString(16).padStart(2, "0")).join("")).toContain("0203010001");
   });
 });

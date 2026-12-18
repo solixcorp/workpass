@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797604756-rfx"
+type = "requirement"
+title = "A reissued SAML certificate names the configured subject, is traceable, and is never issued with an unsafe name"
+description = "The certificate returned by the reissue route carries the subject common name of the configured certificate, never its issuer's. The name is 1 to 64 characters without control or bidirectional-control characters, falling back to the AUTH_BASE_URL host under the same rule and otherwise refusing. A certificate is returned only after its audit event is recorded. A public exponent with the top bit set is encoded as a positive INTEGER. Operators are told to inform hand-configured relying parties before storing the certificate."
+status = "active"
+created_at = 2026-12-18T14:39:16+00:00
+updated_at = 2026-12-18T14:39:16+00:00

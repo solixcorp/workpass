@@ -12,7 +12,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
 import { rejectUnlessMigrationAuthorized } from "../admin/migration-gate";
-import { extractCertificateCommonName, extractRsaPublicKeyFromPkcs8Pem } from "./certificates";
+import { extractCertificateCommonName, extractRsaPublicKeyFromPkcs8Pem, isAcceptableCommonName } from "./certificates";
 import { loadSamlIdpSigningMaterial } from "./protocol-routes";
 import { buildSelfSignedCertificate } from "./x509-certificate";
 
@@ -43,7 +43,12 @@ samlCertificateReissueRoutes.post("/saml/reissue-certificate", async (context) =
       return context.json({ error: UNAVAILABLE }, 503);
     }
 
-    const commonName = extractCertificateCommonName(certificate) ?? new URL(env.AUTH_BASE_URL).hostname;
+    let commonName = extractCertificateCommonName(certificate);
+    if (commonName === null) {
+      const host = new URL(env.AUTH_BASE_URL).hostname;
+      if (!isAcceptableCommonName(host)) return failed("no-usable-common-name");
+      commonName = host;
+    }
     const { modulus, exponent } = extractRsaPublicKeyFromPkcs8Pem(privateKeyPem);
 
     const now = new Date(Math.floor(Date.now() / 1000) * 1000);
@@ -76,19 +81,16 @@ samlCertificateReissueRoutes.post("/saml/reissue-certificate", async (context) =
     if (!replaced || replaced.certificate !== issued.pem) return failed("pairing-check-rejects-certificate");
 
     const sha256 = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(issued.der))));
-    try {
-      await insertAuditEvent(env, {
-        id: crypto.randomUUID(),
-        actor_user_id: null,
-        target_user_id: null,
-        event_type: "admin.saml_certificate.reissued",
-        outcome: "success",
-        request_path: SAML_CERTIFICATE_REISSUE_PATH,
-        event_context: { sha256, subject: commonName },
-      });
-    } catch {
-      console.error("SAML certificate reissued but the audit event could not be recorded");
-    }
+    // Fail closed: a certificate nobody can later trace to a request is not handed out.
+    await insertAuditEvent(env, {
+      id: crypto.randomUUID(),
+      actor_user_id: null,
+      target_user_id: null,
+      event_type: "admin.saml_certificate.reissued",
+      outcome: "success",
+      request_path: SAML_CERTIFICATE_REISSUE_PATH,
+      event_context: { sha256, subject: commonName },
+    });
 
     context.header("Cache-Control", "no-store");
     return context.json({
