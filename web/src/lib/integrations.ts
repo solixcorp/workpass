@@ -133,6 +133,41 @@ export function assignmentQuery(slug: string) {
   })
 }
 
+export type SamlAttributeMapping = { source: string; name: string }
+
+export type SamlAttributes = {
+  sources: string[]
+  mappings: SamlAttributeMapping[]
+  sharedWith: Array<{ slug: string; name: string }>
+}
+
+const isText = (value: unknown): value is string => typeof value === 'string'
+
+/** Reads the saml-attributes body; a missing `sharedWith` is an empty list, any other mismatch throws. */
+export function parseSamlAttributes(value: unknown): SamlAttributes {
+  const body = value as { sources?: unknown; mappings?: unknown; sharedWith?: unknown } | null
+  const sources = body?.sources
+  const mappings = body?.mappings
+  const sharedWith = body?.sharedWith ?? []
+  if (!Array.isArray(sources) || !sources.every(isText)) throw new Error('saml-attributes')
+  if (!Array.isArray(mappings) || !mappings.every((m) => m && isText(m.source) && isText(m.name))) throw new Error('saml-attributes')
+  if (!Array.isArray(sharedWith) || !sharedWith.every((app) => app && isText(app.slug) && isText(app.name))) throw new Error('saml-attributes')
+  return {
+    sources,
+    mappings: mappings.map(({ source, name }) => ({ source, name })),
+    sharedWith: sharedWith.map(({ slug, name }) => ({ slug, name })),
+  }
+}
+
+export const samlAttributesKey = (slug: string) => ['admin', 'application', slug, 'saml-attributes'] as const
+
+export function samlAttributesQuery(slug: string) {
+  return queryOptions({
+    queryKey: samlAttributesKey(slug),
+    queryFn: async () => parseSamlAttributes(await apiFetch<unknown>(`/api/admin/applications/${slug}/saml-attributes`)),
+  })
+}
+
 export type Discovery = Record<string, string>
 
 export const discoveryQuery = queryOptions({

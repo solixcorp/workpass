@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
-import { apiFetch } from './api'
+import { ApiError, apiFetch } from './api'
 
 export type Notification = {
   id: string
@@ -17,6 +17,9 @@ export const notificationsQuery = queryOptions({
   refetchInterval: 60_000,
 })
 
+/** The profile fields an administrator may close to self-service edits. */
+export type SelfEditField = 'name' | 'phoneNumber' | 'telegramUsername'
+
 export type MyProfile = {
   name: string
   email: string
@@ -25,7 +28,17 @@ export type MyProfile = {
   phoneVerified: boolean
   smsAvailable: boolean
   twoFactorEnabled: boolean
+  telegramUsername: string | null
+  /** Absent on a backend without the self-service lock: every field is open. */
+  editable?: Record<SelfEditField, boolean>
   fields: { title: string | null; department: string | null; organization: string | null; manager: string | null }
+}
+
+export const canEditOwn = (profile: MyProfile, field: SelfEditField) => profile.editable?.[field] !== false
+
+/** The save was refused because an administrator closed the field after the page loaded. */
+export function isFieldLocked(error: unknown) {
+  return error instanceof ApiError && error.status === 403 && (error.body as { reason?: unknown } | null)?.reason === 'field_locked'
 }
 
 export const myProfileQuery = queryOptions({

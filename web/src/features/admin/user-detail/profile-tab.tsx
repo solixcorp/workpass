@@ -3,7 +3,7 @@ import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch, ApiError } from '@/lib/api'
@@ -14,8 +14,20 @@ type Profile = {
   name: string
   email: string
   phoneNumber: string | null
+  telegramUsername: string | null
   fields: Record<string, string>
   schema: Array<{ key: string; label: string; group: 'identity' | 'work' | 'contact' | 'locale' }>
+}
+
+type FailedField = 'name' | 'phoneNumber' | 'telegramUsername'
+
+/** The 400 body names no field, so a message is matched to the field it opens with; anything else stays form-level. */
+function failedField(error: ApiError): FailedField | null {
+  if (error.status === 409) return 'phoneNumber'
+  if (error.message.startsWith('이름은')) return 'name'
+  if (error.message.startsWith('휴대전화 번호')) return 'phoneNumber'
+  if (error.message.startsWith('텔레그램 사용자 이름')) return 'telegramUsername'
+  return null
 }
 
 const GROUPS: Array<{ key: Profile['schema'][number]['group']; title: string }> = [
@@ -36,21 +48,27 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState(profile.name)
   const [phone, setPhone] = useState(profile.phoneNumber ?? '')
+  const [telegram, setTelegram] = useState(profile.telegramUsername ?? '')
   const [fields, setFields] = useState<Record<string, string>>(profile.fields)
-  const [failure, setFailure] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{ message: string; field: FailedField | null } | null>(null)
 
   const save = useMutation({
     mutationFn: () =>
       apiFetch(`/api/admin/users/${id}/profile`, {
         method: 'PUT',
-        body: JSON.stringify({ name: name.trim(), phoneNumber: phone.trim(), fields }),
+        body: JSON.stringify({ name: name.trim(), phoneNumber: phone.trim(), telegramUsername: telegram.trim(), fields }),
       }),
     onSuccess: async () => {
       setFailure(null)
       toast.success('프로필을 저장했습니다.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.'),
+    onError: (error) =>
+      setFailure(
+        error instanceof ApiError && /[가-힣]/.test(error.message)
+          ? { message: error.message, field: failedField(error) }
+          : { message: '저장하지 못했습니다.', field: null },
+      ),
   })
 
   function submit(event: FormEvent) {
@@ -71,14 +89,30 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
             <FieldLabel htmlFor="profile-email">이메일</FieldLabel>
             <Input id="profile-email" value={profile.email} readOnly />
           </Field>
-          <Field>
+          <Field data-invalid={failure?.field === 'name' ? true : undefined}>
             <FieldLabel htmlFor="profile-name">이름</FieldLabel>
-            <Input id="profile-name" value={name} maxLength={128} onChange={(event) => setName(event.target.value)} />
+            <Input id="profile-name" value={name} maxLength={128} aria-invalid={failure?.field === 'name' ? true : undefined} onChange={(event) => setName(event.target.value)} />
+            {failure?.field === 'name' ? <FieldError>{failure.message}</FieldError> : null}
           </Field>
-          <Field>
+          <Field data-invalid={failure?.field === 'phoneNumber' ? true : undefined}>
             <FieldLabel htmlFor="profile-phone">휴대전화</FieldLabel>
-            <Input id="profile-phone" inputMode="tel" placeholder="01012345678" value={phone} onChange={(event) => setPhone(event.target.value)} />
+            <Input id="profile-phone" inputMode="tel" placeholder="01012345678" value={phone} aria-invalid={failure?.field === 'phoneNumber' ? true : undefined} onChange={(event) => setPhone(event.target.value)} />
             <FieldDescription>한국 휴대전화 번호(010)만 넣을 수 있습니다. 본인이 확인하기 전에는 인증 코드를 보내는 데 쓰이지 않습니다.</FieldDescription>
+            {failure?.field === 'phoneNumber' ? <FieldError>{failure.message}</FieldError> : null}
+          </Field>
+          <Field data-invalid={failure?.field === 'telegramUsername' ? true : undefined}>
+            <FieldLabel htmlFor="profile-telegram">텔레그램 사용자 이름</FieldLabel>
+            <Input
+              id="profile-telegram"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="example_name"
+              value={telegram}
+              aria-invalid={failure?.field === 'telegramUsername' ? true : undefined}
+              onChange={(event) => setTelegram(event.target.value)}
+            />
+            <FieldDescription>@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 넣습니다. 비워 두고 저장하면 지웁니다.</FieldDescription>
+            {failure?.field === 'telegramUsername' ? <FieldError>{failure.message}</FieldError> : null}
           </Field>
         </FieldGroup>
       </Panel>
@@ -101,9 +135,9 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
           </FieldGroup>
         </Panel>
       ))}
-      {failure ? (
+      {failure && !failure.field ? (
         <Alert variant="destructive">
-          <AlertDescription>{failure}</AlertDescription>
+          <AlertDescription>{failure.message}</AlertDescription>
         </Alert>
       ) : null}
       <div>

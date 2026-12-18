@@ -14,18 +14,19 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
-import { myProfileQuery, type MyProfile } from '@/lib/me'
+import { canEditOwn, isFieldLocked, myProfileQuery, type MyProfile } from '@/lib/me'
 import { sessionQuery } from '@/lib/queries'
 import { ChangePasswordDialog } from './change-password-dialog'
 import { ConnectedApps } from './connected-apps'
 import { VerifyPhoneDialog } from './verify-phone-dialog'
 
-function Row({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
+function Row({ label, children, action, note }: { label: string; children: ReactNode; action?: ReactNode; note?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 border-b py-3 last:border-b-0">
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="text-xs text-muted-foreground">{label}</span>
         <span className="truncate text-sm">{children}</span>
+        {note ? <span className="text-xs text-muted-foreground">{note}</span> : null}
       </div>
       {action}
     </div>
@@ -48,6 +49,7 @@ export function MyAccountPage() {
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [renaming, setRenaming] = useState(false)
+  const [settingTelegram, setSettingTelegram] = useState(false)
   const [changingPassword, setChangingPassword] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [verifying, setVerifying] = useState(false)
@@ -86,6 +88,7 @@ export function MyAccountPage() {
     )
   }
   const me = profile.data
+  const closedNote = '관리자가 관리하는 항목입니다.'
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -94,11 +97,14 @@ export function MyAccountPage() {
       <Card title="개인 정보">
         <Row
           label="이름"
+          note={canEditOwn(me, 'name') ? undefined : closedNote}
           action={
-            <Button variant="outline" size="sm" onClick={() => setRenaming(true)}>
-              <PencilIcon data-icon="inline-start" />
-              수정
-            </Button>
+            canEditOwn(me, 'name') ? (
+              <Button variant="outline" size="sm" onClick={() => setRenaming(true)}>
+                <PencilIcon data-icon="inline-start" />
+                수정
+              </Button>
+            ) : undefined
           }
         >
           {me.name}
@@ -107,6 +113,7 @@ export function MyAccountPage() {
         <Row label="로그인 이름">{me.login}</Row>
         <Row
           label="휴대전화"
+          note={canEditOwn(me, 'phoneNumber') ? undefined : closedNote}
           action={
             <div className="flex items-center gap-2">
               {me.phoneNumber && !me.phoneVerified ? (
@@ -115,10 +122,12 @@ export function MyAccountPage() {
                   번호 확인
                 </Button>
               ) : null}
-              <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                <PencilIcon data-icon="inline-start" />
-                {me.phoneNumber ? '수정' : '추가'}
-              </Button>
+              {canEditOwn(me, 'phoneNumber') ? (
+                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                  <PencilIcon data-icon="inline-start" />
+                  {me.phoneNumber ? '수정' : '추가'}
+                </Button>
+              ) : null}
             </div>
           }
         >
@@ -130,6 +139,20 @@ export function MyAccountPage() {
           ) : (
             <span className="text-muted-foreground">등록하지 않았습니다</span>
           )}
+        </Row>
+        <Row
+          label="텔레그램 사용자 이름"
+          note={canEditOwn(me, 'telegramUsername') ? undefined : closedNote}
+          action={
+            canEditOwn(me, 'telegramUsername') ? (
+              <Button variant="outline" size="sm" onClick={() => setSettingTelegram(true)}>
+                <PencilIcon data-icon="inline-start" />
+                {me.telegramUsername ? '수정' : '추가'}
+              </Button>
+            ) : undefined
+          }
+        >
+          {me.telegramUsername ? `@${me.telegramUsername}` : <span className="text-muted-foreground">등록하지 않았습니다</span>}
         </Row>
         {me.fields.title || me.fields.department || me.fields.organization || me.fields.manager ? (
           <>
@@ -190,6 +213,7 @@ export function MyAccountPage() {
       <PhoneDialog key={String(editing)} open={editing} onOpenChange={setEditing} me={me} />
       <ChangePasswordDialog key={`pw-${changingPassword}`} open={changingPassword} onOpenChange={setChangingPassword} email={me.email} />
       <NameDialog key={`name-${renaming}`} open={renaming} onOpenChange={setRenaming} me={me} />
+      <TelegramDialog key={`telegram-${settingTelegram}`} open={settingTelegram} onOpenChange={setSettingTelegram} me={me} />
       <AlertDialog open={confirm} onOpenChange={(open) => !endAll.isPending && setConfirm(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -230,7 +254,10 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
       ])
       onOpenChange(false)
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.'),
+    onError: (error) => {
+      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.')
+      if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
+    },
   })
 
   function submit(event: FormEvent) {
@@ -289,7 +316,10 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
       await queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
       onOpenChange(false)
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.'),
+    onError: (error) => {
+      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.')
+      if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
+    },
   })
 
   function submit(event: FormEvent) {
@@ -311,6 +341,64 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
               <FieldLabel htmlFor="my-phone">휴대전화 번호</FieldLabel>
               <Input id="my-phone" inputMode="tel" autoComplete="tel" placeholder="01012345678" value={phone} onChange={(event) => setPhone(event.target.value)} />
               <FieldDescription>번호를 바꾸면 확인 전 상태로 돌아갑니다.</FieldDescription>
+            </Field>
+          </FieldGroup>
+          {failure ? (
+            <Alert variant="destructive">
+              <AlertDescription>{failure}</AlertDescription>
+            </Alert>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={save.isPending} onClick={() => onOpenChange(false)}>
+              취소
+            </Button>
+            <Button type="submit" disabled={save.isPending}>
+              {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+              저장
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function TelegramDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (open: boolean) => void; me: MyProfile }) {
+  const queryClient = useQueryClient()
+  const [handle, setHandle] = useState(me.telegramUsername ?? '')
+  const [failure, setFailure] = useState<string | null>(null)
+
+  const save = useMutation({
+    mutationFn: () => apiFetch('/api/me/profile', { method: 'PUT', body: JSON.stringify({ telegramUsername: handle.trim() }) }),
+    onSuccess: async () => {
+      toast.success(handle.trim() ? '텔레그램 사용자 이름을 저장했습니다.' : '텔레그램 사용자 이름을 지웠습니다.')
+      await queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
+      onOpenChange(false)
+    },
+    onError: (error) => {
+      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.')
+      if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
+    },
+  })
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    setFailure(null)
+    save.mutate()
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <DialogHeader>
+            <DialogTitle>텔레그램 사용자 이름</DialogTitle>
+            <DialogDescription>@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 적습니다. 비워 두고 저장하면 지웁니다.</DialogDescription>
+          </DialogHeader>
+          <FieldGroup>
+            <Field data-invalid={failure ? true : undefined}>
+              <FieldLabel htmlFor="my-telegram">텔레그램 사용자 이름</FieldLabel>
+              <Input id="my-telegram" autoComplete="off" spellCheck={false} placeholder="example_name" aria-invalid={failure ? true : undefined} value={handle} onChange={(event) => setHandle(event.target.value)} />
             </Field>
           </FieldGroup>
           {failure ? (

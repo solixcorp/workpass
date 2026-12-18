@@ -46,6 +46,7 @@ import {
 } from './oidc-fields'
 import { SecretDialog } from './new-integration-page'
 import { CopyField, Section, SettingRow } from './parts'
+import { SamlAttributesPanel } from './saml-attributes-panel'
 
 function explain(error: unknown, fallback: string) {
   return error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : fallback
@@ -389,6 +390,7 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
           </SettingRow>
         )}
       </Section>
+      {saml ? <SamlAttributesPanel slug={slug} /> : null}
       {saml ? (
         <ProviderEditDialog
           open={editing}

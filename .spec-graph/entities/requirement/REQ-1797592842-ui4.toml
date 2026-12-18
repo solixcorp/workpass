@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797592842-ui4"
+type = "requirement"
+title = "Administrators and users manage the Telegram username in the console, and administrators choose the attributes a SAML app receives"
+description = "An administrator sets a user's Telegram username next to name and phone and sees a field-level Korean message when the server refuses a value. A user edits their own Telegram username, and a field an administrator has closed shows as read-only with a note that an administrator manages it, while phone verification stays available. An administrator of a SAML application lists which user fields (name, email, phone number, Telegram username) are sent under which attribute Name, saves the whole list at once, sees the server's reason next to the offending row, and sees which other applications share the same service provider. A backend without the lock or the mapping leaves every field open, lists no shared applications, and shows an error in the mapping panel only. The API reference states the stored phone format as 010XXXXXXXX."
+status = "active"
+created_at = 2026-12-18T20:20:42+09:00
+updated_at = 2026-12-18T20:20:42+09:00

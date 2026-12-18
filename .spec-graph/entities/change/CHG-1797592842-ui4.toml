@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797592842-ui4"
+type = "change"
+title = "Add profile, lock and SAML attribute screens to the web console"
+description = "Admin user profile tab: Telegram username input, and 400/409 messages shown under the name, phone or Telegram field they open with (other messages stay form-level). My account page: Telegram row and dialog, closed fields lose their edit button and show the administrator-managed note, phone verification stays, and a 403 field_locked refreshes the profile. New web/src/features/admin/integration/saml-attributes-panel.tsx, rendered in SamlPanel: source/Name rows with add, remove and one save, the sharedWith note, server errors by reason shown at the row named by index, and its own error state when the load fails or the body is malformed. web/src/lib/me.ts and integrations.ts gain the types, canEditOwn, isFieldLocked and the saml-attributes query; a missing editable object means open and a missing sharedWith means empty. The lock toggles need no code because the settings page renders groups from the server. docs/api/backend-api-v1.md documents the admin and self-service profile routes, the lock settings, the saml-attributes routes and release rules, and the stored phone format 010XXXXXXXX instead of E.164, and indexes the design note. Validation: bun run --cwd web lint and bun run web:build exit 0. Not exercised against the lock and mapping backends, which are built in other branches, and not run in a browser."
+status = "resolved"
+created_at = 2026-12-18T20:20:42+09:00
+updated_at = 2026-12-18T20:20:42+09:00
+
+[[relations]]
+to = "REQ-1797592842-ui4"
+type = "covers"
