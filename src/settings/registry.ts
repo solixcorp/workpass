@@ -11,7 +11,7 @@
 
 import type { Env } from "../env";
 
-export type SettingGroup = "organization" | "login" | "mfa" | "device-risk" | "step-up" | "activation";
+export type SettingGroup = "organization" | "login" | "mfa" | "device-risk" | "step-up" | "activation" | "profile";
 
 interface BaseDefinition {
   key: string;
@@ -52,6 +52,10 @@ export const SETTING_GROUPS: Record<SettingGroup, { label: string; description: 
   activation: {
     label: "계정 활성화",
     description: "처음 비밀번호를 설정하는 링크입니다.",
+  },
+  profile: {
+    label: "프로필 직접 수정",
+    description: "사용자가 자기 프로필의 항목을 직접 고칠 수 있는지 정합니다. 관리자는 항상 고칠 수 있습니다.",
   },
 };
 
@@ -194,6 +198,45 @@ export const SETTINGS: SettingDefinition[] = [
     min: 5,
     max: 4320,
     unit: "분",
+  },
+  {
+    key: "profile.self_edit_name",
+    envName: "PROFILE_SELF_EDIT_NAME",
+    group: "profile",
+    type: "enum",
+    label: "이름",
+    description: "관리자만으로 두면 사용자는 이름을 바꿀 수 없습니다. 바꾸지 않고 그대로 보내는 요청은 받습니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "사용자가 수정" },
+      { value: "off", label: "관리자만" },
+    ],
+  },
+  {
+    key: "profile.self_edit_phone_number",
+    envName: "PROFILE_SELF_EDIT_PHONE_NUMBER",
+    group: "profile",
+    type: "enum",
+    label: "휴대전화 번호",
+    description: "관리자만으로 두면 사용자는 번호를 바꿀 수 없지만, 저장된 번호를 확인하는 일은 할 수 있습니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "사용자가 수정" },
+      { value: "off", label: "관리자만" },
+    ],
+  },
+  {
+    key: "profile.self_edit_telegram_username",
+    envName: "PROFILE_SELF_EDIT_TELEGRAM_USERNAME",
+    group: "profile",
+    type: "enum",
+    label: "텔레그램 사용자 이름",
+    description: "관리자만으로 두면 사용자는 텔레그램 사용자 이름을 바꿀 수 없습니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "사용자가 수정" },
+      { value: "off", label: "관리자만" },
+    ],
   },
 ];
 

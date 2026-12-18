@@ -43,6 +43,10 @@ export interface Env extends Partial<WorkerBindings> {
   MFA_ALLOW_DUO?: string;
   /** "off" hides and refuses passkey sign-in everywhere. */
   LOGIN_ALLOW_PASSKEY?: string;
+  /** Whether people may edit their own name, phone number and Telegram username (admin settings); anything but "on" closes the field. */
+  PROFILE_SELF_EDIT_NAME?: string;
+  PROFILE_SELF_EDIT_PHONE_NUMBER?: string;
+  PROFILE_SELF_EDIT_TELEGRAM_USERNAME?: string;
   /** Public Fingerprint endpoint (custom subdomain) the browser agent talks to. */
   FINGERPRINT_ENDPOINT?: string;
   ENABLE_ADMIN_BOOTSTRAP?: string;

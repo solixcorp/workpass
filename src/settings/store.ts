@@ -58,6 +58,21 @@ export function invalidateSettings(env: Env): void {
   if (hit) hit.at = Number.NEGATIVE_INFINITY;
 }
 
+// Each overlay maps back to the Env it was laid over, so a caller holding a
+// cached overlay can still reach the deployment's own values.
+const overlaidOnto = new WeakMap<object, Env>();
+
+/**
+ * The Env as the deployment supplied it: follows overlays made by
+ * `applySettings` (however many are stacked) back to the first Env it did not
+ * produce. A stored value that has since been reset cannot show through.
+ */
+export function deploymentEnv(env: Env): Env {
+  let current = env;
+  for (let next = overlaidOnto.get(current); next; next = overlaidOnto.get(current)) current = next;
+  return current;
+}
+
 /**
  * The environment with stored settings laid over it. Everything downstream
  * keeps reading `env.MFA_REQUIRE` and friends; a stored value simply
@@ -73,7 +88,9 @@ export async function applySettings(env: Env): Promise<Env> {
   // How e-mail and SMS leave the system, when an administrator chose.
   Object.assign(overrides, await deliveryOverrides(env));
   if (Object.keys(overrides).length === 0) return env;
-  return { ...env, ...overrides } as Env;
+  const overlay = { ...env, ...overrides } as Env;
+  overlaidOnto.set(overlay, env);
+  return overlay;
 }
 
 export type SettingSource = "admin" | "env" | "default";

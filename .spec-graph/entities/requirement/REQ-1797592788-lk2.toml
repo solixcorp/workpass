@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797592788-lk2"
+type = "requirement"
+title = "A field an administrator closed cannot be changed by the signed-in user"
+description = "An administrator can close name, phone number or Telegram username to self-service editing in the settings page. From the next request after the setting is saved or reset, a signed-in user, including an impersonation session, cannot change a closed field through any endpoint, and a failed settings read refuses the save instead of guessing. Resubmitting a closed field unchanged is accepted, and verifying the stored phone number stays available. Administrators can still change every field."
+status = "active"
+created_at = 2026-12-18T20:19:48+09:00
+updated_at = 2026-12-18T20:19:48+09:00

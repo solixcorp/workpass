@@ -14,6 +14,7 @@ import { categoryOfKind, notifyAdmins, notifyUser } from "./notifications";
 import { sendPhoneCode, verifyPhoneCode } from "./phone-verification";
 import { smsAvailable } from "../sms/provider";
 import { readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
+import { LOCKED_FIELD_MESSAGES, lockedChange, locksFromEnv, selfEditLocks, type ProfileLocks } from "./profile-lock";
 import { hashSessionToken } from "./login-history";
 
 export const meRoutes = new Hono<{ Bindings: Env }>();
@@ -144,23 +145,44 @@ meRoutes.get("/api/me/profile", async (context) => {
     name: user.name, email: user.email, login: user.username ?? user.email,
     phoneNumber: user.phoneNumber, phoneVerified: user.phoneVerified === 1, smsAvailable: smsAvailable(context.env), twoFactorEnabled: user.twoFactor === 1,
     telegramUsername: await readTelegramUsername(context.env, me.userId),
+    // From the cached settings, so it can trail a change by up to their cache time; the save itself reads the lock fresh.
+    editable: editableFields(locksFromEnv(context.env)),
     // What the administrator keeps about this person, read-only here.
     fields: { title: fields.title ?? null, department: fields.department ?? null, organization: fields.organization ?? null, manager: fields.manager ?? null },
   });
 });
 
-/** A person may change their own name, phone number and Telegram username; a new number is unverified until it is proven. */
+const editableFields = (locks: ProfileLocks) => ({ name: !locks.name, phoneNumber: !locks.phoneNumber, telegramUsername: !locks.telegramUsername });
+
+/**
+ * A person may change their own name, phone number and Telegram username, except
+ * the ones an administrator closed; a closed field may be resubmitted unchanged.
+ * A new number is unverified until it is proven.
+ */
 meRoutes.put("/api/me/profile", async (context) => {
   const me = await requireMe(context);
   if (me instanceof Response) return me;
   const body = (await context.req.json().catch(() => null)) as Record<string, unknown> | null;
-  const checked = validateProfile({ name: body?.name, phoneNumber: body?.phoneNumber, telegramUsername: body?.telegramUsername });
-  if ("error" in checked) return context.json({ error: checked.error }, 400);
   return auditStandaloneOperation(context.env, "identity.user.self_profile_update", context.req.path, async () => {
-    if (await writeUserColumns(context.env, me.userId, checked) === "phone_conflict") {
-      return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), actorUserId: me.userId, targetUserId: me.userId };
+    const audit = { actorUserId: me.userId, targetUserId: me.userId };
+    let locks: ProfileLocks;
+    try {
+      locks = await selfEditLocks(context.env);
+    } catch {
+      return { response: Response.json({ error: "설정을 확인하지 못했습니다. 잠시 후 다시 시도하세요.", reason: "settings_unavailable" }, { status: 500 }), ...audit };
     }
-    return { response: Response.json({ saved: true }), actorUserId: me.userId, targetUserId: me.userId };
+    const row = await context.env.DB.prepare('SELECT name, "phoneNumber" AS phoneNumber FROM "user" WHERE id = ?').bind(me.userId).first<{ name: string; phoneNumber: string | null }>();
+    const current = { name: row?.name, phoneNumber: row ? row.phoneNumber : undefined, telegramUsername: row ? await readTelegramUsername(context.env, me.userId) : undefined };
+    const change = lockedChange(locks, current, body);
+    if ("field" in change) {
+      return { response: Response.json({ error: LOCKED_FIELD_MESSAGES[change.field], reason: "field_locked", field: change.field }, { status: 403 }), ...audit };
+    }
+    const checked = validateProfile(change.update);
+    if ("error" in checked) return { response: Response.json({ error: checked.error }, { status: 400 }), ...audit };
+    if (await writeUserColumns(context.env, me.userId, checked) === "phone_conflict") {
+      return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), ...audit };
+    }
+    return { response: Response.json({ saved: true }), ...audit };
   });
 });
 

@@ -84,7 +84,7 @@ describe("telegram username and profile writes", () => {
     expect((await adminPut(adminId, { fields: { telegramUsername: "Solix_dev" } })).status).toBe(400);
     expect((await stored(adminId))!.telegram).toBe("Solix_dev");
     const me = await json(await call("/api/me/profile"));
-    expect(Object.keys(me).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "phoneVerified", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
+    expect(Object.keys(me).sort()).toEqual(["editable", "email", "fields", "login", "name", "phoneNumber", "phoneVerified", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
   });
 
   test("2. malformed handles get 400 and store nothing; empty values clear it", async () => {
@@ -118,7 +118,7 @@ describe("telegram username and profile writes", () => {
   });
 
   test("3. a person saves their own handle and the change is audited", async () => {
-    const before = await db.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE event_type = 'identity.user.self_profile_update' AND target_user_id = ?").bind(adminId).first<{ n: number }>();
+    const before = await db.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE event_type = 'identity.user.self_profile_update' AND target_user_id = ? AND outcome = 'success'").bind(adminId).first<{ n: number }>();
     expect((await selfPut({ telegramUsername: "@self_handle" })).status).toBe(200);
     expect((await stored(adminId))!.telegram).toBe("self_handle");
     expect((await json(await call("/api/me/profile"))).telegramUsername).toBe("self_handle");
