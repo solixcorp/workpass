@@ -3,12 +3,13 @@ import { Link, useParams } from '@tanstack/react-router'
 import { ArrowLeftIcon, LinkIcon, ScrollTextIcon, TagsIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatDateTime } from '@/lib/format'
+import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { AttributesDialog } from './attributes-dialog'
 import { ActivationLinkDialog } from './activation-link-dialog'
@@ -31,6 +32,7 @@ type Detail = {
     lockedDown: boolean
     emailVerified: boolean
     phoneNumber: string | null
+    picture?: string | null
     twoFactorEnabled: boolean
     createdAt: string
     lastLoginAt: string | null
@@ -97,6 +99,7 @@ export function UserDetailPage() {
       <div className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border bg-card p-6">
         <div className="flex min-w-0 items-center gap-4">
           <Avatar size="lg">
+            <AvatarImage src={picturePath(user.picture) ?? undefined} alt="" />
             <AvatarFallback>{(user.name || user.email).slice(0, 2).toUpperCase()}</AvatarFallback>
           </Avatar>
           <div className="flex min-w-0 flex-col gap-1">

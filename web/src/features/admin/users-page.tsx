@@ -3,7 +3,7 @@ import { AppWindowIcon, LinkIcon, PlusIcon, ShieldIcon, TagsIcon } from 'lucide-
 import { Link } from '@tanstack/react-router'
 import { useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -41,6 +41,7 @@ import {
 } from './activation-link-dialog'
 import { apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
+import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { formatDateTime } from '@/lib/format'
 
@@ -52,6 +53,7 @@ type AdminUser = {
   email: string
   role?: string | null
   banned?: boolean | null
+  image?: string | null
   createdAt: string | Date
 }
 
@@ -153,6 +155,7 @@ export function UsersPage() {
                     <TableCell>
                       <div className="flex items-center gap-3">
                         <Avatar size="sm">
+                          <AvatarImage src={picturePath(user.image) ?? undefined} alt="" />
                           <AvatarFallback>
                             {(user.name || user.email).slice(0, 2).toUpperCase()}
                           </AvatarFallback>

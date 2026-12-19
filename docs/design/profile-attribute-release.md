@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS saml_attribute_mappings (
 
 - **Scope (R1).** A mapping belongs to the SP registration and applies to every application bound to that entity id. Provider deletion (`removeProvider`, src/applications/integration-routes.ts:82, and `DELETE /api/admin/saml-service-providers/:id`) cascades. Foreign keys are enforced (D1 default; tests/test-d1.ts:17). On D1, rows removed by `ON DELETE CASCADE` are added to `meta.changes`, so a delete that can cascade into this table counts as done when `meta.changes >= 1`, never when it equals 1 (`DELETE /api/admin/saml-service-providers/:id`, src/saml/routes.ts).
   - `updateApplication` (src/applications/store.ts:264): when a SAML application's binding changes, the `UPDATE applications` runs in one `DB.batch` with `DELETE FROM saml_attribute_mappings WHERE provider_id IN (SELECT id FROM saml_service_providers WHERE entity_id = ?old) AND NOT EXISTS (SELECT 1 FROM applications WHERE protocol = 'saml' AND binding = ?old)`, placed after the update. Chosen here: if that batch fails with exactly the R3 missing-table error, the `UPDATE` runs alone, since no rows can exist yet.
-- Chosen here: `source` has no CHECK constraint. The enum lives in new src/saml/attribute-mapping.ts (`MAPPING_SOURCES = ["name", "email", "phoneNumber", "telegramUsername"]`), because SQLite cannot widen a CHECK without rebuilding the table.
+- Chosen here: `source` has no CHECK constraint. The enum lives in new src/saml/attribute-mapping.ts (`MAPPING_SOURCES = ["name", "email", "phoneNumber", "telegramUsername"]`; `"picture"` was added by [profile-picture.md](profile-picture.md)), because SQLite cannot widen a CHECK without rebuilding the table.
 - **Routes** in src/applications/integration-routes.ts: app via `getApplication`, provider via `samlByEntity` (:40).
   - `GET /api/admin/applications/:slug/saml-attributes` → `{sources: string[], mappings: Array<{source, name}>, sharedWith: Array<{slug, name}>}`. `mappings` is in `position` order. `sharedWith` lists the other applications bound to the entity id, by name.
   - `PUT` with `{mappings: Array<{source, name}>}` replaces the list (`[]` clears). In one `DB.batch` it deletes the provider's rows and inserts with `position` = index. 200 returns the GET shape.
@@ -132,7 +132,7 @@ Checks 21–32 sign a real assertion and must pass `verifyAsServiceProvider`. Co
 30. A mapping row inserted directly with an existing-path Name leaves only the existing attribute.
 31. A mapping on SP A leaves the assertion to SP B unchanged. Rebinding A's only application removes A's rows; rebinding while another application binds A keeps them, and GET lists that application in `sharedWith`.
 32. A mapping row with Name `a b` inserted directly is skipped.
-33. Mapping `PUT` gets 400 with the matching `reason` for each of: duplicate Name, `entitlements`, `<origin>/claims/x`, source `picture`, a control character, U+FFFE, an unpaired surrogate, `display name`, 257 characters, 33 entries.
+33. Mapping `PUT` gets 400 with the matching `reason` for each of: duplicate Name, `entitlements`, `<origin>/claims/x`, a source outside `MAPPING_SOURCES`, a control character, U+FFFE, an unpaired surrogate, `display name`, 257 characters, 33 entries.
 34. Mapping `PUT` records `saml.service_provider.attribute_mapping.update` with the provider id as target; a non-admin gets 401/403.
 35. Deleting the application with its unshared provider, or the provider itself, removes its rows.
 
@@ -147,7 +147,7 @@ Each commit passes `bun run typecheck` and `bun test tests/` on its own. Commit 
 
 ## Out of scope
 
-- Profile picture (`picture` source, `user.image`).
+- Profile picture upload and storage (see [profile-picture.md](profile-picture.md), which also adds the `picture` source).
 - OIDC and WS-Fed phone format.
 - AuthnRequest intake (signing requirement, parser strictness).
 - SP metadata import.

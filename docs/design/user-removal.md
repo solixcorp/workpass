@@ -43,3 +43,12 @@ and sessions, issue back-channel logout, and enumerate all user-linked tables
 including the Better Auth schema and dynamically created tables. In particular,
 `location_proofs` is keyed by a hash rather than a user ID; determine how its
 token hash is derived before attempting cleanup.
+
+A user's profile picture lives outside D1, in the R2 bucket bound as
+`PROFILE_PICTURES`, under a random key. `"user"."image"` holds the URL, and
+nothing reconciles the bucket with the `user` table, so deleting a user leaves
+the object behind unless the deletion removes it. Enabling `remove-user` or
+`delete-user` must delete that one object: take the key from `"user"."image"`
+with `pictureKeyOf`, delete it only when `head` shows the user's id in its
+`owner` metadata, and never list or delete by prefix. See
+[profile pictures](profile-picture.md).

@@ -27,7 +27,7 @@ import {
   UsersIcon,
   UsersRoundIcon,
 } from 'lucide-react'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,6 +55,8 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar'
 import { authClient, isAdministrator } from '@/lib/auth-client'
+import { myProfileQuery } from '@/lib/me'
+import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { NotificationBell } from '@/components/notification-bell'
@@ -128,6 +130,7 @@ function NavGroup({ label, items }: { label: string; items: NavItem[] }) {
 export function AppShell() {
   const { data: session } = useQuery(sessionQuery)
   const { data: config } = useQuery(loginConfigQuery)
+  const { data: profile } = useQuery(myProfileQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const admin = isAdministrator(session)
@@ -176,6 +179,7 @@ export function AppShell() {
                 <DropdownMenuTrigger asChild>
                   <SidebarMenuButton size="lg">
                     <Avatar size="sm">
+                      <AvatarImage src={picturePath(profile?.picture) ?? undefined} alt="" />
                       <AvatarFallback>{initials(user?.name, user?.email)}</AvatarFallback>
                     </Avatar>
                     <div className="flex min-w-0 flex-col gap-0.5 leading-none">

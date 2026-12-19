@@ -20,6 +20,7 @@ const BACKEND_PATHS = [
   '/dev',
   '/_internal',
   '/application',
+  '/profile-picture',
 ]
 
 const BACKEND_TARGET = process.env.BACKEND_URL ?? 'http://localhost:8787'

@@ -5,6 +5,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -12,9 +13,11 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { ProfilePictureActions } from '@/components/profile-picture-editor'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { canEditOwn, isFieldLocked, myProfileQuery, type MyProfile } from '@/lib/me'
+import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { ChangePasswordDialog } from './change-password-dialog'
 import { ConnectedApps } from './connected-apps'
@@ -89,12 +92,29 @@ export function MyAccountPage() {
   }
   const me = profile.data
   const closedNote = '관리자가 관리하는 항목입니다.'
+  const picture = picturePath(me.picture)
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <h1 className="text-xl font-semibold">내 정보</h1>
 
       <Card title="개인 정보">
+        <Row
+          label="프로필 사진"
+          note={canEditOwn(me, 'picture') ? undefined : closedNote}
+          action={
+            canEditOwn(me, 'picture') ? (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <ProfilePictureActions endpoint="/api/me/picture" hasPicture={Boolean(picture)} onChanged={() => queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })} />
+              </div>
+            ) : undefined
+          }
+        >
+          <Avatar className="size-14">
+            <AvatarImage src={picture ?? undefined} alt="" />
+            <AvatarFallback>{(me.name || me.email).slice(0, 2).toUpperCase()}</AvatarFallback>
+          </Avatar>
+        </Row>
         <Row
           label="이름"
           note={canEditOwn(me, 'name') ? undefined : closedNote}

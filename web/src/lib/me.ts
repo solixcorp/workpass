@@ -18,7 +18,7 @@ export const notificationsQuery = queryOptions({
 })
 
 /** The profile fields an administrator may close to self-service edits. */
-export type SelfEditField = 'name' | 'phoneNumber' | 'telegramUsername'
+export type SelfEditField = 'name' | 'phoneNumber' | 'telegramUsername' | 'picture'
 
 export type MyProfile = {
   name: string
@@ -29,8 +29,10 @@ export type MyProfile = {
   smsAvailable: boolean
   twoFactorEnabled: boolean
   telegramUsername: string | null
-  /** Absent on a backend without the self-service lock: every field is open. */
-  editable?: Record<SelfEditField, boolean>
+  /** The picture's URL, or null. Absent on a backend without profile pictures: no picture. */
+  picture?: string | null
+  /** Absent on a backend without the self-service lock, and its `picture` key without profile pictures: open. */
+  editable?: Partial<Record<SelfEditField, boolean>>
   fields: { title: string | null; department: string | null; organization: string | null; manager: string | null }
 }
 

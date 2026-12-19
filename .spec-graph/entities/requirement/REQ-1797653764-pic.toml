@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797653764-pic"
+type = "requirement"
+title = "People crop their profile picture to a square in the browser, and it shows wherever their avatar does"
+description = "A user or an administrator picks an image, drags it into place, zooms, confirms, and the browser uploads one 512 by 512 JPEG; cancelling changes nothing, and a file over 15 MB or one the browser cannot open is refused with a Korean message before anything is sent. The picture shows on the account page, in the sidebar, in the users list and in the user's detail header, with initials when there is none. When an administrator has closed the field, the user sees the picture without buttons and a note that an administrator manages it; administrators can always change it. An administrator of a SAML application can send the picture's address as an attribute. The audit page names the four picture events. A backend without pictures leaves the picture fields absent, which reads as no picture and an open field, and a failed upload shows a plain error without breaking the page."
+status = "active"
+created_at = 2026-12-19T04:16:04+00:00
+updated_at = 2026-12-19T04:16:04+00:00

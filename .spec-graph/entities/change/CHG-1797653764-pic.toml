@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797653764-pic"
+type = "change"
+title = "Add the profile picture crop dialog and show the picture in the web console"
+description = "New web/src/components/profile-picture-editor.tsx: a dialog that opens a chosen file, decodes it to check it (15 MiB limit), hands react-easy-crop (6.2.5, pinned; peer range react >=16.4.0) a data: URL, offers drag, pinch, arrow keys and a native range slider for zoom, confirms with the Save button or Enter, and uploads only the 512 by 512 white-backed JPEG from web/src/lib/crop-image.ts by multipart fetch. Only a 200 with a picture URL counts as saved; a 404, plain text or the web app's own HTML shows a plain Korean error. Used on the account page (self routes, read-only with the administrator note when closed) and the admin profile tab (admin routes, outside the form's reset key). web/src/lib/picture.ts picturePath() applies the backend's recognition rule and is the only place that turns a stored image value into a path. AvatarImage over the initials in the sidebar, users list and user detail header. SAML mapping source label for picture, four audit labels, /profile-picture in the dev proxy. docs/api/backend-api-v1.md documents the picture routes, the public GET, lock key, audit events and reads; the design notes for user removal and the attribute release record the picture cleanup obligation and the new source. bun.lock gains react-easy-crop 6.2.5 and normalize-wheel 1.0.1 only. Validation: bun run --cwd web lint and bun run web:build exit 0, bun install --frozen-lockfile exits 0, picturePath checked on 17 inputs. Not run in a browser and not run against the picture backend."
+status = "resolved"
+created_at = 2026-12-19T04:16:04+00:00
+updated_at = 2026-12-19T04:16:04+00:00
+
+[[relations]]
+to = "REQ-1797653764-pic"
+type = "covers"

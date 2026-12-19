@@ -1,12 +1,15 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { ProfilePictureActions } from '@/components/profile-picture-editor'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch, ApiError } from '@/lib/api'
+import { picturePath } from '@/lib/picture'
 import { Failed, Loading, Panel, useUserData } from './shared'
 
 type Profile = {
@@ -15,6 +18,7 @@ type Profile = {
   email: string
   phoneNumber: string | null
   telegramUsername: string | null
+  picture?: string | null
   fields: Record<string, string>
   schema: Array<{ key: string; label: string; group: 'identity' | 'work' | 'contact' | 'locale' }>
 }
@@ -41,7 +45,31 @@ export function ProfileTab({ id }: { id: string }) {
   const query = useUserData<Profile>(id, 'profile')
   if (query.isPending) return <Loading />
   if (query.error) return <Failed what="프로필" />
-  return <ProfileForm key={JSON.stringify(query.data)} id={id} profile={query.data} />
+  // The picture changes through its own requests, so it stays out of the key: a new picture must not reset unsaved edits below.
+  return (
+    <div className="flex flex-col gap-8">
+      <PicturePanel id={id} profile={query.data} />
+      <ProfileForm key={JSON.stringify({ ...query.data, picture: null })} id={id} profile={query.data} />
+    </div>
+  )
+}
+
+function PicturePanel({ id, profile }: { id: string; profile: Profile }) {
+  const queryClient = useQueryClient()
+  const picture = picturePath(profile.picture)
+  return (
+    <Panel title="프로필 사진" description="정사각형으로 잘라 올립니다. 사용자가 직접 바꾸지 못하게 해 두어도 관리자는 바꿀 수 있습니다.">
+      <div className="flex flex-wrap items-center gap-4">
+        <Avatar className="size-16">
+          <AvatarImage src={picture ?? undefined} alt="" />
+          <AvatarFallback>{(profile.name || profile.email).slice(0, 2).toUpperCase()}</AvatarFallback>
+        </Avatar>
+        <div className="flex flex-wrap items-center gap-2">
+          <ProfilePictureActions endpoint={`/api/admin/users/${id}/picture`} hasPicture={Boolean(picture)} onChanged={() => queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })} />
+        </div>
+      </div>
+    </Panel>
+  )
 }
 
 function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
