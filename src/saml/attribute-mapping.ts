@@ -13,9 +13,10 @@
 
 import type { Env } from "../env";
 import { claimNamespace, type SamlReleasedAttribute } from "../claims/protocol-claims";
+import { recognizedPicture } from "../users/picture";
 import { ATTRIBUTE_NAME_FORMAT_BASIC, ATTRIBUTE_NAME_FORMAT_URI } from "./assertion";
 
-export const MAPPING_SOURCES = ["name", "email", "phoneNumber", "telegramUsername"] as const;
+export const MAPPING_SOURCES = ["name", "email", "phoneNumber", "telegramUsername", "picture"] as const;
 export type MappingSource = (typeof MAPPING_SOURCES)[number];
 
 export interface MappingEntry {
@@ -163,14 +164,15 @@ export async function mappedSamlAttributes(
   // The column is named without quotes: a double-quoted name that matches no
   // column is read as a string literal, which would release the column name.
   const user = await env.DB.prepare(
-    'SELECT name, email, "phoneNumber", telegramUsername FROM "user" WHERE id = ?',
-  ).bind(userId).first<{ name: unknown; email: unknown; phoneNumber: unknown; telegramUsername: unknown }>();
+    'SELECT name, email, "phoneNumber", image, telegramUsername FROM "user" WHERE id = ?',
+  ).bind(userId).first<{ name: unknown; email: unknown; phoneNumber: unknown; image: unknown; telegramUsername: unknown }>();
   if (!user) return existing;
   const values: Record<MappingSource, string | null> = {
     name: releasableText(user.name),
     email: releasableText(user.email),
     phoneNumber: releasablePhone(user.phoneNumber),
     telegramUsername: releasableText(user.telegramUsername),
+    picture: releasableText(recognizedPicture(env, user.image)),
   };
 
   const added: SamlReleasedAttribute[] = [];

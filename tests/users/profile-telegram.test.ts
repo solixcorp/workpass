@@ -79,12 +79,12 @@ describe("telegram username and profile writes", () => {
 
   test("1. the admin profile read has the contract's keys, and telegramUsername stays out of fields", async () => {
     const profile = await adminGet(adminId);
-    expect(Object.keys(profile).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "schema", "telegramUsername"]);
+    expect(Object.keys(profile).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername"]);
     expect(profile.fields).not.toHaveProperty("telegramUsername");
     expect((await adminPut(adminId, { fields: { telegramUsername: "Solix_dev" } })).status).toBe(400);
     expect((await stored(adminId))!.telegram).toBe("Solix_dev");
     const me = await json(await call("/api/me/profile"));
-    expect(Object.keys(me).sort()).toEqual(["editable", "email", "fields", "login", "name", "phoneNumber", "phoneVerified", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
+    expect(Object.keys(me).sort()).toEqual(["editable", "email", "fields", "login", "name", "phoneNumber", "phoneVerified", "picture", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
   });
 
   test("2. malformed handles get 400 and store nothing; empty values clear it", async () => {

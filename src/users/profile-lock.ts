@@ -1,6 +1,6 @@
 /**
- * The administrator's lock on self-service editing of name, phone number and
- * Telegram username. The lock is read fresh on every self-service save, so a
+ * The administrator's lock on self-service editing of name, phone number,
+ * Telegram username and profile picture. The lock is read fresh on every self-service save, so a
  * change an administrator saves applies to the very next request, whatever an
  * isolate has cached. Administrator routes never consult it.
  */
@@ -10,24 +10,31 @@ import { settingDefinition } from "../settings/registry";
 import { deploymentEnv } from "../settings/store";
 import { normalizeName, normalizePhoneNumber, normalizeTelegramUsername } from "./profile";
 
-export type LockableField = "name" | "phoneNumber" | "telegramUsername";
+export type LockableField = "name" | "phoneNumber" | "telegramUsername" | "picture";
+
+/** The lockable fields a PUT /api/me/profile body can carry; the picture has routes of its own. */
+export type ProfileTextField = Exclude<LockableField, "picture">;
 
 /** `true` means the field is closed to self-service editing. */
 export type ProfileLocks = Record<LockableField, boolean>;
 
 /** In the order a refused request reports them. */
-export const LOCKABLE_FIELDS: readonly LockableField[] = ["name", "phoneNumber", "telegramUsername"];
+export const LOCKABLE_FIELDS: readonly LockableField[] = ["name", "phoneNumber", "telegramUsername", "picture"];
+
+const TEXT_FIELDS: readonly ProfileTextField[] = ["name", "phoneNumber", "telegramUsername"];
 
 export const LOCK_SETTING_KEYS: Record<LockableField, string> = {
   name: "profile.self_edit_name",
   phoneNumber: "profile.self_edit_phone_number",
   telegramUsername: "profile.self_edit_telegram_username",
+  picture: "profile.self_edit_picture",
 };
 
 export const LOCKED_FIELD_MESSAGES: Record<LockableField, string> = {
   name: "이름은 관리자가 관리하므로 직접 바꿀 수 없습니다.",
   phoneNumber: "휴대전화 번호는 관리자가 관리하므로 직접 바꿀 수 없습니다.",
   telegramUsername: "텔레그램 사용자 이름은 관리자가 관리하므로 직접 바꿀 수 없습니다.",
+  picture: "프로필 사진은 관리자가 관리하므로 직접 바꿀 수 없습니다.",
 };
 
 function envName(field: LockableField): string {
@@ -53,7 +60,7 @@ function fromEnv(env: Env, field: LockableField): boolean {
 
 /** The locks as an Env (a request's overlay included) states them; may lag a stored change by the settings cache. */
 export function locksFromEnv(env: Env): ProfileLocks {
-  return { name: fromEnv(env, "name"), phoneNumber: fromEnv(env, "phoneNumber"), telegramUsername: fromEnv(env, "telegramUsername") };
+  return { name: fromEnv(env, "name"), phoneNumber: fromEnv(env, "phoneNumber"), telegramUsername: fromEnv(env, "telegramUsername"), picture: fromEnv(env, "picture") };
 }
 
 /** Reads the stored rows with no cache. Throws when the read fails, so a caller never guesses. */
@@ -74,7 +81,7 @@ export async function selfEditLocks(env: Env): Promise<ProfileLocks> {
   return locks;
 }
 
-const NORMALIZERS: Record<LockableField, (value: unknown) => string | null | undefined> = {
+const NORMALIZERS: Record<ProfileTextField, (value: unknown) => string | null | undefined> = {
   name: normalizeName,
   phoneNumber: normalizePhoneNumber,
   telegramUsername: normalizeTelegramUsername,
@@ -83,7 +90,7 @@ const NORMALIZERS: Record<LockableField, (value: unknown) => string | null | und
 /** An undefined normal form (not a string, or null where null is not allowed) equals nothing, itself included. */
 const sameValue = (a: string | null | undefined, b: string | null | undefined): boolean => a !== undefined && b !== undefined && a === b;
 
-export type SubmittedProfile = Partial<Record<LockableField, unknown>>;
+export type SubmittedProfile = Partial<Record<ProfileTextField, unknown>>;
 
 /**
  * Drops each closed field the body resubmits unchanged and refuses the first
@@ -93,12 +100,12 @@ export type SubmittedProfile = Partial<Record<LockableField, unknown>>;
  */
 export function lockedChange(
   locks: ProfileLocks,
-  current: Record<LockableField, unknown>,
+  current: Record<ProfileTextField, unknown>,
   body: unknown,
-): { field: LockableField } | { update: SubmittedProfile } {
+): { field: ProfileTextField } | { update: SubmittedProfile } {
   const submitted = body && typeof body === "object" ? body as Record<string, unknown> : {};
   const update: SubmittedProfile = {};
-  for (const field of LOCKABLE_FIELDS) {
+  for (const field of TEXT_FIELDS) {
     const value = submitted[field];
     if (value === undefined) continue;
     if (locks[field]) {

@@ -1,6 +1,6 @@
 /**
  * Operator provisioning: guarantee every R2 bucket named in wrangler.jsonc
- * (AUDIT_BACKUP and APPLICATION_ICONS) exists before the worker referencing it deploys.
+ * (AUDIT_BACKUP, APPLICATION_ICONS and PROFILE_PICTURES) exists before the worker referencing it deploys.
  *
  * Idempotent — safe to run before every deploy (wired as the `predeploy`
  * lifecycle hook, so `bun run deploy` provisions first) and as part of the

@@ -14,6 +14,7 @@ import { categoryOfKind, notifyAdmins, notifyUser } from "./notifications";
 import { sendPhoneCode, verifyPhoneCode } from "./phone-verification";
 import { smsAvailable } from "../sms/provider";
 import { readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
+import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { LOCKED_FIELD_MESSAGES, lockedChange, locksFromEnv, selfEditLocks, type ProfileLocks } from "./profile-lock";
 import { hashSessionToken } from "./login-history";
 
@@ -135,8 +136,8 @@ meRoutes.get("/api/me/profile", async (context) => {
   const me = await requireMe(context);
   if (me instanceof Response) return me;
   const user = await context.env.DB.prepare(
-    `SELECT name, email, username, "phoneNumber" AS phoneNumber, "phoneNumberVerified" AS phoneVerified, "twoFactorEnabled" AS twoFactor FROM "user" WHERE id = ?`,
-  ).bind(me.userId).first<{ name: string; email: string; username: string | null; phoneNumber: string | null; phoneVerified: number | null; twoFactor: number | null }>();
+    `SELECT name, email, username, "phoneNumber" AS phoneNumber, "phoneNumberVerified" AS phoneVerified, "twoFactorEnabled" AS twoFactor, image FROM "user" WHERE id = ?`,
+  ).bind(me.userId).first<{ name: string; email: string; username: string | null; phoneNumber: string | null; phoneVerified: number | null; twoFactor: number | null; image: string | null }>();
   if (!user) return context.json({ error: "사용자를 찾을 수 없습니다." }, 404);
   const profile = await context.env.DB.prepare("SELECT data FROM user_profiles WHERE user_id = ?").bind(me.userId).first<{ data: string }>().catch(() => null);
   let fields: Record<string, string> = {};
@@ -145,6 +146,7 @@ meRoutes.get("/api/me/profile", async (context) => {
     name: user.name, email: user.email, login: user.username ?? user.email,
     phoneNumber: user.phoneNumber, phoneVerified: user.phoneVerified === 1, smsAvailable: smsAvailable(context.env), twoFactorEnabled: user.twoFactor === 1,
     telegramUsername: await readTelegramUsername(context.env, me.userId),
+    picture: recognizedPicture(context.env, user.image),
     // From the cached settings, so it can trail a change by up to their cache time; the save itself reads the lock fresh.
     editable: editableFields(locksFromEnv(context.env)),
     // What the administrator keeps about this person, read-only here.
@@ -152,7 +154,7 @@ meRoutes.get("/api/me/profile", async (context) => {
   });
 });
 
-const editableFields = (locks: ProfileLocks) => ({ name: !locks.name, phoneNumber: !locks.phoneNumber, telegramUsername: !locks.telegramUsername });
+const editableFields = (locks: ProfileLocks) => ({ name: !locks.name, phoneNumber: !locks.phoneNumber, telegramUsername: !locks.telegramUsername, picture: !locks.picture });
 
 /**
  * A person may change their own name, phone number and Telegram username, except
@@ -183,6 +185,52 @@ meRoutes.put("/api/me/profile", async (context) => {
       return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), ...audit };
     }
     return { response: Response.json({ saved: true }), ...audit };
+  });
+});
+
+const settingsUnavailable = () => Response.json({ error: "설정을 확인하지 못했습니다. 잠시 후 다시 시도하세요.", reason: "settings_unavailable" }, { status: 500 });
+const pictureLocked = () => Response.json({ error: LOCKED_FIELD_MESSAGES.picture, reason: "field_locked", field: "picture" }, { status: 403 });
+
+/** A person may upload their own picture unless an administrator closed the field. */
+meRoutes.post("/api/me/picture", async (context) => {
+  const me = await requireMe(context);
+  if (me instanceof Response) return me;
+  return auditStandaloneOperation(context.env, "identity.user.self_picture_update", context.req.path, async () => {
+    const audit = { actorUserId: me.userId, targetUserId: me.userId };
+    let locks: ProfileLocks;
+    try {
+      locks = await selfEditLocks(context.env);
+    } catch {
+      return { response: settingsUnavailable(), ...audit };
+    }
+    if (locks.picture) return { response: pictureLocked(), ...audit };
+    if (!context.env.PROFILE_PICTURES) return { response: pictureFailure("storage_unavailable"), ...audit };
+    const upload = await readPictureUpload(context.req.raw);
+    if ("failure" in upload) return { response: pictureFailure(upload.failure), ...audit };
+    const stored = await storePicture(context.env, me.userId, upload.bytes, upload.contentType);
+    if (!stored.ok) return { response: pictureFailure(stored.reason), ...audit };
+    return { response: Response.json({ picture: stored.picture }), ...audit, eventContext: { contentType: upload.contentType, size: upload.bytes.byteLength } };
+  });
+});
+
+/** Removing the picture is refused while the field is closed, unless there is no picture of ours to remove. */
+meRoutes.delete("/api/me/picture", async (context) => {
+  const me = await requireMe(context);
+  if (me instanceof Response) return me;
+  return auditStandaloneOperation(context.env, "identity.user.self_picture_remove", context.req.path, async () => {
+    const audit = { actorUserId: me.userId, targetUserId: me.userId };
+    let locks: ProfileLocks;
+    try {
+      locks = await selfEditLocks(context.env);
+    } catch {
+      return { response: settingsUnavailable(), ...audit };
+    }
+    if (locks.picture) {
+      const row = await context.env.DB.prepare('SELECT image FROM "user" WHERE id = ?').bind(me.userId).first<{ image: string | null }>();
+      return { response: recognizedPicture(context.env, row?.image) === null ? Response.json({ deleted: true }) : pictureLocked(), ...audit };
+    }
+    const removed = await removePicture(context.env, me.userId);
+    return { response: removed.ok ? Response.json({ deleted: true }) : pictureFailure(removed.reason), ...audit };
   });
 });
 

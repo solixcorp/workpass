@@ -238,6 +238,19 @@ export const SETTINGS: SettingDefinition[] = [
       { value: "off", label: "관리자만" },
     ],
   },
+  {
+    key: "profile.self_edit_picture",
+    envName: "PROFILE_SELF_EDIT_PICTURE",
+    group: "profile",
+    type: "enum",
+    label: "프로필 사진",
+    description: "관리자만으로 두면 사용자는 프로필 사진을 바꾸거나 지울 수 없습니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "사용자가 수정" },
+      { value: "off", label: "관리자만" },
+    ],
+  },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((definition) => [definition.key, definition]));

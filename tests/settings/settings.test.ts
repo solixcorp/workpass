@@ -6,6 +6,7 @@ import { createTestD1 } from "../test-d1";
 import { applySettings, invalidateSettings, resolveSettings, saveSetting } from "../../src/settings/store";
 import { ensureApplicationTables } from "../../src/db/schema";
 import { mfaPolicy, passkeyAllowed } from "../../src/mfa/policy";
+import { selfEditLocks } from "../../src/users/profile-lock";
 
 const ORIGIN = "http://127.0.0.1:8787";
 
@@ -195,6 +196,24 @@ describe("admin settings", () => {
     expect((await call("/api/admin/settings/mfa.require", { method: "PUT", body: { value: "bogus" } })).status).toBe(400);
     // Device assessment is not a setting: there is no mode to switch.
     expect((await call("/api/admin/settings/fingerprint.mode", { method: "PUT", body: { value: "enforce" } })).status).toBe(404);
+  });
+
+  test("23. a stored row for an unregistered key is ignored everywhere and cannot be changed or reset", async () => {
+    // Pins what a release that does not know a key does with its row (a rollback keeps profile.self_edit_picture this way).
+    const key = "profile.self_edit_unregistered";
+    invalidateSettings(env);
+    const before = { ...(await applySettings(env)) };
+    await db.prepare("INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES (?, 'off', 'someone', '2026-01-01T00:00:00Z')").bind(key).run();
+    invalidateSettings(env);
+    expect({ ...(await applySettings(env)) }).toEqual(before);
+    const listed = await (await call("/api/admin/settings")).json() as any;
+    expect(listed.settings.map((s: any) => s.key)).not.toContain(key);
+    expect(await selfEditLocks(env)).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: false });
+    expect((await call(`/api/admin/settings/${key}`, { method: "PUT", body: { value: "on" } })).status).toBe(404);
+    expect((await call(`/api/admin/settings/${key}`, { method: "DELETE" })).status).toBe(404);
+    expect(await db.prepare("SELECT value FROM app_settings WHERE key = ?").bind(key).first()).toEqual({ value: "off" });
+    await db.prepare("DELETE FROM app_settings WHERE key = ?").bind(key).run();
+    invalidateSettings(env);
   });
 
   test("the organization name is a validated text setting that reaches the login config", async () => {

@@ -426,7 +426,7 @@ describe("released attributes", () => {
     const bad = ["a b", " lead", "trail ", "x".repeat(257), "a\u0001b", "a\u007fb", "a\uFFFEb", "a\uFFFFb", "a:b\u0085c", "a:b\u2028c", "1abc", "-abc", "a:", "a\nb", "a<b c", "héllo"];
     for (const [position, name] of bad.entries()) await insertRow(A.id, position, "name", name);
     await insertRow(A.id, bad.length, "phoneNumber", "ok_name");
-    await insertRow(A.id, bad.length + 1, "picture", "from.picture");
+    await insertRow(A.id, bad.length + 1, "avatar", "from.avatar");
     expect(await attributesOf(A)).toEqual([{ name: "ok_name", nameFormat: ATTRIBUTE_FORMAT_BASIC, values: ["+821012345678"] }]);
   });
 
@@ -441,7 +441,7 @@ describe("released attributes", () => {
 describe("administrator routes", () => {
   test("GET lists the sources and the mappings in position order, PUT replaces and clears", async () => {
     const empty = await json(await call(`/api/admin/applications/${A.slug}/saml-attributes`));
-    expect(empty).toEqual({ sources: ["name", "email", "phoneNumber", "telegramUsername"], mappings: [], sharedWith: [] });
+    expect(empty).toEqual({ sources: ["name", "email", "phoneNumber", "telegramUsername", "picture"], mappings: [], sharedWith: [] });
     const put = await putMapping(A.slug, [
       { source: "telegramUsername", name: "tg" },
       { source: "name", name: " displayName " },
@@ -449,7 +449,7 @@ describe("administrator routes", () => {
     ]);
     expect(put.status).toBe(200);
     const expected = {
-      sources: ["name", "email", "phoneNumber", "telegramUsername"],
+      sources: ["name", "email", "phoneNumber", "telegramUsername", "picture"],
       mappings: [{ source: "telegramUsername", name: "tg" }, { source: "name", name: "displayName" }, { source: "name", name: "urn:oid:2.5.4.42" }],
       sharedWith: [],
     };
@@ -482,7 +482,7 @@ describe("administrator routes", () => {
     { title: "a duplicate Name", mappings: [{ source: "name", name: "displayName" }, { source: "email", name: "displayName" }], reason: "duplicate_name", error: "같은 속성 이름이 두 번 있습니다.", index: 1 },
     { title: "entitlements", mappings: [{ source: "name", name: "ok" }, { source: "name", name: "entitlements" }], reason: "reserved_name", error: "이 속성 이름은 시스템이 이미 씁니다.", index: 1 },
     { title: "a Name under the claim namespace", mappings: [{ source: "name", name: `${ORIGIN}/claims/x` }], reason: "reserved_name", error: "이 속성 이름은 시스템이 이미 씁니다.", index: 0 },
-    { title: "the source picture", mappings: [{ source: "picture", name: "photo" }], reason: "unknown_source", error: "알 수 없는 원본 항목입니다.", index: 0 },
+    { title: "a source outside the enum", mappings: [{ source: "avatar", name: "photo" }], reason: "unknown_source", error: "알 수 없는 원본 항목입니다.", index: 0 },
     { title: "a control character", mappings: [{ source: "name", name: "a\u0001b" }], reason: "invalid_name", error: "속성 이름이 올바르지 않습니다.", index: 0 },
     { title: "a tab inside the Name", mappings: [{ source: "name", name: "a\tb" }], reason: "invalid_name", error: "속성 이름이 올바르지 않습니다.", index: 0 },
     { title: "U+FFFE", mappings: [{ source: "name", name: "a\uFFFEb" }], reason: "invalid_name", error: "속성 이름이 올바르지 않습니다.", index: 0 },

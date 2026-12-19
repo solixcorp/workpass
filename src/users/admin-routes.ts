@@ -12,6 +12,7 @@ import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { describeDevice } from "./device";
 import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
+import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { effectiveEntitlements } from "../entitlements/store";
 
 export const userDetailRoutes = new Hono<{ Bindings: Env }>();
@@ -24,11 +25,11 @@ userDetailRoutes.use("/users/:id/*", async (context, next) => {
 async function userRow(env: Env, id: string) {
   return env.DB.prepare(
     `SELECT id, name, email, username, role, banned, "emailVerified" AS emailVerified, "phoneNumber" AS phoneNumber,
-            "phoneNumberVerified" AS phoneVerified, "twoFactorEnabled" AS twoFactor, "createdAt" AS createdAt
+            "phoneNumberVerified" AS phoneVerified, "twoFactorEnabled" AS twoFactor, "createdAt" AS createdAt, image
      FROM "user" WHERE id = ?`,
   ).bind(id).first<{
     id: string; name: string; email: string; username: string | null; role: string | null; banned: number | null;
-    emailVerified: number | null; phoneNumber: string | null; phoneVerified: number | null; twoFactor: number | null; createdAt: unknown;
+    emailVerified: number | null; phoneNumber: string | null; phoneVerified: number | null; twoFactor: number | null; createdAt: unknown; image: string | null;
   }>();
 }
 
@@ -53,7 +54,7 @@ userDetailRoutes.get("/users/:id/detail", async (context) => {
       active: !user.banned, lockedDown: lockdown !== null, emailVerified: user.emailVerified === 1,
       phoneNumber: user.phoneNumber, phoneVerified: user.phoneVerified === 1,
       twoFactorEnabled: user.twoFactor === 1, createdAt: user.createdAt, lastLoginAt: last?.at ?? null,
-      openReports: reports?.n ?? 0,
+      openReports: reports?.n ?? 0, picture: recognizedPicture(context.env, user.image),
     },
   });
 });
@@ -245,6 +246,7 @@ userDetailRoutes.get("/users/:id/profile", async (context) => {
   return context.json({
     login: user.username ?? user.email, name: user.name, email: user.email, phoneNumber: user.phoneNumber,
     telegramUsername: await readTelegramUsername(context.env, id),
+    picture: recognizedPicture(context.env, user.image),
     fields: await readProfile(context.env, id),
     schema: PROFILE_FIELDS,
   });
@@ -273,5 +275,33 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
       ).bind(id, JSON.stringify(merged), admin.userId, new Date().toISOString()).run();
     }
     return { response: Response.json({ saved: true }), actorUserId: admin.userId, targetUserId: id };
+  });
+});
+
+userDetailRoutes.post("/users/:id/picture", async (context) => {
+  const admin = await requireAdministrator(context);
+  if (admin instanceof Response) return admin;
+  const id = context.req.param("id");
+  if (!await userRow(context.env, id)) return pictureFailure("not_found");
+  return auditStandaloneOperation(context.env, "identity.user.picture_update", context.req.path, async () => {
+    const audit = { actorUserId: admin.userId, targetUserId: id };
+    if (!context.env.PROFILE_PICTURES) return { response: pictureFailure("storage_unavailable"), ...audit };
+    const upload = await readPictureUpload(context.req.raw);
+    if ("failure" in upload) return { response: pictureFailure(upload.failure), ...audit };
+    const stored = await storePicture(context.env, id, upload.bytes, upload.contentType);
+    if (!stored.ok) return { response: pictureFailure(stored.reason), ...audit };
+    return { response: Response.json({ picture: stored.picture }), ...audit, eventContext: { contentType: upload.contentType, size: upload.bytes.byteLength } };
+  });
+});
+
+userDetailRoutes.delete("/users/:id/picture", async (context) => {
+  const admin = await requireAdministrator(context);
+  if (admin instanceof Response) return admin;
+  const id = context.req.param("id");
+  if (!await userRow(context.env, id)) return pictureFailure("not_found");
+  return auditStandaloneOperation(context.env, "identity.user.picture_remove", context.req.path, async () => {
+    const audit = { actorUserId: admin.userId, targetUserId: id };
+    const removed = await removePicture(context.env, id);
+    return { response: removed.ok ? Response.json({ deleted: true }) : pictureFailure(removed.reason), ...audit };
   });
 });

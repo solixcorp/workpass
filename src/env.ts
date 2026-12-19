@@ -47,6 +47,7 @@ export interface Env extends Partial<WorkerBindings> {
   PROFILE_SELF_EDIT_NAME?: string;
   PROFILE_SELF_EDIT_PHONE_NUMBER?: string;
   PROFILE_SELF_EDIT_TELEGRAM_USERNAME?: string;
+  PROFILE_SELF_EDIT_PICTURE?: string;
   /** Public Fingerprint endpoint (custom subdomain) the browser agent talks to. */
   FINGERPRINT_ENDPOINT?: string;
   ENABLE_ADMIN_BOOTSTRAP?: string;
@@ -183,6 +184,8 @@ export interface Env extends Partial<WorkerBindings> {
   ENABLE_DEV_MOCKS?: string;
   /** R2 bucket holding application icons (uploaded by administrators). */
   APPLICATION_ICONS?: R2Bucket;
+  /** Private R2 bucket holding profile pictures; served only through /profile-picture/{key}. */
+  PROFILE_PICTURES?: R2Bucket;
   /** Access requests (docs/design/access-requests.md): best-effort reviewer notification webhook. */
   ACCESS_REQUEST_WEBHOOK_URL?: string;
   /**

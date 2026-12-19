@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797653685-pc1"
+type = "change"
+title = "Store profile pictures in R2 and serve, lock and release them"
+description = "Add the PROFILE_PICTURES R2 binding for the private bucket internal-auth-profile-pictures and route /profile-picture/* to the Worker. Add src/users/picture.ts (PNG, JPEG and WebP sniffed from the leading bytes, a byte-counted 1 MiB upload limit, random 32-hex object keys, compare-and-set replace and remove that retire only objects the same user uploaded) and the public GET /profile-picture/{key}, served with nosniff, a sandboxing CSP and an immutable cache. Add POST and DELETE on /api/admin/users/:id/picture and /api/me/picture, audited as identity.user.picture_update, picture_remove, self_picture_update and self_picture_remove. Add picture to both profile GETs, the admin detail and editable, the fourth lock key profile.self_edit_picture and PROFILE_SELF_EDIT_PICTURE, and picture as a SAML mapping source. No schema change, migration, secret, variable or data change: user.image keeps its column, an unset lock means open, and the provisioning script already ensures every bucket named in wrangler.jsonc. Validation: new tests in tests/users/profile-picture.test.ts, with an in-memory R2 in tests/helpers/test-r2.ts; the full suite, typecheck and the build check pass. The new tests failed before the change because the routes and the field did not exist; the unregistered-setting-row and rollback pins in tests/settings and tests/saml already held."
+status = "resolved"
+created_at = 2026-12-19T13:14:45+09:00
+updated_at = 2026-12-19T13:14:45+09:00
+
+[[relations]]
+to = "REQ-1797653685-pc1"
+type = "covers"

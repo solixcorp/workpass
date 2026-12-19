@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797653685-pc1"
+type = "requirement"
+title = "Profile pictures are uploaded, served, lockable and releasable, and deploying or rolling back loses no data"
+description = "An administrator or a user can upload a JPEG, PNG or WebP of at most 1 MiB, replace it or remove it, and the picture is served publicly by an unguessable key as an image only. An administrator can close self-service picture changes. A SAML service provider can receive the picture URL under a mapped Name. A value in user.image that is not a profile picture URL is never deleted from storage. Rolling out needs no schema change, migration, secret or variable, and neither rolling out nor rolling back deletes or rewrites existing data."
+status = "active"
+created_at = 2026-12-19T13:14:45+09:00
+updated_at = 2026-12-19T13:14:45+09:00

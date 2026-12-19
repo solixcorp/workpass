@@ -44,7 +44,8 @@
       "/health",
       "/dev/*",
       "/_internal/*",
-      "/application/*"
+      "/application/*",
+      "/profile-picture/*"
     ]
   },
   // D1 lives in Seoul (ICN). Smart Placement left the Worker in the visitor's
@@ -94,6 +95,10 @@
     {
       "binding": "APPLICATION_ICONS",
       "bucket_name": "internal-auth-application-icons"
+    },
+    {
+      "binding": "PROFILE_PICTURES",
+      "bucket_name": "internal-auth-profile-pictures"
     }
   ]
 }
