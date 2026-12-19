@@ -104,6 +104,20 @@ export async function deploymentStatus(gate: Gate): Promise<DeploymentStatus> {
   };
 }
 
+/** The deployment history, newest last. */
+export async function deploymentsList(gate: Gate): Promise<Array<{ id: string; createdAt: string; versions: Array<{ versionId: string; percentage: number }> }>> {
+  const result = await gate.exec([...WRANGLER, "deployments", "list", "--json"]);
+  ensureOk(result, "deployments list");
+  const parsed = extractJson(result.stdout) as Array<{ id: string; created_on: string; versions: Array<{ version_id: string; percentage: number }> }>;
+  return parsed
+    .map((entry) => ({
+      id: entry.id,
+      createdAt: entry.created_on,
+      versions: entry.versions.map((version) => ({ versionId: version.version_id, percentage: version.percentage })),
+    }))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
 export interface VersionSummary {
   id: string;
   number: number | null;
@@ -123,6 +137,11 @@ export interface VersionView {
   id: string;
   number: number | null;
   uploadedAt: string | null;
+  author: string | null;
+  /** `workers/triggered_by` ("version_upload", "secret", ...) */
+  trigger: string | null;
+  /** `workers/message` */
+  message: string | null;
   bindings: Array<Record<string, unknown> & { name: string; type: string }>;
   runtime: Record<string, unknown>;
   script: Record<string, unknown>;
@@ -134,13 +153,17 @@ export async function versionView(gate: Gate, id: string): Promise<VersionView> 
   const parsed = extractJson(result.stdout) as {
     id: string;
     number?: number;
-    metadata?: { created_on?: string };
+    metadata?: { created_on?: string; author_email?: string };
+    annotations?: Record<string, string | undefined>;
     resources?: { bindings?: VersionView["bindings"]; script_runtime?: Record<string, unknown>; script?: Record<string, unknown> };
   };
   return {
     id: parsed.id,
     number: parsed.number ?? null,
     uploadedAt: parsed.metadata?.created_on ?? null,
+    author: parsed.metadata?.author_email ?? null,
+    trigger: parsed.annotations?.["workers/triggered_by"] ?? null,
+    message: parsed.annotations?.["workers/message"] ?? null,
     bindings: parsed.resources?.bindings ?? [],
     runtime: parsed.resources?.script_runtime ?? {},
     script: parsed.resources?.script ?? {},

@@ -1,4 +1,6 @@
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import type { SourceFile } from "../../scripts/rollout/live-data";
+import { parseAcknowledged } from "../../scripts/rollout/live-data";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_TIMING, Interrupted, type Timing } from "../../scripts/rollout/context";
@@ -15,6 +17,25 @@ export function expectedSchema(): Promise<SchemaShape> {
   expectedPromise ??= computeExpectedSchema();
   return expectedPromise;
 }
+
+let sourceFiles: SourceFile[] | null = null;
+/** The repository's own src/, which the tool reads to tell tables made by this code from the rest. */
+export function repoSourceFiles(): SourceFile[] {
+  if (!sourceFiles) {
+    sourceFiles = [];
+    const walk = (directory: string): void => {
+      for (const entry of readdirSync(directory)) {
+        const path = join(directory, entry);
+        if (statSync(path).isDirectory()) walk(path);
+        else if (path.endsWith(".ts")) sourceFiles!.push({ path, text: readFileSync(path, "utf8") });
+      }
+    };
+    walk("src");
+  }
+  return sourceFiles;
+}
+
+export const ACKNOWLEDGED_TEXT = readFileSync("scripts/rollout/acknowledged-live-data.txt", "utf8");
 
 export interface Missing {
   table?: string;
@@ -34,13 +55,20 @@ export interface Setup {
 }
 
 /** A production whose schema is the expected one, minus what `missing` removes, plus a table the migration does not create. */
-export async function setup(options: { missing?: Missing[]; lag?: number } = {}): Promise<Setup> {
+export async function setup(options: { missing?: Missing[]; lag?: number; acknowledged?: string } = {}): Promise<Setup> {
   const expected = await expectedSchema();
   const cwd = mkdtempSync(join(tmpdir(), "rollout-test-"));
   copyFileSync("wrangler.jsonc", join(cwd, "wrangler.jsonc"));
   const live = structuredClone(expected);
-  live.tables.oauth1_consumers = ["consumer_key", "name"];
+  live.tables.oauth1_consumers = ["consumer_key", "consumer_name", "sealed_secret", "disabled", "created_at"];
   live.indexes.oauth1_nonce_expiry_idx = "oauth1_consumers";
+  // What production holds today and the acknowledged list names: tables and columns that no code in this tree creates.
+  const acknowledged = parseAcknowledged(ACKNOWLEDGED_TEXT);
+  for (const table of acknowledged.tables.keys()) live.tables[table] = ["id", "data"];
+  for (const key of acknowledged.columns.keys()) {
+    const [table, column] = key.split(".") as [string, string];
+    live.tables[table] = [...(live.tables[table] ?? []), column];
+  }
   for (const missing of options.missing ?? []) {
     if (missing.table) delete live.tables[missing.table];
     if (missing.column) live.tables[missing.column[0]] = live.tables[missing.column[0]]!.filter((column) => column !== missing.column![1]);
@@ -64,6 +92,8 @@ export async function setup(options: { missing?: Missing[]; lag?: number } = {})
       },
       randomToken: () => TOKEN,
       expectedSchema: async () => expected,
+      readSourceFiles: repoSourceFiles,
+      readAcknowledged: () => options.acknowledged ?? ACKNOWLEDGED_TEXT,
       timing: { ...DEFAULT_TIMING, ...extra.timing },
       signal: controller.signal,
     });

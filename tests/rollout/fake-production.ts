@@ -6,6 +6,10 @@ import { join } from "node:path";
 
 export const ORIGIN = "https://auth.solixllc.com";
 export const HEAD = "9751052abcdef0123456789abcdef0123456789a";
+/** A commit that is in HEAD's history, the one production's code was built from by default. */
+export const PARENT = "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334";
+/** A commit that exists in the repository but is not an ancestor of HEAD (another branch). */
+export const OTHER_BRANCH = "abcabcabcabcabcabcabcabcabcabcabcabcabca";
 export const CERT_DER = Buffer.from("fake certificate der bytes").toString("base64");
 export const CERT_SHA = createHash("sha256").update(Buffer.from(CERT_DER, "base64")).digest("hex");
 
@@ -15,6 +19,17 @@ export interface FakeVersion {
   flag: boolean;
   tag: string;
   createdAt: string;
+  /** workers/triggered_by */
+  trigger: string;
+  /** workers/message */
+  message: string | null;
+  author: string;
+}
+
+export interface FakeDeployment {
+  id: string;
+  createdAt: string;
+  versions: Array<{ version_id: string; percentage: number }>;
 }
 
 export interface Event {
@@ -47,6 +62,11 @@ export class FakeProduction implements Backend {
   readonly events: Event[] = [];
   readonly notes: string[] = [];
   readonly versions: FakeVersion[] = [];
+  readonly deployments: FakeDeployment[] = [];
+  /** commits that exist in the fake repository */
+  knownCommits = new Set([HEAD, PARENT, OTHER_BRANCH]);
+  /** commits that are ancestors of HEAD (HEAD itself always is) */
+  ancestors = new Set([PARENT]);
   secrets = new Set(["ADMIN_BOOTSTRAP_TOKEN", "AEAD_SEALING_KEY", "AUTH_SECRET", "MIGRATION_TOKEN", "OPAQUE_MASTER_KEY", "SAML_IDP_SIGNING_CERTIFICATE"]);
   vars: Record<string, string> = {
     AUTH_BASE_URL: ORIGIN,
@@ -76,6 +96,7 @@ export class FakeProduction implements Backend {
   accounts = [{ id: "61126f805c27a67144cfef60c68b0d74", name: "Solix Corporation" }];
   r2Readable = true;
   versionsListFails = false;
+  deploymentsListFails = false;
   gradual = false;
   d1Uuid = "16a9f10f-4deb-4c56-9b55-0332c0a8f75e";
   probeStatus: Record<string, number> = {};
@@ -106,8 +127,15 @@ export class FakeProduction implements Backend {
     this.migrated = structuredClone(options.migrated);
     this.rows = { ...(options.rows ?? defaultRows(options.schema)) };
     this.lag = options.lag ?? 0;
-    this.versions.push({ id: "d985ef6a-7891-4bb2-b270-4c1d9323adc1", number: 28, flag: false, tag: "older", createdAt: "2026-11-20T02:01:42.547185Z" });
-    this.versions.push({ id: "e36c9ddf-094d-49c0-a920-3ca2c7d6b2a0", number: 29, flag: false, tag: "before", createdAt: "2026-11-20T02:05:54.654450Z" });
+    const mark = `rollout commit=${PARENT} flag=off`;
+    this.versions.push({ id: "d985ef6a-7891-4bb2-b270-4c1d9323adc1", number: 28, flag: false, tag: "older", createdAt: "2026-11-20T02:01:42.547185Z", trigger: "version_upload", message: mark, author: "ops@example.test" });
+    this.versions.push({ id: "e36c9ddf-094d-49c0-a920-3ca2c7d6b2a0", number: 29, flag: false, tag: "before", createdAt: "2026-11-20T02:05:54.654450Z", trigger: "version_upload", message: mark, author: "ops@example.test" });
+    for (const version of this.versions) this.deployments.push(deploymentOf(version));
+  }
+
+  /** Make the serving code a version deployed outside the tool (no mark). */
+  removeMarks(): void {
+    for (const version of this.versions) version.message = null;
   }
 
   get active(): FakeVersion {
@@ -189,22 +217,30 @@ export class FakeProduction implements Backend {
     if (!this.flagNow()) return 404;
     if (header !== `Bearer ${this.token}`) return 401;
     this.migrationRuns += 1;
-    if (!this.migrationIsNoop) this.schema = structuredClone({ tables: { ...this.schema.tables, ...this.migrated.tables }, indexes: { ...this.schema.indexes, ...this.migrated.indexes }, triggers: { ...this.schema.triggers, ...this.migrated.triggers } });
+    if (!this.migrationIsNoop) {
+      // Additive, like the real migration: whatever production already has stays.
+      for (const [table, columns] of Object.entries(this.migrated.tables)) {
+        this.schema.tables[table] = [...new Set([...(this.schema.tables[table] ?? []), ...columns])];
+      }
+      Object.assign(this.schema.indexes, this.migrated.indexes);
+      Object.assign(this.schema.triggers, this.migrated.triggers);
+    }
     for (const table of Object.keys(this.schema.tables)) this.rows[table] ??= 0;
     this.rows.audit_events = (this.rows.audit_events ?? 0) + 1;
     return 200;
   }
 
-  private newVersion(flag: boolean, tag: string): FakeVersion {
+  newVersion(flag: boolean, tag: string, trigger = "version_upload", message: string | null = null): FakeVersion {
     const number = Math.max(...this.versions.map((version) => version.number)) + 1;
     const id = `${number.toString(16).padStart(8, "0")}-0000-4000-8000-${(number * 7919).toString(16).padStart(12, "0")}`;
-    const version = { id, number, flag, tag, createdAt: `2026-12-19T05:${String(number).padStart(2, "0")}:00.000000Z` };
+    const version = { id, number, flag, tag, createdAt: `2026-12-19T05:${String(number).padStart(2, "0")}:00.000000Z`, trigger, message, author: "ops@example.test" };
     this.versions.push(version);
+    this.deployments.push(deploymentOf(version));
     return version;
   }
 
-  private deploy(flag: boolean): void {
-    this.newVersion(flag, flag ? "flag-on" : "flag-off");
+  private deploy(flag: boolean, message: string | null): void {
+    this.newVersion(flag, flag ? "flag-on" : "flag-off", "version_upload", message);
     this.vars.ENABLE_MIGRATIONS = String(flag);
     if (!this.neverPropagates) {
       this.staleFlag = this.servedFlag;
@@ -238,6 +274,10 @@ export class FakeProduction implements Backend {
     if (key === "git fetch origin main") return this.fetchFails ? { code: 128, stdout: "", stderr: "fatal: could not read from remote repository" } : ok("");
     if (key === "git rev-parse HEAD") return ok(`${HEAD}\n`);
     if (key === "git rev-parse origin/main") return ok(`${this.originMain}\n`);
+    const exists = /^git cat-file -e ([0-9a-f]{40})\^\{commit\}$/.exec(key);
+    if (exists) return this.knownCommits.has(exists[1]!) ? ok("") : { code: 128, stdout: "", stderr: "fatal: Not a valid object name" };
+    const ancestor = /^git merge-base --is-ancestor ([0-9a-f]{40}) HEAD$/.exec(key);
+    if (ancestor) return ancestor[1] === HEAD || this.ancestors.has(ancestor[1]!) ? ok("") : { code: 1, stdout: "", stderr: "" };
     if (key.startsWith("git notes append")) {
       this.notes.push(argv[4]!);
       return ok("");
@@ -253,11 +293,15 @@ export class FakeProduction implements Backend {
     }
     if (sub === "secret list") return ok(`${BANNER}${JSON.stringify([...this.secrets].sort().map((name) => ({ name, type: "secret_text" })), null, 2)}\n`);
     if (sub === "deployments status --json") {
-      const active = this.active;
+      const last = this.deployments[this.deployments.length - 1]!;
       const versions = this.gradual
-        ? [{ version_id: active.id, percentage: 60 }, { version_id: this.versions[0]!.id, percentage: 40 }]
-        : [{ version_id: active.id, percentage: 100 }];
-      return ok(`${BANNER}${JSON.stringify({ id: `dep-${active.number}`, source: "wrangler", author_email: "ops@example.test", versions, created_on: active.createdAt }, null, 2)}\n`);
+        ? [{ version_id: last.versions[0]!.version_id, percentage: 60 }, { version_id: this.versions[0]!.id, percentage: 40 }]
+        : last.versions;
+      return ok(`${BANNER}${JSON.stringify({ id: last.id, source: "wrangler", author_email: "ops@example.test", versions, created_on: last.createdAt }, null, 2)}\n`);
+    }
+    if (sub === "deployments list --json") {
+      if (this.deploymentsListFails) return { code: 1, stdout: "", stderr: "✘ [ERROR] A request to the Cloudflare API failed.\n  No access to the specified resource.\n" };
+      return ok(`${BANNER}${JSON.stringify(this.deployments.map((entry) => ({ id: entry.id, source: "wrangler", author_email: "ops@example.test", versions: entry.versions, created_on: entry.createdAt })), null, 2)}\n`);
     }
     if (sub === "versions list --json") {
       if (this.versionsListFails) return { code: 1, stdout: "", stderr: "✘ [ERROR] A request to the Cloudflare API failed.\n  No access to the specified resource.\n" };
@@ -283,12 +327,12 @@ export class FakeProduction implements Backend {
     if (sub === "secret put MIGRATION_TOKEN") {
       this.token = stdin ?? null;
       this.secrets.add("MIGRATION_TOKEN");
-      this.newVersion(this.servedFlag, "secret");
+      this.newVersion(this.servedFlag, "secret", "secret", null);
       return ok("🌀 Creating the secret for the Worker \"internal-auth\"\n✨ Success! Uploaded secret MIGRATION_TOKEN\n");
     }
     if (words[0] === "deploy") {
       const flagOn = words.includes("--var") && words[words.indexOf("--var") + 1] === "ENABLE_MIGRATIONS:true";
-      this.deploy(flagOn);
+      this.deploy(flagOn, words.includes("--message") ? words[words.indexOf("--message") + 1]! : null);
       return ok(`Uploaded internal-auth\nDeployed internal-auth triggers\nCurrent Version ID: ${this.versions[this.versions.length - 1]!.id}\n`);
     }
     return { code: 1, stdout: "", stderr: `fake: unhandled ${key}` };
@@ -324,8 +368,8 @@ export class FakeProduction implements Backend {
     return {
       id: version.id,
       number: version.number,
-      metadata: { created_on: version.createdAt, author_email: "ops@example.test" },
-      annotations: { "workers/triggered_by": "version_upload" },
+      metadata: { created_on: version.createdAt, author_email: version.author },
+      annotations: { "workers/triggered_by": version.trigger, ...(version.message ? { "workers/message": version.message } : {}) },
       resources: {
         script: { handlers: ["fetch", "scheduled"], placement_mode: "targeted", placement: { mode: "targeted", target: [{ region: "aws:ap-northeast-2", type: "region" }] }, etag: "x" },
         script_runtime: { compatibility_date: "2026-11-09", compatibility_flags: ["nodejs_als"], assets: { not_found_handling: "single-page-application" }, usage_model: "standard" },
@@ -355,4 +399,8 @@ export function defaultRows(schema: SchemaShape): Record<string, number> {
   rows.audit_events = 3262;
   rows.session = 12;
   return rows;
+}
+
+function deploymentOf(version: FakeVersion): FakeDeployment {
+  return { id: `dep-${version.number}`, createdAt: version.createdAt, versions: [{ version_id: version.id, percentage: 100 }] };
 }

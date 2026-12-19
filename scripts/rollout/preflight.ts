@@ -11,10 +11,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "./context";
 import { flagAnswer } from "./flag";
+import { resolveLineage, type Lineage, type VersionFacts } from "./lineage";
+import { buildSourceIndex, describeUnknown, findUnknownLiveData, parseAcknowledged, type UnknownLiveData } from "./live-data";
 import { hasGaps, schemaGaps, type SchemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
-import { failureDetail, whoami } from "./wrangler";
+import { deploymentsList, failureDetail, versionView, whoami } from "./wrangler";
 
 export interface MigrationNeed {
   needed: boolean;
@@ -23,12 +25,26 @@ export interface MigrationNeed {
   expected: { tables: number; columns: number; indexes: number; triggers: number };
 }
 
+export interface LineageDecision {
+  /** one line for plan and run output */
+  line: string;
+  /** the commit named in the mark of the code now serving, if any */
+  markCommit: string | null;
+  codeVersionId: string | null;
+  /** the version id accepted with --accept-live-version, when the run depends on it */
+  accepted: string | null;
+}
+
 export interface Assessment {
   /** Why the run would refuse. Empty when it may proceed. */
   reasons: string[];
   snapshot: Snapshot | null;
   snapshotPath: string | null;
   migration: MigrationNeed | null;
+  lineage: LineageDecision | null;
+  unknownData: UnknownLiveData | null;
+  /** one line on live data this tree does not contain */
+  liveDataLine: string | null;
   headline: string;
 }
 
@@ -42,10 +58,19 @@ export function closeFlagInstruction(ctx: Context): string {
   );
 }
 
-export async function assess(ctx: Context, options: { forceMigrate: boolean; save: boolean }): Promise<Assessment> {
+export interface AssessOptions {
+  forceMigrate: boolean;
+  save: boolean;
+  /** --accept-live-version: the exact id of a code version with no lineage mark that may be replaced */
+  acceptLiveVersion: string | null;
+}
+
+export async function assess(ctx: Context, options: AssessOptions): Promise<Assessment> {
   const { gate, config } = ctx;
   const reasons: string[] = [];
-  const empty = (headline: string): Assessment => ({ reasons, snapshot: null, snapshotPath: null, migration: null, headline });
+  const empty = (headline: string): Assessment => ({
+    reasons, snapshot: null, snapshotPath: null, migration: null, lineage: null, unknownData: null, liveDataLine: null, headline,
+  });
 
   // 1. Git: a clean tree at origin/main.
   const status = await gate.exec(["git", "status", "--porcelain"]);
@@ -58,6 +83,7 @@ export async function assess(ctx: Context, options: { forceMigrate: boolean; sav
   if (fetch.code !== 0) reasons.push(`git fetch origin main failed: ${failureDetail(fetch)}`);
   else if (head.code !== 0 || remote.code !== 0) reasons.push("cannot resolve HEAD or origin/main");
   else if (headSha !== remote.stdout.trim()) reasons.push(`HEAD ${headSha.slice(0, 7)} is not origin/main ${remote.stdout.trim().slice(0, 7)}`);
+  else if (!/^[0-9a-f]{40}$/.test(headSha)) reasons.push("HEAD is not a 40-character commit id, so deploys could not carry the lineage mark");
 
   // 2. Login: authenticated, and exactly one account so wrangler never has to ask.
   const who = await whoami(gate);
@@ -113,8 +139,15 @@ export async function assess(ctx: Context, options: { forceMigrate: boolean; sav
     ctx.out(`note: ${markerPath} is left over from an interrupted run, and the flag is off now; it will be cleared`);
   }
 
-  // 5. Is the migration needed? Computed from the code at HEAD against what production has.
+  // 5. Lineage: production must run nothing that HEAD does not contain.
+  const lineageCheck = await checkLineage(ctx, snapshot, options.acceptLiveVersion);
+  reasons.push(...lineageCheck.reasons);
+
+  // 6. Is the migration needed, and does production hold data this tree does not know?
+  //    Both are computed from the code at HEAD against what production has.
   let migration: MigrationNeed | null = null;
+  let unknownData: UnknownLiveData | null = null;
+  let liveDataLine: string | null = null;
   try {
     const expected = await ctx.expectedSchema();
     const gaps = schemaGaps(expected, snapshot.schema);
@@ -129,6 +162,20 @@ export async function assess(ctx: Context, options: { forceMigrate: boolean; sav
         triggers: Object.keys(expected.triggers).length,
       },
     };
+    try {
+      const acknowledged = parseAcknowledged(ctx.readAcknowledged());
+      unknownData = findUnknownLiveData(expected, snapshot.schema, snapshot.rows, acknowledged, buildSourceIndex(ctx.readSourceFiles()));
+      if (unknownData.tables.length + unknownData.columns.length > 0) {
+        reasons.push(
+          `production holds data written by code this tree does not contain: ${describeUnknown(unknownData)}. ` +
+          "Review it, then list each in scripts/rollout/acknowledged-live-data.txt (name | reason | date)",
+        );
+      } else {
+        liveDataLine = `no unknown tables or columns (${acknowledged.tables.size} tables and ${acknowledged.columns.size} columns acknowledged)`;
+      }
+    } catch (error) {
+      reasons.push(`cannot check live data against the code: ${(error as Error).message.slice(0, 200)}`);
+    }
   } catch (error) {
     reasons.push(`cannot compute the expected schema: ${(error as Error).message.slice(0, 200)}`);
   }
@@ -139,8 +186,78 @@ export async function assess(ctx: Context, options: { forceMigrate: boolean; sav
     snapshot,
     snapshotPath,
     migration,
+    lineage: lineageCheck.decision,
+    unknownData,
+    liveDataLine,
     headline: `clean tree, HEAD ${headSha.slice(0, 7)} = origin/main, account ${account}, active version ${snapshot.active.versionId.slice(0, 8)}`,
   };
+}
+
+/**
+ * Which commit built the code now serving, and may a deploy of HEAD replace it?
+ * With a mark: the commit must exist here and be an ancestor of HEAD. Without
+ * one (deployed outside the tool, or the history cannot say): only an exact
+ * --accept-live-version for that code version lets the run go on.
+ */
+async function checkLineage(
+  ctx: Context,
+  snapshot: Snapshot,
+  accept: string | null,
+): Promise<{ reasons: string[]; decision: LineageDecision }> {
+  const activeId = snapshot.active.versionId;
+  const decide = (reasons: string[], line: string, markCommit: string | null, codeVersionId: string | null, accepted: string | null) => ({
+    reasons,
+    decision: { line, markCommit, codeVersionId, accepted },
+  });
+
+  let lineage: Lineage;
+  try {
+    const deployments = await deploymentsList(ctx.gate);
+    lineage = await resolveLineage(activeId, deployments, async (id): Promise<VersionFacts | null> => {
+      try {
+        const view = await versionView(ctx.gate, id);
+        return { id: view.id, number: view.number, createdAt: view.uploadedAt, author: view.author, trigger: view.trigger ?? "unknown", message: view.message };
+      } catch {
+        return null;
+      }
+    });
+  } catch (error) {
+    lineage = { activeVersionId: activeId, codeVersionId: null, code: null, mark: null, how: `the deployment history could not be read (${(error as Error).message.slice(0, 120)})` };
+  }
+
+  if (lineage.mark) {
+    const mark = lineage.mark;
+    const where = `commit ${mark.slice(0, 7)} (code version ${lineage.codeVersionId})`;
+    const exists = await ctx.gate.exec(["git", "cat-file", "-e", `${mark}^{commit}`]);
+    if (exists.code !== 0) {
+      return decide([`production runs ${where}, which is not in this repository (${mark})`], "", mark, lineage.codeVersionId, null);
+    }
+    const ancestor = await ctx.gate.exec(["git", "merge-base", "--is-ancestor", mark, "HEAD"]);
+    if (ancestor.code === 1) {
+      return decide([`production runs ${where}, which is not in HEAD's history; deploying HEAD would drop what that commit added`], "", mark, lineage.codeVersionId, null);
+    }
+    if (ancestor.code !== 0) {
+      return decide([`cannot tell whether commit ${mark.slice(0, 7)} is in HEAD's history: ${failureDetail(ancestor)}`], "", mark, lineage.codeVersionId, null);
+    }
+    const unused = accept ? " (--accept-live-version is not needed)" : "";
+    return decide([], `lineage: production runs ${mark.slice(0, 7)} (code version ${lineage.codeVersionId!.slice(0, 8)}, ${lineage.how}), an ancestor of HEAD${unused}`, mark, lineage.codeVersionId, null);
+  }
+
+  // No mark: either the code version was deployed outside this tool, or the history cannot say which version it is.
+  const acceptable = lineage.codeVersionId ?? activeId;
+  const who = lineage.code
+    ? `code version ${lineage.code.id}, created ${lineage.code.createdAt ?? "at an unknown time"} by ${lineage.code.author ?? "an unknown author"}`
+    : `active version ${activeId}, created ${snapshot.active.uploadedAt ?? "at an unknown time"} by ${snapshot.active.author ?? "an unknown author"}`;
+  const state = lineage.code
+    ? `production runs a version with no lineage mark, so it was deployed outside this tool and its source is unknown: ${who}`
+    : `cannot tell which version holds the code now serving (${lineage.how}), so it is treated as having no lineage mark: ${who}`;
+  if (accept === null) {
+    return decide([`${state}. To replace it anyway, pass --accept-live-version ${acceptable}`], "", null, lineage.codeVersionId, null);
+  }
+  if (accept !== acceptable) {
+    return decide([`--accept-live-version ${accept} does not match the version that would be replaced (${acceptable}). ${state}`], "", null, lineage.codeVersionId, null);
+  }
+  return decide([], `lineage: ACCEPTED live version ${acceptable} without a lineage mark (${who})`, null, lineage.codeVersionId, acceptable);
 }
 
 export function describeGaps(gaps: SchemaGaps, limit = 8): string {

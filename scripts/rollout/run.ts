@@ -14,6 +14,7 @@ import { join, relative } from "node:path";
 import { compareSnapshots, formatComparison, type Comparison } from "./compare";
 import { Interrupted, throwIfInterrupted, type Context } from "./context";
 import { sendMigration, waitForFlag } from "./flag";
+import { rolloutMessage } from "./lineage";
 import { assess, closeFlagInstruction, describeGaps, WINDOW_MARKER, type Assessment } from "./preflight";
 import { hasGaps, schemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
@@ -23,6 +24,8 @@ import { failureDetail } from "./wrangler";
 export interface RunOptions {
   /** Run the migrate cycle even when nothing is missing. */
   forceMigrate: boolean;
+  /** --accept-live-version: the exact id of a code version without a lineage mark that this run may replace. */
+  acceptLiveVersion: string | null;
 }
 
 export class StepFailed extends Error {
@@ -36,7 +39,7 @@ const BUCKET_STEP = ["bun", "run", "scripts/ensure-audit-backup-bucket.ts"];
 const WEB_BUILD = ["bun", "run", "web:build"];
 
 export async function plan(ctx: Context, options: RunOptions): Promise<number> {
-  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: false });
+  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: false, acceptLiveVersion: options.acceptLiveVersion });
   if (assessment.reasons.length > 0) {
     for (const reason of assessment.reasons) ctx.out(`plan: WOULD REFUSE: ${reason}`);
     return 1;
@@ -44,6 +47,8 @@ export async function plan(ctx: Context, options: RunOptions): Promise<number> {
   const migration = assessment.migration!;
   const snapshot = assessment.snapshot!;
   ctx.out(`plan: preflight ok (${assessment.headline})`);
+  ctx.out(`plan: ${assessment.lineage!.line}`);
+  ctx.out(`plan: live data: ${assessment.liveDataLine}`);
   ctx.out(`plan: migration ${migrationSentence(migration, assessment)}`);
   const creating = snapshot.buckets.filter((bucket) => bucket.exists === false).map((bucket) => bucket.name);
   const steps = [
@@ -58,7 +63,7 @@ export async function plan(ctx: Context, options: RunOptions): Promise<number> {
         "POST /_internal/migrate with the token, once (retried only on 404)",
       ]
       : []),
-    "wrangler deploy (flag off, as wrangler.jsonc has it)",
+    "wrangler deploy (flag off, as wrangler.jsonc has it; every deploy carries the mark rollout commit=<HEAD> flag=on|off)",
     `observe the flag off: tokenless POST answers 404 ${ctx.timing.flagConsecutive} times in a row, then wait ${Math.round(ctx.timing.settleMs / 1000)}s`,
     "snapshot after, compare with before, write the summary and a git note on HEAD",
   ];
@@ -85,7 +90,7 @@ interface RunState {
 export async function run(ctx: Context, options: RunOptions): Promise<number> {
   const startedAt = ctx.now();
   mkdirSync(rolloutDirectory(ctx.cwd), { recursive: true, mode: 0o700 });
-  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: true });
+  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: true, acceptLiveVersion: options.acceptLiveVersion });
   if (assessment.reasons.length > 0) {
     for (const reason of assessment.reasons) ctx.out(`refused: ${reason}`);
     ctx.out("run: nothing was changed");
@@ -94,12 +99,15 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
   const before = assessment.snapshot!;
   const migration = assessment.migration!;
   ctx.out(`preflight: ok (${assessment.headline})`);
+  ctx.out(assessment.lineage!.line);
+  ctx.out(`live data: ${assessment.liveDataLine}`);
   ctx.out(`snapshot before: ${relative(ctx.cwd, assessment.snapshotPath!)} (${Object.keys(before.schema.tables).length} tables, ${sum(before.rows)} rows, ${before.secrets.length} secrets, ${before.rollbackTargets.length} rollback targets)`);
   ctx.out(`D1 restore point (Time Travel bookmark): ${before.d1.bookmark}`);
   ctx.out(`migration: ${migrationSentence(migration, assessment)}`);
 
   const state: RunState = { flagMayBeOn: false, offDeployed: false, anyDeploy: false, migrationStatus: "skipped" };
   const commit7 = before.commit.slice(0, 7);
+  const accepted = assessment.lineage!.accepted;
   let failure: Error | null = null;
 
   try {
@@ -124,7 +132,7 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
         { mode: 0o600 },
       );
       state.flagMayBeOn = true;
-      await deploy(ctx, true, commit7, state);
+      await deploy(ctx, true, before.commit, state);
       ctx.out("deploy flag on: ok");
       const onPolls = await waitForFlag(ctx, "on", ctx.signal);
       ctx.out(`flag on observed: 401 x${ctx.timing.flagConsecutive} (${onPolls} polls, no token sent)`);
@@ -137,7 +145,7 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
     }
 
     throwIfInterrupted(ctx.signal);
-    await deploy(ctx, false, commit7, state);
+    await deploy(ctx, false, before.commit, state);
     state.offDeployed = true;
     ctx.out("deploy flag off: ok");
     const offPolls = await waitForFlag(ctx, "off", ctx.signal);
@@ -154,7 +162,7 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
     ctx.out("closing the migration window: deploy with the flag off, then observe it");
     try {
       if (!state.offDeployed) {
-        await deploy(ctx, false, commit7, state);
+        await deploy(ctx, false, before.commit, state);
         state.offDeployed = true;
       }
       await waitForFlag(ctx, "off");
@@ -192,7 +200,7 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
   }
 
   const ok = failure === null && verifyProblem === null && comparison !== null && comparison.failures.length === 0 && !state.flagMayBeOn;
-  const lines = summaryLines({ ctx, before, after, state, migration, comparison, ok, failure, verifyProblem, startedAt }).map((line) => ctx.gate.scrub(line));
+  const lines = summaryLines({ ctx, before, after, state, migration, comparison, ok, failure, verifyProblem, startedAt, accepted, markCommit: assessment.lineage!.markCommit }).map((line) => ctx.gate.scrub(line));
   writeSummary(ctx, lines, before.commit);
   await appendNote(ctx, lines);
 
@@ -214,9 +222,9 @@ async function command(ctx: Context, argv: string[], what: string, stdin?: strin
   if (result.code !== 0) throw new StepFailed(`${what} failed (exit ${result.code}): ${failureDetail(result)}`);
 }
 
-async function deploy(ctx: Context, flagOn: boolean, commit7: string, state: RunState): Promise<void> {
+async function deploy(ctx: Context, flagOn: boolean, commit: string, state: RunState): Promise<void> {
   state.anyDeploy = true;
-  const argv = ["bunx", "wrangler", "deploy", ...(flagOn ? ["--var", "ENABLE_MIGRATIONS:true"] : []), "--message", `rollout ${commit7} flag ${flagOn ? "on" : "off"}`];
+  const argv = ["bunx", "wrangler", "deploy", ...(flagOn ? ["--var", "ENABLE_MIGRATIONS:true"] : []), "--message", rolloutMessage(commit, flagOn)];
   await command(ctx, argv, `deploy (flag ${flagOn ? "on" : "off"})`);
 }
 
@@ -243,12 +251,16 @@ function summaryLines(input: {
   failure: Error | null;
   verifyProblem: string | null;
   startedAt: Date;
+  accepted: string | null;
+  markCommit: string | null;
 }): string[] {
   const { before, after, state, migration, comparison } = input;
   return [
     `rollout ${input.ok ? "ok" : "FAILED"} ${input.startedAt.toISOString()} .. ${input.ctx.now().toISOString()}`,
     `commit ${before.commit}`,
     `version before ${before.active.versionId} (deployed ${before.active.deployedAt})`,
+    input.markCommit ? `lineage: production ran commit ${input.markCommit}, an ancestor of HEAD` : "lineage: no mark on the code that was replaced",
+    ...(input.accepted ? [`accepted live version ${input.accepted} (no lineage mark; replaced on request with --accept-live-version)`] : []),
     `version after ${after ? after.active.versionId : "unknown"}`,
     `d1 bookmark before ${before.d1.bookmark} read ${before.d1.bookmarkReadAt}`,
     `migration ${state.migrationStatus}${migration.needed ? "" : " (not needed)"}${migration.forced ? " (forced)" : ""}`,

@@ -11,7 +11,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackend } from "./backend";
@@ -22,6 +22,7 @@ import { Gate, type Backend } from "./gate";
 import { plan, run } from "./run";
 import { readSnapshot, rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { SchemaShape } from "./schema";
+import type { SourceFile } from "./live-data";
 
 export interface CliDeps {
   cwd: string;
@@ -31,6 +32,8 @@ export interface CliDeps {
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   randomToken: () => string;
   expectedSchema: () => Promise<SchemaShape>;
+  readSourceFiles: () => SourceFile[];
+  readAcknowledged: () => string;
   timing: typeof DEFAULT_TIMING;
   signal?: AbortSignal;
 }
@@ -39,15 +42,17 @@ const USAGE = [
   "usage: bun run rollout <command>",
   "  snapshot [--out file]                          record production (read-only)",
   "  compare <before> <after> [--allow-certificate-change]   fail if anything was lost (read-only)",
-  "  plan [--migrate]                               what run would do (read-only)",
-  "  run [--migrate]                                deploy, migrate if needed, verify",
+  "  plan [--migrate] [--accept-live-version <id>]  what run would do (read-only)",
+  "  run [--migrate] [--accept-live-version <id>]   deploy, migrate if needed, verify",
 ];
 
 export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Promise<number> {
   const deps = withDefaults(overrides);
   const [command, ...rest] = argv;
-  const flags = new Set(rest.filter((word) => word.startsWith("--")));
-  const positional = rest.filter((word) => !word.startsWith("--"));
+  const accept = flagValue(rest, "--accept-live-version");
+  const words = accept === null ? rest : rest.filter((word, index) => !(word === "--accept-live-version" || rest[index - 1] === "--accept-live-version"));
+  const flags = new Set(words.filter((word) => word.startsWith("--")));
+  const positional = words.filter((word) => !word.startsWith("--"));
   const usage = (): number => {
     for (const line of USAGE) deps.out(line);
     return 2;
@@ -64,6 +69,10 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
     }
 
     if (command !== "snapshot" && command !== "plan" && command !== "run") return usage();
+    if (rest.includes("--accept-live-version") && (accept === null || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(accept) || command === "snapshot")) {
+      deps.out("error: --accept-live-version takes the full version id (plan and run only)");
+      return 2;
+    }
     const config = parseRolloutConfig(readFileSync(join(deps.cwd, "wrangler.jsonc"), "utf8"));
     const gate = new Gate(deps.backend, { d1Name: config.d1Name, origin: config.origin }, command === "run" ? "read-write" : "read-only");
     const ctx: Context = {
@@ -74,6 +83,8 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       sleep: deps.sleep,
       randomToken: deps.randomToken,
       expectedSchema: deps.expectedSchema,
+      readSourceFiles: deps.readSourceFiles,
+      readAcknowledged: deps.readAcknowledged,
       out: (line) => deps.out(gate.scrub(line)),
       timing: deps.timing,
       ...(deps.signal ? { signal: deps.signal } : {}),
@@ -91,12 +102,22 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       for (const bucket of snapshot.buckets) if (bucket.exists !== true) ctx.out(`warning: bucket ${bucket.name} ${bucket.exists === null ? `unknown (${bucket.error})` : "does not exist"}`);
       return 0;
     }
-    const options = { forceMigrate: flags.has("--migrate") };
+    const options = { forceMigrate: flags.has("--migrate"), acceptLiveVersion: accept };
     return command === "plan" ? await plan(ctx, options) : await run(ctx, options);
   } catch (error) {
     deps.out(`error: ${error instanceof Error ? error.message : String(error)}`.slice(0, 400));
     return 1;
   }
+}
+
+function readSourceFiles(directory: string): SourceFile[] {
+  const files: SourceFile[] = [];
+  for (const entry of readdirSync(directory)) {
+    const path = join(directory, entry);
+    if (statSync(path).isDirectory()) files.push(...readSourceFiles(path));
+    else if (path.endsWith(".ts")) files.push({ path, text: readFileSync(path, "utf8") });
+  }
+  return files;
 }
 
 function flagValue(words: string[], name: string): string | null {
@@ -114,6 +135,8 @@ function withDefaults(overrides: Partial<CliDeps>): CliDeps {
     sleep: overrides.sleep ?? realSleep,
     randomToken: overrides.randomToken ?? (() => randomBytes(32).toString("base64url")),
     expectedSchema: overrides.expectedSchema ?? (async () => (await import("./expected-schema")).computeExpectedSchema()),
+    readSourceFiles: overrides.readSourceFiles ?? (() => readSourceFiles(join(cwd, "src"))),
+    readAcknowledged: overrides.readAcknowledged ?? (() => readFileSync(join(cwd, "scripts", "rollout", "acknowledged-live-data.txt"), "utf8")),
     timing: overrides.timing ?? DEFAULT_TIMING,
     ...(overrides.signal ? { signal: overrides.signal } : {}),
   };

@@ -13,6 +13,8 @@
  *   header of the migrate request, and neither is recorded.
  */
 
+import { MARK_PATTERN } from "./lineage";
+
 export type CallClass = "read" | "write";
 export type GateMode = "read-only" | "read-write";
 
@@ -76,7 +78,6 @@ export interface Classification {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MESSAGE = /^[A-Za-z0-9 ._:()#/-]{1,100}$/;
 const PROBE_PATHS = new Set(["/", "/health", "/.well-known/openid-configuration", "/saml/metadata"]);
 const CACHE_BUST = /^\?[A-Za-z0-9=_.-]{1,40}$/;
 const FORBIDDEN_SQL_WORDS = /\b(pragma|attach|detach|vacuum|reindex|load_extension|writable_schema)\b/i;
@@ -152,14 +153,18 @@ export function classifyExec(argv: string[], target: GateTarget, hasStdin: boole
     noStdin();
     const options = words.slice(1);
     let index = 0;
+    let flagOn = false;
     if (options[index] === "--var") {
       if (options[index + 1] !== "ENABLE_MIGRATIONS:true") return refuse("deploy may only override ENABLE_MIGRATIONS:true");
+      flagOn = true;
       index += 2;
     }
-    if (options[index] === "--message") {
-      if (!MESSAGE.test(options[index + 1] ?? "")) return refuse("unusable deploy message");
-      index += 2;
-    }
+    // Every deploy carries the commit it was built from, so the next run can tell what production is running.
+    if (options[index] !== "--message") return refuse("a deploy must carry the lineage mark in --message");
+    const mark = MARK_PATTERN.exec(options[index + 1] ?? "");
+    if (!mark) return refuse("the deploy message is not the lineage mark: rollout commit=<40 hex> flag=on|off");
+    if ((mark[2] === "on") !== flagOn) return refuse("the flag in the lineage mark does not match --var");
+    index += 2;
     if (index !== options.length) return refuse("unknown deploy option");
     return { class: "write", name: "deploy" };
   }
@@ -171,6 +176,11 @@ function classifyGit(argv: string[], noStdin: () => void, refuse: (why: string) 
   const key = argv.slice(1).join(" ");
   if (key === "status --porcelain") return { class: "read", name: "git-status" };
   if (key === "rev-parse HEAD" || key === "rev-parse origin/main") return { class: "read", name: "git-rev-parse" };
+  // Lineage: does the commit named in a deployed version's mark exist here, and is it in HEAD's history?
+  const exists = /^cat-file -e ([0-9a-f]{40})\^\{commit\}$/.exec(key);
+  if (exists) return { class: "read", name: "git-lineage" };
+  const ancestor = /^merge-base --is-ancestor ([0-9a-f]{40}) HEAD$/.exec(key);
+  if (ancestor) return { class: "read", name: "git-lineage" };
   // Updates only the remote-tracking ref origin/main; the working tree and branches stay as they are.
   if (key === "fetch origin main") return { class: "read", name: "git-fetch" };
   if (argv.length === 6 && argv[1] === "notes" && argv[2] === "append" && argv[3] === "-m" && argv[5] === "HEAD") {

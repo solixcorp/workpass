@@ -3,6 +3,9 @@ import { Gate, CallRefused, WriteRefused, type Backend } from "../../scripts/rol
 
 const TARGET = { d1Name: "internal-auth", origin: "https://auth.example.test" };
 const VERSION = "e36c9ddf-094d-49c0-a920-3ca2c7d6b2a0";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const MARK_OFF = `rollout commit=${SHA} flag=off`;
+const MARK_ON = `rollout commit=${SHA} flag=on`;
 
 function recordingBackend(): Backend & { spawned: string[][]; fetched: string[] } {
   const spawned: string[][] = [];
@@ -26,8 +29,8 @@ const WRITES: Array<{ name: string; run: (gate: Gate) => Promise<unknown> }> = [
   { name: "bucket step", run: (gate) => gate.exec(["bun", "run", "scripts/ensure-audit-backup-bucket.ts"]) },
   { name: "web build", run: (gate) => gate.exec(["bun", "run", "web:build"]) },
   { name: "secret put", run: (gate) => gate.exec(["bunx", "wrangler", "secret", "put", "MIGRATION_TOKEN"], { stdin: "value" }) },
-  { name: "deploy", run: (gate) => gate.exec(["bunx", "wrangler", "deploy"]) },
-  { name: "deploy flag on", run: (gate) => gate.exec(["bunx", "wrangler", "deploy", "--var", "ENABLE_MIGRATIONS:true", "--message", "rollout 9751052 flag on"]) },
+  { name: "deploy", run: (gate) => gate.exec(["bunx", "wrangler", "deploy", "--message", MARK_OFF]) },
+  { name: "deploy flag on", run: (gate) => gate.exec(["bunx", "wrangler", "deploy", "--var", "ENABLE_MIGRATIONS:true", "--message", MARK_ON]) },
   { name: "migrate", run: (gate) => gate.http(`${TARGET.origin}/_internal/migrate`, { method: "POST", headers: { Authorization: "Bearer abc" } }) },
   { name: "git note", run: (gate) => gate.exec(["git", "notes", "append", "-m", "summary", "HEAD"]) },
 ];
@@ -70,6 +73,8 @@ describe("read calls", () => {
     ["git", "fetch", "origin", "main"],
     ["git", "rev-parse", "HEAD"],
     ["git", "rev-parse", "origin/main"],
+    ["git", "cat-file", "-e", `${SHA}^{commit}`],
+    ["git", "merge-base", "--is-ancestor", SHA, "HEAD"],
   ];
   for (const argv of reads) {
     test(`allows ${argv.slice(0, 5).join(" ")}`, async () => {
@@ -107,8 +112,17 @@ describe("everything outside the known set is refused, in either mode", () => {
     ["d1 execute of another database", ["bunx", "wrangler", "d1", "execute", "other-db", "--remote", "--json", "--command", "SELECT 1"]],
     ["r2 bucket create", ["bunx", "wrangler", "r2", "bucket", "create", "x"]],
     ["r2 object put", ["bunx", "wrangler", "r2", "object", "put", "b/k", "--file", "x"]],
-    ["deploy with another var", ["bunx", "wrangler", "deploy", "--var", "ENABLE_ADMIN_BOOTSTRAP:true"]],
-    ["deploy to an environment", ["bunx", "wrangler", "deploy", "--env", "staging"]],
+    ["deploy with another var", ["bunx", "wrangler", "deploy", "--var", "ENABLE_ADMIN_BOOTSTRAP:true", "--message", MARK_OFF]],
+    ["deploy to an environment", ["bunx", "wrangler", "deploy", "--env", "staging", "--message", MARK_OFF]],
+    ["deploy without the lineage mark", ["bunx", "wrangler", "deploy"]],
+    ["deploy with a short commit in the mark", ["bunx", "wrangler", "deploy", "--message", "rollout commit=9751052 flag=off"]],
+    ["deploy with an uppercase commit in the mark", ["bunx", "wrangler", "deploy", "--message", `rollout commit=${SHA.toUpperCase()} flag=off`]],
+    ["deploy with a free-text message", ["bunx", "wrangler", "deploy", "--message", `hand deploy of ${SHA}`]],
+    ["deploy whose mark says flag off but sets the flag on", ["bunx", "wrangler", "deploy", "--var", "ENABLE_MIGRATIONS:true", "--message", MARK_OFF]],
+    ["deploy whose mark says flag on but does not set it", ["bunx", "wrangler", "deploy", "--message", MARK_ON]],
+    ["a commit check on something that is not a full commit id", ["git", "cat-file", "-e", "main^{commit}"]],
+    ["an ancestor check against another commit", ["git", "merge-base", "--is-ancestor", SHA, "origin/main"]],
+    ["git cat-file with a path", ["git", "cat-file", "-p", SHA]],
     ["versions deploy", ["bunx", "wrangler", "versions", "deploy", "--yes"]],
     ["login", ["bunx", "wrangler", "login"]],
     ["rm", ["rm", "-rf", "."]],
@@ -116,7 +130,7 @@ describe("everything outside the known set is refused, in either mode", () => {
     ["git push", ["git", "push", "origin", "main"]],
     ["git reset", ["git", "reset", "--hard"]],
     ["git notes on another ref", ["git", "notes", "--ref", "x", "append", "-m", "m", "HEAD"]],
-    ["stdin on a command that takes none", ["bunx", "wrangler", "deploy"], { stdin: "token" }],
+    ["stdin on a command that takes none", ["bunx", "wrangler", "deploy", "--message", MARK_OFF], { stdin: "token" }],
     ["secret put without a value", ["bunx", "wrangler", "secret", "put", "MIGRATION_TOKEN"]],
   ];
   for (const mode of ["read-only", "read-write"] as const) {

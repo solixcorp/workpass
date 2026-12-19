@@ -1,6 +1,7 @@
 import type { Gate } from "./gate";
 import type { RolloutConfig } from "./config";
 import type { SchemaShape } from "./schema";
+import type { SourceFile } from "./live-data";
 
 export interface Timing {
   /** consecutive identical tokenless answers that count as "observed" */
@@ -34,6 +35,10 @@ export interface Context {
   /** A fresh random token each call, at least 32 bytes of entropy, header-safe. */
   randomToken: () => string;
   expectedSchema: () => Promise<SchemaShape>;
+  /** The TypeScript files of src/, to tell tables made by this code from tables made by something else. */
+  readSourceFiles: () => SourceFile[];
+  /** The text of scripts/rollout/acknowledged-live-data.txt. */
+  readAcknowledged: () => string;
   out: (line: string) => void;
   timing: Timing;
   /** Fires on SIGINT, SIGTERM or SIGHUP. */

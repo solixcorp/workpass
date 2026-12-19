@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797658770-lin"
+type = "requirement"
+title = "A rollout never replaces production code that its commit history does not contain"
+description = "Before a rollout changes anything it establishes which commit built the code now serving production, from a mark that every deploy of the tool writes into its version message. The rollout goes ahead only when that commit is in the history of the commit being deployed. Code with no mark can be replaced only by naming its exact version id, and the record of the rollout says so. Production data that no code in the repository creates or reads, a table or a column, stops the rollout until a person has acknowledged it in a list kept in the repository, with a reason and a date. Row counts are not evidence for any of this."
+status = "active"
+created_at = 2026-12-19T05:39:30+00:00
+updated_at = 2026-12-19T05:39:30+00:00

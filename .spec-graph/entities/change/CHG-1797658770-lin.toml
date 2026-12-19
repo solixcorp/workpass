@@ -1,0 +1,12 @@
+schema = 1
+id = "CHG-1797658770-lin"
+type = "change"
+title = "Make the rollout tool refuse to overwrite production code that the repository does not contain"
+description = "The 2026-12-18 rollout replaced version v29, deployed from a source that is in no commit, with code built from main; row counts could not show it. Every wrangler deploy the tool issues now carries the full 40-character commit of HEAD as its version message, rollout commit=<sha> flag=on|off, and the gate refuses any deploy without that form. In preflight, before any write, the tool finds the version that holds the code now serving production (the active version, or for a secret change the code version deployed before it, found through the deployment history and refused as unreliable when the history cannot say), reads the mark there, and refuses unless that commit exists here and is an ancestor of HEAD. A version without a mark is replaced only with --accept-live-version and its exact id, recorded in the summary and the git note. Also in preflight, a live table or column that the expected schema lacks and that code in src/ does not create refuses the run, naming it with its row count, unless it is listed in scripts/rollout/acknowledged-live-data.txt; the list is seeded with the eleven tables and three columns found in production on 2026-12-19. plan shows both results. compare is unchanged and still protects acknowledged tables."
+status = "resolved"
+created_at = 2026-12-19T05:39:30+00:00
+updated_at = 2026-12-19T05:39:30+00:00
+
+[[relations]]
+to = "REQ-1797658770-lin"
+type = "covers"

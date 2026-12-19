@@ -137,7 +137,7 @@ describe("snapshot and plan, other cases", () => {
     const snapshot = JSON.parse(readFileSync(join(s.cwd, "x.json"), "utf8"));
     expect(Object.keys(snapshot.rows).sort()).toEqual(Object.keys(snapshot.schema.tables).sort());
     expect(Object.keys(snapshot.rows).length).toBeGreaterThan(50);
-    expect(s.fake.events.filter((event) => event.what.includes("count(*)")).length).toBe(2);
+    expect(s.fake.events.filter((event) => event.what.includes("count(*)")).length).toBe(Math.ceil(Object.keys(snapshot.schema.tables).length / 50));
   });
 });
 
@@ -170,9 +170,9 @@ describe("whether a migration is needed is computed", () => {
     expect(s.out.join("\n")).toContain("forced by --migrate");
   });
 
-  test("objects only production has are ignored", async () => {
+  test("objects only production has are ignored when this tree's code or the acknowledged list knows them", async () => {
     const s = await make();
-    s.fake.schema.tables.some_old_table = ["x"];
+    s.fake.schema.tables.oauth1_access_tokens = ["token", "consumer_key"];
     expect(await s.run(["plan"])).toBe(0);
     expect(s.out.join("\n")).toContain("migration not needed");
   });
@@ -214,8 +214,8 @@ describe("a complete run with a migration", () => {
     await s.run(["run"]);
     const deploys = s.fake.writes.filter((event) => event.what.includes("wrangler deploy")).map((event) => event.what);
     expect(deploys).toEqual([
-      "bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout 9751052 flag on",
-      "bunx wrangler deploy --message rollout 9751052 flag off",
+      `bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout commit=${HEAD} flag=on`,
+      `bunx wrangler deploy --message rollout commit=${HEAD} flag=off`,
     ]);
   });
 });
