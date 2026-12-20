@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -13,20 +14,20 @@ import type { Status } from './types'
 
 function State({ on, configured }: { on: boolean; configured: boolean }) {
   if (!on) return <Badge variant="outline">꺼짐</Badge>
-  return configured ? <Badge>사용 중</Badge> : <Badge variant="destructive">설정이 부족함</Badge>
+  return configured ? <Badge variant="success">사용 중</Badge> : <Badge variant="destructive">설정이 부족함</Badge>
 }
 
 function Card({ title, description, on, configured, children }: { title: string; description: string; on: boolean; configured: boolean; children?: React.ReactNode }) {
   return (
-    <section className="flex flex-col gap-3 rounded-2xl border bg-card p-5">
+    <section className="flex flex-col gap-3 rounded-lg border bg-card p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h3 className="text-sm font-semibold">{title}</h3>
-          <p className="text-xs text-muted-foreground">{description}</p>
+          <h3 className="text-sm font-semibold text-ink">{title}</h3>
+          <p className="text-[13px] text-ink-2">{description}</p>
         </div>
         <State on={on} configured={configured} />
       </div>
-      {children ? <div className="flex flex-col gap-1 text-xs text-muted-foreground">{children}</div> : null}
+      {children ? <div className="flex flex-col gap-1 text-xs text-ink-3 tabular-nums">{children}</div> : null}
     </section>
   )
 }
@@ -41,11 +42,11 @@ const OPERATION_STATES: Array<[keyof Status['scimOutbound']['operationCounts'], 
 
 function Overview() {
   const query = useQuery({ queryKey: ['admin', 'integrations', 'status'], queryFn: () => apiFetch<Status>('/api/admin/integrations/status') })
-  if (query.isPending) return <Skeleton className="h-64 w-full" />
+  if (query.isPending) return <Skeleton className="h-64 w-full rounded-lg" />
   if (query.error) {
     return (
       <Alert variant="destructive">
-        <AlertDescription>연동 현황을 불러오지 못했습니다.</AlertDescription>
+        <AlertDescription>연동 현황을 불러오지 못했어요.</AlertDescription>
       </Alert>
     )
   }
@@ -55,11 +56,11 @@ function Overview() {
     <div className="flex flex-col gap-4">
       <Alert>
         <AlertDescription>
-          이 기능들은 서버 환경변수로 켜고 설정합니다. 이 화면은 지금 상태를 보여 주고, 아래 탭에서 기록과 앱별 정책을 다룹니다. “설정이 부족함”은 값이 빠졌다는 뜻이며 실제 연결이 되는지는 확인하지 않습니다.
+          이 기능들은 서버 환경변수로 켜고 설정해요. 이 화면은 지금 상태를 보여 주고, 아래 탭에서 기록과 앱별 정책을 다뤄요. “설정이 부족함”은 값이 빠졌다는 뜻이며 실제 연결이 되는지는 확인하지 않아요.
         </AlertDescription>
       </Alert>
       <div className="grid gap-4 md:grid-cols-2">
-        <Card title="사용자 프로비저닝 (SCIM 보내기)" description="이 시스템의 사용자 변경을 외부 시스템에 보냅니다. 배포 전체에 대상이 하나입니다." on={s.scimOutbound.enabled} configured={s.scimOutbound.configured}>
+        <Card title="사용자 프로비저닝 (SCIM 보내기)" description="이 시스템의 사용자 변경을 외부 시스템에 보내요. 배포 전체에 대상이 하나예요." on={s.scimOutbound.enabled} configured={s.scimOutbound.configured}>
           {s.scimOutbound.baseUrlHost ? <span>대상: {s.scimOutbound.baseUrlHost}</span> : null}
           <span className="flex flex-wrap gap-x-3">
             {OPERATION_STATES.map(([key, label]) => (
@@ -70,27 +71,27 @@ function Overview() {
           </span>
           <span>{last(s.scimOutbound.lastActivityAt)}</span>
         </Card>
-        <Card title="사용자 프로비저닝 (SCIM 받기)" description="외부 시스템이 이 시스템의 사용자를 만들고 고치게 합니다." on={s.scimInbound.enabled} configured={s.scimInbound.configured}>
+        <Card title="사용자 프로비저닝 (SCIM 받기)" description="외부 시스템이 이 시스템의 사용자를 만들고 고치게 해요." on={s.scimInbound.enabled} configured={s.scimInbound.configured}>
           <span>{last(s.scimInbound.lastActivityAt)}</span>
         </Card>
-        <Card title="보안 이벤트 보내기 (SSF)" description="계정 위험이 바뀌면 연결된 수신자에게 알립니다." on={s.ssfSender.enabled} configured={s.ssfSender.configured}>
+        <Card title="보안 이벤트 보내기 (SSF)" description="계정 위험이 바뀌면 연결된 수신자에게 알려요." on={s.ssfSender.enabled} configured={s.ssfSender.configured}>
           <span>스트림 {s.ssfSender.streamCount}개</span>
           <span>{last(s.ssfSender.lastActivityAt)}</span>
         </Card>
-        <Card title="보안 이벤트 받기 (SSF)" description="외부에서 보내는 보안 이벤트를 받습니다." on={s.ssfReceiver.enabled} configured={s.ssfReceiver.configured}>
+        <Card title="보안 이벤트 받기 (SSF)" description="외부에서 보내는 보안 이벤트를 받아요." on={s.ssfReceiver.enabled} configured={s.ssfReceiver.configured}>
           <span>스트림 {s.ssfReceiver.streamCount}개</span>
           <span>{last(s.ssfReceiver.lastActivityAt)}</span>
         </Card>
       </div>
-      <section className="flex flex-col gap-3 rounded-2xl border bg-card p-5">
-        <h3 className="text-sm font-semibold">토큰에 담는 정보</h3>
-        <p className="text-xs text-muted-foreground">앱에 내보내는 토큰과 응답에 어떤 정보를 실을 수 있는지 정하는 서버 스위치입니다. 앱마다의 허용 범위는 ‘클레임 발급’ 탭에서 정합니다.</p>
+      <section className="flex flex-col gap-3 rounded-lg border bg-card p-5">
+        <h3 className="text-sm font-semibold text-ink">토큰에 담는 정보</h3>
+        <p className="text-[13px] text-ink-2">앱에 내보내는 토큰과 응답에 어떤 정보를 실을 수 있는지 정하는 서버 스위치예요. 앱마다의 허용 범위는 ‘클레임 발급’ 탭에서 정해요.</p>
         <div className="flex flex-wrap gap-2">
-          <Badge variant={s.claims.accountClaimsEnabled ? 'default' : 'outline'}>계정 정보 {s.claims.accountClaimsEnabled ? '켜짐' : '꺼짐'}</Badge>
-          <Badge variant={s.claims.attributeClaimsEnabled ? 'default' : 'outline'}>사용자 속성 {s.claims.attributeClaimsEnabled ? '켜짐' : '꺼짐'}</Badge>
-          <Badge variant={s.claims.scimAttributeReleaseEnabled ? 'default' : 'outline'}>SCIM으로 속성 전달 {s.claims.scimAttributeReleaseEnabled ? '켜짐' : '꺼짐'}</Badge>
+          <Badge variant={s.claims.accountClaimsEnabled ? 'success' : 'outline'}>계정 정보 {s.claims.accountClaimsEnabled ? '켜짐' : '꺼짐'}</Badge>
+          <Badge variant={s.claims.attributeClaimsEnabled ? 'success' : 'outline'}>사용자 속성 {s.claims.attributeClaimsEnabled ? '켜짐' : '꺼짐'}</Badge>
+          <Badge variant={s.claims.scimAttributeReleaseEnabled ? 'success' : 'outline'}>SCIM으로 속성 전달 {s.claims.scimAttributeReleaseEnabled ? '켜짐' : '꺼짐'}</Badge>
         </div>
-        <span className="text-xs text-muted-foreground">{s.claims.lastPolicyUpdateAt ? `정책 마지막 수정 ${formatDateTime(s.claims.lastPolicyUpdateAt)}` : '저장된 앱별 정책이 없습니다.'}</span>
+        <span className="text-xs text-ink-3">{s.claims.lastPolicyUpdateAt ? `정책 마지막 수정 ${formatDateTime(s.claims.lastPolicyUpdateAt)}` : '저장된 앱별 정책이 없어요.'}</span>
       </section>
     </div>
   )
@@ -99,13 +100,10 @@ function Overview() {
 /** The features that connect this system to others: what is on, what has happened, and what each app may be told. */
 export function IntegrationsPage() {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">연동</h1>
-        <p className="text-sm text-muted-foreground">외부 시스템과의 사용자 동기화, 보안 이벤트 교환, 앱에 내보내는 정보를 확인합니다.</p>
-      </div>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader title="연동" description="외부 시스템과의 사용자 동기화, 보안 이벤트 교환, 앱에 내보내는 정보를 확인해요." />
       <Tabs defaultValue="overview" className="gap-6">
-        <TabsList variant="line" className="w-full justify-start overflow-x-auto">
+        <TabsList>
           <TabsTrigger value="overview">현황</TabsTrigger>
           <TabsTrigger value="provisioning">프로비저닝 기록</TabsTrigger>
           <TabsTrigger value="signals">보안 이벤트</TabsTrigger>

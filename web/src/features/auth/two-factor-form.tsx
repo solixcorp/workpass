@@ -89,11 +89,11 @@ export function TwoFactorForm({
       await onVerified()
     } catch (cause) {
       if (cause instanceof ApiError) {
-        setError(cause.status === 429 ? ui.messages.rate_limited : cause.status === 409 && /[가-힣]/.test(cause.message) ? cause.message : '패스키를 확인하지 못했습니다.')
+        setError(cause.status === 429 ? ui.messages.rate_limited : cause.status === 409 && /[가-힣]/.test(cause.message) ? cause.message : '패스키를 확인하지 못했어요.')
       } else if (isPasskeyDeclined(cause)) {
-        setError('패스키 확인이 취소되었거나 시간이 지났습니다. 다시 시도하세요.')
+        setError('패스키 확인이 취소됐거나 시간이 지났어요. 다시 시도하세요.')
       } else {
-        setError('패스키를 확인하지 못했습니다.')
+        setError('패스키를 확인하지 못했어요.')
       }
     } finally {
       setPending(false)
@@ -147,7 +147,7 @@ export function TwoFactorForm({
               setError(null)
             }}
           >
-            <TabsList className="w-full">
+            <TabsList full>
               {ui.methods.map((item) => (
                 <TabsTrigger key={item.key} value={item.key}>
                   {item.label}
@@ -164,7 +164,7 @@ export function TwoFactorForm({
         {method.input === 'passkey' ? (
           <Field>
             <FieldDescription>{method.send?.hint ?? method.description ?? ''}</FieldDescription>
-            <Button type="button" onClick={checkPasskey} disabled={pending}>
+            <Button type="button" size="lg" className="w-full" onClick={checkPasskey} disabled={pending}>
               {pending ? <Spinner data-icon="inline-start" /> : null}
               {method.send?.label ?? method.label}
             </Button>
@@ -172,7 +172,7 @@ export function TwoFactorForm({
         ) : method.input === 'push' && method.send ? (
           <Field>
             <FieldDescription>{method.send.hint}</FieldDescription>
-            <Button type="button" onClick={sendPush} disabled={pending}>
+            <Button type="button" size="lg" className="w-full" onClick={sendPush} disabled={pending}>
               {pending ? <Spinner data-icon="inline-start" /> : null}
               {method.send.label}
             </Button>
@@ -180,7 +180,7 @@ export function TwoFactorForm({
         ) : needsSend && method.send ? (
           <Field>
             <FieldDescription>{method.send.hint}</FieldDescription>
-            <Button type="button" onClick={sendOtp} disabled={pending}>
+            <Button type="button" size="lg" className="w-full" onClick={sendOtp} disabled={pending}>
               {pending ? <Spinner data-icon="inline-start" /> : null}
               {method.send.label}
             </Button>
@@ -220,6 +220,8 @@ export function TwoFactorForm({
             <Field>
               <Button
                 type="submit"
+                size="lg"
+                className="w-full"
                 disabled={pending || (method.input === 'otp6' ? code.length !== 6 : !code.trim())}
               >
                 {pending ? <Spinner data-icon="inline-start" /> : null}
@@ -230,7 +232,7 @@ export function TwoFactorForm({
         )}
         {onCancel ? (
           <Field>
-            <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>
+            <Button type="button" variant="ghost" className="w-full" onClick={onCancel} disabled={pending}>
               {ui.alternatives[0]?.label}
             </Button>
           </Field>

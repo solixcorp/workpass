@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "web"
+    "web",
+    "packages/ui"
   ],
   "scripts": {
     "dev": "wrangler dev",
@@ -18,6 +19,9 @@
     "types:worker": "wrangler types --env-interface=WorkerBindings --strict-vars=false",
     "web:dev": "bun run --cwd web dev",
     "web:build": "bun run --cwd web build",
+    "storybook": "bun run --cwd packages/ui storybook",
+    "noon:pull": "git subtree pull --prefix=packages/ui https://github.com/luvxxxu/noon.git main --squash -m \"Pull Noon from luvxxxu/noon\"",
+    "noon:push": "git subtree push --prefix=packages/ui https://github.com/luvxxxu/noon.git main",
     "build:check": "bun run web:build && wrangler deploy --dry-run --outdir .wrangler/deploy",
     "deploy": "bun run web:build && wrangler deploy"
   },
@@ -36,5 +40,11 @@
     "typescript": "5.9.3",
     "wrangler": "4.158.0",
     "xml-crypto": "6.4.0"
+  },
+  "overrides": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0"
   }
 }

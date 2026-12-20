@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { CheckCircle2Icon, XCircleIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -25,15 +26,15 @@ export function DevicePage() {
     onError: (error) =>
       setFailure(
         error instanceof ApiError && error.status === 409
-          ? '이미 처리된 요청입니다.'
-          : '코드를 찾을 수 없거나 만료되었습니다. 기기에 표시된 코드를 다시 확인하세요.',
+          ? '이미 처리된 요청이에요.'
+          : '코드를 찾을 수 없거나 만료됐어요. 기기에 표시된 코드를 다시 확인하세요.',
       ),
   })
   const decide = useMutation({
     mutationFn: (approve: boolean) =>
       apiFetch<{ status: 'approved' | 'denied' }>(`/api/device/flow/${approve ? 'approve' : 'deny'}`, { method: 'POST', body: JSON.stringify({ user_code: pending!.code }) }),
     onSuccess: (data) => setOutcome(data.status),
-    onError: () => setFailure('처리하지 못했습니다. 요청이 만료되었을 수 있습니다.'),
+    onError: () => setFailure('처리하지 못했어요. 요청이 만료됐을 수 있어요.'),
   })
 
   function submit(event: FormEvent) {
@@ -43,27 +44,24 @@ export function DevicePage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-md flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">기기 로그인</h1>
-        <p className="text-sm text-muted-foreground">TV나 터미널처럼 입력하기 어려운 기기에서 내 계정으로 로그인합니다.</p>
-      </div>
+    <div className="mx-auto flex w-full max-w-md flex-col gap-8">
+      <PageHeader title="기기 로그인" description="TV나 터미널처럼 입력하기 어려운 기기에서 내 계정으로 로그인해요." />
 
       {outcome ? (
-        <div className="flex flex-col items-center gap-3 rounded-2xl border bg-card p-8 text-center">
-          {outcome === 'approved' ? <CheckCircle2Icon className="size-10 text-primary" /> : <XCircleIcon className="size-10 text-muted-foreground" />}
-          <p className="text-sm font-medium">{outcome === 'approved' ? '승인했습니다. 기기로 돌아가세요.' : '거절했습니다.'}</p>
+        <div className="flex flex-col items-center gap-3 rounded-lg border bg-card p-8 text-center">
+          {outcome === 'approved' ? <CheckCircle2Icon className="size-[22px] text-ok-text" /> : <XCircleIcon className="size-[22px] text-ink-3" />}
+          <p className="text-sm font-medium">{outcome === 'approved' ? '승인했어요. 기기로 돌아가세요.' : '거절했어요.'}</p>
         </div>
       ) : pending ? (
-        <div className="flex flex-col gap-5 rounded-2xl border bg-card p-6">
+        <div className="flex flex-col gap-5 rounded-lg border bg-card p-5">
           <p className="text-sm">
-            기기 <strong>{pending.client_name}</strong>이(가) 접근을 요청합니다.
+            기기 <strong className="font-semibold">{pending.client_name}</strong>이(가) 접근을 요청해요.
           </p>
           <section className="flex flex-col gap-3">
-            <h2 className="text-sm font-semibold">요청하는 권한</h2>
+            <h2 className="text-sm font-semibold text-ink">요청하는 권한</h2>
             <ScopeList scopes={pending.scopes} />
           </section>
-          <p className="text-xs text-muted-foreground">내가 방금 연 기기가 아니라면 거절하세요.</p>
+          <p className="text-xs text-ink-3">내가 방금 연 기기가 아니라면 거절하세요.</p>
           {failure ? (
             <Alert variant="destructive">
               <AlertDescription>{failure}</AlertDescription>
@@ -80,12 +78,12 @@ export function DevicePage() {
           </div>
         </div>
       ) : (
-        <form onSubmit={submit} className="flex flex-col gap-4 rounded-2xl border bg-card p-6" autoComplete="off">
+        <form onSubmit={submit} className="flex flex-col gap-4 rounded-lg border bg-card p-5" autoComplete="off">
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor="device-code">기기 코드</FieldLabel>
-              <Input id="device-code" className="font-mono uppercase tracking-widest" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} maxLength={16} autoFocus />
-              <FieldDescription>기기 화면에 표시된 코드를 입력하세요. 코드는 10분 뒤 만료됩니다.</FieldDescription>
+              <Input id="device-code" className="font-mono" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} maxLength={16} autoFocus />
+              <FieldDescription>기기 화면에 표시된 코드를 입력하세요. 코드는 10분 뒤 만료돼요.</FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (

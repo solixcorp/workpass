@@ -12,7 +12,7 @@ export type PasswordChangeSession = { rules: PasswordRules; email: string }
 /** Why a candidate fails the rules the server delivered, in Korean; null when it passes. */
 export function passwordProblem(password: string, rules: PasswordRules): string | null {
   const count = (pattern: RegExp) => (password.match(pattern) ?? []).length
-  if (password.length < rules.minLength) return `${rules.minLength}자 이상이어야 합니다.`
+  if (password.length < rules.minLength) return `${rules.minLength}자 이상이어야 해요.`
   if (count(/[A-Z]/g) < rules.minUpper) return `대문자를 ${rules.minUpper}개 이상 넣으세요.`
   if (count(/[a-z]/g) < rules.minLower) return `소문자를 ${rules.minLower}개 이상 넣으세요.`
   if (count(/[0-9]/g) < rules.minDigit) return `숫자를 ${rules.minDigit}개 이상 넣으세요.`

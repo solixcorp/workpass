@@ -11,20 +11,20 @@ import { placeOf, type AuditEvent, type Person } from './types'
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 border-b py-3 last:border-b-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 break-all text-sm">{children}</dd>
-    </div>
+    <>
+      <dt className="text-ink-3">{label}</dt>
+      <dd className="min-w-0 break-all text-ink">{children}</dd>
+    </>
   )
 }
 
 function PersonRow({ id, person }: { id: string | null; person: Person }) {
-  if (!id) return <span className="text-muted-foreground">없음</span>
+  if (!id) return <span className="text-ink-3">없음</span>
   if (!person) return <span className="font-mono text-xs">{id}</span>
   return (
     <Link to="/admin/users/$id" params={{ id }} className="flex flex-col hover:underline">
-      <span className="font-medium">{person.name}</span>
-      <span className="text-xs text-muted-foreground">{person.email}</span>
+      <span className="font-medium text-ink">{person.name}</span>
+      <span className="text-xs text-ink-3">{person.email}</span>
     </Link>
   )
 }
@@ -51,7 +51,7 @@ export function AuditDetail({ event, onClose }: { event: AuditEvent | null; onCl
               <SheetTitle>{eventLabel(event.event_type)}</SheetTitle>
               <SheetDescription className="font-mono text-xs">{event.event_type}</SheetDescription>
             </SheetHeader>
-            <dl className="flex flex-col px-4 pb-6">
+            <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 px-5 pb-6 text-[13px]">
               <Row label="시각">{formatDateTime(event.occurred_at)}</Row>
               <Row label="결과">
                 <Badge variant={event.outcome === 'failure' ? 'destructive' : event.outcome === 'success' ? 'secondary' : 'outline'}>
@@ -62,17 +62,17 @@ export function AuditDetail({ event, onClose }: { event: AuditEvent | null; onCl
                 <PersonRow id={event.actor_user_id} person={event.actor} />
               </Row>
               <Row label="대상">
-                {event.target_user_id || event.actor_user_id ? <PersonRow id={event.target_user_id} person={event.target} /> : <span className="text-muted-foreground">없음</span>}
+                {event.target_user_id || event.actor_user_id ? <PersonRow id={event.target_user_id} person={event.target} /> : <span className="text-ink-3">없음</span>}
               </Row>
               <Row label="IP">{event.client_ip ?? '기록 없음'}</Row>
               <Row label="위치">
                 {placeOf(event.client_geo) ? (
                   <span className="flex flex-col gap-0.5">
                     <span>{placeOf(event.client_geo)}</span>
-                    {event.client_geo?.asn ? <span className="text-xs text-muted-foreground">네트워크 AS{event.client_geo.asn.replace(/^AS/i, '')}</span> : null}
+                    {event.client_geo?.asn ? <span className="text-xs text-ink-3">네트워크 AS{event.client_geo.asn.replace(/^AS/i, '')}</span> : null}
                   </span>
                 ) : (
-                  <span className="text-muted-foreground">기록 없음 (위치 기록을 켜기 전의 이벤트이거나 서버가 위치를 알려 주지 않았습니다)</span>
+                  <span className="text-ink-3">기록 없음 (위치 기록을 켜기 전의 이벤트이거나 서버가 위치를 알려 주지 않았어요)</span>
                 )}
               </Row>
               <Row label="요청 경로">
@@ -83,20 +83,21 @@ export function AuditDetail({ event, onClose }: { event: AuditEvent | null; onCl
                   <span className="font-mono text-xs">{event.id}</span>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon-xs"
                     aria-label="이벤트 ID 복사"
                     onClick={async () => {
                       await navigator.clipboard.writeText(event.id)
-                      toast.success('ID를 복사했습니다.')
+                      toast.success('ID를 복사했어요.')
                     }}
                   >
                     <CopyIcon />
                   </Button>
                 </span>
               </Row>
-              <Row label="기록된 상세 내용">
-                {context ? <pre className="max-h-80 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed">{context}</pre> : <span className="text-muted-foreground">추가로 기록된 내용이 없습니다.</span>}
-              </Row>
+              <dt className="col-span-2 mt-2 text-ink-3">기록된 상세 내용</dt>
+              <dd className="col-span-2 min-w-0">
+                {context ? <pre className="max-h-80 overflow-auto rounded-md bg-tint p-3 font-mono text-xs leading-relaxed">{context}</pre> : <span className="text-ink-3">추가로 기록된 내용이 없어요.</span>}
+              </dd>
             </dl>
           </>
         ) : null}

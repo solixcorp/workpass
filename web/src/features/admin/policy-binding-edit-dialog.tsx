@@ -37,11 +37,11 @@ function EditForm({ binding, onClose }: { binding: Binding; onClose: () => void 
         body: JSON.stringify({ order: Number(order), mode, negate, failureResult: failOpen ? 'pass' : 'fail' }),
       }),
     onSuccess: async () => {
-      toast.success('연결 설정을 저장했습니다.')
+      toast.success('연결 설정을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'policy-bindings'] })
       onClose()
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.'),
+    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.'),
   })
 
   function submit(event: FormEvent) {
@@ -49,7 +49,7 @@ function EditForm({ binding, onClose }: { binding: Binding; onClose: () => void 
     setFailure(null)
     const value = Number(order)
     if (!Number.isInteger(value) || value < 0 || value > 999) {
-      setFailure('순서는 0에서 999 사이의 정수여야 합니다.')
+      setFailure('순서는 0에서 999 사이의 정수여야 해요.')
       return
     }
     save.mutate()
@@ -66,7 +66,7 @@ function EditForm({ binding, onClose }: { binding: Binding; onClose: () => void 
           <Field>
             <FieldLabel htmlFor="binding-edit-order">순서</FieldLabel>
             <Input id="binding-edit-order" type="number" inputMode="numeric" className="w-28" min={0} max={999} value={order} onChange={(event) => setOrder(event.target.value)} />
-            <FieldDescription>작은 숫자부터 먼저 검사합니다.</FieldDescription>
+            <FieldDescription>작은 숫자부터 먼저 검사해요.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="binding-edit-mode">여러 조건일 때</FieldLabel>
@@ -85,7 +85,7 @@ function EditForm({ binding, onClose }: { binding: Binding; onClose: () => void 
           <Item variant="outline" size="sm">
             <ItemContent>
               <ItemTitle>결과 뒤집기</ItemTitle>
-              <ItemDescription>정책이 통과하면 거절로, 거절하면 통과로 봅니다.</ItemDescription>
+              <ItemDescription>정책이 통과하면 거절로, 거절하면 통과로 봐요.</ItemDescription>
             </ItemContent>
             <ItemActions>
               <Switch aria-label="결과 뒤집기" checked={negate} onCheckedChange={setNegate} />
@@ -94,7 +94,7 @@ function EditForm({ binding, onClose }: { binding: Binding; onClose: () => void 
           <Item variant="outline" size="sm">
             <ItemContent>
               <ItemTitle>정책 오류 때 통과시키기</ItemTitle>
-              <ItemDescription>정책을 평가하다 오류가 나면 통과로 봅니다. 꺼 두면 오류는 거절입니다.</ItemDescription>
+              <ItemDescription>정책을 평가하다 오류가 나면 통과로 봐요. 꺼 두면 오류는 거절이에요.</ItemDescription>
             </ItemContent>
             <ItemActions>
               <Switch aria-label="정책 오류 때 통과" checked={failOpen} onCheckedChange={setFailOpen} />

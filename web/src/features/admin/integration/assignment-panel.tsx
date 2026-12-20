@@ -32,20 +32,20 @@ export function AssignmentPanel({ slug }: { slug: string }) {
       }),
     onSuccess: async () => {
       setFailure(null)
-      toast.success('할당을 저장했습니다.')
+      toast.success('할당을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: assignmentKey(slug) })
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했습니다.'),
+    onError: (cause: unknown) => setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요.'),
   })
 
   if (stored.error) {
     return (
       <Alert variant="destructive">
-        <AlertDescription>할당 정보를 불러오지 못했습니다.</AlertDescription>
+        <AlertDescription>할당 정보를 불러오지 못했어요.</AlertDescription>
       </Alert>
     )
   }
-  if (stored.isPending) return <Skeleton className="h-48 rounded-2xl" />
+  if (stored.isPending) return <Skeleton className="h-48 rounded-lg" />
 
   const dirty =
     choice !== stored.data.mode ||
@@ -57,7 +57,7 @@ export function AssignmentPanel({ slug }: { slug: string }) {
       <Section title="할당">
         <SettingRow
           title="접근 허용 대상"
-          description="이 앱을 포털에서 보고 로그인할 수 있는 사람입니다. 개별 사용자가 아니라 그룹 단위로 정합니다."
+          description="이 앱을 포털에서 보고 로그인할 수 있는 사람이에요. 개별 사용자가 아니라 그룹 단위로 정해요."
         >
           <AssignmentChooser
             choice={choice}

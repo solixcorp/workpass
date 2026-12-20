@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2Icon, CheckIcon, CircleIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
+import { CheckCircle2Icon, CheckIcon, CircleIcon, EyeIcon, EyeOffIcon, UserIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import { BrandMark } from '@/components/brand-mark'
 import { LoadingScreen } from '@/components/loading-screen'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -11,6 +12,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from '@/components/ui/input-group'
+import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import {
   activateAccount,
@@ -41,7 +43,7 @@ export function ActivationPage() {
       <Shell>
         <Alert variant="destructive">
           <AlertDescription>
-            링크가 올바르지 않거나 만료되었습니다. 관리자에게 새 링크를 요청하세요.
+            링크가 올바르지 않거나 만료됐어요. 관리자에게 새 링크를 요청하세요.
           </AlertDescription>
         </Alert>
       </Shell>
@@ -89,11 +91,11 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
     return (
       <Shell>
         <div className="flex flex-col items-center gap-3 text-center">
-          <CheckCircle2Icon className="size-8 text-muted-foreground" />
-          <h1 className="text-xl font-semibold">{ui.done.title}</h1>
-          <p className="text-sm text-muted-foreground">{ui.done.description}</p>
+          <CheckCircle2Icon className="size-[22px] text-ok-text" />
+          <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.done.title}</h1>
+          <p className="text-sm text-ink-2">{ui.done.description}</p>
         </div>
-        <Button size="lg" asChild>
+        <Button size="lg" className="w-full" asChild>
           <a href="/auth/login">{ui.done.action}</a>
         </Button>
       </Shell>
@@ -109,8 +111,8 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
   return (
     <Shell identifier={email}>
       <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">{ui.title}</h1>
-        <p className="text-sm text-muted-foreground">{ui.description}</p>
+        <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.title}</h1>
+        <p className="text-sm text-ink-2">{ui.description}</p>
       </div>
       <form onSubmit={submit} noValidate>
         <input type="hidden" name="username" autoComplete="username" value={email} readOnly />
@@ -155,7 +157,7 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
                     return (
                       <li
                         key={checks[requirementIndex]?.key ?? requirement}
-                        className={`inline-flex items-center gap-1 transition-colors ${satisfied ? 'text-green-700 dark:text-green-400' : 'text-muted-foreground'}`}
+                        className={`inline-flex items-center gap-1 transition-colors ${satisfied ? 'text-ok-text' : 'text-ink-3'}`}
                       >
                         <Icon className="size-3 shrink-0" aria-hidden="true" />
                         <span>{requirement}</span>
@@ -168,7 +170,7 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
             </Field>
           ))}
           <Field>
-            <Button type="submit" size="lg" disabled={pending || !password || !confirm}>
+            <Button type="submit" size="lg" className="w-full" disabled={pending || !password || !confirm}>
               {pending ? <Spinner data-icon="inline-start" /> : null}
               {ui.submit.label}
             </Button>
@@ -181,16 +183,21 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
 
 function Shell({ identifier, children }: { identifier?: string; children: React.ReactNode }) {
   return (
-    <main className="flex min-h-svh items-center justify-center bg-muted p-4 sm:p-6">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl bg-background shadow-sm ring-1 ring-foreground/10">
-        <div className="flex items-center justify-center py-7">
-          <span className="text-lg font-semibold">WorkPass</span>
+    // The same frame as the sign-in card: the pure base, one hairline card, no shadow.
+    <main className="flex min-h-svh items-center justify-center bg-background p-0 sm:p-6">
+      <div className="w-full max-w-[440px] overflow-hidden bg-background sm:rounded-xl sm:border">
+        <div className="flex items-center justify-center gap-2 py-7">
+          <BrandMark className="size-[18px] text-ink" />
+          <span className="text-md font-semibold tracking-[-0.01em]">WorkPass</span>
         </div>
-        <div className="h-px bg-border" />
+        <Separator />
         <div className="flex flex-col gap-6 px-6 pt-6 pb-8 sm:px-10">
           {identifier ? (
             <div className="flex justify-center">
-              <div className="max-w-full truncate rounded-full bg-muted px-4 py-2 text-sm">{identifier}</div>
+              <div className="flex h-9 max-w-full items-center gap-2 rounded-full bg-surface-2 px-3.5 text-sm">
+                <UserIcon className="size-4 shrink-0 text-ink-3" />
+                <span className="truncate">{identifier}</span>
+              </div>
             </div>
           ) : null}
           {children}

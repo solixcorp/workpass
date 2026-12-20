@@ -103,21 +103,21 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
     mutationFn: (policy: Policy) =>
       apiFetch('/api/admin/app-access-policies', { method: 'PUT', body: JSON.stringify(policy) }),
     onSuccess: async () => {
-      toast.success('접근 정책을 저장했습니다.')
+      toast.success('접근 정책을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했습니다.'),
+    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
   })
 
   const clear = useMutation({
     mutationFn: () => apiFetch(`/api/admin/app-access-policies/${encodeURIComponent(subject)}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('접근 정책을 지웠습니다. 로그인한 모든 사용자가 열 수 있습니다.')
+      toast.success('접근 정책을 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
       onClose()
     },
-    onError: () => setFailure('정책을 지우지 못했습니다.'),
+    onError: () => setFailure('정책을 지우지 못했어요.'),
   })
 
   function update(patch: Partial<Policy>) {
@@ -162,7 +162,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
   const busy = save.isPending || clear.isPending
   const protocolNote =
     app && draft && stored.data !== undefined
-      ? 'SAML, WS-Fed, OIDC 앱의 실제 로그인은 각 프로토콜의 접근 정책으로 따로 막습니다.'
+      ? 'SAML, WS-Fed, OIDC 앱의 실제 로그인은 각 프로토콜의 접근 정책으로 따로 막아요.'
       : null
   const groupList = groups.data?.groups ?? []
 
@@ -171,12 +171,12 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{app?.name} 접근 정책</DialogTitle>
-          <DialogDescription>사용자의 앱 목록에 이 앱이 보이는 조건입니다. 정책이 없으면 로그인한 모든 사용자에게 보입니다.</DialogDescription>
+          <DialogDescription>사용자의 앱 목록에 이 앱이 보이는 조건이에요. 정책이 없으면 로그인한 모든 사용자에게 보여요.</DialogDescription>
         </DialogHeader>
 
         {stored.error ? (
           <Alert variant="destructive">
-            <AlertDescription>정책을 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>정책을 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : !draft ? (
           <Skeleton className="h-48 rounded-lg" />
@@ -192,8 +192,8 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                 <FieldLegend variant="label">허용할 그룹</FieldLegend>
                 <FieldDescription>
                   {groupList.length === 0
-                    ? '그룹이 없습니다. 그룹 메뉴에서 먼저 만드세요.'
-                    : '아무것도 고르지 않으면 모든 사용자가 열 수 있고, 고르면 그 그룹의 멤버만 열 수 있습니다.'}
+                    ? '그룹이 없어요. 그룹 메뉴에서 먼저 만드세요.'
+                    : '아무것도 고르지 않으면 모든 사용자가 열 수 있고, 고르면 그 그룹의 멤버만 열 수 있어요.'}
                 </FieldDescription>
                 {groupList.map((group) => (
                   <Item key={group.id} variant="outline" size="sm">
@@ -232,7 +232,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
               <Item variant="outline" size="sm">
                 <ItemContent>
                   <ItemTitle>2차 인증 필수</ItemTitle>
-                  <ItemDescription>이 앱을 열 때마다 2차 인증을 마친 세션이어야 합니다.</ItemDescription>
+                  <ItemDescription>이 앱을 열 때마다 2차 인증을 마친 세션이어야 해요.</ItemDescription>
                 </ItemContent>
                 <ItemActions>
                   <Switch aria-label="2차 인증 필수" checked={draft.requireMfa} onCheckedChange={(on) => update({ requireMfa: on })} />
@@ -243,7 +243,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                 <FieldSet>
                   <FieldLegend variant="label">인정할 2차 인증 방식</FieldLegend>
                   <FieldDescription>
-                    고른 방식 중 하나로 확인한 세션만 이 앱을 열 수 있습니다. 하나도 고르지 않으면 사용자가 가진 어떤 방식이든 됩니다. 사용자가 고른 방식을 하나도 갖고 있지 않으면 이 앱을 열 수 없으니, 먼저 보안 설정에서 등록하게 안내하세요.
+                    고른 방식 중 하나로 확인한 세션만 이 앱을 열 수 있어요. 하나도 고르지 않으면 사용자가 가진 어떤 방식이든 돼요. 사용자가 고른 방식을 하나도 갖고 있지 않으면 이 앱을 열 수 없으니, 먼저 보안 설정에서 등록하게 안내하세요.
                   </FieldDescription>
                   <FieldGroup className="gap-3">
                     {mfaMethods.map((method) => (
@@ -262,7 +262,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                         />
                         <FieldLabel htmlFor={`mfa-method-${method.id}`}>
                           {method.label}
-                          {!method.enabledGlobally ? <span className="ml-2 text-xs font-normal text-muted-foreground">조직 설정에서 꺼져 있음</span> : null}
+                          {!method.enabledGlobally ? <span className="ml-2 text-xs font-normal text-ink-3">조직 설정에서 꺼져 있음</span> : null}
                         </FieldLabel>
                       </Field>
                     ))}
@@ -273,7 +273,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
               <Item variant="outline" size="sm">
                 <ItemContent>
                   <ItemTitle>관찰 모드</ItemTitle>
-                  <ItemDescription>켜면 정책이 막을 경우를 기록만 하고 실제로는 막지 않습니다. 적용 전 점검용입니다.</ItemDescription>
+                  <ItemDescription>켜면 정책이 막을 경우를 기록만 하고 실제로는 막지 않아요. 적용 전 점검용이에요.</ItemDescription>
                 </ItemContent>
                 <ItemActions>
                   <Switch
@@ -298,9 +298,9 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                     value={ttlMinutes}
                     onChange={(event) => setTtlMinutes(event.target.value)}
                   />
-                  <span className="text-sm text-muted-foreground">분</span>
+                  <span className="text-sm text-ink-2">분</span>
                 </div>
-                <FieldDescription>비워 두면 제한하지 않습니다. 최대 720분입니다.</FieldDescription>
+                <FieldDescription>비워 두면 제한하지 않아요. 최대 720분이에요.</FieldDescription>
                 {failure ? <FieldError>{failure}</FieldError> : null}
               </Field>
             </FieldGroup>
@@ -310,7 +310,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         <DialogFooter className="sm:justify-between">
           <Button
             type="button"
-            variant="outline"
+            variant="destructive-ghost"
             disabled={busy || !stored.data}
             onClick={() => clear.mutate()}
           >

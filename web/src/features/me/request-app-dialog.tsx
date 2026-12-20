@@ -17,12 +17,12 @@ export function RequestAppDialog({ open, onOpenChange }: { open: boolean; onOpen
   const send = useMutation({
     mutationFn: () => apiFetch('/api/me/app-requests', { method: 'POST', body: JSON.stringify({ message: message.trim() }) }),
     onSuccess: () => {
-      toast.success('관리자에게 보냈습니다.')
+      toast.success('관리자에게 보냈어요.')
       setMessage('')
       setFailure(null)
       onOpenChange(false)
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '보내지 못했습니다.'),
+    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '보내지 못했어요.'),
   })
 
   function submit(event: FormEvent) {
@@ -37,13 +37,13 @@ export function RequestAppDialog({ open, onOpenChange }: { open: boolean; onOpen
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>앱 접근 요청</DialogTitle>
-            <DialogDescription>필요한 앱과 이유를 관리자에게 알립니다.</DialogDescription>
+            <DialogDescription>필요한 앱과 이유를 관리자에게 알려요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor="app-request-message">내용</FieldLabel>
-              <Textarea id="app-request-message" rows={4} maxLength={500} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="예: 디자인 작업에 Figma가 필요합니다." />
-              <FieldDescription>정해진 승인 절차가 있는 앱은 접근 요청 화면에서 바로 요청할 수 있습니다.</FieldDescription>
+              <Textarea id="app-request-message" rows={4} maxLength={500} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="예: 디자인 작업에 Figma가 필요해요." />
+              <FieldDescription>정해진 승인 절차가 있는 앱은 접근 요청 화면에서 바로 요청할 수 있어요.</FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (

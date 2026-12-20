@@ -37,7 +37,7 @@ function failureOf(error: unknown): Failure {
       reason: typeof body?.reason === 'string' ? body.reason : null,
     }
   }
-  return { message: '저장하지 못했습니다.', index: null, reason: null }
+  return { message: '저장하지 못했어요.', index: null, reason: null }
 }
 
 /** The attributes this SAML app receives besides the system's own: which user field goes out under which Name. */
@@ -48,13 +48,13 @@ export function SamlAttributesPanel({ slug }: { slug: string }) {
       <Section title="보내는 속성">
         <div className="py-5">
           <Alert variant="destructive">
-            <AlertDescription>보내는 속성을 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>보내는 속성을 불러오지 못했어요.</AlertDescription>
           </Alert>
         </div>
       </Section>
     )
   }
-  if (isPending) return <Skeleton className="h-48 rounded-2xl" />
+  if (isPending) return <Skeleton className="h-48 rounded-lg" />
   return <SamlAttributesForm key={JSON.stringify(data)} slug={slug} data={data} />
 }
 
@@ -73,7 +73,7 @@ function SamlAttributesForm({ slug, data }: { slug: string; data: SamlAttributes
         body: JSON.stringify({ mappings: rows.map((row) => ({ source: row.source, name: row.name.trim() })) }),
       }),
     onSuccess: async () => {
-      toast.success('보내는 속성을 저장했습니다.')
+      toast.success('보내는 속성을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: samlAttributesKey(slug) })
     },
     onError: (cause: unknown) => setFailure(failureOf(cause)),
@@ -95,12 +95,12 @@ function SamlAttributesForm({ slug, data }: { slug: string; data: SamlAttributes
     <Section title="보내는 속성">
       <SettingRow
         title="사용자 정보"
-        description="이 앱의 SAML 응답에 담아 보낼 사용자 항목과 속성 이름(Name)입니다. 서비스 제공자가 읽는 이름과 글자까지 똑같이 적으세요."
+        description="이 앱의 SAML 응답에 담아 보낼 사용자 항목과 속성 이름(Name)이에요. 서비스 제공자가 읽는 이름과 글자까지 똑같이 적으세요."
       >
         {data.sharedWith.length > 0 ? (
           <Alert>
             <AlertDescription>
-              같은 서비스 제공자를 쓰는 다른 앱에도 적용됩니다:{' '}
+              같은 서비스 제공자를 쓰는 다른 앱에도 적용돼요:{' '}
               {data.sharedWith.map((app, i) => (
                 <span key={app.slug}>
                   {i > 0 ? ', ' : ''}
@@ -113,7 +113,7 @@ function SamlAttributesForm({ slug, data }: { slug: string; data: SamlAttributes
           </Alert>
         ) : null}
         {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">보낼 항목이 없습니다.</p>
+          <p className="text-sm text-ink-2">보낼 항목이 없어요.</p>
         ) : (
           <div className="flex flex-col gap-3">
             {rows.map((row, index) => {
@@ -146,14 +146,14 @@ function SamlAttributesForm({ slug, data }: { slug: string; data: SamlAttributes
                       spellCheck={false}
                       maxLength={256}
                       placeholder="속성 이름(Name)"
-                      className="min-w-0 flex-1 font-mono text-xs md:text-xs"
+                      className="min-w-0 flex-1 font-mono text-[13px]"
                       value={row.name}
                       disabled={save.isPending}
                       onChange={(event) => update(row.id, { name: event.target.value })}
                     />
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                       size="icon"
                       aria-label={`속성 ${index + 1} 삭제`}
                       disabled={save.isPending}

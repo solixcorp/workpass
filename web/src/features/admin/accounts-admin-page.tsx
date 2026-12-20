@@ -1,4 +1,5 @@
 import { ConfirmAction } from '@/components/confirm-dialog'
+import { PageHeader } from '@/components/page'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, TagsIcon, Trash2Icon, UserMinusIcon, XIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -14,7 +15,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { Badge, type BadgeVariant } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -52,12 +53,12 @@ type Invitation = {
 }
 type IssuedInvitation = { invitation: { id?: string; token: string }; delivered?: boolean }
 
-const INVITATION_STATUS: Record<string, { label: string; variant: 'secondary' | 'outline' | 'destructive' }> = {
-  pending: { label: '대기 중', variant: 'secondary' },
-  accepted: { label: '사용됨', variant: 'outline' },
-  consumed: { label: '사용됨', variant: 'outline' },
+const INVITATION_STATUS: Record<string, { label: string; variant: BadgeVariant }> = {
+  pending: { label: '대기 중', variant: 'info' },
+  accepted: { label: '사용됨', variant: 'success' },
+  consumed: { label: '사용됨', variant: 'success' },
   expired: { label: '기한 지남', variant: 'outline' },
-  revoked: { label: '취소됨', variant: 'destructive' },
+  revoked: { label: '취소됨', variant: 'secondary' },
 }
 type DirectoryUser = { id: string; name: string; email: string }
 
@@ -71,13 +72,13 @@ type OrganizationFormError = { field: 'name' | 'displayName' | 'description' | '
 
 function organizationFormError(cause: unknown, fallback: string): OrganizationFormError {
   if (cause instanceof ApiError) {
-    if (cause.status === 409) return { field: 'name', message: '이미 사용 중인 조직 ID입니다. 다른 ID를 입력하세요.' }
+    if (cause.status === 409) return { field: 'name', message: '이미 사용 중인 조직 ID예요. 다른 ID를 입력하세요.' }
     if (cause.status === 400 && cause.body && typeof cause.body === 'object') {
       const field = (cause.body as { field?: unknown }).field
       if (field === 'name') return { field, message: '조직 ID는 영문, 숫자, 점, 밑줄, 하이픈으로 1~128자까지 입력하세요.' }
-      if (field === 'displayName') return { field, message: '조직 이름은 1~128자로 입력하세요. 줄바꿈과 제어 문자는 쓸 수 없습니다.' }
+      if (field === 'displayName') return { field, message: '조직 이름은 1~128자로 입력하세요. 줄바꿈과 제어 문자는 쓸 수 없어요.' }
       if (field === 'description') return { field, message: '설명은 제어 문자 없이 512자까지 입력하세요.' }
-      if (field === 'applicationIds') return { field: 'form', message: '선택한 앱을 확인하세요. 삭제되었거나 사용할 수 없는 앱이 있습니다.' }
+      if (field === 'applicationIds') return { field: 'form', message: '선택한 앱을 확인하세요. 삭제되었거나 사용할 수 없는 앱이 있어요.' }
       if (field === 'kind') return { field: 'form', message: '조직 유형을 다시 선택하세요.' }
     }
   }
@@ -100,32 +101,32 @@ export function AccountsAdminPage() {
     mutationFn: (id: string) => apiFetch(`/api/admin/accounts/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
       setPendingDelete(null)
-      toast.success('조직을 삭제했습니다.')
+      toast.success('조직을 삭제했어요.')
       await queryClient.invalidateQueries({ queryKey: listKey })
     },
     onError: (cause: unknown) => {
       setPendingDelete(null)
-      toast.error(reason(cause, '조직을 삭제하지 못했습니다.'))
+      toast.error(reason(cause, '조직을 삭제하지 못했어요.'))
     },
   })
 
   const accounts = data?.accounts ?? []
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">조직</h1>
-        <Button onClick={() => setCreateOpen(true)}>
-          <PlusIcon data-icon="inline-start" />조직 추가
-        </Button>
-      </div>
-      <p className="-mt-3 text-sm text-muted-foreground">
-        구성원을 조직별로 관리합니다. 외부 조직을 만들면 구성원이 이용할 앱을 직접 지정할 수 있습니다.
-      </p>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader
+        title="조직"
+        description="구성원을 조직별로 관리해요. 외부 조직을 만들면 구성원이 이용할 앱을 직접 지정할 수 있어요."
+        actions={
+          <Button onClick={() => setCreateOpen(true)}>
+            <PlusIcon data-icon="inline-start" />조직 추가
+          </Button>
+        }
+      />
 
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>조직 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>조직 목록을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
         <div className="flex flex-col gap-2">
@@ -136,33 +137,33 @@ export function AccountsAdminPage() {
       ) : accounts.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>조직이 없습니다</EmptyTitle>
+            <EmptyTitle>조직이 없어요</EmptyTitle>
             <EmptyDescription>내부 팀이나 외부 협력사 조직을 추가하고 멤버와 허용 앱을 관리하세요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>이름</TableHead>
-                <TableHead>유형</TableHead>
-                <TableHead>설명</TableHead>
-                <TableHead>만든 날짜</TableHead>
-                <TableHead className="w-32 sticky right-0 bg-background" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {accounts.map((account) => (
-                <TableRow key={account.id}>
-                  <TableCell>
-                    <div className="font-medium">{account.displayName}</div>
-                    <div className="font-mono text-xs text-muted-foreground">{account.name}</div>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap"><Badge variant="outline">{ORGANIZATION_KIND_LABELS[account.kind]}</Badge></TableCell>
-                  <TableCell className="max-w-xs truncate text-muted-foreground">{account.description || '—'}</TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(account.createdAt)}</TableCell>
-                  <TableCell className="whitespace-nowrap sticky right-0 bg-background">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>이름</TableHead>
+              <TableHead>유형</TableHead>
+              <TableHead>설명</TableHead>
+              <TableHead>만든 날짜</TableHead>
+              <TableHead className="w-32 sticky right-0 bg-background" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {accounts.map((account) => (
+              <TableRow key={account.id}>
+                <TableCell>
+                  <div className="font-medium">{account.displayName}</div>
+                  <div className="font-mono text-xs text-ink-3">{account.name}</div>
+                </TableCell>
+                <TableCell className="whitespace-nowrap"><Badge variant="outline">{ORGANIZATION_KIND_LABELS[account.kind]}</Badge></TableCell>
+                <TableCell className="max-w-xs truncate text-ink-2">{account.description || '—'}</TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(account.createdAt)}</TableCell>
+                <TableCell className="whitespace-nowrap sticky right-0 bg-background">
+                  <div className="flex items-center justify-end gap-2">
                     <Button variant="outline" size="sm" onClick={() => setOpenId(account.id)}>
                       관리
                     </Button>
@@ -177,12 +178,12 @@ export function AccountsAdminPage() {
                     <Button variant="ghost" size="icon-sm" aria-label={`${account.displayName} 삭제`} onClick={() => setPendingDelete(account)}>
                       <Trash2Icon />
                     </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
 
       <CreateAccountDialog open={createOpen} onOpenChange={setCreateOpen} />
@@ -194,7 +195,7 @@ export function AccountsAdminPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{pendingDelete?.displayName} 조직을 삭제할까요?</AlertDialogTitle>
             <AlertDialogDescription>
-              멤버 목록, 초대, 허용 앱, 활성 조직 선택과 조직 속성이 함께 지워집니다. 외부 구성원은 다른 외부 조직에서 허용한 앱만 계속 이용할 수 있습니다.
+              멤버 목록, 초대, 허용 앱, 활성 조직 선택과 조직 속성이 함께 지워져요. 외부 구성원은 다른 외부 조직에서 허용한 앱만 계속 이용할 수 있어요.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -232,7 +233,7 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         body: JSON.stringify({ name: name.trim(), displayName: displayName.trim(), description: description.trim(), kind, applicationIds: kind === 'external' ? applicationIds : [] }),
       }),
     onSuccess: async () => {
-      toast.success('조직을 만들었습니다. 관리에서 멤버를 추가하거나 초대하세요.')
+      toast.success('조직을 만들었어요. 관리에서 멤버를 추가하거나 초대하세요.')
       setName('')
       setDisplayName('')
       setDescription('')
@@ -242,7 +243,7 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: listKey })
     },
-    onError: (cause: unknown) => setFailure(organizationFormError(cause, '조직을 만들지 못했습니다. 잠시 후 다시 시도하세요.')),
+    onError: (cause: unknown) => setFailure(organizationFormError(cause, '조직을 만들지 못했어요. 잠시 후 다시 시도하세요.')),
   })
 
   function submit(event: FormEvent) {
@@ -256,20 +257,20 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>조직 추가</DialogTitle>
-          <DialogDescription>만든 사람이 첫 관리자 멤버가 됩니다. 외부 조직은 허용할 앱을 선택해 주세요.</DialogDescription>
+          <DialogDescription>만든 사람이 첫 관리자 멤버가 돼요. 외부 조직은 허용할 앱을 선택해 주세요.</DialogDescription>
         </DialogHeader>
         <form id="create-account" className="max-h-[60vh] overflow-y-auto pr-1" onSubmit={submit} noValidate>
           <FieldGroup>
             <Field data-invalid={failure?.field === 'displayName' || undefined}>
               <FieldLabel htmlFor="account-display-name">조직 이름</FieldLabel>
               <Input id="account-display-name" autoComplete="off" maxLength={128} placeholder="시그모이드" value={displayName} onChange={(event) => setDisplayName(event.target.value)} aria-invalid={failure?.field === 'displayName'} aria-describedby={failure?.field === 'displayName' ? 'account-display-name-error' : 'account-display-name-help'} />
-              <FieldDescription id="account-display-name-help">화면과 초대 메일에 표시됩니다. 한글과 공백을 사용할 수 있습니다.</FieldDescription>
+              <FieldDescription id="account-display-name-help">화면과 초대 메일에 표시돼요. 한글과 공백을 사용할 수 있어요.</FieldDescription>
               {failure?.field === 'displayName' ? <FieldError id="account-display-name-error">{failure.message}</FieldError> : null}
             </Field>
             <Field data-invalid={failure?.field === 'name' || undefined}>
               <FieldLabel htmlFor="account-name">조직 ID</FieldLabel>
               <Input id="account-name" autoComplete="off" spellCheck={false} maxLength={128} placeholder="sigmoid-inc" value={name} onChange={(event) => setName(event.target.value)} aria-invalid={failure?.field === 'name'} aria-describedby={failure?.field === 'name' ? 'account-name-error' : 'account-name-help'} />
-              <FieldDescription id="account-name-help">중복할 수 없는 식별자입니다. 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.</FieldDescription>
+              <FieldDescription id="account-name-help">중복할 수 없는 식별자예요. 영문, 숫자, 점, 밑줄, 하이픈을 사용하세요.</FieldDescription>
               {failure?.field === 'name' ? <FieldError id="account-name-error">{failure.message}</FieldError> : null}
             </Field>
             <Field>
@@ -281,7 +282,7 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                   <SelectItem value="external">외부 조직</SelectItem>
                 </SelectGroup></SelectContent>
               </Select>
-              <FieldDescription>{kind === 'external' ? '협력사·외부 구성원용입니다. 허용 앱 제한은 조직을 전환하거나 탈퇴해도 유지됩니다.' : '기존 앱 접근 정책에 따라 이용하는 내부 구성원용입니다.'} 조직 유형은 만든 뒤 바꿀 수 없습니다.</FieldDescription>
+              <FieldDescription>{kind === 'external' ? '협력사·외부 구성원용이에요. 허용 앱 제한은 조직을 전환하거나 탈퇴해도 유지돼요.' : '기존 앱 접근 정책에 따라 이용하는 내부 구성원용이에요.'} 조직 유형은 만든 뒤 바꿀 수 없어요.</FieldDescription>
             </Field>
             <Field data-invalid={failure?.field === 'description' || undefined}>
               <FieldLabel htmlFor="account-description">설명</FieldLabel>
@@ -352,18 +353,18 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
     mutationFn: (userId: string) =>
       apiFetch(`/api/admin/accounts/${accountId}/members`, { method: 'POST', body: JSON.stringify({ userId, role: 'member' }) }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 추가하지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 추가하지 못했어요.')),
   })
   const drop = useMutation({
     mutationFn: (userId: string) => apiFetch(`/api/admin/accounts/${accountId}/members/${userId}`, { method: 'DELETE' }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 내보내지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 내보내지 못했어요.')),
   })
   const setRole = useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: 'admin' | 'member' }) =>
       apiFetch(`/api/admin/accounts/${accountId}/members/${userId}`, { method: 'PATCH', body: JSON.stringify({ role }) }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '역할을 바꾸지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '역할을 바꾸지 못했어요.')),
   })
   const invite = useMutation({
     mutationFn: () => {
@@ -375,20 +376,20 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
     },
     onSuccess: async (result) => {
       setIssued(result.invitation.token)
-      if (result.delivered === true) toast.success('초대 메일을 보냈습니다.')
-      else if (result.delivered === false) toast.error('메일을 보내지 못했습니다. 아래 코드를 직접 전달하세요.')
+      if (result.delivered === true) toast.success('초대 메일을 보냈어요.')
+      else if (result.delivered === false) toast.error('메일을 보내지 못했어요. 아래 코드를 직접 전달하세요.')
       setInviteEmail('')
       await refreshInvites()
     },
-    onError: (cause: unknown) => toast.error(reason(cause, '초대를 만들지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '초대를 만들지 못했어요.')),
   })
   const revokeInvite = useMutation({
     mutationFn: (invitationId: string) => apiFetch(`/api/admin/accounts/${accountId}/invitations/by-id/${invitationId}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('초대를 취소했습니다. 그 코드로는 더 이상 참여할 수 없습니다.')
+      toast.success('초대를 취소했어요. 그 코드로는 더 이상 참여할 수 없어요.')
       await refreshInvites()
     },
-    onError: (cause: unknown) => toast.error(reason(cause, '초대를 취소하지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '초대를 취소하지 못했어요.')),
   })
   const reissue = useMutation({
     mutationFn: ({ invitationId, deliverTo }: { invitationId: string; deliverTo: string | null }) =>
@@ -398,10 +399,10 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
       }),
     onSuccess: async (result) => {
       setIssued(result.invitation.token)
-      toast.success(result.delivered ? '새 코드를 만들어 메일로 보냈습니다.' : '새 코드를 만들었습니다. 이전 코드는 쓸 수 없습니다.')
+      toast.success(result.delivered ? '새 코드를 만들어 메일로 보냈어요.' : '새 코드를 만들었어요. 이전 코드는 쓸 수 없어요.')
       await refreshInvites()
     },
-    onError: (cause: unknown) => toast.error(reason(cause, '다시 만들지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '다시 만들지 못했어요.')),
   })
   const people = new Map((users.data ?? []).map((user) => [user.id, user]))
   const memberIds = new Set(detail.data?.members.map((member) => member.userId))
@@ -430,13 +431,13 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
           </DialogTitle>
           <DialogDescription>
             {detail.data ? <>조직 ID: <span className="font-mono">{detail.data.account.name}</span> · </> : null}
-            {detail.data?.account.description || '멤버와 초대를 관리합니다.'}
+            {detail.data?.account.description || '멤버와 초대를 관리해요.'}
           </DialogDescription>
         </DialogHeader>
 
         {detail.error ? (
           <Alert variant="destructive">
-            <AlertDescription>조직 정보를 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>조직 정보를 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : detail.isPending ? (
           <Skeleton className="h-40 rounded-lg" />
@@ -446,14 +447,14 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
               <OrganizationApplications key={`${accountId}-${detail.data.applicationIds.join(',')}`} accountId={detail.data.account.id} applicationIds={detail.data.applicationIds} />
             ) : null}
             <div className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">
-                멤버 <Badge variant="secondary">{detail.data.members.length}</Badge>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                멤버 <Badge variant="secondary" className="tabular-nums">{detail.data.members.length}</Badge>
               </h3>
               <ItemGroup className="gap-2">
                 {detail.data.members.map((member) => {
                   const person = people.get(member.userId)
                   return (
-                    <Item key={member.userId} variant="muted" size="sm">
+                    <Item key={member.userId} variant="outline" size="sm">
                       <ItemContent>
                         <ItemTitle>{person?.name ?? member.userId}</ItemTitle>
                         <ItemDescription>{person?.email ?? formatDateTime(member.grantedAt)}</ItemDescription>
@@ -475,7 +476,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                         </Select>
                         <ConfirmAction
                           title="이 멤버를 조직에서 내보낼까요?"
-                          description="이 조직을 통해 얻은 앱 권한이 회수됩니다. 외부 구성원은 다른 외부 조직에서 허용한 앱만 이용할 수 있습니다."
+                          description="이 조직을 통해 얻은 앱 권한이 회수돼요. 외부 구성원은 다른 외부 조직에서 허용한 앱만 이용할 수 있어요."
                           details={[{ label: '멤버', value: person?.email ?? member.userId }]}
                           confirmLabel="내보내기"
                           onConfirm={() => drop.mutate(member.userId)}
@@ -497,7 +498,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
             </div>
 
             <div className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">멤버 추가</h3>
+              <h3 className="text-sm font-semibold text-ink">멤버 추가</h3>
               <form
                 className="flex gap-2"
                 onSubmit={(event) => {
@@ -509,7 +510,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                 <Button type="submit" variant="outline">검색</Button>
               </form>
               {candidates.length === 0 ? (
-                <p className="text-sm text-muted-foreground">추가할 수 있는 사용자가 없습니다.</p>
+                <p className="text-sm text-ink-2">추가할 수 있는 사용자가 없어요.</p>
               ) : (
                 <ItemGroup className="max-h-40 gap-2 overflow-y-auto">
                   {candidates.map((user) => (
@@ -530,9 +531,9 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
             </div>
 
             <div className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">초대 코드</h3>
-              <p className="text-sm text-muted-foreground">
-                코드를 받은 사람은 "조직" 화면에서 입력해 참여합니다. 코드는 한 번만 쓸 수 있고, 만든 직후 한 번만 볼 수 있습니다.
+              <h3 className="text-sm font-semibold text-ink">초대 코드</h3>
+              <p className="text-[13px] text-ink-2">
+                코드를 받은 사람은 "조직" 화면에서 입력해 참여해요. 코드는 한 번만 쓸 수 있고, 만든 직후 한 번만 볼 수 있어요.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Select value={inviteRole} onValueChange={(role) => setInviteRole(role as 'admin' | 'member')}>
@@ -558,7 +559,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-                <Input aria-label="초대 메일 받을 사람" type="email" className="h-8 w-52" placeholder="메일로 바로 보내기 (선택)" autoComplete="off" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} />
+                <Input aria-label="초대 메일 받을 사람" type="email" className="h-[30px] w-52 rounded-sm text-[13px]" placeholder="메일로 바로 보내기 (선택)" autoComplete="off" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} />
                 <Button variant="outline" size="sm" disabled={invite.isPending} onClick={() => invite.mutate()}>
                   {invite.isPending ? <Spinner data-icon="inline-start" /> : null}
                   초대 코드 만들기
@@ -566,13 +567,13 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
               </div>
               {issued ? (
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-xs">{issued}</code>
+                  <code className="min-w-0 flex-1 truncate rounded-md border bg-tint px-2.5 py-1.5 font-mono text-xs">{issued}</code>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={async () => {
                       await navigator.clipboard.writeText(issued).catch(() => undefined)
-                      toast.success('복사했습니다.')
+                      toast.success('복사했어요.')
                     }}
                   >
                     <CopyIcon data-icon="inline-start" />복사
@@ -584,10 +585,10 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                   {invitations.data!.map((entry) => {
                     const status = INVITATION_STATUS[entry.status] ?? { label: entry.status, variant: 'outline' as const }
                     return (
-                      <Item key={entry.id ?? entry.tokenPrefix + entry.createdAt} variant="muted" size="sm">
+                      <Item key={entry.id ?? entry.tokenPrefix + entry.createdAt} variant="outline" size="sm">
                         <ItemContent>
                           <ItemTitle>
-                            <span className="font-mono">{entry.tokenPrefix}</span>
+                            <span className="font-mono text-[13px]">{entry.tokenPrefix}</span>
                             <Badge variant="outline">{ROLE_LABELS[entry.role]}</Badge>
                             <Badge variant={status.variant}>{status.label}</Badge>
                           </ItemTitle>
@@ -600,7 +601,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                           <ItemActions>
                             <ConfirmAction
                               title="새 초대 코드를 만들까요?"
-                              description="이전 코드는 바로 쓸 수 없게 되고, 같은 역할과 기간의 새 코드가 만들어집니다. 받을 사람이 정해져 있으면 그 주소로 메일도 보냅니다."
+                              description="이전 코드는 바로 쓸 수 없게 되고, 같은 역할과 기간의 새 코드가 만들어져요. 받을 사람이 정해져 있으면 그 주소로 메일도 보내요."
                               details={[{ label: '이전 코드', value: entry.tokenPrefix }, ...(entry.deliverTo ? [{ label: '받는 사람', value: entry.deliverTo }] : [])]}
                               confirmLabel="새 코드 만들기"
                               onConfirm={() => reissue.mutate({ invitationId: entry.id!, deliverTo: entry.deliverTo })}
@@ -612,7 +613,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                             {entry.status === 'pending' ? (
                               <ConfirmAction
                                 title="이 초대를 취소할까요?"
-                                description="취소하면 이 코드로는 참여할 수 없습니다. 이미 받은 사람에게는 알려 주지 않습니다."
+                                description="취소하면 이 코드로는 참여할 수 없어요. 이미 받은 사람에게는 알려 주지 않아요."
                                 details={[{ label: '코드', value: entry.tokenPrefix }, { label: '역할', value: ROLE_LABELS[entry.role] }]}
                                 confirmLabel="초대 취소"
                                 onConfirm={() => revokeInvite.mutate(entry.id!)}
@@ -649,11 +650,11 @@ function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boo
   const save = useMutation({
     mutationFn: () => apiFetch(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), displayName: displayName.trim(), description: description.trim() }) }),
     onSuccess: async () => {
-      toast.success('조직 정보를 저장했습니다.')
+      toast.success('조직 정보를 저장했어요.')
       await onSaved()
       onOpenChange(false)
     },
-    onError: (cause: unknown) => setFailure(organizationFormError(cause, '조직 정보를 저장하지 못했습니다. 잠시 후 다시 시도하세요.')),
+    onError: (cause: unknown) => setFailure(organizationFormError(cause, '조직 정보를 저장하지 못했어요. 잠시 후 다시 시도하세요.')),
   })
   return (
     <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
@@ -669,19 +670,19 @@ function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boo
         >
           <DialogHeader>
             <DialogTitle>조직 수정</DialogTitle>
-            <DialogDescription>화면에 표시할 이름과 조직을 구분하는 ID를 각각 관리합니다.</DialogDescription>
+            <DialogDescription>화면에 표시할 이름과 조직을 구분하는 ID를 각각 관리해요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field data-invalid={failure?.field === 'displayName' || undefined}>
               <FieldLabel htmlFor="edit-account-display-name">조직 이름</FieldLabel>
               <Input id="edit-account-display-name" autoComplete="off" maxLength={128} value={displayName} onChange={(event) => setDisplayName(event.target.value)} aria-invalid={failure?.field === 'displayName'} aria-describedby={failure?.field === 'displayName' ? 'edit-account-display-name-error' : 'edit-account-display-name-help'} />
-              <FieldDescription id="edit-account-display-name-help">한글과 공백을 사용할 수 있습니다. 이름을 바꿔도 멤버와 허용 앱은 유지됩니다.</FieldDescription>
+              <FieldDescription id="edit-account-display-name-help">한글과 공백을 사용할 수 있어요. 이름을 바꿔도 멤버와 허용 앱은 유지돼요.</FieldDescription>
               {failure?.field === 'displayName' ? <FieldError id="edit-account-display-name-error">{failure.message}</FieldError> : null}
             </Field>
             <Field data-invalid={failure?.field === 'name' || undefined}>
               <FieldLabel htmlFor="edit-account-name">조직 ID</FieldLabel>
               <Input id="edit-account-name" autoComplete="off" spellCheck={false} maxLength={128} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={failure?.field === 'name'} aria-describedby={failure?.field === 'name' ? 'edit-account-name-error' : 'edit-account-name-help'} />
-              <FieldDescription id="edit-account-name-help">영문, 숫자, 점, 밑줄, 하이픈으로 입력하세요. 다른 조직과 중복할 수 없습니다.</FieldDescription>
+              <FieldDescription id="edit-account-name-help">영문, 숫자, 점, 밑줄, 하이픈으로 입력하세요. 다른 조직과 중복할 수 없어요.</FieldDescription>
               {failure?.field === 'name' ? <FieldError id="edit-account-name-error">{failure.message}</FieldError> : null}
             </Field>
             <Field data-invalid={failure?.field === 'description' || undefined}>

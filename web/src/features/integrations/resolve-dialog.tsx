@@ -18,12 +18,12 @@ export function ResolveDialog({ operation, onClose }: { operation: ScimOperation
   const resolve = useMutation({
     mutationFn: () => apiFetch(`/api/admin/scim-operations/${operation!.id}/resolve`, { method: 'POST', body: JSON.stringify({ note: note.trim() || undefined }) }),
     onSuccess: async () => {
-      toast.success('확인했다고 표시했습니다. 이 사용자를 다시 보낼 수 있습니다.')
+      toast.success('확인했다고 표시했어요. 이 사용자를 다시 보낼 수 있어요.')
       setNote('')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'integrations'] })
       onClose()
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '처리하지 못했습니다.'),
+    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '처리하지 못했어요.'),
   })
   return (
     <Dialog open={operation !== null} onOpenChange={(open) => !open && !resolve.isPending && onClose()}>
@@ -31,8 +31,8 @@ export function ResolveDialog({ operation, onClose }: { operation: ScimOperation
         <DialogHeader>
           <DialogTitle>결과를 확인했나요?</DialogTitle>
           <DialogDescription>
-            {operation?.abandoned ? '이 작업은 오래 끝나지 않아 중단된 것으로 처리되었습니다. ' : '응답을 받지 못해 외부 시스템에 반영됐는지 알 수 없습니다. '}
-            외부 시스템에서 {operation?.user_name ?? '이 사용자'}의 상태를 직접 확인한 뒤 누르세요. 누르면 이 작업은 실패로 정리되고 같은 사용자를 다시 보낼 수 있습니다.
+            {operation?.abandoned ? '이 작업은 오래 끝나지 않아 중단된 것으로 처리됐어요. ' : '응답을 받지 못해 외부 시스템에 반영됐는지 알 수 없어요. '}
+            외부 시스템에서 {operation?.user_name ?? '이 사용자'}의 상태를 직접 확인한 뒤 누르세요. 누르면 이 작업은 실패로 정리되고 같은 사용자를 다시 보낼 수 있어요.
           </DialogDescription>
         </DialogHeader>
         <Field>

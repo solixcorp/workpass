@@ -35,7 +35,7 @@ export function Paginator({
   const last = Math.min(total, page * pageSize)
   return (
     <nav aria-label="페이지" className="flex flex-wrap items-center justify-between gap-3 text-sm">
-      <span className="text-muted-foreground tabular-nums">
+      <span className="text-[13px] text-ink-2 tabular-nums">
         총 {total.toLocaleString('ko-KR')}건{total > 0 ? ` 중 ${first.toLocaleString('ko-KR')}–${last.toLocaleString('ko-KR')}` : ''}
       </span>
       <div className="flex items-center gap-1">
@@ -47,11 +47,11 @@ export function Paginator({
         </Button>
         {pageWindow(page, pages).map((entry, index) =>
           entry === null ? (
-            <span key={`gap-${index}`} className="px-1 text-muted-foreground" aria-hidden>
+            <span key={`gap-${index}`} className="px-1 text-ink-3" aria-hidden>
               …
             </span>
           ) : (
-            <Button key={entry} variant={entry === page ? 'outline' : 'ghost'} size="icon-sm" aria-label={`${entry}페이지`} aria-current={entry === page ? 'page' : undefined} onClick={() => onPage(entry)}>
+            <Button key={entry} variant={entry === page ? 'secondary' : 'ghost'} size="icon-sm" className="tabular-nums" aria-label={`${entry}페이지`} aria-current={entry === page ? 'page' : undefined} onClick={() => onPage(entry)}>
               {entry}
             </Button>
           ),
@@ -65,7 +65,7 @@ export function Paginator({
       </div>
       {onPageSize ? (
         <Select value={String(pageSize)} onValueChange={(value) => onPageSize(Number(value))}>
-          <SelectTrigger aria-label="페이지당 개수" className="w-32">
+          <SelectTrigger size="sm" aria-label="페이지당 개수" className="w-32">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

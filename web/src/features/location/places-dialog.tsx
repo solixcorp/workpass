@@ -29,11 +29,11 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
         body: JSON.stringify({ name, latitude: Number(latitude), longitude: Number(longitude), radiusM: Number(radius), enabled: place?.enabled ?? true }),
       }),
     onSuccess: async () => {
-      toast.success(place ? '장소를 저장했습니다.' : '장소를 추가했습니다.')
+      toast.success(place ? '장소를 저장했어요.' : '장소를 추가했어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'location'] })
       onClose()
     },
-    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.'),
+    onError: (error) => setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.'),
   })
 
   async function useMyPosition() {
@@ -62,7 +62,7 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>{place ? '장소 수정' : '장소 추가'}</DialogTitle>
-            <DialogDescription>로그인을 허용할 곳의 중심 좌표와 반경입니다.</DialogDescription>
+            <DialogDescription>로그인을 허용할 곳의 중심 좌표와 반경이에요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
@@ -88,7 +88,7 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
             <Field>
               <FieldLabel htmlFor="place-radius">반경 (미터)</FieldLabel>
               <Input id="place-radius" inputMode="numeric" value={radius} onChange={(event) => setRadius(event.target.value)} />
-              <FieldDescription>50m에서 500,000m(500km)까지입니다. 건물 하나는 200~500m, 도시 전체는 20,000m 안팎입니다.</FieldDescription>
+              <FieldDescription>50m에서 500,000m(500km)까지예요. 건물 하나는 200~500m, 도시 전체는 20,000m 안팎이에요.</FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (

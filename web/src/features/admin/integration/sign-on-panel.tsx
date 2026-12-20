@@ -62,11 +62,11 @@ const SCOPE_LABELS: Record<string, string> = {
 }
 
 function ValueList({ values, empty = '없음' }: { values: string[]; empty?: string }) {
-  if (values.length === 0) return <span className="text-sm text-muted-foreground">{empty}</span>
+  if (values.length === 0) return <span className="text-sm text-ink-2">{empty}</span>
   return (
-    <ul className="flex flex-col gap-1">
+    <ul className="flex flex-col gap-1 rounded-md bg-tint px-3 py-2">
       {values.map((value) => (
-        <li key={value} className="break-all font-mono text-xs">
+        <li key={value} className="break-all font-mono text-[13px] text-ink">
           {value}
         </li>
       ))}
@@ -80,18 +80,18 @@ export function SignOnPanel({ slug, name, protocol }: { slug: string; name: stri
   if (error) {
     return (
       <Alert variant="destructive">
-        <AlertDescription>연동 정보를 불러오지 못했습니다.</AlertDescription>
+        <AlertDescription>연동 정보를 불러오지 못했어요.</AlertDescription>
       </Alert>
     )
   }
-  if (isPending) return <Skeleton className="h-64 rounded-2xl" />
+  if (isPending) return <Skeleton className="h-64 rounded-lg" />
   if (protocol === 'oidc' && data.oidc) return <OidcPanel slug={slug} client={data.oidc} />
   if (protocol === 'saml') return <SamlPanel slug={slug} data={data} />
   if (protocol === 'wsfed') return <WsfedPanel slug={slug} data={data} />
   if (protocol === 'swa' && data.swa) {
     return (
       <Section title="SWA 설정">
-        <SettingRow title="사이트 주소" description="이 사이트에서만 자동 로그인이 동작합니다.">
+        <SettingRow title="사이트 주소" description="이 사이트에서만 자동 로그인이 동작해요.">
           <CopyField label="사이트 주소" value={data.swa.origin} />
         </SettingRow>
       </Section>
@@ -99,8 +99,8 @@ export function SignOnPanel({ slug, name, protocol }: { slug: string; name: stri
   }
   return (
     <Section title="로그인 방식">
-      <SettingRow title={name} description="이 앱은 로그인 연동 없이 링크만 보여 줍니다.">
-        <span className="text-sm text-muted-foreground">연동 설정이 없습니다.</span>
+      <SettingRow title={name} description="이 앱은 로그인 연동 없이 링크만 보여 줘요.">
+        <span className="text-sm text-ink-2">연동 설정이 없어요.</span>
       </SettingRow>
     </Section>
   )
@@ -119,7 +119,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
       setConfirmRotate(false)
       setRotated(result.clientSecret)
     },
-    onError: () => toast.error('비밀키를 새로 발급하지 못했습니다.'),
+    onError: () => toast.error('비밀키를 새로 발급하지 못했어요.'),
   })
 
   const d = discovery.data
@@ -135,12 +135,12 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
   return (
     <div className="flex flex-col gap-6">
       <Section title="클라이언트 자격 증명">
-        <SettingRow title="클라이언트 ID" description="앱이 이 시스템에 자신을 알리는 값입니다.">
+        <SettingRow title="클라이언트 ID" description="앱이 이 시스템에 자신을 알리는 값이에요.">
           <CopyField label="클라이언트 ID" value={client.clientId} />
         </SettingRow>
         <SettingRow
           title="클라이언트 비밀키"
-          description={client.confidential ? '서버가 토큰을 받을 때 쓰는 키입니다. 저장된 값은 다시 볼 수 없습니다.' : undefined}
+          description={client.confidential ? '서버가 토큰을 받을 때 쓰는 키예요. 저장된 값은 다시 볼 수 없어요.' : undefined}
         >
           {client.confidential ? (
             <div>
@@ -150,7 +150,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
               </Button>
             </div>
           ) : (
-            <span className="text-sm text-muted-foreground">공개 클라이언트라서 비밀키가 없습니다. PKCE로 보호합니다.</span>
+            <span className="text-sm text-ink-2">공개 클라이언트라서 비밀키가 없어요. PKCE로 보호해요.</span>
           )}
         </SettingRow>
       </Section>
@@ -207,8 +207,8 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
 
       <Section title="앱에 알려 줄 주소">
         {discovery.isPending ? (
-          <div className="py-6">
-            <Skeleton className="h-24 rounded-lg" />
+          <div className="py-5">
+            <Skeleton className="h-24 rounded-md" />
           </div>
         ) : (
           endpoints
@@ -219,7 +219,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
               </SettingRow>
             ))
         )}
-        <SettingRow title="디스커버리 문서" description="대부분의 라이브러리는 이 주소 하나로 위 값을 자동으로 읽습니다.">
+        <SettingRow title="디스커버리 문서" description="대부분의 라이브러리는 이 주소 하나로 위 값을 자동으로 읽어요.">
           <CopyField label="디스커버리 문서" value={`${window.location.origin}/.well-known/openid-configuration`} />
         </SettingRow>
       </Section>
@@ -236,7 +236,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>비밀키를 새로 발급할까요?</AlertDialogTitle>
-            <AlertDialogDescription>이전 비밀키는 바로 쓸 수 없게 됩니다. 앱에 새 키를 넣을 때까지 이 앱의 토큰 요청이 실패합니다.</AlertDialogDescription>
+            <AlertDialogDescription>이전 비밀키는 바로 쓸 수 없게 돼요. 앱에 새 키를 넣을 때까지 이 앱의 토큰 요청이 실패해요.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={rotate.isPending}>취소</AlertDialogCancel>
@@ -299,17 +299,17 @@ function OidcEditForm({
         body: JSON.stringify(oidcBody(client.applicationType, draft)),
       }),
     onSuccess: async () => {
-      toast.success('클라이언트 설정을 저장했습니다.')
+      toast.success('클라이언트 설정을 저장했어요.')
       await onSaved()
       onClose()
     },
-    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했습니다.')),
+    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했어요.')),
   })
   return (
     <>
       <DialogHeader>
         <DialogTitle>클라이언트 설정 편집</DialogTitle>
-        <DialogDescription>{CLIENT_TYPE_LABELS[client.applicationType]}의 유형은 바꿀 수 없습니다.</DialogDescription>
+        <DialogDescription>{CLIENT_TYPE_LABELS[client.applicationType]}의 유형은 바꿀 수 없어요.</DialogDescription>
       </DialogHeader>
       <div className="divide-y">
         <OidcFields type={client.applicationType} draft={draft} onChange={setDraft} />
@@ -350,7 +350,7 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
   return (
     <div className="flex flex-col gap-6">
       <Section title="이 시스템의 정보 (앱에 입력)">
-        <SettingRow title="메타데이터 주소" description="앱이 지원하면 이 주소 하나로 아래 값을 모두 읽습니다.">
+        <SettingRow title="메타데이터 주소" description="앱이 지원하면 이 주소 하나로 아래 값을 모두 읽어요.">
           <CopyField label="메타데이터 주소" value={endpoints.metadata ?? ''} />
           <div>
             <Button asChild variant="outline" size="sm">
@@ -375,7 +375,7 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
               <CopyField label="ACS 주소" value={saml.acsUrl} />
             </SettingRow>
             <SettingRow title="서명 인증서">
-              <Textarea aria-label="서명 인증서" readOnly rows={4} className="font-mono text-xs md:text-xs" value={saml.signingCertificate} />
+              <Textarea aria-label="서명 인증서" readOnly rows={4} className="rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
               <div>
                 <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                   <PencilIcon data-icon="inline-start" />
@@ -386,7 +386,7 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
           </>
         ) : (
           <SettingRow title="서비스 제공자">
-            <span className="text-sm text-muted-foreground">등록 정보를 찾을 수 없습니다.</span>
+            <span className="text-sm text-ink-2">등록 정보를 찾을 수 없어요.</span>
           </SettingRow>
         )}
       </Section>
@@ -441,7 +441,7 @@ function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
           </>
         ) : (
           <SettingRow title="신뢰 당사자">
-            <span className="text-sm text-muted-foreground">등록 정보를 찾을 수 없습니다.</span>
+            <span className="text-sm text-ink-2">등록 정보를 찾을 수 없어요.</span>
           </SettingRow>
         )}
       </Section>
@@ -481,11 +481,11 @@ function ProviderEditDialog({
   const save = useMutation({
     mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, { method: 'PUT', body: JSON.stringify(values) }),
     onSuccess: async () => {
-      toast.success('저장했습니다.')
+      toast.success('저장했어요.')
       await onSaved()
       onOpenChange(false)
     },
-    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했습니다.')),
+    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했어요.')),
   })
   return (
     <Dialog
@@ -501,12 +501,12 @@ function ProviderEditDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>식별 값(엔티티 ID, Realm)은 바꿀 수 없습니다. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
+          <DialogDescription>식별 값(엔티티 ID, Realm)은 바꿀 수 없어요. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
           {fields.map((field) => (
             <div key={field.key} className="flex flex-col gap-1.5">
-              <label htmlFor={`edit-${field.key}`} className="text-sm font-medium">
+              <label htmlFor={`edit-${field.key}`} className="text-sm font-medium text-ink">
                 {field.label}
               </label>
               {field.multiline ? (

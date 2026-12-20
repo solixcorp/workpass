@@ -45,20 +45,20 @@ export function NotificationRules() {
   const remove = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/notification-rules/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('알림 규칙을 삭제했습니다.')
+      toast.success('알림 규칙을 삭제했어요.')
       await queryClient.invalidateQueries({ queryKey: rulesKey })
     },
-    onError: () => toast.error('삭제하지 못했습니다.'),
+    onError: () => toast.error('삭제하지 못했어요.'),
   })
 
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="text-sm font-medium text-muted-foreground">알림 규칙</h2>
-          <p className="text-sm text-muted-foreground">
-            알릴 곳(웹훅, 이메일)을 정합니다. 어떤 이벤트에 알릴지는 위에서 "이벤트 매처" 정책을 만든 뒤, 연결 추가에서 검사할 때를
-            "알림 규칙"으로 하고 이 규칙을 골라 연결합니다.
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">알림 규칙</h2>
+          <p className="text-[13px] text-ink-2">
+            알릴 곳(웹훅, 이메일)을 정해요. 어떤 이벤트에 알릴지는 위에서 "이벤트 매처" 정책을 만든 뒤, 연결 추가에서 검사할 때를
+            "알림 규칙"으로 하고 이 규칙을 골라 연결해요.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
@@ -67,15 +67,15 @@ export function NotificationRules() {
       </div>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>알림 규칙을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>알림 규칙을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : data!.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>알림 규칙이 없습니다</EmptyTitle>
-            <EmptyDescription>예를 들어 관리자 로그인 실패가 날 때 보안 담당자 메일로 알리는 규칙을 만들 수 있습니다.</EmptyDescription>
+            <EmptyTitle>알림 규칙이 없어요</EmptyTitle>
+            <EmptyDescription>예를 들어 관리자 로그인 실패가 날 때 보안 담당자 메일로 알리는 규칙을 만들 수 있어요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -98,12 +98,12 @@ export function NotificationRules() {
               <ItemActions>
                 <ConfirmAction
                   title="이 알림 규칙을 삭제할까요?"
-                  description="삭제하면 이 규칙으로 가던 알림이 더 이상 가지 않습니다."
+                  description="삭제하면 이 규칙으로 가던 알림이 더 이상 가지 않아요."
                   details={[{ label: '규칙', value: rule.name }]}
                   confirmLabel="삭제"
                   onConfirm={() => remove.mutate(rule.id)}
                 >
-                  <Button variant="ghost" size="icon-sm" aria-label={`${rule.name} 삭제`} disabled={remove.isPending}>
+                  <Button variant="destructive-ghost" size="icon-sm" aria-label={`${rule.name} 삭제`} disabled={remove.isPending}>
                     <Trash2Icon />
                   </Button>
                 </ConfirmAction>
@@ -127,7 +127,7 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
     mutationFn: (transports: Transport[]) =>
       apiFetch('/api/admin/notification-rules', { method: 'POST', body: JSON.stringify({ name: name.trim(), transports }) }),
     onSuccess: async () => {
-      toast.success('알림 규칙을 만들었습니다.')
+      toast.success('알림 규칙을 만들었어요.')
       setName('')
       setRows([{ kind: 'email', value: '' }])
       setFailure(null)
@@ -135,8 +135,8 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
       await queryClient.invalidateQueries({ queryKey: rulesKey })
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 규칙이 이미 있습니다.')
-      else setFailure(cause instanceof ApiError ? cause.message : '만들지 못했습니다.')
+      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 규칙이 이미 있어요.')
+      else setFailure(cause instanceof ApiError ? cause.message : '만들지 못했어요.')
     },
   })
 
@@ -152,13 +152,13 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
       const value = row.value.trim()
       if (row.kind === 'webhook') {
         if (!/^https:\/\/\S+$/.test(value)) {
-          setFailure('웹훅 주소는 https://로 시작해야 합니다.')
+          setFailure('웹훅 주소는 https://로 시작해야 해요.')
           return
         }
         transports.push({ kind: 'webhook', url: value })
       } else {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-          setFailure('이메일 주소 형식이 맞지 않습니다.')
+          setFailure('이메일 주소 형식이 맞지 않아요.')
           return
         }
         transports.push({ kind: 'email', to: value })
@@ -172,7 +172,7 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>알림 규칙 추가</DialogTitle>
-          <DialogDescription>이벤트가 조건에 맞으면 아래 전송 수단으로 알립니다. 최대 10개.</DialogDescription>
+          <DialogDescription>이벤트가 조건에 맞으면 아래 전송 수단으로 알려요. 최대 10개.</DialogDescription>
         </DialogHeader>
         <form id="notification-rule" onSubmit={submit} noValidate>
           <FieldGroup>

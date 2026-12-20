@@ -45,10 +45,10 @@ export function ConfirmDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {details?.length ? (
-          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm">
+          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-md border bg-tint px-3.5 py-3 text-[13px]">
             {details.map((detail) => (
               <div key={detail.label} className="contents">
-                <dt className="text-muted-foreground">{detail.label}</dt>
+                <dt className="text-ink-3">{detail.label}</dt>
                 <dd className="break-words">{detail.value}</dd>
               </div>
             ))}
@@ -98,10 +98,10 @@ export function ConfirmAction({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {details?.length ? (
-          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm">
+          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-md border bg-tint px-3.5 py-3 text-[13px]">
             {details.map((detail) => (
               <div key={detail.label} className="contents">
-                <dt className="text-muted-foreground">{detail.label}</dt>
+                <dt className="text-ink-3">{detail.label}</dt>
                 <dd className="break-words">{detail.value}</dd>
               </div>
             ))}

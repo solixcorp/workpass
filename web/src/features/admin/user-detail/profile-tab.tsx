@@ -58,7 +58,7 @@ function PicturePanel({ id, profile }: { id: string; profile: Profile }) {
   const queryClient = useQueryClient()
   const picture = picturePath(profile.picture)
   return (
-    <Panel title="프로필 사진" description="정사각형으로 잘라 올립니다. 사용자가 직접 바꾸지 못하게 해 두어도 관리자는 바꿀 수 있습니다.">
+    <Panel title="프로필 사진" description="정사각형으로 잘라 올려요. 사용자가 직접 바꾸지 못하게 해 두어도 관리자는 바꿀 수 있어요.">
       <div className="flex flex-wrap items-center gap-4">
         <Avatar className="size-16">
           <AvatarImage src={picture ?? undefined} alt="" />
@@ -93,14 +93,14 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
       }),
     onSuccess: async () => {
       setFailure(null)
-      toast.success('프로필을 저장했습니다.')
+      toast.success('프로필을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
     },
     onError: (error) =>
       setFailure(
         error instanceof ApiError && /[가-힣]/.test(error.message)
           ? { message: error.message, field: failedField(error) }
-          : { message: '저장하지 못했습니다.', field: null },
+          : { message: '저장하지 못했어요.', field: null },
       ),
   })
 
@@ -112,7 +112,7 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-8">
-      <Panel title="기본 정보" description="로그인 이름과 이메일은 여기서 바꿀 수 없습니다.">
+      <Panel title="기본 정보" description="로그인 이름과 이메일은 여기서 바꿀 수 없어요.">
         <FieldGroup className="grid gap-4 md:grid-cols-2">
           <Field>
             <FieldLabel htmlFor="profile-login">로그인 이름</FieldLabel>
@@ -130,7 +130,7 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
           <Field data-invalid={failure?.field === 'phoneNumber' ? true : undefined}>
             <FieldLabel htmlFor="profile-phone">휴대전화</FieldLabel>
             <Input id="profile-phone" inputMode="tel" placeholder="01012345678" value={phone} aria-invalid={failure?.field === 'phoneNumber' ? true : undefined} onChange={(event) => setPhone(event.target.value)} />
-            <FieldDescription>한국 휴대전화 번호(010)만 넣을 수 있습니다. 본인이 확인하기 전에는 인증 코드를 보내는 데 쓰이지 않습니다.</FieldDescription>
+            <FieldDescription>한국 휴대전화 번호(010)만 넣을 수 있어요. 본인이 확인하기 전에는 인증 코드를 보내는 데 쓰이지 않아요.</FieldDescription>
             {failure?.field === 'phoneNumber' ? <FieldError>{failure.message}</FieldError> : null}
           </Field>
           <Field data-invalid={failure?.field === 'telegramUsername' ? true : undefined}>
@@ -144,7 +144,7 @@ function ProfileForm({ id, profile }: { id: string; profile: Profile }) {
               aria-invalid={failure?.field === 'telegramUsername' ? true : undefined}
               onChange={(event) => setTelegram(event.target.value)}
             />
-            <FieldDescription>@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 넣습니다. 비워 두고 저장하면 지웁니다.</FieldDescription>
+            <FieldDescription>@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 넣어요. 비워 두고 저장하면 지워요.</FieldDescription>
             {failure?.field === 'telegramUsername' ? <FieldError>{failure.message}</FieldError> : null}
           </Field>
         </FieldGroup>

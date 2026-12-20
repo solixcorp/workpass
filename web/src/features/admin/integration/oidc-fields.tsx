@@ -1,5 +1,5 @@
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import type { ClientType, GrantKey, OidcClient } from '@/lib/integrations'
 import { GrantsField, SettingRow, UriListField } from './parts'
@@ -94,17 +94,17 @@ export function OidcFields({
     <>
       <SettingRow
         title="부여 방식"
-        description={service ? '이 앱은 사용자 없이 자기 이름으로 토큰을 받습니다.' : '앱이 토큰을 받는 방법입니다.'}
+        description={service ? '이 앱은 사용자 없이 자기 이름으로 토큰을 받아요.' : '앱이 토큰을 받는 방법이에요.'}
       >
         <GrantsField options={options} locked={locked} value={draft.grants} onChange={(grants) => patch({ grants })} />
         {draft.grants.includes('device_code') || draft.grants.includes('ciba') ? (
-          <p className="text-sm text-muted-foreground">
-            기기 코드와 CIBA는 서버에서 해당 기능이 켜져 있어야 동작합니다.
+          <p className="text-[13px] text-ink-2">
+            기기 코드와 CIBA는 서버에서 해당 기능이 켜져 있어야 동작해요.
           </p>
         ) : null}
       </SettingRow>
 
-      <SettingRow title="토큰 보호" description="토큰이 유출돼도 다른 곳에서 쓰지 못하게 하는 설정입니다.">
+      <SettingRow title="토큰 보호" description="토큰이 유출돼도 다른 곳에서 쓰지 못하게 하는 설정이에요.">
         <FieldGroup className="gap-3">
           {service ? null : (
             <Field orientation="horizontal">
@@ -114,26 +114,26 @@ export function OidcFields({
                 disabled={type !== 'web'}
                 onCheckedChange={(on) => patch({ requirePkce: on === true })}
               />
-              <div className="flex flex-col gap-0.5">
+              <FieldContent>
                 <FieldLabel htmlFor="oidc-pkce">PKCE 필수</FieldLabel>
                 <FieldDescription>
-                  {type === 'web' ? '코드를 가로채도 토큰을 받지 못하게 합니다.' : '이 유형의 앱은 항상 PKCE를 씁니다.'}
+                  {type === 'web' ? '코드를 가로채도 토큰을 받지 못하게 해요.' : '이 유형의 앱은 항상 PKCE를 써요.'}
                 </FieldDescription>
-              </div>
+              </FieldContent>
             </Field>
           )}
           <Field orientation="horizontal">
             <Checkbox id="oidc-dpop" checked={draft.dpop} onCheckedChange={(on) => patch({ dpop: on === true })} />
-            <div className="flex flex-col gap-0.5">
+            <FieldContent>
               <FieldLabel htmlFor="oidc-dpop">DPoP 필수</FieldLabel>
-              <FieldDescription>토큰 요청마다 소유 증명(DPoP) 헤더를 요구합니다.</FieldDescription>
-            </div>
+              <FieldDescription>토큰 요청마다 소유 증명(DPoP) 헤더를 요구해요.</FieldDescription>
+            </FieldContent>
           </Field>
         </FieldGroup>
       </SettingRow>
 
       {service ? (
-        <SettingRow title="범위" description="이 앱이 요청할 수 있는 범위입니다. API가 정한 이름을 그대로 넣으세요.">
+        <SettingRow title="범위" description="이 앱이 요청할 수 있는 범위예요. API가 정한 이름을 그대로 넣으세요.">
           <UriListField
             label="범위"
             addLabel="범위 추가"
@@ -147,7 +147,7 @@ export function OidcFields({
         <>
           <SettingRow
             title="로그인 리다이렉트 주소"
-            description="로그인이 끝나면 인증 응답과 코드를 이 주소로 보냅니다."
+            description="로그인이 끝나면 인증 응답과 코드를 이 주소로 보내요."
           >
             <UriListField
               label="로그인 리다이렉트 주소"
@@ -158,7 +158,7 @@ export function OidcFields({
           </SettingRow>
           <SettingRow
             title="로그아웃 리다이렉트 주소"
-            description="앱이 세션을 닫은 뒤 사용자를 이 주소 중 하나로 돌려보냅니다. 선택 사항입니다."
+            description="앱이 세션을 닫은 뒤 사용자를 이 주소 중 하나로 돌려보내요. 선택 사항이에요."
           >
             <UriListField
               label="로그아웃 리다이렉트 주소"
@@ -170,7 +170,7 @@ export function OidcFields({
           </SettingRow>
           <SettingRow
             title="백채널 로그아웃 주소"
-            description="사용자가 앱에서 로그아웃되어야 할 때 이 주소로 로그아웃 토큰을 보냅니다. 선택 사항입니다. ‘연동’ 화면의 ‘로그아웃 주소 승인’에서 먼저 승인한 주소만 저장할 수 있습니다."
+            description="사용자가 앱에서 로그아웃되어야 할 때 이 주소로 로그아웃 토큰을 보내요. 선택 사항이에요. ‘연동’ 화면의 ‘로그아웃 주소 승인’에서 먼저 승인한 주소만 저장할 수 있어요."
           >
             <Input
               aria-label="백채널 로그아웃 주소"
@@ -186,13 +186,13 @@ export function OidcFields({
                 checked={draft.backchannelLogoutSessionRequired}
                 onCheckedChange={(on) => patch({ backchannelLogoutSessionRequired: on === true })}
               />
-              <div className="flex flex-col gap-0.5">
+              <FieldContent>
                 <FieldLabel htmlFor="oidc-bcl-session">세션 ID 포함</FieldLabel>
-                <FieldDescription>로그아웃 토큰에 세션 ID(sid)를 넣어, 앱이 그 세션만 끝낼 수 있게 합니다.</FieldDescription>
-              </div>
+                <FieldDescription>로그아웃 토큰에 세션 ID(sid)를 넣어, 앱이 그 세션만 끝낼 수 있게 해요.</FieldDescription>
+              </FieldContent>
             </Field>
           </SettingRow>
-          <SettingRow title="받을 수 있는 정보" description="앱이 사용자에 대해 읽을 수 있는 항목입니다. 기본 신원 정보(openid)는 항상 포함됩니다.">
+          <SettingRow title="받을 수 있는 정보" description="앱이 사용자에 대해 읽을 수 있는 항목이에요. 기본 신원 정보(openid)는 항상 포함돼요.">
             <FieldGroup className="gap-3">
               {USER_SCOPES.map((scope) => (
                 <Field key={scope.key} orientation="horizontal">
@@ -203,10 +203,10 @@ export function OidcFields({
                       patch({ scopes: on === true ? [...draft.scopes, scope.key] : draft.scopes.filter((s) => s !== scope.key) })
                     }
                   />
-                  <div className="flex flex-col gap-0.5">
+                  <FieldContent>
                     <FieldLabel htmlFor={`oidc-scope-${scope.key}`}>{scope.label}</FieldLabel>
                     <FieldDescription>{scope.description}</FieldDescription>
-                  </div>
+                  </FieldContent>
                 </Field>
               ))}
             </FieldGroup>

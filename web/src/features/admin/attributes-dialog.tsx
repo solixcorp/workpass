@@ -56,9 +56,9 @@ function toAttributes(rows: Row[]): { ok: true; attributes: Record<string, Attri
   for (const row of rows) {
     const key = row.key.trim()
     if (!KEY_PATTERN.test(key)) {
-      return { ok: false, error: `이름 "${key || '(비어 있음)'}"은 영문, 숫자, 점, 콜론, 밑줄, 하이픈으로 64자까지 쓸 수 있습니다.` }
+      return { ok: false, error: `이름 "${key || '(비어 있음)'}"은 영문, 숫자, 점, 콜론, 밑줄, 하이픈으로 64자까지 쓸 수 있어요.` }
     }
-    if (key in attributes) return { ok: false, error: `이름 "${key}"이 두 번 쓰였습니다.` }
+    if (key in attributes) return { ok: false, error: `이름 "${key}"이 두 번 쓰였어요.` }
     if (row.kind === 'null') attributes[key] = null
     else if (row.kind === 'boolean') attributes[key] = row.value === 'true'
     else if (row.kind === 'number') {
@@ -68,7 +68,7 @@ function toAttributes(rows: Row[]): { ok: true; attributes: Record<string, Attri
       }
       attributes[key] = value
     } else {
-      if (row.value.length > 512) return { ok: false, error: `"${key}" 값은 512자까지 입니다.` }
+      if (row.value.length > 512) return { ok: false, error: `"${key}" 값은 512자까지예요.` }
       attributes[key] = row.value
     }
   }
@@ -105,11 +105,11 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
         body: JSON.stringify({ attributes }),
       }),
     onSuccess: async () => {
-      toast.success('속성을 저장했습니다.')
+      toast.success('속성을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: key })
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했습니다.'),
+    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
   })
 
   function update(index: number, patch: Partial<Row>) {
@@ -139,19 +139,19 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
             {target ? TYPE_LABELS[target.type] : ''} 속성 · {target?.label}
           </DialogTitle>
           <DialogDescription>
-            앱 로그인 때 토큰 클레임이나 SCIM 동기화로 내보낼 수 있는 값입니다. 저장하면 지금 목록 전체로 바뀝니다.
+            앱 로그인 때 토큰 클레임이나 SCIM 동기화로 내보낼 수 있는 값이에요. 저장하면 지금 목록 전체로 바뀌어요.
           </DialogDescription>
         </DialogHeader>
 
         {stored.error ? (
           <Alert variant="destructive">
-            <AlertDescription>속성을 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>속성을 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : stored.isPending ? (
           <Skeleton className="h-32 rounded-lg" />
         ) : (
           <form id="attributes" onSubmit={submit} noValidate className="flex max-h-[55vh] flex-col gap-2 overflow-y-auto pr-1">
-            {rows.length === 0 ? <p className="text-sm text-muted-foreground">속성이 없습니다.</p> : null}
+            {rows.length === 0 ? <p className="text-sm text-ink-2">속성이 없어요.</p> : null}
             {rows.map((row, index) => (
               <div key={index} className="flex items-center gap-2">
                 <Input
@@ -190,7 +190,7 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
                     </SelectContent>
                   </Select>
                 ) : row.kind === 'null' ? (
-                  <span className="flex-1 text-sm text-muted-foreground">값 없음</span>
+                  <span className="flex-1 text-sm text-ink-3">값 없음</span>
                 ) : (
                   <Input
                     aria-label={`속성 ${index + 1} 값`}
@@ -224,7 +224,7 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
                 <PlusIcon data-icon="inline-start" />속성 추가
               </Button>
             </div>
-            <FieldDescription>속성은 {MAX_ROWS}개까지, 전체 크기 4KB까지 저장할 수 있습니다.</FieldDescription>
+            <FieldDescription>속성은 {MAX_ROWS}개까지, 전체 크기 4KB까지 저장할 수 있어요.</FieldDescription>
             {failure ? <FieldError>{failure}</FieldError> : null}
           </form>
         )}

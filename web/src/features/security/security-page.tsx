@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRoundIcon, LaptopIcon, MonitorSmartphoneIcon, PencilIcon, PlusIcon, SmartphoneIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -50,12 +51,12 @@ type DeviceSession = {
   }
 }
 
-const TRUST_COPY: Record<DeviceSession['trust']['level'], { label: string; note: string; className: string }> = {
-  trusted: { label: '안전', note: '로그인할 때 위험 신호가 없었습니다.', className: 'text-green-700 dark:text-green-400' },
-  normal: { label: '대체로 안전', note: '사소한 신호가 있었지만 로그인을 막을 정도는 아니었습니다.', className: 'text-green-700 dark:text-green-400' },
-  review: { label: '확인 필요', note: '로그인할 때 추가 확인이 필요한 신호가 있었습니다.', className: 'text-amber-700 dark:text-amber-400' },
-  risky: { label: '위험', note: '로그인할 때 위험 신호가 감지되었습니다. 본인이 아니라면 종료하세요.', className: 'text-destructive' },
-  unknown: { label: '평가 없음', note: '이 기기는 아직 위험 평가 기록이 없습니다.', className: 'text-muted-foreground' },
+const TRUST_COPY: Record<DeviceSession['trust']['level'], { label: string; particle: '으로' | '로'; note: string; className: string }> = {
+  trusted: { label: '안전', particle: '으로', note: '로그인할 때 위험 신호가 없었어요.', className: 'text-ok-text' },
+  normal: { label: '대체로 안전', particle: '으로', note: '사소한 신호가 있었지만 로그인을 막을 정도는 아니었어요.', className: 'text-ok-text' },
+  review: { label: '확인 필요', particle: '로', note: '로그인할 때 추가 확인이 필요한 신호가 있었어요.', className: 'text-warn-text' },
+  risky: { label: '위험', particle: '으로', note: '로그인할 때 위험 신호가 감지됐어요. 본인이 아니라면 종료하세요.', className: 'text-danger-text' },
+  unknown: { label: '평가 없음', particle: '으로', note: '이 기기는 아직 위험 평가 기록이 없어요.', className: 'text-ink-3' },
 }
 
 type PasskeyRow = { id: string; name?: string | null; createdAt?: string | Date | null }
@@ -82,10 +83,10 @@ function SessionsSection() {
       if (result.error) throw new Error(result.error.message ?? 'Failed to revoke')
     },
     onSuccess: () => {
-      toast.success('세션을 종료했습니다.')
+      toast.success('세션을 종료했어요.')
       return queryClient.invalidateQueries({ queryKey: ['security', 'sessions'] })
     },
-    onError: () => toast.error('세션을 종료하지 못했습니다.'),
+    onError: () => toast.error('세션을 종료하지 못했어요.'),
     onSettled: () => setTarget(null),
   })
 
@@ -108,14 +109,14 @@ function SessionsSection() {
     mutationFn: (sessionId: string) =>
       apiFetch('/api/security/trusted-devices/from-session', { method: 'POST', body: JSON.stringify({ sessionId }) }),
     onSuccess: async () => {
-      toast.success('이 기기를 신뢰한 기기로 등록했습니다. 30일 동안 유지됩니다.')
+      toast.success('이 기기를 신뢰한 기기로 등록했어요. 30일 동안 유지돼요.')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['security', 'sessions'] }),
         queryClient.invalidateQueries({ queryKey: ['security', 'trusted-devices'] }),
       ])
     },
     onError: (cause: unknown) =>
-      toast.error(cause instanceof Error && /[가-힣]/.test(cause.message) ? cause.message : '신뢰한 기기로 등록하지 못했습니다.'),
+      toast.error(cause instanceof Error && /[가-힣]/.test(cause.message) ? cause.message : '신뢰한 기기로 등록하지 못했어요.'),
     onSettled: () => {
       setConfirmingTrust(false)
       setTrustTarget(null)
@@ -124,10 +125,10 @@ function SessionsSection() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">로그인된 기기</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">로그인된 기기</h2>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>세션 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>세션 목록을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
         <Skeleton className="h-16 rounded-lg" />
@@ -161,10 +162,10 @@ function SessionsSection() {
                     {!location && !entry.ipAddress ? <span className="block">IP/위치 정보 없음</span> : null}
                     <span className="block">마지막 활동 {formatDateTime(entry.updatedAt ?? entry.createdAt)}</span>
                   </ItemDescription>
-                  <p className={`text-sm ${TRUST_COPY[entry.trust.level].className}`} title={TRUST_COPY[entry.trust.level].note}>
+                  <p className={`text-[13px] ${TRUST_COPY[entry.trust.level].className}`} title={TRUST_COPY[entry.trust.level].note}>
                     {entry.trust.level === 'unknown'
                       ? TRUST_COPY.unknown.note
-                      : `이 기기는 ${TRUST_COPY[entry.trust.level].label}으로 판단했습니다 (안전 점수 ${entry.trust.score}/100)`}
+                      : `이 기기는 ${TRUST_COPY[entry.trust.level].label}${TRUST_COPY[entry.trust.level].particle} 판단했어요 (안전 점수 ${entry.trust.score}/100)`}
                   </p>
                 </ItemContent>
                 {!isCurrent || entry.trust.canTrust ? (
@@ -176,7 +177,7 @@ function SessionsSection() {
                     ) : null}
                     {!isCurrent ? (
                       <Button
-                        variant="outline"
+                        variant="destructive-ghost"
                         size="sm"
                         disabled={revoke.isPending}
                         onClick={() => setTarget(entry)}
@@ -206,8 +207,8 @@ function SessionsSection() {
         title="이 기기를 신뢰할까요?"
         description={
           trustTarget && (trustTarget.trust.level === 'risky' || trustTarget.trust.level === 'review')
-            ? '이 기기는 로그인할 때 위험 신호가 있었습니다. 본인이 쓰는 기기가 확실할 때만 신뢰하세요. 신뢰하면 30일 동안 이 기기에서 등록하지 않은 기기 신호로 추가 확인을 받지 않습니다. 봇, 변조, Tor, 차단된 IP로 확인된 기기는 신뢰할 수 없습니다.'
-            : '신뢰하면 30일 동안 이 기기에서 등록하지 않은 기기 신호로 추가 확인을 받지 않습니다.'
+            ? '이 기기는 로그인할 때 위험 신호가 있었어요. 본인이 쓰는 기기가 확실할 때만 신뢰하세요. 신뢰하면 30일 동안 이 기기에서 등록하지 않은 기기 신호로 추가 확인을 받지 않아요. 봇, 변조, Tor, 차단된 IP로 확인된 기기는 신뢰할 수 없어요.'
+            : '신뢰하면 30일 동안 이 기기에서 등록하지 않은 기기 신호로 추가 확인을 받지 않아요.'
         }
         details={
           trustTarget
@@ -230,7 +231,7 @@ function SessionsSection() {
       <ConfirmDialog
         open={target !== null}
         title="이 기기의 로그인을 종료할까요?"
-        description="아래 기기가 맞는지 확인하세요. 종료하면 그 기기는 바로 로그아웃되고 다시 로그인해야 합니다. 이 기기에서 앱에 이미 연결해 둔 로그인 상태는 그대로 남을 수 있으니, 의심스러우면 ‘내 정보’에서 모든 세션을 종료하거나 앱 연결을 해제하세요."
+        description="아래 기기가 맞는지 확인하세요. 종료하면 그 기기는 바로 로그아웃되고 다시 로그인해야 해요. 이 기기에서 앱에 이미 연결해 둔 로그인 상태는 그대로 남을 수 있으니, 의심스러우면 ‘내 정보’에서 모든 세션을 종료하거나 앱 연결을 해제하세요."
         details={
           target
             ? [
@@ -353,10 +354,10 @@ function PasskeysSection() {
       if (result?.error) throw new Error(result.error.message ?? 'Failed to add passkey')
     },
     onSuccess: () => {
-      toast.success('패스키를 등록했습니다.')
+      toast.success('패스키를 등록했어요.')
       return queryClient.invalidateQueries({ queryKey: ['security', 'passkeys'] })
     },
-    onError: () => toast.error('패스키를 등록하지 못했습니다.'),
+    onError: () => toast.error('패스키를 등록하지 못했어요.'),
     onSettled: () => setAdding(false),
   })
 
@@ -366,10 +367,10 @@ function PasskeysSection() {
       if (result.error) throw new Error(result.error.message ?? 'Failed to rename passkey')
     },
     onSuccess: () => {
-      toast.success('패스키 이름을 바꿨습니다.')
+      toast.success('패스키 이름을 바꿨어요.')
       return queryClient.invalidateQueries({ queryKey: ['security', 'passkeys'] })
     },
-    onError: () => toast.error('패스키 이름을 바꾸지 못했습니다.'),
+    onError: () => toast.error('패스키 이름을 바꾸지 못했어요.'),
     onSettled: () => setRenaming(null),
   })
 
@@ -379,17 +380,17 @@ function PasskeysSection() {
       if (result.error) throw new Error(result.error.message ?? 'Failed to delete passkey')
     },
     onSuccess: () => {
-      toast.success('패스키를 삭제했습니다.')
+      toast.success('패스키를 삭제했어요.')
       return queryClient.invalidateQueries({ queryKey: ['security', 'passkeys'] })
     },
-    onError: () => toast.error('패스키를 삭제하지 못했습니다.'),
+    onError: () => toast.error('패스키를 삭제하지 못했어요.'),
     onSettled: () => setTarget(null),
   })
 
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-sm font-medium text-muted-foreground">패스키</h2>
+        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">패스키</h2>
         <Button variant="outline" size="sm" disabled={add.isPending || enrollment.isFetching} onClick={startAdding}>
           {add.isPending ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
           패스키 추가
@@ -397,15 +398,15 @@ function PasskeysSection() {
       </div>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>패스키 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>패스키 목록을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
         <Skeleton className="h-16 rounded-lg" />
       ) : data.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>등록된 패스키가 없습니다</EmptyTitle>
-            <EmptyDescription>패스키를 등록하면 비밀번호 없이 로그인할 수 있습니다.</EmptyDescription>
+            <EmptyTitle>등록된 패스키가 없어요</EmptyTitle>
+            <EmptyDescription>패스키를 등록하면 비밀번호 없이 로그인할 수 있어요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -430,7 +431,7 @@ function PasskeysSection() {
                   <PencilIcon />
                 </Button>
                 <Button
-                  variant="ghost"
+                  variant="destructive-ghost"
                   size="icon-sm"
                   aria-label="패스키 삭제"
                   disabled={remove.isPending}
@@ -451,7 +452,7 @@ function PasskeysSection() {
         open={adding}
         initialName={DEFAULT_PASSKEY_NAME}
         title="패스키 추가"
-        description="나중에 구분할 수 있게 이름을 정하세요. 다음 단계에서 브라우저가 패스키 만들기를 안내합니다."
+        description="나중에 구분할 수 있게 이름을 정하세요. 다음 단계에서 브라우저가 패스키 만들기를 안내해요."
         confirmLabel="계속"
         pending={add.isPending}
         onConfirm={(name) => add.mutate(name)}
@@ -462,7 +463,7 @@ function PasskeysSection() {
         open={renaming !== null}
         initialName={renaming?.name || DEFAULT_PASSKEY_NAME}
         title="패스키 이름 변경"
-        description="이름만 바뀌고 로그인 방법은 그대로입니다."
+        description="이름만 바뀌고 로그인 방법은 그대로예요."
         confirmLabel="저장"
         pending={rename.isPending}
         onConfirm={(name) => renaming && rename.mutate({ id: renaming.id, name })}
@@ -473,8 +474,8 @@ function PasskeysSection() {
         title="이 패스키를 삭제할까요?"
         description={
           data && data.length <= 1
-            ? '마지막 패스키입니다. 삭제하면 이 기기나 보안 키로는 더 이상 로그인할 수 없습니다. 다른 로그인 방법이 있는지 먼저 확인하세요.'
-            : '삭제하면 이 패스키로는 더 이상 로그인할 수 없고, 되돌릴 수 없습니다. 이름과 등록일이 맞는지 확인하세요.'
+            ? '마지막 패스키예요. 삭제하면 이 기기나 보안 키로는 더 이상 로그인할 수 없어요. 다른 로그인 방법이 있는지 먼저 확인하세요.'
+            : '삭제하면 이 패스키로는 더 이상 로그인할 수 없고, 되돌릴 수 없어요. 이름과 등록일이 맞는지 확인하세요.'
         }
         details={target ? [{ label: '이름', value: target.name || '패스키' }, { label: '등록일', value: formatDateTime(target.createdAt) }] : []}
         confirmLabel="삭제"
@@ -495,7 +496,7 @@ function PasskeysGate() {
 export function SecurityPage() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <h1 className="text-2xl font-semibold">보안</h1>
+      <PageHeader title="보안" description="로그인 방법과 로그인된 기기를 관리해요." />
       <MfaSection />
       <PasskeysGate />
       <SessionsSection />

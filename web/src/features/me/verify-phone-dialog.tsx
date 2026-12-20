@@ -38,19 +38,19 @@ export function VerifyPhoneDialog({ open, phone, onClose }: { open: boolean; pho
         const retry = (error.body as { retryAfterSeconds?: number } | null)?.retryAfterSeconds
         if (retry) setWait(retry)
       }
-      setFailure(errorText(error, '코드를 보내지 못했습니다.'))
+      setFailure(errorText(error, '코드를 보내지 못했어요.'))
     },
   })
   const verify = useMutation({
     mutationFn: () => apiFetch('/api/me/phone/verify', { method: 'POST', body: JSON.stringify({ code }) }),
     onSuccess: async () => {
-      toast.success('휴대전화 번호를 확인했습니다.')
+      toast.success('휴대전화 번호를 확인했어요.')
       await queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
       onClose()
     },
     onError: (error) => {
       const left = (error instanceof ApiError ? (error.body as { attemptsLeft?: number } | null)?.attemptsLeft : undefined)
-      setFailure(`${errorText(error, '확인하지 못했습니다.')}${left !== undefined ? ` 남은 시도 ${left}번` : ''}`)
+      setFailure(`${errorText(error, '확인하지 못했어요.')}${left !== undefined ? ` 남은 시도 ${left}번` : ''}`)
       setCode('')
     },
   })
@@ -68,7 +68,7 @@ export function VerifyPhoneDialog({ open, phone, onClose }: { open: boolean; pho
           <DialogHeader>
             <DialogTitle>휴대전화 번호 확인</DialogTitle>
             <DialogDescription>
-              {sent ? `${phone}(으)로 보낸 6자리 코드를 입력하세요. 코드는 10분 동안 쓸 수 있습니다.` : `${phone}(으)로 6자리 인증 코드를 문자로 보냅니다.`}
+              {sent ? `${phone}(으)로 보낸 6자리 코드를 입력하세요. 코드는 10분 동안 쓸 수 있어요.` : `${phone}(으)로 6자리 인증 코드를 문자로 보내요.`}
             </DialogDescription>
           </DialogHeader>
           {sent ? (

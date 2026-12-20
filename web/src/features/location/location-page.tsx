@@ -8,11 +8,11 @@ import { shareLocation, type ShareOutcome } from '@/lib/location'
 import { ApprovalCard } from '@/features/approvals/approval-card'
 
 const FAILURES: Record<Exclude<ShareOutcome, 'ok'>, string> = {
-  outside: '지금 위치는 허용된 장소 근처가 아닙니다. 지정된 장소 가까이에서 다시 시도하세요.',
-  inaccurate: '위치가 충분히 정확하지 않습니다. 위치 서비스를 켜고 다시 시도하세요.',
-  blocked: '브라우저가 위치 공유를 허용하지 않았습니다. 주소창의 위치 권한을 허용한 뒤 다시 시도하세요.',
-  rate_limited: '시도가 너무 많습니다. 잠시 후 다시 시도하세요.',
-  unavailable: '위치를 확인하지 못했습니다. 잠시 후 다시 시도하세요.',
+  outside: '지금 위치는 허용된 장소 근처가 아니에요. 지정된 장소 가까이에서 다시 시도하세요.',
+  inaccurate: '위치가 충분히 정확하지 않아요. 위치 서비스를 켜고 다시 시도하세요.',
+  blocked: '브라우저가 위치 공유를 허용하지 않았어요. 주소창의 위치 권한을 허용한 뒤 다시 시도하세요.',
+  rate_limited: '시도가 너무 많아요. 잠시 후 다시 시도하세요.',
+  unavailable: '위치를 확인하지 못했어요. 잠시 후 다시 시도하세요.',
 }
 
 /**
@@ -41,9 +41,9 @@ export function LocationPage() {
   return (
     <ApprovalCard>
       <div className="flex flex-col items-center gap-3 text-center">
-        <MapPinIcon className="size-10 text-muted-foreground" />
-        <h1 className="text-lg font-semibold">위치를 확인하세요</h1>
-        <p className="text-sm text-muted-foreground">이 조직은 지정된 장소 근처에서만 로그인할 수 있습니다. 브라우저에서 내 위치를 공유해 주세요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인합니다.</p>
+        <MapPinIcon className="size-[22px] text-ink-3" />
+        <h1 className="text-xl font-semibold tracking-[-0.01em]">위치를 확인하세요</h1>
+        <p className="text-sm text-ink-2">이 조직은 지정된 장소 근처에서만 로그인할 수 있어요. 브라우저에서 내 위치를 공유해 주세요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요.</p>
       </div>
       {failure ? (
         <Alert variant="destructive">

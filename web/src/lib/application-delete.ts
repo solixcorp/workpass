@@ -14,7 +14,7 @@ const PROVIDER_LABEL: Record<string, string> = {
 
 /** What the server did besides removing the app card, in one sentence. */
 export function deleteMessage(result: DeleteResult): string {
-  if (result.providerRemoved && result.providerKind) return `앱과 ${PROVIDER_LABEL[result.providerKind] ?? '연동'}을(를) 삭제했습니다.`
-  if (result.providerShared) return '앱을 삭제했습니다. 같은 연동을 쓰는 다른 앱이 있어 연동은 남겨 두었습니다.'
-  return '앱을 삭제했습니다.'
+  if (result.providerRemoved && result.providerKind) return `앱과 ${PROVIDER_LABEL[result.providerKind] ?? '연동'}을(를) 삭제했어요.`
+  if (result.providerShared) return '앱을 삭제했어요. 같은 연동을 쓰는 다른 앱이 있어서 연동은 남겨 두었어요.'
+  return '앱을 삭제했어요.'
 }

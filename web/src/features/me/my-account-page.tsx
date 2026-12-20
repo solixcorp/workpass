@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { KeyRoundIcon, LogOutIcon, MessageSquareIcon, PencilIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -23,24 +24,26 @@ import { ChangePasswordDialog } from './change-password-dialog'
 import { ConnectedApps } from './connected-apps'
 import { VerifyPhoneDialog } from './verify-phone-dialog'
 
+/** One line of a settings list: the title and its value on the left, the control on the right. */
 function Row({ label, children, action, note }: { label: string; children: ReactNode; action?: ReactNode; note?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b py-3 last:border-b-0">
+    <div className="flex items-center justify-between gap-4 border-b px-5 py-3.5 last:border-b-0">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span className="truncate text-sm">{children}</span>
-        {note ? <span className="text-xs text-muted-foreground">{note}</span> : null}
+        <span className="text-sm leading-[1.45] font-medium text-ink">{label}</span>
+        <span className="truncate text-[13px] leading-[1.55] text-ink-2">{children}</span>
+        {note ? <span className="text-xs text-ink-3">{note}</span> : null}
       </div>
       {action}
     </div>
   )
 }
 
+/** A section of the settings list: a 15px heading, then its rows in one hairline box, split by hairlines. */
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-1 rounded-2xl border bg-card p-6">
-      <h2 className="pb-2 text-sm font-semibold">{title}</h2>
-      {children}
+    <section className="flex flex-col gap-3">
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+      <div className="flex flex-col rounded-lg border bg-card">{children}</div>
     </section>
   )
 }
@@ -64,39 +67,40 @@ export function MyAccountPage() {
     },
     onSuccess: async () => {
       queryClient.clear()
-      toast.success('모든 세션을 종료했습니다.')
+      toast.success('모든 세션을 종료했어요.')
       await navigate({ to: '/login', replace: true })
     },
     onError: () => {
-      toast.error('세션을 종료하지 못했습니다.')
+      toast.error('세션을 종료하지 못했어요.')
       setConfirm(false)
     },
   })
 
   if (profile.isPending) {
     return (
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-        <Skeleton className="h-8 w-40" />
-        <Skeleton className="h-56 w-full" />
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 pt-5 sm:pt-10">
+        <Skeleton className="h-9 w-40" />
+        <Skeleton className="h-56 w-full rounded-lg" />
       </div>
     )
   }
   if (profile.error) {
     return (
-      <div className="mx-auto w-full max-w-3xl">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+        <PageHeader title="내 정보" />
         <Alert variant="destructive">
-          <AlertDescription>내 정보를 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>내 정보를 불러오지 못했어요.</AlertDescription>
         </Alert>
       </div>
     )
   }
   const me = profile.data
-  const closedNote = '관리자가 관리하는 항목입니다.'
+  const closedNote = '관리자가 관리하는 항목이에요.'
   const picture = picturePath(me.picture)
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <h1 className="text-xl font-semibold">내 정보</h1>
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+      <PageHeader title="내 정보" />
 
       <Card title="개인 정보">
         <Row
@@ -137,7 +141,7 @@ export function MyAccountPage() {
           action={
             <div className="flex items-center gap-2">
               {me.phoneNumber && !me.phoneVerified ? (
-                <Button variant="default" size="sm" disabled={!me.smsAvailable} title={me.smsAvailable ? undefined : '문자 발송이 설정되어 있지 않습니다'} onClick={() => setVerifying(true)}>
+                <Button variant="default" size="sm" disabled={!me.smsAvailable} title={me.smsAvailable ? undefined : '문자 발송이 설정되어 있지 않아요'} onClick={() => setVerifying(true)}>
                   <MessageSquareIcon data-icon="inline-start" />
                   번호 확인
                 </Button>
@@ -154,10 +158,10 @@ export function MyAccountPage() {
           {me.phoneNumber ? (
             <span className="flex items-center gap-2">
               {me.phoneNumber}
-              {me.phoneVerified ? <Badge variant="secondary">확인됨</Badge> : <Badge variant="outline">확인 전</Badge>}
+              {me.phoneVerified ? <Badge variant="success">확인됨</Badge> : <Badge variant="outline">확인 전</Badge>}
             </span>
           ) : (
-            <span className="text-muted-foreground">등록하지 않았습니다</span>
+            <span className="text-ink-3">등록하지 않았어요</span>
           )}
         </Row>
         <Row
@@ -172,7 +176,7 @@ export function MyAccountPage() {
             ) : undefined
           }
         >
-          {me.telegramUsername ? `@${me.telegramUsername}` : <span className="text-muted-foreground">등록하지 않았습니다</span>}
+          {me.telegramUsername ? `@${me.telegramUsername}` : <span className="text-ink-3">등록하지 않았어요</span>}
         </Row>
         {me.fields.title || me.fields.department || me.fields.organization || me.fields.manager ? (
           <>
@@ -182,7 +186,7 @@ export function MyAccountPage() {
             {me.fields.manager ? <Row label="관리자">{me.fields.manager}</Row> : null}
           </>
         ) : null}
-        <p className="pt-3 text-xs text-muted-foreground">직함과 부서 같은 업무 정보는 관리자가 관리합니다. 확인을 마친 번호만 2차 인증 코드를 받는 데 쓰입니다.{me.phoneNumber && !me.phoneVerified && !me.smsAvailable ? ' 지금은 문자 발송이 설정되어 있지 않아 번호를 확인할 수 없습니다.' : ''}</p>
+        <p className="px-5 py-3 text-xs text-ink-3">직함과 부서 같은 업무 정보는 관리자가 관리해요. 확인을 마친 번호만 2차 인증 코드를 받는 데 쓰여요.{me.phoneNumber && !me.phoneVerified && !me.smsAvailable ? ' 지금은 문자 발송이 설정되어 있지 않아서 번호를 확인할 수 없어요.' : ''}</p>
       </Card>
 
       <Card title="보안 방법">
@@ -195,7 +199,7 @@ export function MyAccountPage() {
             </Button>
           }
         >
-          바꾸면 다른 기기에서는 로그아웃됩니다.
+          바꾸면 다른 기기에서는 로그아웃돼요.
         </Row>
         <Row
           label="2차 인증"
@@ -210,7 +214,7 @@ export function MyAccountPage() {
         >
           {me.twoFactorEnabled ? '사용 중' : '사용하지 않음'}
         </Row>
-        <p className="pt-3 text-xs text-muted-foreground">패스키, 인증 앱, 보안 토큰과 신뢰한 기기는 보안 화면에서 관리합니다.</p>
+        <p className="px-5 py-3 text-xs text-ink-3">패스키, 인증 앱, 보안 토큰과 신뢰한 기기는 보안 화면에서 관리해요.</p>
       </Card>
 
       <ConnectedApps />
@@ -219,13 +223,13 @@ export function MyAccountPage() {
         <Row
           label="로그인한 모든 기기"
           action={
-            <Button variant="outline" size="sm" onClick={() => setConfirm(true)}>
+            <Button variant="destructive-ghost" size="sm" onClick={() => setConfirm(true)}>
               <LogOutIcon data-icon="inline-start" />
               모든 세션 종료
             </Button>
           }
         >
-          지금 쓰는 기기를 포함해 모든 기기에서 로그아웃합니다.
+          지금 쓰는 기기를 포함해 모든 기기에서 로그아웃해요.
         </Row>
       </Card>
 
@@ -238,7 +242,7 @@ export function MyAccountPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>모든 세션을 종료할까요?</AlertDialogTitle>
-            <AlertDialogDescription>이 기기를 포함해 로그인해 둔 모든 기기에서 로그아웃되고, 다시 로그인해야 합니다.</AlertDialogDescription>
+            <AlertDialogDescription>이 기기를 포함해 로그인해 둔 모든 기기에서 로그아웃되고, 다시 로그인해야 해요.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={endAll.isPending}>취소</AlertDialogCancel>
@@ -267,7 +271,7 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
   const save = useMutation({
     mutationFn: () => apiFetch('/api/me/profile', { method: 'PUT', body: JSON.stringify({ name: name.trim() }) }),
     onSuccess: async () => {
-      toast.success('이름을 저장했습니다.')
+      toast.success('이름을 저장했어요.')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey }),
@@ -275,7 +279,7 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
       onOpenChange(false)
     },
     onError: (error) => {
-      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.')
+      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
       if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
     },
   })
@@ -296,7 +300,7 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>이름 수정</DialogTitle>
-            <DialogDescription>다른 사람에게 보이는 이름입니다. 로그인에 쓰는 이메일은 관리자만 바꿀 수 있습니다.</DialogDescription>
+            <DialogDescription>다른 사람에게 보이는 이름이에요. 로그인에 쓰는 이메일은 관리자만 바꿀 수 있어요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field data-invalid={failure ? true : undefined}>
@@ -332,12 +336,12 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
   const save = useMutation({
     mutationFn: () => apiFetch('/api/me/profile', { method: 'PUT', body: JSON.stringify({ phoneNumber: phone.trim() }) }),
     onSuccess: async () => {
-      toast.success(phone.trim() ? '휴대전화 번호를 저장했습니다.' : '휴대전화 번호를 지웠습니다.')
+      toast.success(phone.trim() ? '휴대전화 번호를 저장했어요.' : '휴대전화 번호를 지웠어요.')
       await queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
       onOpenChange(false)
     },
     onError: (error) => {
-      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.')
+      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
       if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
     },
   })
@@ -354,13 +358,13 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>휴대전화</DialogTitle>
-            <DialogDescription>한국 휴대전화 번호(010)만 쓸 수 있고 숫자만 적습니다. 비워 두고 저장하면 번호를 지웁니다.</DialogDescription>
+            <DialogDescription>한국 휴대전화 번호(010)만 쓸 수 있고, 숫자만 적어 주세요. 비워 두고 저장하면 번호를 지워요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor="my-phone">휴대전화 번호</FieldLabel>
               <Input id="my-phone" inputMode="tel" autoComplete="tel" placeholder="01012345678" value={phone} onChange={(event) => setPhone(event.target.value)} />
-              <FieldDescription>번호를 바꾸면 확인 전 상태로 돌아갑니다.</FieldDescription>
+              <FieldDescription>번호를 바꾸면 확인 전 상태로 돌아가요.</FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (
@@ -391,12 +395,12 @@ function TelegramDialog({ open, onOpenChange, me }: { open: boolean; onOpenChang
   const save = useMutation({
     mutationFn: () => apiFetch('/api/me/profile', { method: 'PUT', body: JSON.stringify({ telegramUsername: handle.trim() }) }),
     onSuccess: async () => {
-      toast.success(handle.trim() ? '텔레그램 사용자 이름을 저장했습니다.' : '텔레그램 사용자 이름을 지웠습니다.')
+      toast.success(handle.trim() ? '텔레그램 사용자 이름을 저장했어요.' : '텔레그램 사용자 이름을 지웠어요.')
       await queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
       onOpenChange(false)
     },
     onError: (error) => {
-      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했습니다.')
+      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
       if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
     },
   })
@@ -413,7 +417,7 @@ function TelegramDialog({ open, onOpenChange, me }: { open: boolean; onOpenChang
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>텔레그램 사용자 이름</DialogTitle>
-            <DialogDescription>@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 적습니다. 비워 두고 저장하면 지웁니다.</DialogDescription>
+            <DialogDescription>@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 적어 주세요. 비워 두고 저장하면 지워요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field data-invalid={failure ? true : undefined}>

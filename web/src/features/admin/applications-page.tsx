@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { PencilIcon, PlusIcon, SearchIcon, SlidersHorizontalIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -77,7 +78,7 @@ export function ApplicationsPage() {
       apiFetch(`/api/admin/applications/${slug}/${enabled ? 'enable' : 'disable'}`, { method: 'POST' }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: applicationsKey }),
     onError: (cause: unknown) =>
-      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '상태를 바꾸지 못했습니다.'),
+      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '상태를 바꾸지 못했어요.'),
   })
 
   const remove = useMutation({
@@ -87,7 +88,7 @@ export function ApplicationsPage() {
       return queryClient.invalidateQueries({ queryKey: applicationsKey })
     },
     onError: (cause: unknown) =>
-      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '앱을 삭제하지 못했습니다.'),
+      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '앱을 삭제하지 못했어요.'),
   })
 
   const counts = useMemo(() => {
@@ -106,56 +107,59 @@ export function ApplicationsPage() {
   }, [data, query, status])
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">앱</h1>
-        <Button onClick={() => setCreateOpen(true)}>
-          <PlusIcon data-icon="inline-start" />앱 연동 만들기
-        </Button>
-      </div>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader
+        title="앱"
+        description="사용자 포털에 보이는 앱과 로그인 연동을 관리해요."
+        actions={
+          <Button onClick={() => setCreateOpen(true)}>
+            <PlusIcon data-icon="inline-start" />앱 연동 만들기
+          </Button>
+        }
+      />
 
-      <div className="flex flex-wrap items-center gap-3">
-        <InputGroup className="max-w-sm">
-          <InputGroupAddon>
-            <SearchIcon />
-          </InputGroupAddon>
-          <InputGroupInput
-            aria-label="앱 검색"
-            placeholder="이름, 식별자, 클라이언트 ID로 검색"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </InputGroup>
-        <Tabs value={status} onValueChange={(value) => setStatus(value as StatusFilter)}>
-          <TabsList>
-            <TabsTrigger value="all">전체 {counts.all}</TabsTrigger>
-            <TabsTrigger value="active">활성 {counts.active}</TabsTrigger>
-            <TabsTrigger value="inactive">비활성 {counts.inactive}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>앱 목록을 불러오지 못했습니다.</AlertDescription>
-        </Alert>
-      ) : isPending ? (
-        <div className="flex flex-col gap-2">
-          {Array.from({ length: 4 }, (_, index) => (
-            <Skeleton key={index} className="h-12 rounded-md" />
-          ))}
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <InputGroup className="max-w-sm">
+            <InputGroupAddon>
+              <SearchIcon />
+            </InputGroupAddon>
+            <InputGroupInput
+              aria-label="앱 검색"
+              placeholder="이름, 식별자, 클라이언트 ID로 검색"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </InputGroup>
+          <Tabs value={status} onValueChange={(value) => setStatus(value as StatusFilter)}>
+            <TabsList>
+              <TabsTrigger value="all">전체 {counts.all}</TabsTrigger>
+              <TabsTrigger value="active">활성 {counts.active}</TabsTrigger>
+              <TabsTrigger value="inactive">비활성 {counts.inactive}</TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
-      ) : shown.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>{data.length === 0 ? '등록된 앱이 없습니다' : '조건에 맞는 앱이 없습니다'}</EmptyTitle>
-            <EmptyDescription>
-              {data.length === 0 ? '앱 연동을 만들면 사용자 포털에 표시됩니다.' : '검색어나 상태를 바꿔 보세요.'}
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <div className="overflow-x-auto rounded-xl border">
+
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>앱 목록을 불러오지 못했어요.</AlertDescription>
+          </Alert>
+        ) : isPending ? (
+          <div className="flex flex-col gap-2">
+            {Array.from({ length: 4 }, (_, index) => (
+              <Skeleton key={index} className="h-12 rounded-md" />
+            ))}
+          </div>
+        ) : shown.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{data.length === 0 ? '등록된 앱이 없어요' : '조건에 맞는 앱이 없어요'}</EmptyTitle>
+              <EmptyDescription>
+                {data.length === 0 ? '앱 연동을 만들면 사용자 포털에 표시돼요.' : '검색어나 상태를 바꿔 보세요.'}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -163,7 +167,7 @@ export function ApplicationsPage() {
                 <TableHead>방식</TableHead>
                 <TableHead>그룹</TableHead>
                 <TableHead>등록일</TableHead>
-                <TableHead className="sticky right-0 bg-background">사용</TableHead>
+                <TableHead className="sticky right-0 w-px bg-background">사용</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -171,7 +175,7 @@ export function ApplicationsPage() {
                 <TableRow key={application.slug}>
                   <TableCell>
                     <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-card">
+                      <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-sm border bg-card">
                         {application.iconKey || application.iconUrl ? (
                           <img
                             src={application.iconKey ? `/application/${application.slug}/icon` : (application.iconUrl ?? '')}
@@ -179,18 +183,18 @@ export function ApplicationsPage() {
                             className="size-full object-contain p-1"
                           />
                         ) : (
-                          <span className="text-sm font-medium text-muted-foreground">{application.name.slice(0, 1)}</span>
+                          <span className="text-[13px] font-medium text-ink-2">{application.name.slice(0, 1)}</span>
                         )}
                       </div>
                       <div className="flex min-w-0 flex-col">
                         <Link
                           to="/admin/applications/$slug"
                           params={{ slug: application.slug }}
-                          className="truncate font-medium underline-offset-4 hover:underline"
+                          className="truncate font-medium text-ink underline-offset-4 hover:underline"
                         >
                           {application.name}
                         </Link>
-                        <span className="truncate font-mono text-xs text-muted-foreground">
+                        <span className="truncate font-mono text-xs text-ink-3">
                           {application.protocol === 'oidc' && application.binding
                             ? `Client ID: ${application.binding}`
                             : application.slug}
@@ -201,11 +205,11 @@ export function ApplicationsPage() {
                   <TableCell>
                     <Badge variant="outline">{PROTOCOL_LABELS[application.protocol]}</Badge>
                   </TableCell>
-                  <TableCell className="text-muted-foreground">{application.categoryGroup ?? '—'}</TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
+                  <TableCell className="text-ink-2">{application.categoryGroup ?? '—'}</TableCell>
+                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">
                     {formatDateTime(application.createdAt)}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap sticky right-0 bg-background">
+                  <TableCell className="sticky right-0 w-px whitespace-nowrap bg-background">
                     <div className="flex items-center justify-end gap-2">
                       <Switch
                         aria-label={`${application.name} 사용`}
@@ -247,8 +251,8 @@ export function ApplicationsPage() {
               ))}
             </TableBody>
           </Table>
-        </div>
-      )}
+        )}
+      </div>
 
       <NewIntegrationDialog open={createOpen} onOpenChange={setCreateOpen} />
       <AppPolicyDialog app={policyApp} onClose={() => setPolicyApp(null)} />
@@ -259,12 +263,13 @@ export function ApplicationsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{pendingDelete?.name} 앱을 삭제할까요?</AlertDialogTitle>
             <AlertDialogDescription>
-              포털에서 사라지고, 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)도 함께 지워집니다. 되돌릴 수 없습니다.
+              포털에서 사라지고, 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)도 함께 지워져요. 되돌릴 수 없어요.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 if (pendingDelete) remove.mutate(pendingDelete.slug)
                 setPendingDelete(null)

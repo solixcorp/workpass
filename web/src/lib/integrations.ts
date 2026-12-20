@@ -10,32 +10,32 @@ export const METHODS: Array<{ value: Method; label: string; description: string 
   {
     value: 'oidc',
     label: 'OIDC - OpenID Connect',
-    description: 'OAuth 2.0 기반 토큰 로그인입니다. 직접 만드는 앱이나 새로 연동하는 앱에 권장합니다.',
+    description: 'OAuth 2.0 기반 토큰 로그인이에요. 직접 만드는 앱이나 새로 연동하는 앱에 권장해요.',
   },
   {
     value: 'saml',
     label: 'SAML 2.0',
-    description: 'XML 기반 표준 로그인입니다. 연동할 서비스가 SAML만 지원할 때 씁니다.',
+    description: 'XML 기반 표준 로그인이에요. 연동할 서비스가 SAML만 지원할 때 써요.',
   },
   {
     value: 'wsfed',
     label: 'WS-Federation',
-    description: 'Microsoft 계열 서비스가 쓰는 수동형 로그인입니다.',
+    description: 'Microsoft 계열 서비스가 쓰는 수동형 로그인이에요.',
   },
   {
     value: 'swa',
     label: 'SWA - 보안 웹 인증',
-    description: '로그인 화면에 계정을 대신 채워 넣는 방식입니다. OIDC나 SAML을 지원하지 않을 때 씁니다.',
+    description: '로그인 화면에 계정을 대신 채워 넣는 방식이에요. OIDC나 SAML을 지원하지 않을 때 써요.',
   },
   {
     value: 'api',
     label: 'API 서비스',
-    description: '사용자 없이 서버끼리 범위가 정해진 OAuth 2.0 토큰으로 API를 호출합니다.',
+    description: '사용자 없이 서버끼리 범위가 정해진 OAuth 2.0 토큰으로 API를 호출해요.',
   },
   {
     value: 'bookmark',
     label: '북마크',
-    description: '로그인 연동 없이 포털에 링크만 보여 줍니다.',
+    description: '로그인 연동 없이 포털에 링크만 보여 줘요.',
   },
 ]
 
@@ -43,17 +43,17 @@ export const CLIENT_TYPES: Array<{ value: Exclude<ClientType, 'service'>; label:
   {
     value: 'web',
     label: '웹 애플리케이션',
-    description: '서버에서 인증과 토큰을 처리하는 앱입니다. (예: Go, Java, ASP.NET, Node.js, PHP)',
+    description: '서버에서 인증과 토큰을 처리하는 앱이에요. (예: Go, Java, ASP.NET, Node.js, PHP)',
   },
   {
     value: 'spa',
     label: '싱글 페이지 애플리케이션',
-    description: '브라우저에서 실행되고 클라이언트가 토큰을 받는 앱입니다. (예: JavaScript, Angular, React, Vue)',
+    description: '브라우저에서 실행되고 클라이언트가 토큰을 받는 앱이에요. (예: JavaScript, Angular, React, Vue)',
   },
   {
     value: 'native',
     label: '네이티브 애플리케이션',
-    description: '기기에서 직접 실행되고 HTTP가 아닌 콜백으로 돌아오는 앱입니다. (예: iOS, Android, React Native)',
+    description: '기기에서 직접 실행되고 HTTP가 아닌 콜백으로 돌아오는 앱이에요. (예: iOS, Android, React Native)',
   },
 ]
 
@@ -73,11 +73,11 @@ export const CLIENT_TYPE_LABELS: Record<ClientType, string> = {
 }
 
 export const GRANT_LABELS: Record<GrantKey, { label: string; description: string }> = {
-  authorization_code: { label: '인증 코드', description: '사용자가 로그인하고 코드를 받아 토큰으로 바꿉니다.' },
-  refresh_token: { label: '리프레시 토큰', description: '다시 로그인하지 않고 토큰을 갱신합니다.' },
-  client_credentials: { label: '클라이언트 자격 증명', description: '앱이 자기 자신의 이름으로 토큰을 받습니다.' },
-  device_code: { label: '기기 코드', description: '화면이 작거나 입력이 불편한 기기에서 다른 기기로 승인합니다.' },
-  ciba: { label: 'CIBA', description: '앱이 요청하면 사용자가 자기 기기에서 승인합니다.' },
+  authorization_code: { label: '인증 코드', description: '사용자가 로그인하고 코드를 받아 토큰으로 바꿔요.' },
+  refresh_token: { label: '리프레시 토큰', description: '다시 로그인하지 않고 토큰을 갱신해요.' },
+  client_credentials: { label: '클라이언트 자격 증명', description: '앱이 자기 자신의 이름으로 토큰을 받아요.' },
+  device_code: { label: '기기 코드', description: '화면이 작거나 입력이 불편한 기기에서 다른 기기로 승인해요.' },
+  ciba: { label: 'CIBA', description: '앱이 요청하면 사용자가 자기 기기에서 승인해요.' },
 }
 
 export type OidcClient = {

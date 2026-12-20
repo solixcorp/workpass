@@ -1,141 +1,129 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   WorkPass web — global styles on Noon (noon-ui), the design system in ../packages/ui.
+
+   Noon's tokens.css is the source of every value: pure #fff / #000 bases, neutral ink, colour only
+   for meaning (danger · warn · ok · info), hairlines for resting surfaces and shadows only for what
+   floats. Its house rules (no gradients, glows, glass, coloured edge stripes, icon tiles, pill + dot
+   chips, hover lifts or bouncing motion; plain '-요' copy without exclamation marks) are written at
+   the top of packages/ui/src/styles/tokens.css and apply to every screen here.
+
+   Tailwind stays for layout. Its colour, radius and type names below resolve to Noon tokens, so
+   `bg-muted`, `text-muted-foreground`, `border` and `rounded-lg` mean what Noon means.
+   ───────────────────────────────────────────────────────────────────────────── */
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-
-@font-face {
-    font-family: 'SUIT Variable';
-    font-weight: 100 900;
-    font-style: normal;
-    font-display: swap;
-    src: url('/fonts/SUIT-Variable.woff2') format('woff2-variations');
-}
+@import "../../packages/ui/src/styles/tokens.css";
+@import "../../packages/ui/src/styles/base.css" layer(base);
+@import "./styles/pretendard.css";
 
 @custom-variant dark (&:is(.dark *));
 
+/* Colours: shadcn's names → Noon tokens. Every Noon colour is a light-dark() pair, so nothing below
+   needs a dark-mode twin. */
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'SUIT Variable', system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
-    --color-sidebar-ring: var(--sidebar-ring);
-    --color-sidebar-border: var(--sidebar-border);
-    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-    --color-sidebar-accent: var(--sidebar-accent);
-    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-    --color-sidebar-primary: var(--sidebar-primary);
-    --color-sidebar-foreground: var(--sidebar-foreground);
-    --color-sidebar: var(--sidebar);
-    --color-chart-5: var(--chart-5);
-    --color-chart-4: var(--chart-4);
-    --color-chart-3: var(--chart-3);
-    --color-chart-2: var(--chart-2);
-    --color-chart-1: var(--chart-1);
-    --color-ring: var(--ring);
-    --color-input: var(--input);
-    --color-border: var(--border);
-    --color-destructive: var(--destructive);
-    --color-destructive-foreground-strong: var(--destructive-foreground-strong);
-    --color-accent-foreground: var(--accent-foreground);
-    --color-accent: var(--accent);
-    --color-muted-foreground: var(--muted-foreground);
-    --color-muted: var(--muted);
-    --color-secondary-foreground: var(--secondary-foreground);
-    --color-secondary: var(--secondary);
-    --color-primary-foreground: var(--primary-foreground);
+
+    --color-background: var(--bg);
+    --color-foreground: var(--text);
+    --color-card: var(--card-bg);
+    --color-card-foreground: var(--text);
+    --color-popover: var(--surface);
+    --color-popover-foreground: var(--text);
     --color-primary: var(--primary);
-    --color-popover-foreground: var(--popover-foreground);
-    --color-popover: var(--popover);
-    --color-card-foreground: var(--card-foreground);
-    --color-card: var(--card);
-    --color-foreground: var(--foreground);
-    --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
+    --color-primary-foreground: var(--on-primary);
+    --color-secondary: var(--surface-2);
+    --color-secondary-foreground: var(--text);
+    --color-muted: var(--surface-2);
+    --color-muted-foreground: var(--text-2);
+    /* shadcn's "accent" is a hover fill; Noon's --accent is the primary ink, so this maps to the fill. */
+    --color-accent: var(--surface-2);
+    --color-accent-foreground: var(--text);
+    --color-destructive: var(--danger);
+    --color-destructive-foreground-strong: var(--danger-text);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    /* Noon's --ring is a box-shadow; the colour of a focus ring is --ring-color. */
+    --color-ring: var(--ring-color);
+
+    --color-chart-1: var(--text);
+    --color-chart-2: var(--text-2);
+    --color-chart-3: var(--text-3);
+    --color-chart-4: var(--text-4);
+    --color-chart-5: var(--border-strong);
+
+    --color-sidebar: var(--bg-sidebar);
+    --color-sidebar-foreground: var(--text);
+    --color-sidebar-primary: var(--primary);
+    --color-sidebar-primary-foreground: var(--on-primary);
+    --color-sidebar-accent: var(--surface-2);
+    --color-sidebar-accent-foreground: var(--text);
+    --color-sidebar-border: var(--border);
+    --color-sidebar-ring: var(--ring-color);
+
+    /* Noon's own names, for what shadcn has no word for */
+    --color-ink: var(--text);
+    --color-ink-2: var(--text-2);
+    --color-ink-3: var(--text-3);
+    --color-ink-4: var(--text-4);
+    --color-on-primary: var(--on-primary);
+    --color-surface: var(--surface);
+    --color-surface-2: var(--surface-2);
+    --color-surface-3: var(--surface-3);
+    --color-tint: var(--tint);
+    --color-callout: var(--callout);
+    --color-overlay: var(--overlay);
+    --color-border-strong: var(--border-strong);
+    --color-danger: var(--danger);
+    --color-danger-text: var(--danger-text);
+    --color-danger-soft: var(--danger-soft);
+    --color-danger-solid: var(--danger-solid);
+    --color-warn: var(--warn);
+    --color-warn-text: var(--warn-text);
+    --color-warn-soft: var(--warn-soft);
+    --color-ok: var(--ok);
+    --color-ok-text: var(--ok-text);
+    --color-ok-soft: var(--ok-soft);
+    --color-info: var(--info);
+    --color-info-text: var(--info-text);
+    --color-info-soft: var(--info-soft);
+
+    /* Motion: Noon's curves and durations as Tailwind's ease-* / duration-* names */
+    --ease-noon: var(--ease);
+    --ease-noon-out: var(--ease-out);
+    --ease-noon-in-out: var(--ease-in-out);
 }
 
-:root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --destructive-foreground-strong: oklch(0.505 0.213 27.518);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
-}
+/* Shape and type: Noon's scales under Tailwind's names. Radius: xs 6 (tags, kbd) · sm 8 (small
+   controls) · md 10 (rows, inputs, menu items; Noon's --radius) · lg 16 (cards, popovers) · xl 20
+   (dialogs, sheets) · full (buttons, pills, avatars). Tailwind's text-xs/sm/base/lg/xl/2xl already
+   sit on Noon's 12/14/16/18/20/24 steps; Noon's 11, 15 and 28 are added. */
+@theme {
+    --radius-xs: 6px;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 16px;
+    --radius-xl: 20px;
+    --radius-2xl: 20px;
+    --radius-3xl: 24px;
+    --radius-4xl: 28px;
 
-.dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --destructive-foreground-strong: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    --text-2xs: 11px;
+    --text-2xs--line-height: 1.4;
+    --text-md: 15px;
+    --text-md--line-height: 1.55;
+    --text-display: 28px;
+    --text-display--line-height: 1.25;
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
-    }
-  body {
-    @apply bg-background text-foreground;
-    }
-  html {
-    @apply font-sans;
+    /* Lucide icons drawn like Noon's: 16px by default, 1.75 stroke on the 24px grid.
+       A size-* class still sets the size. */
+    svg.lucide {
+        width: 16px;
+        height: 16px;
+        stroke-width: 1.75;
     }
 }
 
@@ -144,7 +132,7 @@
 .fold {
     display: grid;
     grid-template-rows: 1fr;
-    transition: grid-template-rows 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+    transition: grid-template-rows 0.7s var(--ease-in-out);
 }
 .fold[data-folded='true'] {
     grid-template-rows: 0fr;
@@ -154,14 +142,14 @@
     min-height: 0;
     overflow: hidden;
     opacity: 1;
-    transition: opacity 0.35s ease 0.7s;
+    transition: opacity 0.35s var(--ease) 0.7s;
 }
 .fold[data-folded='true'] > .fold-inner {
     opacity: 0;
-    transition: opacity 0.2s ease 0s;
+    transition: opacity 0.2s var(--ease) 0s;
 }
 .fold-fade {
-    animation: fold-fade 0.5s ease both;
+    animation: fold-fade var(--dur-slow) var(--ease-out) both;
 }
 @keyframes fold-fade {
     from { opacity: 0; transform: translateY(4px); }
@@ -170,4 +158,24 @@
 @media (prefers-reduced-motion: reduce) {
     .fold, .fold > .fold-inner { transition-duration: 0.01s; transition-delay: 0s; }
     .fold-fade { animation: none; }
+}
+
+/* The app's top bar (src/components/app-shell.tsx): no border at rest; a hairline fades in once the page
+   scrolls under it, where scroll-driven animations exist. Obelisk's AppShell does the same. */
+@supports (animation-timeline: scroll()) {
+    .app-topbar {
+        animation: app-topbar-edge linear both;
+        animation-timeline: scroll(root block);
+        animation-range: 0 32px;
+    }
+}
+@keyframes app-topbar-edge {
+    from { box-shadow: 0 1px 0 transparent; }
+    to { box-shadow: 0 1px 0 var(--border); }
+}
+
+/* A sticky table cell (an actions column) keeps the page colour so scrolled cells don't show through it;
+   under the pointer it takes the same faint tint Noon gives the rest of the row. */
+tbody tr:hover > :is(td, th).sticky {
+    background-image: linear-gradient(color-mix(in srgb, var(--surface-2) 55%, transparent), color-mix(in srgb, var(--surface-2) 55%, transparent));
 }

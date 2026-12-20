@@ -59,6 +59,7 @@ import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { loginConfigQuery } from '@/lib/fingerprint'
+import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
 
@@ -150,19 +151,20 @@ export function AppShell() {
 
   return (
     <SidebarProvider>
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:border focus:bg-background focus:px-3 focus:py-2 focus:text-sm">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:border focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:shadow-(--shadow-md)">
         본문으로 건너뛰기
       </a>
       <Sidebar collapsible="icon">
-        <SidebarHeader>
+        <SidebarHeader className="h-[52px] justify-center py-0">
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton size="lg" asChild>
+              <SidebarMenuButton asChild tooltip="WorkPass" className="h-10 gap-2.5">
                 <Link to="/">
-                  <div className="flex flex-col gap-0.5 leading-none">
-                    <span className="font-medium">WorkPass</span>
-                    <span className="text-sm text-muted-foreground">{config?.organization.name}</span>
-                  </div>
+                  <BrandMark className="text-ink! size-[18px]" />
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="shrink-0 text-[15px] font-semibold tracking-[-0.01em]">WorkPass</span>
+                    {config?.organization.name ? <span className="truncate text-[13px] text-ink-3">{config.organization.name}</span> : null}
+                  </span>
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>
@@ -177,22 +179,22 @@ export function AppShell() {
             <SidebarMenuItem>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <SidebarMenuButton size="lg">
+                  <SidebarMenuButton size="lg" className="gap-2.5 px-2 group-data-[collapsible=icon]:p-1.5!">
                     <Avatar size="sm">
                       <AvatarImage src={picturePath(profile?.picture) ?? undefined} alt="" />
-                      <AvatarFallback>{initials(user?.name, user?.email)}</AvatarFallback>
+                      <AvatarFallback className="text-[10px]">{initials(user?.name, user?.email)}</AvatarFallback>
                     </Avatar>
-                    <div className="flex min-w-0 flex-col gap-0.5 leading-none">
-                      <span className="truncate font-medium">{user?.name}</span>
-                      <span className="truncate text-sm text-muted-foreground">{user?.email}</span>
+                    <div className="flex min-w-0 flex-col gap-0.5 leading-tight">
+                      <span className="truncate">{user?.name}</span>
+                      <span className="truncate text-xs text-ink-3">{user?.email}</span>
                     </div>
-                    <ChevronsUpDownIcon className="ml-auto" />
+                    <ChevronsUpDownIcon className="ml-auto size-4! text-ink-3!" />
                   </SidebarMenuButton>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-56">
+                <DropdownMenuContent side="top" align="start" className="w-(--radix-dropdown-menu-trigger-width) min-w-60">
                   <DropdownMenuLabel className="truncate">{user?.email}</DropdownMenuLabel>
                   <DropdownMenuSeparator />
-                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">화면 모드</DropdownMenuLabel>
+                  <DropdownMenuLabel>화면 모드</DropdownMenuLabel>
                   <DropdownMenuRadioGroup value={themeChoice} onValueChange={(value) => setTheme(value as ThemeChoice)}>
                     <DropdownMenuRadioItem value="light">
                       <SunIcon />
@@ -221,13 +223,14 @@ export function AppShell() {
         </SidebarFooter>
       </Sidebar>
       <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 outline-none">
-        <header className="flex h-12 shrink-0 items-center gap-2 px-4">
-          <SidebarTrigger className="-ml-1" />
-          <div className="ml-auto">
+        {/* Obelisk's top bar: 52px on the pure base, quiet icon buttons; a hairline fades in once the page scrolls under it. */}
+        <header className="app-topbar sticky top-0 z-20 flex h-[52px] shrink-0 items-center gap-2 bg-background pr-3 pl-2">
+          <SidebarTrigger />
+          <div className="ml-auto flex items-center gap-1">
             <NotificationBell />
           </div>
         </header>
-        <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-10 md:px-8">
+        <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
           <Outlet />
         </div>

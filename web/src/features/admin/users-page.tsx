@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AppWindowIcon, LinkIcon, PlusIcon, ShieldIcon, TagsIcon } from 'lucide-react'
+import { AppWindowIcon, LinkIcon, PlusIcon, SearchIcon, ShieldIcon, TagsIcon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { useState, type FormEvent } from 'react'
+import { PageHeader } from '@/components/page'
+import { Paginator } from '@/components/paginator'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
@@ -18,6 +20,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/u
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 import { Input } from '@/components/ui/input'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -91,54 +94,61 @@ export function UsersPage() {
 
   const users = data?.users ?? []
   const total = data?.total ?? 0
-  const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">사용자</h1>
-        <Button onClick={() => setCreateOpen(true)}>
-          <PlusIcon data-icon="inline-start" />사용자 추가
-        </Button>
-      </div>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader
+        title="사용자"
+        description="계정을 추가하고 상태, 권한, 로그인 수단을 관리해요."
+        actions={
+          <Button onClick={() => setCreateOpen(true)}>
+            <PlusIcon data-icon="inline-start" />사용자 추가
+          </Button>
+        }
+      />
 
-      <form
-        className="flex max-w-md gap-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          setPage(0)
-          setSearch(term.trim())
-        }}
-      >
-        <Input
-          aria-label="이메일 검색"
-          placeholder="이메일로 검색"
-          value={term}
-          onChange={(event) => setTerm(event.target.value)}
-        />
-        <Button type="submit">검색</Button>
-      </form>
+      <div className="flex flex-col gap-4">
+        <form
+          className="flex w-full max-w-md items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            setPage(0)
+            setSearch(term.trim())
+          }}
+        >
+          <InputGroup className="max-w-sm">
+            <InputGroupAddon>
+              <SearchIcon />
+            </InputGroupAddon>
+            <InputGroupInput
+              aria-label="이메일 검색"
+              placeholder="이메일로 검색"
+              value={term}
+              onChange={(event) => setTerm(event.target.value)}
+            />
+          </InputGroup>
+          <Button type="submit" variant="outline">검색</Button>
+        </form>
 
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>사용자 목록을 불러오지 못했습니다.</AlertDescription>
-        </Alert>
-      ) : isPending ? (
-        <div className="flex flex-col gap-2">
-          {Array.from({ length: 6 }, (_, index) => (
-            <Skeleton key={index} className="h-12 rounded-md" />
-          ))}
-        </div>
-      ) : users.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>사용자가 없습니다</EmptyTitle>
-            <EmptyDescription>검색어를 바꿔 보세요.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <>
-          <div className="overflow-x-auto rounded-xl border">
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>사용자 목록을 불러오지 못했어요.</AlertDescription>
+          </Alert>
+        ) : isPending ? (
+          <div className="flex flex-col gap-2">
+            {Array.from({ length: 6 }, (_, index) => (
+              <Skeleton key={index} className="h-12 rounded-md" />
+            ))}
+          </div>
+        ) : users.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>사용자가 없어요</EmptyTitle>
+              <EmptyDescription>검색어를 바꿔 보세요.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -161,10 +171,10 @@ export function UsersPage() {
                           </AvatarFallback>
                         </Avatar>
                         <div className="flex min-w-0 flex-col">
-                          <Link to="/admin/users/$id" params={{ id: user.id }} className="truncate font-medium hover:underline">
+                          <Link to="/admin/users/$id" params={{ id: user.id }} className="truncate font-medium text-ink underline-offset-4 hover:underline">
                             {user.name}
                           </Link>
-                          <span className="truncate text-xs text-muted-foreground">{user.email}</span>
+                          <span className="truncate text-xs text-ink-3">{user.email}</span>
                         </div>
                       </div>
                     </TableCell>
@@ -182,7 +192,7 @@ export function UsersPage() {
                         <Badge variant="secondary">활성</Badge>
                       )}
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">
                       {formatDateTime(user.createdAt)}
                     </TableCell>
                     <TableCell className="whitespace-nowrap sticky right-0 bg-background">
@@ -224,27 +234,10 @@ export function UsersPage() {
                 ))}
               </TableBody>
             </Table>
-          </div>
-          <div className="flex items-center justify-between text-sm text-muted-foreground">
-            <span>
-              총 {total.toLocaleString('ko-KR')}명 · {page + 1} / {lastPage + 1}
-            </span>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
-                이전
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={page >= lastPage}
-                onClick={() => setPage(page + 1)}
-              >
-                다음
-              </Button>
-            </div>
-          </div>
-        </>
-      )}
+            <Paginator page={page + 1} pageSize={PAGE_SIZE} total={total} onPage={(next) => setPage(next - 1)} />
+          </>
+        )}
+      </div>
       <UserMfaDialog user={mfaUser} onClose={() => setMfaUser(null)} />
       <UserAppsDialog user={appsUser} onClose={() => setAppsUser(null)} />
       <AttributesDialog target={attrTarget} onClose={() => setAttrTarget(null)} />

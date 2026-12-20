@@ -4,15 +4,24 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
     <title>WorkPass</title>
-    <style>@media (prefers-color-scheme: dark) { html:not(.light) body > #root > div { background: #0a0a0a !important } html:not(.light) body > #root > div > div { background: #171717 !important; box-shadow: 0 0 0 1px rgba(255,255,255,.1) !important } }</style>
+    <!-- Until the app paints: the pure base Noon uses (white, or black in dark mode) and, only if loading takes a moment, a small spinner. -->
+    <style>
+      .boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #fff }
+      .boot i { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(0,0,0,.1); border-top-color: rgba(0,0,0,.55); opacity: 0; animation: boot-in .2s ease-out .6s forwards, boot-spin .7s linear infinite }
+      @keyframes boot-in { to { opacity: 1 } }
+      @keyframes boot-spin { to { transform: rotate(360deg) } }
+      @media (prefers-color-scheme: dark) {
+        .boot { background: #000 }
+        .boot i { border-color: rgba(255,255,255,.14); border-top-color: rgba(255,255,255,.6) }
+      }
+      @media (prefers-reduced-motion: reduce) { .boot i { animation: boot-in .2s ease-out .6s forwards } }
+    </style>
   </head>
   <body>
-    <div id="root">
-      <div style="min-height:100svh;display:flex;align-items:center;justify-content:center;padding:16px;background:#f5f5f5">
-        <div style="width:100%;max-width:28rem;height:11rem;border-radius:16px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.08)"></div>
-      </div>
-    </div>
+    <div id="root"><div class="boot" role="status" aria-label="불러오는 중"><i></i></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

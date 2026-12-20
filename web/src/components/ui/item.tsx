@@ -34,16 +34,19 @@ function ItemSeparator({
 }
 
 const itemVariants = cva(
-  "group/item flex w-full flex-wrap items-center rounded-lg border text-sm transition-colors duration-100 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 [a]:transition-colors [a]:hover:bg-muted",
+  "group/item flex w-full min-w-0 flex-wrap items-center rounded-md border text-sm transition-colors duration-(--dur-fast) ease-noon outline-none focus-visible:border-(--ring-color) focus-visible:shadow-(--ring) [a]:hover:bg-surface-2 [button]:hover:bg-surface-2",
   {
     variants: {
       variant: {
+        // a row in a list: no box, a faint fill under the pointer when it is a link or button
         default: "border-transparent",
-        outline: "border-border",
-        muted: "border-transparent bg-muted/50",
+        // a tile that rests on the page: Noon's card (hairline, 16px radius, no shadow)
+        outline: "rounded-lg border-border [a]:hover:border-border-strong [a]:hover:bg-tint [button]:hover:border-border-strong [button]:hover:bg-tint",
+        // a tile on a faint fill instead of a line
+        muted: "rounded-lg border-transparent bg-tint",
       },
       size: {
-        default: "gap-2.5 px-3 py-2.5",
+        default: "gap-3 px-4 py-3",
         sm: "gap-2.5 px-3 py-2.5",
         xs: "gap-2 px-2.5 py-2 in-data-[slot=dropdown-menu-content]:p-0",
       },
@@ -81,9 +84,10 @@ const itemMediaVariants = cva(
     variants: {
       variant: {
         default: "bg-transparent",
-        icon: "[&_svg:not([class*='size-'])]:size-4",
+        // the icon alone, muted, in a 20px slot: no tile behind it (house rule)
+        icon: "size-5 text-ink-2 [&_svg:not([class*='size-'])]:size-4",
         image:
-          "size-10 overflow-hidden rounded-sm group-data-[size=sm]/item:size-8 group-data-[size=xs]/item:size-6 [&_img]:size-full [&_img]:object-cover",
+          "relative size-10 overflow-hidden rounded-md after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1px_var(--border)] group-data-[size=sm]/item:size-8 group-data-[size=xs]/item:size-6 [&_img]:size-full [&_img]:object-cover",
       },
     },
     defaultVariants: {
@@ -125,7 +129,7 @@ function ItemTitle({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="item-title"
       className={cn(
-        "line-clamp-1 flex w-fit items-center gap-2 text-sm leading-snug font-medium underline-offset-4",
+        "line-clamp-1 flex w-fit items-center gap-2 text-sm leading-[1.45] font-medium text-ink underline-offset-4",
         className
       )}
       {...props}
@@ -138,7 +142,7 @@ function ItemDescription({ className, ...props }: React.ComponentProps<"p">) {
     <p
       data-slot="item-description"
       className={cn(
-        "line-clamp-2 text-left text-sm leading-normal font-normal text-muted-foreground group-data-[size=xs]/item:text-xs [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
+        "line-clamp-2 text-left text-[13px] leading-[1.55] font-normal text-ink-2 group-data-[size=xs]/item:text-xs [&>a]:text-ink [&>a]:underline [&>a]:underline-offset-4",
         className
       )}
       {...props}

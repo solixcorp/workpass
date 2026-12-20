@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -34,18 +35,18 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
   const remove = useMutation({
     mutationFn: (entry: Entitlement) => apiFetch(`/api/admin/applications/${slug}/entitlements/${entry.id}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('권한을 지웠습니다.')
+      toast.success('권한을 지웠어요.')
       setRemoving(null)
       await refresh()
     },
-    onError: () => toast.error('지우지 못했습니다.'),
+    onError: () => toast.error('지우지 못했어요.'),
   })
 
-  if (query.isPending) return <Skeleton className="h-48 w-full" />
+  if (query.isPending) return <Skeleton className="h-48 w-full rounded-lg" />
   if (query.error) {
     return (
       <Alert variant="destructive">
-        <AlertDescription>권한을 불러오지 못했습니다.</AlertDescription>
+        <AlertDescription>권한을 불러오지 못했어요.</AlertDescription>
       </Alert>
     )
   }
@@ -54,7 +55,7 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-xl text-sm text-muted-foreground">앱 안에서의 권한 수준을 정의하고, 그룹에 나눠 줍니다. 사람이 이 앱을 열 수 있고 권한을 가진 그룹에 속하면 그 권한이 앱에 전달됩니다.</p>
+        <p className="max-w-xl text-[13px] text-ink-2">앱 안에서의 권한 수준을 정의하고, 그룹에 나눠 줘요. 사람이 이 앱을 열 수 있고 권한을 가진 그룹에 속하면 그 권한이 앱에 전달돼요.</p>
         <Button size="sm" onClick={() => setEditing('new')}>
           <PlusIcon data-icon="inline-start" />
           권한 추가
@@ -62,39 +63,44 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
       </div>
       <Alert>
         <AlertDescription>
-          {releaseNote} 서버에서 사용자 속성 전달(ENABLE_ATTRIBUTE_CLAIMS)이 꺼져 있거나, ‘연동’ 화면의 이 앱 클레임 정책에서 사용자 속성이 꺼져 있거나, 속성 허용 목록에 entitlements가 없으면 전달되지 않습니다.
+          {releaseNote} 서버에서 사용자 속성 전달(ENABLE_ATTRIBUTE_CLAIMS)이 꺼져 있거나, ‘연동’ 화면의 이 앱 클레임 정책에서 사용자 속성이 꺼져 있거나, 속성 허용 목록에 entitlements가 없으면 전달되지 않아요.
         </AlertDescription>
       </Alert>
 
       {entitlements.length === 0 ? (
-        <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">정의한 권한이 없습니다. 권한을 하나라도 만들면 이 앱으로 권한 정보가 전달되기 시작합니다.</p>
+        <Empty className="rounded-lg border">
+          <EmptyHeader>
+            <EmptyTitle>정의한 권한이 없어요</EmptyTitle>
+            <EmptyDescription>권한을 하나라도 만들면 이 앱으로 권한 정보가 전달되기 시작해요.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <ul className="flex flex-col gap-3">
           {entitlements.map((entry) => (
-            <li key={entry.id} className="flex flex-col gap-3 rounded-2xl border bg-card p-5">
+            <li key={entry.id} className="flex flex-col gap-3 rounded-lg border bg-card p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-semibold">{entry.name}</h3>
-                    <code className="rounded bg-muted px-1.5 text-xs">{entry.key}</code>
+                    <h3 className="text-sm font-semibold text-ink">{entry.name}</h3>
+                    <code className="rounded-xs bg-surface-2 px-1.5 font-mono text-xs text-ink-2">{entry.key}</code>
                   </div>
-                  {entry.description ? <p className="text-xs text-muted-foreground">{entry.description}</p> : null}
+                  {entry.description ? <p className="text-[13px] text-ink-2">{entry.description}</p> : null}
                 </div>
                 <div className="flex items-center gap-1">
                   <Button variant="ghost" size="icon-sm" aria-label={`${entry.name} 수정`} onClick={() => setEditing(entry)}>
                     <PencilIcon />
                   </Button>
-                  <Button variant="ghost" size="icon-sm" aria-label={`${entry.name} 삭제`} onClick={() => setRemoving(entry)}>
+                  <Button variant="destructive-ghost" size="icon-sm" aria-label={`${entry.name} 삭제`} onClick={() => setRemoving(entry)}>
                     <Trash2Icon />
                   </Button>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {entry.groups.length ? entry.groups.map((group) => <Badge key={group.id} variant="secondary">{group.name}</Badge>) : <span className="text-xs text-muted-foreground">할당된 그룹이 없습니다.</span>}
+                {entry.groups.length ? entry.groups.map((group) => <Badge key={group.id} variant="secondary">{group.name}</Badge>) : <span className="text-xs text-ink-3">할당된 그룹이 없어요.</span>}
                 <Button variant="outline" size="xs" onClick={() => setAssigning(entry)}>
                   그룹 지정
                 </Button>
-                <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
+                <span className="ml-auto flex items-center gap-1 text-xs text-ink-3 tabular-nums">
                   <UsersIcon className="size-3.5" />
                   지금 {entry.memberCount.toLocaleString('ko-KR')}명이 가짐
                 </span>
@@ -110,7 +116,7 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{removing?.name} 권한을 지울까요?</AlertDialogTitle>
-            <AlertDialogDescription>그룹 지정도 함께 사라지고, 사람들의 권한 정보에서 빠집니다. 앱이 이 권한에 의존한다면 접근이 바뀔 수 있습니다.</AlertDialogDescription>
+            <AlertDialogDescription>그룹 지정도 함께 사라지고, 사람들의 권한 정보에서 빠져요. 앱이 이 권한에 의존한다면 접근이 바뀔 수 있어요.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={remove.isPending}>취소</AlertDialogCancel>
@@ -136,11 +142,11 @@ function EntitlementDialog({ slug, entry, onClose, onSaved }: { slug: string; en
         ? apiFetch(`/api/admin/applications/${slug}/entitlements/${entry.id}`, { method: 'PUT', body: JSON.stringify({ name: name.trim(), description: description.trim() }) })
         : apiFetch(`/api/admin/applications/${slug}/entitlements`, { method: 'POST', body: JSON.stringify({ key: key.trim(), name: name.trim(), description: description.trim() }) }),
     onSuccess: async () => {
-      toast.success(entry ? '권한을 저장했습니다.' : '권한을 만들었습니다.')
+      toast.success(entry ? '권한을 저장했어요.' : '권한을 만들었어요.')
       await onSaved()
       onClose()
     },
-    onError: (error) => setFailure(message(error, '저장하지 못했습니다.')),
+    onError: (error) => setFailure(message(error, '저장하지 못했어요.')),
   })
 
   return (
@@ -148,13 +154,13 @@ function EntitlementDialog({ slug, entry, onClose, onSaved }: { slug: string; en
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{entry ? '권한 수정' : '권한 추가'}</DialogTitle>
-          <DialogDescription>앱이 이해하는 권한 이름(키)과, 관리자가 알아볼 이름을 정합니다.</DialogDescription>
+          <DialogDescription>앱이 이해하는 권한 이름(키)과, 관리자가 알아볼 이름을 정해요.</DialogDescription>
         </DialogHeader>
         <FieldGroup>
           <Field>
             <FieldLabel htmlFor="ent-key">키</FieldLabel>
             <Input id="ent-key" disabled={entry !== null} value={key} onChange={(event) => setKey(event.target.value)} placeholder="editor" autoComplete="off" spellCheck={false} />
-            <FieldDescription>앱에 그대로 전달되는 값입니다. 영문 소문자, 숫자, - _ . : 만 쓰고, 만든 뒤에는 바꿀 수 없습니다.</FieldDescription>
+            <FieldDescription>앱에 그대로 전달되는 값이에요. 영문 소문자, 숫자, - _ . : 만 쓰고, 만든 뒤에는 바꿀 수 없어요.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="ent-name">이름</FieldLabel>
@@ -189,21 +195,21 @@ function GroupsDialog({ slug, entry, onClose, onSaved }: { slug: string; entry: 
   const save = useMutation({
     mutationFn: () => apiFetch(`/api/admin/applications/${slug}/entitlements/${entry.id}/groups`, { method: 'PUT', body: JSON.stringify({ groupIds: picked }) }),
     onSuccess: async () => {
-      toast.success('그룹을 저장했습니다.')
+      toast.success('그룹을 저장했어요.')
       await onSaved()
       onClose()
     },
-    onError: (error) => setFailure(message(error, '저장하지 못했습니다.')),
+    onError: (error) => setFailure(message(error, '저장하지 못했어요.')),
   })
   return (
     <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{entry.name} 권한을 줄 그룹</DialogTitle>
-          <DialogDescription>이 그룹에 속하고 앱을 열 수 있는 사람이 이 권한을 가집니다.</DialogDescription>
+          <DialogDescription>이 그룹에 속하고 앱을 열 수 있는 사람이 이 권한을 가져요.</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
-          {groups.isPending ? <Skeleton className="h-20 w-full" /> : (groups.data ?? []).length === 0 ? <p className="text-sm text-muted-foreground">그룹이 없습니다.</p> : (groups.data ?? []).map((group) => (
+          {groups.isPending ? <Skeleton className="h-20 w-full rounded-md" /> : (groups.data ?? []).length === 0 ? <p className="text-sm text-ink-2">그룹이 없어요.</p> : (groups.data ?? []).map((group) => (
             <Field key={group.id} orientation="horizontal">
               <Checkbox id={`ent-group-${group.id}`} checked={picked.includes(group.id)} onCheckedChange={(on) => setPicked(on === true ? [...picked, group.id] : picked.filter((id) => id !== group.id))} />
               <FieldLabel htmlFor={`ent-group-${group.id}`}>{group.name}</FieldLabel>

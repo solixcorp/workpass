@@ -17,10 +17,10 @@ import {
 } from '@/lib/password-change'
 
 const FAILURE: Record<Exclude<ChangeOutcome, 'ok'>, string> = {
-  wrong_password: '현재 비밀번호가 맞지 않습니다.',
-  rate_limited: '시도가 너무 많습니다. 잠시 뒤에 다시 하세요.',
-  expired: '확인 시간이 지났습니다. 현재 비밀번호부터 다시 확인하세요.',
-  unavailable: '처리하지 못했습니다. 잠시 뒤에 다시 시도하세요.',
+  wrong_password: '현재 비밀번호가 맞지 않아요.',
+  rate_limited: '시도가 너무 많아요. 잠시 뒤에 다시 하세요.',
+  expired: '확인 시간이 지났어요. 현재 비밀번호부터 다시 확인하세요.',
+  unavailable: '처리하지 못했어요. 잠시 뒤에 다시 시도하세요.',
 }
 
 /**
@@ -66,7 +66,7 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
     setFailure(null)
     const problem = passwordProblem(next, session.rules)
     if (problem) return setFailure(problem)
-    if (next !== again) return setFailure('새 비밀번호가 서로 다릅니다.')
+    if (next !== again) return setFailure('새 비밀번호가 서로 달라요.')
     setPending(true)
     const outcome = await registerNewPassword(session, next)
     setPending(false)
@@ -75,7 +75,7 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
       setFailure(FAILURE[outcome])
       return
     }
-    toast.success('비밀번호를 바꿨습니다. 다른 기기에서는 로그아웃됩니다.')
+    toast.success('비밀번호를 바꿨어요. 다른 기기에서는 로그아웃돼요.')
     setNext('')
     setAgain('')
     setSession(null)
@@ -92,7 +92,7 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
             <DialogHeader>
               <DialogTitle>새 비밀번호</DialogTitle>
               <DialogDescription>
-                {session.rules.minLength}자 이상으로 정하세요. 바꾸면 다른 기기와 연결된 앱에서는 로그아웃되고, 지금 기기는 그대로입니다.
+                {session.rules.minLength}자 이상으로 정하세요. 바꾸면 다른 기기와 연결된 앱에서는 로그아웃되고, 지금 기기는 그대로예요.
               </DialogDescription>
             </DialogHeader>
             <FieldGroup>
@@ -103,7 +103,7 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
               <Field>
                 <FieldLabel htmlFor="new-password-again">새 비밀번호 확인</FieldLabel>
                 <Input id="new-password-again" type="password" autoComplete="new-password" value={again} onChange={(event) => setAgain(event.target.value)} />
-                <FieldDescription>비밀번호는 이 브라우저 안에서만 처리되어 서버로 보내지지 않습니다.</FieldDescription>
+                <FieldDescription>비밀번호는 이 브라우저 안에서만 처리되고 서버로 보내지지 않아요.</FieldDescription>
               </Field>
             </FieldGroup>
             {failure ? (
@@ -123,7 +123,7 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
           <form onSubmit={confirm} className="flex flex-col gap-4" noValidate>
             <DialogHeader>
               <DialogTitle>비밀번호 바꾸기</DialogTitle>
-              <DialogDescription>먼저 지금 쓰는 비밀번호를 확인합니다. 확인은 5분 동안만 유효합니다.</DialogDescription>
+              <DialogDescription>먼저 지금 쓰는 비밀번호를 확인해요. 확인은 5분 동안만 유효해요.</DialogDescription>
             </DialogHeader>
             <FieldGroup>
               <Field data-invalid={failure ? true : undefined}>

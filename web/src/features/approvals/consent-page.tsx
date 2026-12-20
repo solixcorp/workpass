@@ -45,10 +45,10 @@ export function ConsentPage() {
     onError: (error) =>
       setFailure(
         error instanceof ApiError && error.status === 403
-          ? '이 로그인 요청은 계속할 수 없습니다.'
+          ? '이 로그인 요청은 계속할 수 없어요.'
           : error instanceof ApiError && error.status === 401
-            ? '로그인이 끝났습니다. 앱에서 다시 시작하세요.'
-            : '이 로그인 요청을 처리할 수 없습니다. 앱에서 새 요청을 시작하세요.',
+            ? '로그인이 끝났어요. 앱에서 다시 시작하세요.'
+            : '이 로그인 요청을 처리할 수 없어요. 앱에서 새 요청을 시작하세요.',
       ),
   })
 
@@ -64,9 +64,9 @@ export function ConsentPage() {
     const signedOut = context.error instanceof ApiError && context.error.status === 401
     return (
       <ApprovalCard>
-        <h1 className="text-lg font-semibold">계속할 수 없습니다</h1>
+        <h1 className="text-xl font-semibold tracking-[-0.01em]">계속할 수 없어요</h1>
         <Alert variant="destructive">
-          <AlertDescription>{signedOut ? '로그인 상태가 아닙니다. 앱으로 돌아가 다시 로그인하세요.' : '이 로그인 요청을 처리할 수 없습니다. 앱에서 새 요청을 시작하세요.'}</AlertDescription>
+          <AlertDescription>{signedOut ? '로그인 상태가 아니에요. 앱으로 돌아가 다시 로그인하세요.' : '이 로그인 요청을 처리할 수 없어요. 앱에서 새 요청을 시작하세요.'}</AlertDescription>
         </Alert>
       </ApprovalCard>
     )
@@ -76,9 +76,9 @@ export function ConsentPage() {
   if (!allowed) {
     return (
       <ApprovalCard>
-        <h1 className="text-lg font-semibold">{application.name}을(를) 열 수 없습니다</h1>
+        <h1 className="text-xl font-semibold tracking-[-0.01em]">{application.name}을(를) 열 수 없어요</h1>
         <Alert>
-          <AlertDescription>이 계정({account.email})에는 이 앱을 쓸 권한이 없습니다. 필요하면 관리자에게 요청하세요.</AlertDescription>
+          <AlertDescription>이 계정({account.email})에는 이 앱을 쓸 권한이 없어요. 필요하면 관리자에게 요청하세요.</AlertDescription>
         </Alert>
       </ApprovalCard>
     )
@@ -87,12 +87,12 @@ export function ConsentPage() {
   return (
     <ApprovalCard>
       <div className="flex flex-col items-center gap-3 text-center">
-        {application.icon ? <img src={application.icon} alt="" className="size-12 rounded-xl border object-contain" /> : <ShieldCheckIcon className="size-10 text-muted-foreground" />}
-        <h1 className="text-lg font-semibold">{application.name}에 계속할까요?</h1>
-        <p className="text-sm text-muted-foreground">{application.description ?? `${account.name}(${account.email}) 계정으로 로그인합니다.`}</p>
+        {application.icon ? <img src={application.icon} alt="" className="size-12 rounded-md border object-contain" /> : <ShieldCheckIcon className="size-[22px] text-ink-3" />}
+        <h1 className="text-xl font-semibold tracking-[-0.01em]">{application.name}에 계속할까요?</h1>
+        <p className="text-sm text-ink-2">{application.description ?? `${account.name}(${account.email}) 계정으로 로그인해요.`}</p>
       </div>
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">이 앱이 요청하는 권한</h2>
+        <h2 className="text-sm font-semibold text-ink">이 앱이 요청하는 권한</h2>
         <ScopeList scopes={scopes} />
       </section>
       {failure ? (
@@ -101,11 +101,11 @@ export function ConsentPage() {
         </Alert>
       ) : null}
       <div className="flex flex-col gap-2">
-        <Button disabled={decide.isPending} onClick={() => { setFailure(null); decide.mutate(true) }}>
+        <Button size="lg" className="w-full" disabled={decide.isPending} onClick={() => { setFailure(null); decide.mutate(true) }}>
           {decide.isPending ? <Spinner data-icon="inline-start" /> : null}
           허용하고 계속
         </Button>
-        <Button variant="outline" disabled={decide.isPending} onClick={() => { setFailure(null); decide.mutate(false) }}>
+        <Button variant="ghost" size="lg" className="w-full" disabled={decide.isPending} onClick={() => { setFailure(null); decide.mutate(false) }}>
           허용하지 않음
         </Button>
       </div>

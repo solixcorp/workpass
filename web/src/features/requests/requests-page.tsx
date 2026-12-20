@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, XIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,7 +48,7 @@ function refreshAll(queryClient: ReturnType<typeof useQueryClient>) {
 export function RequestsPage() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <h1 className="text-2xl font-semibold">접근 요청</h1>
+      <PageHeader title="접근 요청" description="필요한 앱에 접근을 요청하고, 요청이 어떻게 처리되는지 확인해요." />
       <ReviewSection />
       <RequestableSection />
       <MineSection />
@@ -76,11 +77,11 @@ function ReviewSection() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">내가 검토할 요청</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">내가 검토할 요청</h2>
       {error ? (
-        <SectionError>검토할 요청을 불러오지 못했습니다.</SectionError>
+        <SectionError>검토할 요청을 불러오지 못했어요.</SectionError>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : (
         <ItemGroup className="gap-2">
           {data!.map((request) => (
@@ -130,10 +131,10 @@ function ReviewDialog({
     onSuccess: async (result) => {
       toast.success(
         target!.decision === 'denied'
-          ? '요청을 거절했습니다.'
+          ? '요청을 거절했어요.'
           : result.statusApplied
-            ? '요청을 승인했습니다.'
-            : '승인을 기록했습니다. 다른 검토자의 승인을 기다립니다.',
+            ? '요청을 승인했어요.'
+            : '승인을 기록했어요. 다른 검토자의 승인을 기다려요.',
       )
       setNote('')
       setFailure(null)
@@ -141,7 +142,7 @@ function ReviewDialog({
       await onDone()
     },
     onError: (cause: unknown) =>
-      setFailure(cause instanceof ApiError && cause.status === 403 ? '이 요청을 검토할 수 없습니다.' : '처리하지 못했습니다.'),
+      setFailure(cause instanceof ApiError && cause.status === 403 ? '이 요청을 검토할 수 없어요.' : '처리하지 못했어요.'),
   })
 
   const approving = target?.decision === 'approved'
@@ -160,7 +161,7 @@ function ReviewDialog({
             {target ? subjectLabel(target.request.subject, target.request.displayName) : ''} 요청 {approving ? '승인' : '거절'}
           </DialogTitle>
           <DialogDescription>
-            {approving ? '승인하면 요청한 기간 동안 사용자가 앱을 열 수 있습니다.' : '거절하면 요청이 바로 닫힙니다.'}
+            {approving ? '승인하면 요청한 기간 동안 사용자가 앱을 열 수 있어요.' : '거절하면 요청이 바로 닫혀요.'}
           </DialogDescription>
         </DialogHeader>
         <form id="review" onSubmit={submit} noValidate>
@@ -201,16 +202,16 @@ function RequestableSection() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">요청할 수 있는 앱</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">요청할 수 있는 앱</h2>
       {error ? (
-        <SectionError>요청할 수 있는 앱을 불러오지 못했습니다.</SectionError>
+        <SectionError>요청할 수 있는 앱을 불러오지 못했어요.</SectionError>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : data!.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>요청할 수 있는 앱이 없습니다</EmptyTitle>
-            <EmptyDescription>관리자가 요청을 받는 앱으로 지정하면 여기에 나타납니다.</EmptyDescription>
+            <EmptyTitle>요청할 수 있는 앱이 없어요</EmptyTitle>
+            <EmptyDescription>관리자가 요청을 받는 앱으로 지정하면 여기에 나타나요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -219,11 +220,11 @@ function RequestableSection() {
             <Item key={item.subject} variant="outline">
               <ItemContent>
                 <ItemTitle>{subjectLabel(item.subject, item.displayName)}</ItemTitle>
-                <ItemDescription>최대 {formatDuration(item.maxGrantedExpirySeconds)}까지 열 수 있습니다.</ItemDescription>
+                <ItemDescription>최대 {formatDuration(item.maxGrantedExpirySeconds)}까지 열 수 있어요.</ItemDescription>
               </ItemContent>
               <ItemActions>
                 {pendingSubjects.has(item.subject) ? (
-                  <Badge variant="secondary">검토 중</Badge>
+                  <Badge variant="info">검토 중</Badge>
                 ) : (
                   <Button variant="outline" size="sm" onClick={() => setTarget(item)}>
                     접근 요청
@@ -260,14 +261,14 @@ function CreateDialog({ target, onClose }: { target: Requestable | null; onClose
         }),
       }),
     onSuccess: async () => {
-      toast.success('접근을 요청했습니다.')
+      toast.success('접근을 요청했어요.')
       setJustification('')
       setHours('')
       setFailure(null)
       onClose()
       await refreshAll(queryClient)
     },
-    onError: () => setFailure('요청하지 못했습니다. 이미 검토 중인 요청이 있거나 입력 값이 맞지 않습니다.'),
+    onError: () => setFailure('요청하지 못했어요. 이미 검토 중인 요청이 있거나 입력 값이 맞지 않아요.'),
   })
 
   function submit(event: FormEvent) {
@@ -285,7 +286,7 @@ function CreateDialog({ target, onClose }: { target: Requestable | null; onClose
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{target ? subjectLabel(target.subject, target.displayName) : ''} 접근 요청</DialogTitle>
-          <DialogDescription>검토자가 사유를 보고 승인하면, 정해진 기간 동안만 앱을 열 수 있습니다.</DialogDescription>
+          <DialogDescription>검토자가 사유를 보고 승인하면, 정해진 기간 동안만 앱을 열 수 있어요.</DialogDescription>
         </DialogHeader>
         <form id="create-request" onSubmit={submit} noValidate>
           <FieldGroup>
@@ -313,9 +314,9 @@ function CreateDialog({ target, onClose }: { target: Requestable | null; onClose
                   value={hours}
                   onChange={(event) => setHours(event.target.value)}
                 />
-                <span className="text-sm text-muted-foreground">시간</span>
+                <span className="text-sm text-ink-2">시간</span>
               </div>
-              <FieldDescription>비워 두면 최대 {max}시간으로 요청합니다.</FieldDescription>
+              <FieldDescription>비워 두면 최대 {max}시간으로 요청해요.</FieldDescription>
               {failure ? <FieldError>{failure}</FieldError> : null}
             </Field>
           </FieldGroup>
@@ -344,21 +345,21 @@ function MineSection() {
   const cancel = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/access-requests/${id}/cancel`, { method: 'POST', body: '{}' }),
     onSuccess: async () => {
-      toast.success('요청을 취소했습니다.')
+      toast.success('요청을 취소했어요.')
       await refreshAll(queryClient)
     },
-    onError: () => toast.error('취소하지 못했습니다.'),
+    onError: () => toast.error('취소하지 못했어요.'),
   })
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">내 요청</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">내 요청</h2>
       {error ? (
-        <SectionError>내 요청을 불러오지 못했습니다.</SectionError>
+        <SectionError>내 요청을 불러오지 못했어요.</SectionError>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : data!.length === 0 ? (
-        <p className="text-sm text-muted-foreground">아직 요청한 내역이 없습니다.</p>
+        <p className="py-8 text-center text-sm text-ink-2">아직 요청한 내역이 없어요.</p>
       ) : (
         <ItemGroup className="gap-2">
           {data!.map((request) => (
@@ -366,14 +367,14 @@ function MineSection() {
               <ItemContent>
                 <ItemTitle>
                   {subjectLabel(request.subject, request.displayName)}
-                  <Badge variant={request.status === 'approved' ? 'default' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
+                  <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
                 </ItemTitle>
                 <ItemDescription>{request.justification}</ItemDescription>
                 <ItemDescription>
                   {request.status === 'approved' && request.grantedExpiresAt
-                    ? `${formatDateTime(request.grantedExpiresAt)}까지 사용할 수 있습니다.`
+                    ? `${formatDateTime(request.grantedExpiresAt)}까지 사용할 수 있어요.`
                     : request.status === 'pending'
-                      ? `${formatDateTime(request.pendingExpiresAt)}까지 검토를 기다립니다.`
+                      ? `${formatDateTime(request.pendingExpiresAt)}까지 검토를 기다려요.`
                       : formatDateTime(request.decidedAt ?? request.createdAt)}
                   {request.decisionNote ? ` · ${request.decisionNote}` : ''}
                 </ItemDescription>
@@ -382,12 +383,12 @@ function MineSection() {
                 <ItemActions>
                   <ConfirmAction
                     title="이 접근 요청을 취소할까요?"
-                    description="취소하면 검토가 중단됩니다. 다시 필요하면 새로 요청해야 합니다."
+                    description="취소하면 검토가 중단돼요. 다시 필요하면 새로 요청해야 해요."
                     details={[{ label: '앱', value: subjectLabel(request.subject, request.displayName) }]}
                     confirmLabel="요청 취소"
                     onConfirm={() => cancel.mutate(request.id)}
                   >
-                    <Button variant="outline" size="sm" disabled={cancel.isPending}>
+                    <Button variant="destructive-ghost" size="sm" disabled={cancel.isPending}>
                       취소
                     </Button>
                   </ConfirmAction>

@@ -30,9 +30,9 @@ export function PersonPicker({ value, onChange, placeholder = '사용자 찾기'
 
   if (value) {
     return (
-      <div className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 pl-3 pr-1 text-sm">
-        <UserRoundIcon className="size-4 text-muted-foreground" />
-        <span className="max-w-40 truncate font-medium">{value.name}</span>
+      <div className="flex h-9 items-center gap-2 rounded-md border bg-tint pl-3 pr-1 text-sm">
+        <UserRoundIcon className="size-4 text-ink-2" />
+        <span className="max-w-40 truncate font-medium text-ink">{value.name}</span>
         <Button variant="ghost" size="icon-sm" aria-label="사용자 선택 해제" onClick={() => onChange(null)}>
           <XIcon />
         </Button>
@@ -56,17 +56,17 @@ export function PersonPicker({ value, onChange, placeholder = '사용자 찾기'
         onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}
       />
       {open && debounced ? (
-        <ul className="absolute left-0 top-10 z-20 w-72 overflow-hidden rounded-xl border bg-popover p-1 shadow-md">
+        <ul className="absolute left-0 top-10 z-20 w-72 overflow-hidden rounded-lg bg-popover p-1.5 shadow-(--shadow-md)">
           {results.isPending ? (
-            <li className="px-3 py-2 text-sm text-muted-foreground">찾는 중…</li>
+            <li className="px-2.5 py-2 text-[13px] text-ink-2">찾는 중…</li>
           ) : (results.data ?? []).length === 0 ? (
-            <li className="px-3 py-2 text-sm text-muted-foreground">일치하는 사용자가 없습니다.</li>
+            <li className="px-2.5 py-2 text-[13px] text-ink-2">일치하는 사용자가 없어요.</li>
           ) : (
             results.data!.map((person) => (
               <li key={person.id}>
                 <button
                   type="button"
-                  className="flex w-full flex-col rounded-lg px-3 py-2 text-left hover:bg-muted"
+                  className="flex w-full flex-col rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-surface-2"
                   onMouseDown={(event) => {
                     event.preventDefault()
                     onChange(person)
@@ -74,8 +74,8 @@ export function PersonPicker({ value, onChange, placeholder = '사용자 찾기'
                     setOpen(false)
                   }}
                 >
-                  <span className="text-sm font-medium">{person.name}</span>
-                  <span className="text-xs text-muted-foreground">{person.email}</span>
+                  <span className="text-sm font-medium text-ink">{person.name}</span>
+                  <span className="text-xs text-ink-3">{person.email}</span>
                 </button>
               </li>
             ))

@@ -23,7 +23,8 @@
     "noFallthroughCasesInSwitch": true,
 
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "noon-ui": ["../packages/ui/src/index.ts"]
     }
   },
   "include": ["src"]

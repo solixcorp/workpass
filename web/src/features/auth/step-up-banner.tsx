@@ -31,7 +31,7 @@ export function StepUpBanner() {
 
   return (
     <>
-      <Alert>
+      <Alert variant="warning">
         <ShieldAlertIcon />
         <AlertTitle>{ui.banner.title}</AlertTitle>
         <AlertDescription>
@@ -46,7 +46,7 @@ export function StepUpBanner() {
         ) : null}
       </Alert>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{ui.banner.dialogTitle}</DialogTitle>
             <DialogDescription>{ui.banner.dialogDescription}</DialogDescription>

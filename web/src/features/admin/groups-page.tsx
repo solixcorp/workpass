@@ -13,6 +13,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -65,29 +66,32 @@ export function GroupsPage() {
     mutationFn: (id: string) => apiFetch(`/api/admin/directory-groups/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
       setPendingDelete(null)
-      toast.success('그룹을 삭제했습니다.')
+      toast.success('그룹을 삭제했어요.')
       await queryClient.invalidateQueries({ queryKey: groupsKey })
     },
     onError: (cause: unknown) => {
       setPendingDelete(null)
-      toast.error(reason(cause, '그룹을 삭제하지 못했습니다.'))
+      toast.error(reason(cause, '그룹을 삭제하지 못했어요.'))
     },
   })
 
   const groups = data?.groups ?? []
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">그룹</h1>
-        <Button onClick={() => setCreateOpen(true)}>
-          <PlusIcon data-icon="inline-start" />그룹 추가
-        </Button>
-      </div>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader
+        title="그룹"
+        description="앱 접근 정책과 토큰 클레임에서 쓰는 그룹이에요."
+        actions={
+          <Button onClick={() => setCreateOpen(true)}>
+            <PlusIcon data-icon="inline-start" />그룹 추가
+          </Button>
+        }
+      />
 
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>그룹 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>그룹 목록을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
         <div className="flex flex-col gap-2">
@@ -98,29 +102,29 @@ export function GroupsPage() {
       ) : groups.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>그룹이 없습니다</EmptyTitle>
-            <EmptyDescription>그룹을 만들면 앱 접근 정책에서 사용할 수 있습니다.</EmptyDescription>
+            <EmptyTitle>그룹이 없어요</EmptyTitle>
+            <EmptyDescription>그룹을 만들면 앱 접근 정책에서 사용할 수 있어요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>이름</TableHead>
-                <TableHead>설명</TableHead>
-                <TableHead>만든 날짜</TableHead>
-                <TableHead className="w-32 sticky right-0 bg-background" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {groups.map((group) => (
-                <TableRow key={group.id}>
-                  <TableCell className="font-medium">{group.name}</TableCell>
-                  <TableCell className="max-w-xs truncate text-muted-foreground">{group.description || '—'}</TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(group.createdAt)}</TableCell>
-                  <TableCell className="whitespace-nowrap sticky right-0 bg-background">
-                    <Button variant="outline" size="sm" onClick={() => setOpenId(group.id)}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>이름</TableHead>
+              <TableHead>설명</TableHead>
+              <TableHead>만든 날짜</TableHead>
+              <TableHead className="w-32 sticky right-0 bg-background" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {groups.map((group) => (
+              <TableRow key={group.id}>
+                <TableCell className="font-medium">{group.name}</TableCell>
+                <TableCell className="max-w-xs truncate text-ink-2">{group.description || '—'}</TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(group.createdAt)}</TableCell>
+                <TableCell className="whitespace-nowrap sticky right-0 bg-background">
+                  <div className="flex items-center gap-1">
+                    <Button variant="outline" size="sm" className="mr-1" onClick={() => setOpenId(group.id)}>
                       멤버
                     </Button>
                     <Button
@@ -132,19 +136,19 @@ export function GroupsPage() {
                       <TagsIcon />
                     </Button>
                     <Button
-                      variant="ghost"
+                      variant="destructive-ghost"
                       size="icon-sm"
                       aria-label={`${group.name} 삭제`}
                       onClick={() => setPendingDelete(group)}
                     >
                       <Trash2Icon />
                     </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
 
       <CreateGroupDialog open={createOpen} onOpenChange={setCreateOpen} />
@@ -156,7 +160,7 @@ export function GroupsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{pendingDelete?.name} 그룹을 삭제할까요?</AlertDialogTitle>
             <AlertDialogDescription>
-              멤버 목록과 그룹 속성이 함께 지워집니다. 이 그룹을 조건으로 쓰는 앱 접근 정책은 그룹이 없어진 상태로 남습니다.
+              멤버 목록과 그룹 속성이 함께 지워져요. 이 그룹을 조건으로 쓰는 앱 접근 정책은 그룹이 없어진 상태로 남아요.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -191,7 +195,7 @@ function CreateGroupDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         body: JSON.stringify({ name: name.trim(), description: description.trim() }),
       }),
     onSuccess: async () => {
-      toast.success('그룹을 만들었습니다.')
+      toast.success('그룹을 만들었어요.')
       setName('')
       setDescription('')
       setFailure(null)
@@ -199,9 +203,9 @@ function CreateGroupDialog({ open, onOpenChange }: { open: boolean; onOpenChange
       await queryClient.invalidateQueries({ queryKey: groupsKey })
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 그룹이 이미 있습니다.')
-      else if (cause instanceof ApiError && cause.status === 400) setFailure('이름은 영문, 숫자, 점, 밑줄, 하이픈으로 64자까지 쓸 수 있습니다.')
-      else setFailure('그룹을 만들지 못했습니다.')
+      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 그룹이 이미 있어요.')
+      else if (cause instanceof ApiError && cause.status === 400) setFailure('이름은 영문, 숫자, 점, 밑줄, 하이픈으로 64자까지 쓸 수 있어요.')
+      else setFailure('그룹을 만들지 못했어요.')
     },
   })
 
@@ -216,7 +220,7 @@ function CreateGroupDialog({ open, onOpenChange }: { open: boolean; onOpenChange
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>그룹 추가</DialogTitle>
-          <DialogDescription>앱 접근 정책과 토큰 클레임에서 쓰는 그룹입니다.</DialogDescription>
+          <DialogDescription>앱 접근 정책과 토큰 클레임에서 쓰는 그룹이에요.</DialogDescription>
         </DialogHeader>
         <form id="create-group" onSubmit={submit} noValidate>
           <FieldGroup>
@@ -282,14 +286,14 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
     mutationFn: (userId: string) =>
       apiFetch(`/api/admin/directory-groups/${groupId}/members`, { method: 'POST', body: JSON.stringify({ userId }) }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 추가하지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 추가하지 못했어요.')),
   })
 
   const drop = useMutation({
     mutationFn: (userId: string) =>
       apiFetch(`/api/admin/directory-groups/${groupId}/members/${userId}`, { method: 'DELETE' }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 내보내지 못했습니다.')),
+    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 내보내지 못했어요.')),
   })
 
   const memberIds = new Set(detail.data?.members.map((member) => member.userId))
@@ -301,23 +305,23 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{detail.data?.group.name ?? '그룹'} 멤버</DialogTitle>
-          <DialogDescription>{detail.data?.group.description || '멤버를 추가하거나 내보냅니다.'}</DialogDescription>
+          <DialogDescription>{detail.data?.group.description || '멤버를 추가하거나 내보내요.'}</DialogDescription>
         </DialogHeader>
 
         {detail.error ? (
           <Alert variant="destructive">
-            <AlertDescription>그룹 정보를 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>그룹 정보를 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : detail.isPending ? (
           <Skeleton className="h-32 rounded-lg" />
         ) : (
           <div className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">
-                현재 멤버 <Badge variant="secondary">{detail.data.members.length}</Badge>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                현재 멤버 <Badge variant="secondary" className="tabular-nums">{detail.data.members.length}</Badge>
               </h3>
               {detail.data.members.length === 0 ? (
-                <p className="text-sm text-muted-foreground">아직 멤버가 없습니다.</p>
+                <p className="text-sm text-ink-2">아직 멤버가 없어요.</p>
               ) : (
                 <ItemGroup className="gap-2">
                   {detail.data.members.map((member) => {
@@ -331,13 +335,13 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
                         <ItemActions>
                           <ConfirmAction
                             title="이 멤버를 그룹에서 뺄까요?"
-                            description="이 그룹으로 받던 앱 접근과 권한이 바로 사라집니다."
+                            description="이 그룹으로 받던 앱 접근과 권한이 바로 사라져요."
                             details={[{ label: '멤버', value: user?.email ?? member.userId }]}
                             confirmLabel="빼기"
                             onConfirm={() => drop.mutate(member.userId)}
                           >
                             <Button
-                              variant="ghost"
+                              variant="destructive-ghost"
                               size="icon-sm"
                               aria-label={`${user?.email ?? member.userId} 내보내기`}
                               disabled={drop.isPending}
@@ -354,7 +358,7 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
             </div>
 
             <div className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">멤버 추가</h3>
+              <h3 className="text-sm font-semibold text-ink">멤버 추가</h3>
               <form
                 className="flex gap-2"
                 onSubmit={(event) => {
@@ -366,7 +370,7 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
                 <Button type="submit" variant="outline">검색</Button>
               </form>
               {candidates.length === 0 ? (
-                <p className="text-sm text-muted-foreground">추가할 수 있는 사용자가 없습니다.</p>
+                <p className="text-sm text-ink-2">추가할 수 있는 사용자가 없어요.</p>
               ) : (
                 <ItemGroup className="max-h-48 gap-2 overflow-y-auto">
                   {candidates.map((user) => (

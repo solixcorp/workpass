@@ -32,9 +32,9 @@ export function LockdownSection() {
       await navigate({ to: '/login', replace: true })
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('이미 잠긴 계정입니다.')
+      if (cause instanceof ApiError && cause.status === 409) setFailure('이미 잠긴 계정이에요.')
       else if (cause instanceof ApiError && cause.status === 400) setFailure('사유를 1자에서 500자 사이로 입력하세요.')
-      else setFailure('잠그지 못했습니다.')
+      else setFailure('잠그지 못했어요.')
     },
   })
 
@@ -46,7 +46,7 @@ export function LockdownSection() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">비상 조치</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">비상 조치</h2>
       <Item variant="outline">
         <ItemMedia variant="icon">
           <LockKeyholeIcon />
@@ -54,11 +54,11 @@ export function LockdownSection() {
         <ItemContent>
           <ItemTitle>내 계정 잠그기</ItemTitle>
           <ItemDescription>
-            계정이 도용된 것 같을 때 쓰세요. 모든 기기에서 로그아웃되고, 관리자가 풀어 줄 때까지 로그인할 수 없습니다.
+            계정이 도용된 것 같을 때 쓰세요. 모든 기기에서 로그아웃되고, 관리자가 풀어 줄 때까지 로그인할 수 없어요.
           </ItemDescription>
         </ItemContent>
         <ItemActions>
-          <Button variant="destructive" size="sm" onClick={() => setOpen(true)}>
+          <Button variant="destructive-ghost" size="sm" onClick={() => setOpen(true)}>
             잠그기
           </Button>
         </ItemActions>
@@ -69,7 +69,7 @@ export function LockdownSection() {
           <DialogHeader>
             <DialogTitle>계정을 잠글까요?</DialogTitle>
             <DialogDescription>
-              바로 모든 세션이 끝나고 이 계정으로 로그인할 수 없게 됩니다. 풀려면 관리자에게 요청해야 합니다.
+              바로 모든 세션이 끝나고 이 계정으로 로그인할 수 없게 돼요. 풀려면 관리자에게 요청해야 해요.
             </DialogDescription>
           </DialogHeader>
           <form id="lockdown" onSubmit={submit} noValidate>
@@ -77,7 +77,7 @@ export function LockdownSection() {
               <Field data-invalid={failure ? true : undefined}>
                 <FieldLabel htmlFor="lockdown-reason">사유</FieldLabel>
                 <Textarea id="lockdown-reason" rows={3} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
-                <FieldDescription>관리자가 확인할 수 있게 남깁니다.</FieldDescription>
+                <FieldDescription>관리자가 확인할 수 있게 남겨요.</FieldDescription>
                 {failure ? <FieldError>{failure}</FieldError> : null}
               </Field>
             </FieldGroup>

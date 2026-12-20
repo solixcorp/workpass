@@ -127,13 +127,13 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
         ? apiFetch(`/api/admin/policies/${editing.id}`, { method: 'PUT', body: JSON.stringify({ config }) })
         : apiFetch('/api/admin/policies', { method: 'POST', body: JSON.stringify({ name: name.trim(), type, config }) }),
     onSuccess: async () => {
-      toast.success(editing ? '정책을 저장했습니다.' : '정책을 만들었습니다.')
+      toast.success(editing ? '정책을 저장했어요.' : '정책을 만들었어요.')
       onClose()
       await queryClient.invalidateQueries({ queryKey: ['admin', 'policies'] })
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 정책이 이미 있습니다.')
-      else setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했습니다.')
+      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 정책이 이미 있어요.')
+      else setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.')
     },
   })
 
@@ -241,42 +241,42 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
                     </SelectContent>
                   </Select>
                 </Field>
-                {text('threshold', '거절할 기준 점수', { hint: '로그인 실패는 -1, 성공은 +1입니다. 이 점수 이하면 거절합니다. -100에서 100.' })}
+                {text('threshold', '거절할 기준 점수', { hint: '로그인 실패는 -1, 성공은 +1이에요. 이 점수 이하면 거절해요. -100에서 100.' })}
               </>
             ) : null}
 
             {type === 'geoip' ? (
               <>
-                {text('countries', '허용할 국가', { placeholder: 'KR, JP', hint: '두 글자 코드를 쉼표로 구분합니다.' })}
-                {text('asns', '허용할 네트워크(ASN)', { placeholder: '4766, 9318', mono: true, hint: '숫자를 쉼표로 구분합니다.' })}
-                {text('maxDistanceKm', '평소 위치에서 허용할 거리 (km)', { hint: '비워 두면 거리를 보지 않습니다.' })}
-                {toggle('checkImpossibleTravel', '불가능한 이동 거절', '직전 로그인과의 거리와 시간으로 볼 때 이동할 수 없는 위치면 거절합니다.')}
+                {text('countries', '허용할 국가', { placeholder: 'KR, JP', hint: '두 글자 코드를 쉼표로 구분해요.' })}
+                {text('asns', '허용할 네트워크(ASN)', { placeholder: '4766, 9318', mono: true, hint: '숫자를 쉼표로 구분해요.' })}
+                {text('maxDistanceKm', '평소 위치에서 허용할 거리 (km)', { hint: '비워 두면 거리를 보지 않아요.' })}
+                {toggle('checkImpossibleTravel', '불가능한 이동 거절', '직전 로그인과의 거리와 시간으로 볼 때 이동할 수 없는 위치면 거절해요.')}
               </>
             ) : null}
 
             {type === 'password_expiry' ? (
               <>
                 {text('days', '만료 일수', { hint: '1에서 3650일.' })}
-                {toggle('denyOnly', '거절만 하기', '켜면 새 비밀번호를 정하게 하지 않고 로그인만 막습니다.')}
+                {toggle('denyOnly', '거절만 하기', '켜면 새 비밀번호를 정하게 하지 않고 로그인만 막아요.')}
               </>
             ) : null}
 
-            {type === 'password_uniqueness' ? text('count', '기억할 비밀번호 개수', { hint: '최근 이만큼의 비밀번호는 다시 쓸 수 없습니다. 1에서 32.' }) : null}
+            {type === 'password_uniqueness' ? text('count', '기억할 비밀번호 개수', { hint: '최근 이만큼의 비밀번호는 다시 쓸 수 없어요. 1에서 32.' }) : null}
 
             {type === 'event_matcher' ? (
               <>
                 {text('action', '동작', { placeholder: 'authentication.opaque.login', mono: true })}
                 {text('app', '앱', { placeholder: 'authentication', mono: true })}
                 {text('clientIp', '클라이언트 IP', { mono: true })}
-                {text('query', '질의', { hint: '넷 중 하나는 꼭 입력해야 합니다.' })}
+                {text('query', '질의', { hint: '넷 중 하나는 꼭 입력해야 해요.' })}
               </>
             ) : null}
 
             {type === 'password' ? (
               <>
                 {text('minLength', '최소 길이', { hint: '8에서 128자.' })}
-                {toggle('checkHibp', '유출된 비밀번호 검사', '알려진 유출 목록에 있는 비밀번호를 거절합니다.')}
-                {toggle('checkStrength', '강도 검사', '추측하기 쉬운 비밀번호를 거절합니다.')}
+                {toggle('checkHibp', '유출된 비밀번호 검사', '알려진 유출 목록에 있는 비밀번호를 거절해요.')}
+                {toggle('checkStrength', '강도 검사', '추측하기 쉬운 비밀번호를 거절해요.')}
               </>
             ) : null}
 
@@ -284,7 +284,7 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
               <Field>
                 <FieldLabel htmlFor="policy-expression">식</FieldLabel>
                 <Textarea id="policy-expression" rows={8} spellCheck={false} className="font-mono text-xs" value={String(draft.expression)} onChange={(event) => set('expression', event.target.value)} />
-                <FieldDescription>저장할 때 서버가 문법을 검사합니다.</FieldDescription>
+                <FieldDescription>저장할 때 서버가 문법을 검사해요.</FieldDescription>
               </Field>
             ) : null}
 

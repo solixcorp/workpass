@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { ArrowLeftIcon, PencilIcon, ShieldCheckIcon, Trash2Icon } from 'lucide-react'
+import { ChevronLeftIcon, PencilIcon, ShieldCheckIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,7 +62,7 @@ export function ApplicationPage() {
     mutationFn: (enabled: boolean) => apiFetch(`/api/admin/applications/${slug}/${enabled ? 'enable' : 'disable'}`, { method: 'POST' }),
     onSuccess: refresh,
     onError: (cause: unknown) =>
-      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '상태를 바꾸지 못했습니다.'),
+      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '상태를 바꾸지 못했어요.'),
   })
 
   const remove = useMutation({
@@ -73,15 +74,15 @@ export function ApplicationPage() {
     },
     onError: (cause: unknown) => {
       setConfirmDelete(false)
-      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '앱을 삭제하지 못했습니다.')
+      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '앱을 삭제하지 못했어요.')
     },
   })
 
   if (error) {
     return (
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 pt-6">
         <Alert variant="destructive">
-          <AlertDescription>앱을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>앱을 불러오지 못했어요.</AlertDescription>
         </Alert>
         <div>
           <Button asChild variant="outline">
@@ -93,9 +94,9 @@ export function ApplicationPage() {
   }
   if (isPending) {
     return (
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
-        <Skeleton className="h-24 rounded-2xl" />
-        <Skeleton className="h-64 rounded-2xl" />
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-8 pt-6">
+        <Skeleton className="h-24 rounded-lg" />
+        <Skeleton className="h-64 rounded-lg" />
       </div>
     )
   }
@@ -105,52 +106,60 @@ export function ApplicationPage() {
   const protectedApp = app.protected === true
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      <Button asChild variant="ghost" size="sm" className="self-start">
-        <Link to="/admin/applications">
-          <ArrowLeftIcon data-icon="inline-start" />앱 목록
-        </Link>
-      </Button>
-
-      <header className="flex flex-wrap items-center gap-4">
-        <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border bg-card">
-          {icon ? <img src={icon} alt="" className="size-full object-contain p-2" /> : <span className="text-xl font-semibold text-muted-foreground">{app.name.slice(0, 1)}</span>}
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h1 className="truncate text-xl font-semibold">{app.name}</h1>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Badge variant={app.enabled ? 'secondary' : 'outline'}>{app.enabled ? '활성' : '비활성'}</Badge>
-            <Badge variant="outline">{PROTOCOL_LABELS[app.protocol] ?? app.protocol}</Badge>
-            <span className="font-mono text-xs">{app.slug}</span>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Switch
-            aria-label={`${app.name} 사용`}
-            checked={app.enabled}
-            disabled={toggle.isPending || protectedApp}
-            onCheckedChange={(enabled) => toggle.mutate(enabled)}
-          />
-          <Button variant="outline" size="sm" onClick={() => setEditing(app)}>
-            <PencilIcon data-icon="inline-start" />
-            정보 편집
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setPolicyOpen(true)}>
-            <ShieldCheckIcon data-icon="inline-start" />
-            접근 정책
-          </Button>
-          {protectedApp ? (
-            <Badge variant="secondary">기본 앱</Badge>
-          ) : (
-            <Button variant="ghost" size="icon-sm" aria-label={`${app.name} 삭제`} onClick={() => setConfirmDelete(true)}>
-              <Trash2Icon />
-            </Button>
-          )}
-        </div>
-      </header>
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+      <div className="flex flex-col gap-2 pt-6">
+        <Button variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2" asChild>
+          <Link to="/admin/applications">
+            <ChevronLeftIcon data-icon="inline-start" />앱 목록
+          </Link>
+        </Button>
+        <PageHeader
+          className="pt-0"
+          title={
+            <span className="flex min-w-0 items-center gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-card">
+                {icon ? <img src={icon} alt="" className="size-full object-contain p-1.5" /> : <span className="text-md font-semibold text-ink-2">{app.name.slice(0, 1)}</span>}
+              </span>
+              <span className="truncate">{app.name}</span>
+            </span>
+          }
+          description={
+            <span className="flex flex-wrap items-center gap-2">
+              <Badge variant={app.enabled ? 'secondary' : 'outline'}>{app.enabled ? '활성' : '비활성'}</Badge>
+              <Badge variant="outline">{PROTOCOL_LABELS[app.protocol] ?? app.protocol}</Badge>
+              <span className="font-mono text-[13px] text-ink-3">{app.slug}</span>
+            </span>
+          }
+          actions={
+            <>
+              <Switch
+                aria-label={`${app.name} 사용`}
+                checked={app.enabled}
+                disabled={toggle.isPending || protectedApp}
+                onCheckedChange={(enabled) => toggle.mutate(enabled)}
+              />
+              <Button variant="outline" onClick={() => setEditing(app)}>
+                <PencilIcon data-icon="inline-start" />
+                정보 편집
+              </Button>
+              <Button variant="outline" onClick={() => setPolicyOpen(true)}>
+                <ShieldCheckIcon data-icon="inline-start" />
+                접근 정책
+              </Button>
+              {protectedApp ? (
+                <Badge variant="secondary">기본 앱</Badge>
+              ) : (
+                <Button variant="destructive-ghost" size="icon" aria-label={`${app.name} 삭제`} onClick={() => setConfirmDelete(true)}>
+                  <Trash2Icon />
+                </Button>
+              )}
+            </>
+          }
+        />
+      </div>
 
       <Tabs defaultValue="sign-on" className="gap-6">
-        <TabsList variant="line">
+        <TabsList>
           <TabsTrigger value="sign-on">로그인 방식</TabsTrigger>
           <TabsTrigger value="assignments">할당</TabsTrigger>
           {['oidc', 'saml', 'wsfed'].includes(app.protocol) ? <TabsTrigger value="entitlements">권한</TabsTrigger> : null}
@@ -178,7 +187,7 @@ export function ApplicationPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{app.name}을(를) 삭제할까요?</AlertDialogTitle>
             <AlertDialogDescription>
-              앱과 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)이 함께 지워지고 되돌릴 수 없습니다. 이 앱으로 로그인하던 사용자는 더 이상 열 수 없습니다.
+              앱과 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)이 함께 지워지고 되돌릴 수 없어요. 이 앱으로 로그인하던 사용자는 더 이상 열 수 없어요.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { ArrowLeftIcon, ImageIcon, UploadIcon } from 'lucide-react'
+import { ChevronLeftIcon, ImageIcon, UploadIcon } from 'lucide-react'
 import { useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,10 +14,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { FieldDescription } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { Field, FieldContent, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
@@ -61,7 +61,7 @@ function title(method: Method, type: Exclude<ClientType, 'service'>): string {
 function explain(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (/[가-힣]/.test(error.message)) return error.message
-    if (error.status === 409) return '같은 값으로 등록된 항목이 이미 있습니다.'
+    if (error.status === 409) return '같은 값으로 등록된 항목이 이미 있어요.'
   }
   return fallback
 }
@@ -73,7 +73,7 @@ export function NewIntegrationPage() {
   const type = parseClientType(search.type)
   if (!method) {
     return (
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6">
         <Alert>
           <AlertDescription>로그인 방식을 먼저 고르세요.</AlertDescription>
         </Alert>
@@ -127,8 +127,8 @@ export function Form({
   const showLaunch = method !== 'api'
 
   function validate(): string | null {
-    if (!name.trim() || name.trim().length > 128) return '앱 이름은 1자에서 128자 사이여야 합니다.'
-    if (!SLUG.test(slug)) return '식별자는 영문 소문자, 숫자, 하이픈만 쓸 수 있고 글자나 숫자로 시작해야 합니다.'
+    if (!name.trim() || name.trim().length > 128) return '앱 이름은 1자에서 128자 사이여야 해요.'
+    if (!SLUG.test(slug)) return '식별자는 영문 소문자, 숫자, 하이픈만 쓸 수 있고 글자나 숫자로 시작해야 해요.'
     if (usesOidc) return oidcDraftProblem(clientType, oidc)
     if (method === 'saml') {
       if (!saml.entityId.trim()) return '서비스 제공자의 엔티티 ID를 넣으세요.'
@@ -210,7 +210,7 @@ export function Form({
       provider = await createProvider()
     } catch (error) {
       setPending(false)
-      setFailure(explain(error, '연동 정보를 만들지 못했습니다. 입력한 주소와 값을 확인하세요.'))
+      setFailure(explain(error, '연동 정보를 만들지 못했어요. 입력한 주소와 값을 확인하세요.'))
       return
     }
     try {
@@ -232,8 +232,8 @@ export function Form({
       setPending(false)
       setFailure(
         error instanceof ApiError && error.status === 409
-          ? '같은 식별자의 앱이 이미 있습니다. 식별자를 바꾸세요.'
-          : explain(error, '앱을 만들지 못했습니다.'),
+          ? '같은 식별자의 앱이 이미 있어요. 식별자를 바꾸세요.'
+          : explain(error, '앱을 만들지 못했어요.'),
       )
       return
     }
@@ -242,7 +242,7 @@ export function Form({
       const form = new FormData()
       form.set('file', logo)
       const uploaded = await fetch(`/api/admin/applications/${slug}/icon`, { method: 'POST', body: form, credentials: 'same-origin' }).catch(() => null)
-      if (!uploaded?.ok) toast.warning('앱은 만들었지만 로고를 올리지 못했습니다. 상세 화면에서 다시 올려 보세요.')
+      if (!uploaded?.ok) toast.warning('앱은 만들었지만 로고를 올리지 못했어요. 상세 화면에서 다시 올려 보세요.')
     }
 
     let enabled = false
@@ -257,12 +257,12 @@ export function Form({
         await apiFetch(`/api/admin/applications/${slug}/enable`, { method: 'POST' })
         enabled = true
       } catch (error) {
-        toast.warning(`앱은 만들었지만 켜지 못했습니다. ${explain(error, '상세 화면에서 다시 켜 보세요.')}`)
+        toast.warning(`앱은 만들었지만 켜지 못했어요. ${explain(error, '상세 화면에서 다시 켜 보세요.')}`)
       }
     }
     await queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] })
     setPending(false)
-    toast.success(enabled ? '앱을 만들고 켰습니다.' : '앱을 만들었습니다.')
+    toast.success(enabled ? '앱을 만들고 켰어요.' : '앱을 만들었어요.')
     if (provider.secret) setCreated({ slug, clientId: provider.clientId, secret: provider.secret })
     else void navigate({ to: '/admin/applications/$slug', params: { slug } })
   }
@@ -273,23 +273,23 @@ export function Form({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      <div className="flex flex-col gap-3">
-        <Button asChild variant="ghost" size="sm" className="self-start">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+      <div className="flex flex-col gap-2 pt-6">
+        <Button variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2" asChild>
           <Link to="/admin/applications">
-            <ArrowLeftIcon data-icon="inline-start" />앱 목록
+            <ChevronLeftIcon data-icon="inline-start" />앱 목록
           </Link>
         </Button>
-        <h1 className="text-xl font-semibold">{wizard ? '통합 마법사' : title(method, type)}</h1>
+        <PageHeader className="pt-0" title={wizard ? '통합 마법사' : title(method, type)} />
       </div>
       {header}
 
       <form onSubmit={submit} noValidate className="flex flex-col gap-6">
         <Section title="일반 설정">
-          <SettingRow title="앱 이름" description="포털과 관리 화면에 보이는 이름입니다.">
+          <SettingRow title="앱 이름" description="포털과 관리 화면에 보이는 이름이에요.">
             <Input id="new-app-name" aria-label="앱 이름" autoComplete="off" maxLength={128} placeholder="내 웹 앱" value={name} onChange={(event) => onName(event.target.value)} />
           </SettingRow>
-          <SettingRow title="식별자" description="주소와 설정에 쓰이는 이름입니다. 만든 뒤에는 바꿀 수 없습니다.">
+          <SettingRow title="식별자" description="주소와 설정에 쓰이는 이름이에요. 만든 뒤에는 바꿀 수 없어요.">
             <Input
               id="new-app-slug"
               aria-label="식별자"
@@ -306,14 +306,14 @@ export function Form({
               }}
             />
           </SettingRow>
-          <SettingRow title="설명" description="포털 앱 카드에 보입니다. 선택 사항입니다.">
+          <SettingRow title="설명" description="포털 앱 카드에 보여요. 선택 사항이에요.">
             <Textarea id="new-app-description" aria-label="설명" rows={2} maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} />
           </SettingRow>
           {method !== 'api' ? (
-            <SettingRow title="로고" description="PNG, JPEG, WebP, GIF, SVG, 1MB 이하입니다. 선택 사항입니다.">
+            <SettingRow title="로고" description="PNG, JPEG, WebP, GIF, SVG, 1MB 이하예요. 선택 사항이에요.">
               <div className="flex items-center gap-3">
-                <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-card">
-                  {logo ? <img src={URL.createObjectURL(logo)} alt="" className="size-full object-contain p-1" /> : <ImageIcon className="text-muted-foreground" />}
+                <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-card">
+                  {logo ? <img src={URL.createObjectURL(logo)} alt="" className="size-full object-contain p-1" /> : <ImageIcon className="text-ink-3" />}
                 </div>
                 <input
                   ref={logoInput}
@@ -324,7 +324,7 @@ export function Form({
                   onChange={(event) => {
                     const file = event.target.files?.[0] ?? null
                     event.target.value = ''
-                    if (file && file.size > 1024 * 1024) setFailure('로고는 1MB 이하여야 합니다.')
+                    if (file && file.size > 1024 * 1024) setFailure('로고는 1MB 이하여야 해요.')
                     else setLogo(file)
                   }}
                 />
@@ -345,10 +345,10 @@ export function Form({
               title={method === 'oidc' ? '로그인 시작 주소' : '실행 주소'}
               description={
                 method === 'bookmark'
-                  ? '포털에서 이 앱을 누르면 열리는 주소입니다.'
+                  ? '포털에서 이 앱을 누르면 열리는 주소예요.'
                   : method === 'oidc'
-                    ? '포털에서 이 앱을 누르면 이 주소로 이동하며, 발급자(iss) 값이 함께 붙습니다. 앱이 이 주소에서 로그인 요청을 시작하면 비밀번호 입력 없이 바로 들어갑니다. 비워 두면 타일을 눌러도 아무 데도 가지 않습니다.'
-                    : '포털에서 이 앱을 누르면 열리는 주소입니다. 선택 사항입니다.'
+                    ? '포털에서 이 앱을 누르면 이 주소로 이동하며, 발급자(iss) 값이 함께 붙어요. 앱이 이 주소에서 로그인 요청을 시작하면 비밀번호 입력 없이 바로 들어가요. 비워 두면 타일을 눌러도 아무 데도 가지 않아요.'
+                    : '포털에서 이 앱을 누르면 열리는 주소예요. 선택 사항이에요.'
               }
             >
               <Input id="new-app-launch" aria-label={method === 'oidc' ? '로그인 시작 주소' : '실행 주소'} type="url" autoComplete="off" spellCheck={false} placeholder="https://" value={launchUrl} onChange={(event) => setLaunchUrl(event.target.value)} />
@@ -359,7 +359,7 @@ export function Form({
         {usesOidc ? (
           <Section title="클라이언트 설정">
             {wizard && method === 'oidc' ? (
-              <SettingRow title="앱 유형" description="유형에 맞게 설정 항목이 정해집니다.">
+              <SettingRow title="앱 유형" description="유형에 맞게 설정 항목이 정해져요.">
                 <RadioGroup
                   value={type}
                   onValueChange={(value) => {
@@ -368,13 +368,15 @@ export function Form({
                   }}
                 >
                   {CLIENT_TYPES.map((entry) => (
-                    <Field key={entry.value} orientation="horizontal">
-                      <RadioGroupItem id={`wizard-type-${entry.value}`} value={entry.value} />
-                      <FieldContent>
-                        <FieldLabel htmlFor={`wizard-type-${entry.value}`}>{entry.label}</FieldLabel>
-                        <FieldDescription>{entry.description}</FieldDescription>
-                      </FieldContent>
-                    </Field>
+                    <FieldLabel key={entry.value} htmlFor={`wizard-type-${entry.value}`}>
+                      <Field orientation="horizontal">
+                        <RadioGroupItem id={`wizard-type-${entry.value}`} value={entry.value} />
+                        <FieldContent>
+                          <FieldTitle>{entry.label}</FieldTitle>
+                          <FieldDescription>{entry.description}</FieldDescription>
+                        </FieldContent>
+                      </Field>
+                    </FieldLabel>
                   ))}
                 </RadioGroup>
               </SettingRow>
@@ -385,25 +387,25 @@ export function Form({
 
         {method === 'saml' ? (
           <Section title="SAML 설정">
-            <SettingRow title="엔티티 ID" description="서비스 제공자(앱)가 자신을 부르는 이름입니다.">
+            <SettingRow title="엔티티 ID" description="서비스 제공자(앱)가 자신을 부르는 이름이에요.">
               <Input id="saml-entity" aria-label="엔티티 ID" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/saml/metadata" value={saml.entityId} onChange={(event) => setSaml({ ...saml, entityId: event.target.value })} />
             </SettingRow>
-            <SettingRow title="ACS 주소" description="로그인 결과(어서션)를 받는 주소입니다. https여야 합니다.">
+            <SettingRow title="ACS 주소" description="로그인 결과(어서션)를 받는 주소예요. https여야 해요.">
               <Input id="saml-acs" aria-label="ACS 주소" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/saml/acs" value={saml.acsUrl} onChange={(event) => setSaml({ ...saml, acsUrl: event.target.value })} />
             </SettingRow>
-            <SettingRow title="서명 인증서" description="앱이 로그인 요청에 서명할 때 쓰는 RSA 인증서(PEM)입니다.">
-              <Textarea id="saml-cert" aria-label="서명 인증서" rows={6} spellCheck={false} className="font-mono text-xs md:text-xs" placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----'} value={saml.certificate} onChange={(event) => setSaml({ ...saml, certificate: event.target.value })} />
-              <FieldDescription>이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나옵니다.</FieldDescription>
+            <SettingRow title="서명 인증서" description="앱이 로그인 요청에 서명할 때 쓰는 RSA 인증서(PEM)예요.">
+              <Textarea id="saml-cert" aria-label="서명 인증서" rows={6} spellCheck={false} className="font-mono text-xs" placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----'} value={saml.certificate} onChange={(event) => setSaml({ ...saml, certificate: event.target.value })} />
+              <FieldDescription>이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나와요.</FieldDescription>
             </SettingRow>
           </Section>
         ) : null}
 
         {method === 'wsfed' ? (
           <Section title="WS-Federation 설정">
-            <SettingRow title="Realm" description="앱이 자신을 부르는 식별 값(wtrealm)입니다.">
+            <SettingRow title="Realm" description="앱이 자신을 부르는 식별 값(wtrealm)이에요.">
               <Input id="wsfed-realm" aria-label="Realm" autoComplete="off" spellCheck={false} placeholder="urn:corp:app" value={wsfed.realm} onChange={(event) => setWsfed({ ...wsfed, realm: event.target.value })} />
             </SettingRow>
-            <SettingRow title="회신 주소" description="로그인 결과 토큰을 돌려보낼 주소입니다. https여야 합니다.">
+            <SettingRow title="회신 주소" description="로그인 결과 토큰을 돌려보낼 주소예요. https여야 해요.">
               <Input id="wsfed-reply" aria-label="회신 주소" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/wsfed" value={wsfed.replyUrl} onChange={(event) => setWsfed({ ...wsfed, replyUrl: event.target.value })} />
             </SettingRow>
           </Section>
@@ -411,7 +413,7 @@ export function Form({
 
         {method === 'swa' ? (
           <Section title="SWA 설정">
-            <SettingRow title="사이트 주소" description="로그인 화면이 있는 사이트의 origin입니다. 이 사이트에서만 자동 로그인이 동작합니다.">
+            <SettingRow title="사이트 주소" description="로그인 화면이 있는 사이트의 origin이에요. 이 사이트에서만 자동 로그인이 동작해요.">
               <Input id="swa-origin" aria-label="사이트 주소" autoComplete="off" spellCheck={false} placeholder="https://legacy.example.com" value={swaOrigin} onChange={(event) => setSwaOrigin(event.target.value)} />
             </SettingRow>
           </Section>
@@ -419,7 +421,7 @@ export function Form({
 
         {method !== 'api' ? (
           <Section title="할당">
-            <SettingRow title="접근 허용 대상" description="이 앱을 열 수 있는 사람입니다. 만든 뒤 상세 화면에서 바꿀 수 있습니다.">
+            <SettingRow title="접근 허용 대상" description="이 앱을 열 수 있는 사람이에요. 만든 뒤 상세 화면에서 바꿀 수 있어요.">
               <AssignmentChooser
                 choice={choice}
                 onChoice={setChoice}
@@ -433,7 +435,7 @@ export function Form({
           </Section>
         ) : (
           <Alert>
-            <AlertDescription>API 서비스 앱은 사용자에게 보이지 않습니다. 만든 뒤 바로 켜지고, 비밀키를 한 번 보여 드립니다.</AlertDescription>
+            <AlertDescription>API 서비스 앱은 사용자에게 보이지 않아요. 만든 뒤 바로 켜지고, 비밀키를 한 번 보여 드려요.</AlertDescription>
           </Alert>
         )}
 
@@ -478,22 +480,22 @@ export function SecretDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>클라이언트 비밀키를 저장하세요</DialogTitle>
-          <DialogDescription>이 키는 지금만 볼 수 있습니다. 닫으면 다시 볼 수 없고, 잃어버리면 새로 발급해야 합니다.</DialogDescription>
+          <DialogDescription>이 키는 지금만 볼 수 있어요. 닫으면 다시 볼 수 없고, 잃어버리면 새로 발급해야 해요.</DialogDescription>
         </DialogHeader>
         {created ? (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
-              <span className="text-sm font-medium">클라이언트 ID</span>
+              <span className="text-sm font-medium text-ink">클라이언트 ID</span>
               <CopyField label="클라이언트 ID" value={created.clientId} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <span className="text-sm font-medium">클라이언트 비밀키</span>
+              <span className="text-sm font-medium text-ink">클라이언트 비밀키</span>
               <CopyField label="클라이언트 비밀키" value={created.secret ?? ''} />
             </div>
           </div>
         ) : null}
         <DialogFooter>
-          <Button onClick={onClose}>저장했습니다</Button>
+          <Button onClick={onClose}>저장했어요</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

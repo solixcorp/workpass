@@ -55,14 +55,14 @@ export function MfaSection() {
   if (error) {
     return (
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-medium text-muted-foreground">2차 인증</h2>
+        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">2차 인증</h2>
         <Alert variant="destructive">
-          <AlertDescription>2차 인증 정보를 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>2차 인증 정보를 불러오지 못했어요.</AlertDescription>
         </Alert>
       </section>
     )
   }
-  if (isPending) return <Skeleton className="h-48 rounded-xl" />
+  if (isPending) return <Skeleton className="h-48 rounded-lg" />
 
   const open = (key: string) => {
     if (key === 'totp' || key === 'otp' || key === 'hotp') setFlow({ kind: key })
@@ -71,8 +71,8 @@ export function MfaSection() {
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <h2 className="text-sm font-medium text-muted-foreground">{data.title}</h2>
-        <p className="text-sm text-muted-foreground">{data.description}</p>
+        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">{data.title}</h2>
+        <p className="text-[13px] text-ink-2">{data.description}</p>
       </div>
       {data.mustEnroll ? (
         <Alert>
@@ -82,30 +82,21 @@ export function MfaSection() {
       ) : null}
       <ItemGroup className="gap-2">
         {data.methods.map((method) => (
-          <Item
-            key={method.key}
-            variant="outline"
-            className={method.state === 'enrolled' ? 'border-green-600/40 bg-green-50/60 dark:border-green-500/40 dark:bg-green-950/20' : undefined}
-          >
+          <Item key={method.key} variant="outline">
             <ItemMedia variant="icon">
               {method.state === 'enrolled' ? (
-                <CheckIcon className="text-green-700 dark:text-green-400" />
+                <CheckIcon className="text-ok-text" />
               ) : (
-                <CircleIcon className="text-muted-foreground" />
+                <CircleIcon className="text-ink-3" />
               )}
             </ItemMedia>
             <ItemContent>
               <ItemTitle>
                 {method.label}
                 {method.state === 'enrolled' ? (
-                  <Badge className="bg-green-600 text-white hover:bg-green-600 dark:bg-green-500 dark:text-green-950">
-                    <CheckIcon data-icon="inline-start" />
-                    {method.stateLabel}
-                  </Badge>
+                  <Badge variant="success">{method.stateLabel}</Badge>
                 ) : (
-                  <Badge variant="outline" className="text-muted-foreground">
-                    {method.stateLabel}
-                  </Badge>
+                  <Badge variant="outline">{method.stateLabel}</Badge>
                 )}
               </ItemTitle>
               <ItemDescription>{method.description}</ItemDescription>
@@ -143,7 +134,7 @@ export function MfaSection() {
             </Button>
           ) : null}
           {data.disable.blockedReason ? (
-            <span className="text-sm text-muted-foreground">{data.disable.blockedReason}</span>
+            <span className="text-[13px] text-ink-2">{data.disable.blockedReason}</span>
           ) : null}
         </div>
       ) : null}
@@ -211,12 +202,12 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
     }
     setError(
       result === 'invalid'
-        ? '비밀번호가 올바르지 않습니다.'
+        ? '비밀번호가 올바르지 않아요.'
         : result === 'rate_limited'
-          ? '시도가 너무 많습니다. 잠시 후 다시 시도하세요.'
+          ? '시도가 너무 많아요. 잠시 후 다시 시도하세요.'
           : result === 'no_password'
-            ? '이 계정에는 확인할 비밀번호가 없습니다. 관리자에게 문의하세요.'
-            : '확인하지 못했습니다. 잠시 후 다시 시도하세요.',
+            ? '이 계정에는 확인할 비밀번호가 없어요. 관리자에게 문의하세요.'
+            : '확인하지 못했어요. 잠시 후 다시 시도하세요.',
     )
   }
 
@@ -227,7 +218,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
       await apiFetch('/api/mfa/gate/code/start', { method: 'POST' })
       setSent(true)
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : '코드를 보내지 못했습니다.')
+      setError(caught instanceof ApiError ? caught.message : '코드를 보내지 못했어요.')
     }
     setPending(false)
   }
@@ -242,7 +233,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
       setSent(false)
       await refresh()
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : '확인하지 못했습니다.')
+      setError(caught instanceof ApiError ? caught.message : '확인하지 못했어요.')
     }
     setPending(false)
   }
@@ -312,7 +303,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
             </form>
           ) : (
             <div className="flex flex-col gap-4">
-              <p className="text-sm text-muted-foreground">등록된 인증 수단이 아직 없어서, 계정 이메일로 확인 코드를 보냅니다.</p>
+              <p className="text-sm text-ink-2">등록된 인증 수단이 아직 없어서, 계정 이메일로 확인 코드를 보내요.</p>
               {error ? <FieldError>{error}</FieldError> : null}
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={close}>취소</Button>
@@ -340,18 +331,18 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
                 key={item.key}
                 type="button"
                 variant="outline"
-                className="h-auto justify-start px-3 py-2.5 text-left"
+                className="h-auto justify-start rounded-md px-3.5 py-2.5 text-left whitespace-normal"
                 onClick={() => setSelected(item.key)}
               >
                 <span className="flex flex-col items-start gap-0.5">
                   <span className="text-sm font-medium">{item.label}</span>
                   {item.description ? (
-                    <span className="text-xs font-normal text-muted-foreground">{item.description}</span>
+                    <span className="text-[13px] leading-[1.45] font-normal text-ink-2">{item.description}</span>
                   ) : null}
                 </span>
               </Button>
             ))}
-            <Button type="button" variant="ghost" className="text-muted-foreground" onClick={close}>
+            <Button type="button" variant="ghost" className="text-ink-2" onClick={close}>
               {ui.alternatives[0]?.label}
             </Button>
           </div>
@@ -382,22 +373,22 @@ function HotpTokenRow({
   const verify = useMutation({
     mutationFn: () => apiFetch('/api/mfa/hotp/verify', { method: 'POST', body: JSON.stringify({ tokenId: id, code }) }),
     onSuccess: () => {
-      toast.success('토큰을 인증했습니다.')
+      toast.success('토큰을 인증했어요.')
       setVerifyOpen(false)
       setCode('')
       setVerifyError(null)
       return queryClient.invalidateQueries({ queryKey: enrollmentKey })
     },
-    onError: () => setVerifyError('코드가 올바르지 않습니다. 토큰의 새 코드를 입력하세요.'),
+    onError: () => setVerifyError('코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.'),
   })
   const remove = useMutation({
     mutationFn: () => apiFetch(`/api/mfa/hotp/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
-      toast.success('토큰을 삭제했습니다.')
+      toast.success('토큰을 삭제했어요.')
       return queryClient.invalidateQueries({ queryKey: enrollmentKey })
     },
     onError: (cause: unknown) =>
-      toast.error(cause instanceof ApiError ? cause.message : '토큰을 삭제하지 못했습니다.'),
+      toast.error(cause instanceof ApiError ? cause.message : '토큰을 삭제하지 못했어요.'),
     onSettled: () => setConfirmRemove(false),
   })
   return (
@@ -408,14 +399,14 @@ function HotpTokenRow({
       </ItemContent>
       <ItemActions>
         {!verified ? <Button variant="outline" size="sm" onClick={() => setVerifyOpen(true)}>인증 계속</Button> : null}
-        <Button variant="ghost" size="icon-sm" aria-label={`${label} ${removeLabel}`} disabled={remove.isPending} onClick={() => setConfirmRemove(true)}>
+        <Button variant="destructive-ghost" size="icon-sm" aria-label={`${label} ${removeLabel}`} disabled={remove.isPending} onClick={() => setConfirmRemove(true)}>
           <Trash2Icon />
         </Button>
       </ItemActions>
       <ConfirmDialog
         open={confirmRemove}
         title="이 보안 토큰을 삭제할까요?"
-        description="삭제하면 이 토큰의 코드로는 더 이상 추가 인증을 할 수 없고, 되돌릴 수 없습니다. 이름과 등록일이 맞는지 확인하세요."
+        description="삭제하면 이 토큰의 코드로는 더 이상 추가 인증을 할 수 없고, 되돌릴 수 없어요. 이름과 등록일이 맞는지 확인하세요."
         details={[{ label: '이름', value: label }, { label: '등록일', value: formatDateTime(createdAt) }, { label: '상태', value: verified ? '인증됨' : '확인 대기' }]}
         confirmLabel="삭제"
         pending={remove.isPending}
@@ -497,10 +488,10 @@ function BackupCodes({ view, codes }: { view: EnrollmentView; codes: string[] })
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium">{view.labels.backupTitle}</p>
-        <p className="text-sm text-muted-foreground">{view.labels.backupBody}</p>
+        <p className="text-sm font-semibold text-ink">{view.labels.backupTitle}</p>
+        <p className="text-[13px] text-ink-2">{view.labels.backupBody}</p>
       </div>
-      <ul className="grid grid-cols-2 gap-2 rounded-lg bg-muted p-3 font-mono text-sm">
+      <ul className="grid grid-cols-2 gap-2 rounded-md border bg-tint px-3.5 py-3 font-mono text-[13px]">
         {codes.map((code) => (
           <li key={code}>{code}</li>
         ))}
@@ -548,7 +539,7 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
     setPending(false)
     const enrolled = result.data
     if (result.error || !enrolled || enrolled.method !== 'totp') {
-      setError(message(result.error, '인증 앱 등록을 시작하지 못했습니다.'))
+      setError(message(result.error, '인증 앱 등록을 시작하지 못했어요.'))
       if (result.error?.status === 403) await refresh()
       return
     }
@@ -563,7 +554,7 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
     const result = await authClient.twoFactor.verifyTotp({ code })
     setPending(false)
     if (result.error) {
-      setError('코드가 올바르지 않습니다. 앱에 표시된 최신 코드를 입력하세요.')
+      setError('코드가 올바르지 않아요. 앱에 표시된 최신 코드를 입력하세요.')
       setCode('')
       return
     }
@@ -577,7 +568,7 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
         <DialogHeader>
           <DialogTitle>인증 앱 등록</DialogTitle>
           <DialogDescription>
-            {finished ? '등록을 마쳤습니다.' : setup ? view.labels.totpScan : '인증 앱을 쓰려면 먼저 등록을 시작하세요.'}
+            {finished ? '등록을 마쳤어요.' : setup ? view.labels.totpScan : '인증 앱을 쓰려면 먼저 등록을 시작하세요.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -586,13 +577,13 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
         ) : setup ? (
           <form id="mfa-totp-confirm" onSubmit={confirm} noValidate>
             <FieldGroup>
-              <div className="flex justify-center rounded-lg bg-white p-4">
+              <div className="flex justify-center rounded-md border bg-white p-4">
                 <QRCodeSVG value={setup.uri} size={168} />
               </div>
               <Field>
                 <FieldLabel>{view.labels.totpManual}</FieldLabel>
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-xs">{setup.secret}</code>
+                  <code className="min-w-0 flex-1 truncate rounded-md bg-tint px-2.5 py-1.5 font-mono text-xs">{setup.secret}</code>
                   <CopyButton text={setup.secret} label={view.labels.copy} />
                 </div>
               </Field>
@@ -648,7 +639,7 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
       await apiFetch('/api/mfa/otp/start', { method: 'POST' })
       setStep(2)
     } catch (cause) {
-      setError(message(cause instanceof ApiError ? cause : null, '인증 코드를 보내지 못했습니다.'))
+      setError(message(cause instanceof ApiError ? cause : null, '인증 코드를 보내지 못했어요.'))
       if (cause instanceof ApiError && cause.status === 403) await refresh()
     } finally {
       setPending(false)
@@ -667,11 +658,11 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
       await refresh()
       onClose()
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 429) setError('시도 횟수를 넘었습니다. 처음부터 다시 시작하세요.')
+      if (cause instanceof ApiError && cause.status === 429) setError('시도 횟수를 넘었어요. 처음부터 다시 시작하세요.')
       else if (cause instanceof ApiError && cause.status === 400) {
-        setError('코드가 올바르지 않습니다. 최신 코드를 입력하세요.')
+        setError('코드가 올바르지 않아요. 최신 코드를 입력하세요.')
         setCode('')
-      } else setError(message(cause instanceof ApiError ? cause : null, '일회용 코드를 켜지 못했습니다.'))
+      } else setError(message(cause instanceof ApiError ? cause : null, '일회용 코드를 켜지 못했어요.'))
     } finally {
       setPending(false)
     }
@@ -702,7 +693,7 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
         <form id="mfa-otp" onSubmit={step === 1 ? start : confirm} noValidate>
           <FieldGroup>
             {step === 1 ? <PasswordField view={view} value={password} onChange={setPassword} /> : <>
-              <p className="text-sm text-muted-foreground">등록된 휴대폰(또는 계정 이메일)으로 코드를 보냈습니다. 10분 안에 입력하세요.</p>
+              <p className="text-sm text-ink-2">등록된 휴대폰(또는 계정 이메일)으로 코드를 보냈어요. 10분 안에 입력하세요.</p>
               <Field data-invalid={error ? true : undefined}>
                 <FieldLabel htmlFor="mfa-otp-code">인증 코드</FieldLabel>
                 <CodeInput id="mfa-otp-code" value={code} onChange={setCode} />
@@ -752,7 +743,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
       setToken({ secret: result.secretBase32, tokenId: result.tokenId })
       await refresh()
     } catch (cause) {
-      setError('토큰을 등록하지 못했습니다.')
+      setError('토큰을 등록하지 못했어요.')
       if (cause instanceof ApiError && cause.status === 403) await refresh()
     } finally {
       setPending(false)
@@ -768,7 +759,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
       setDone(true)
       await refresh()
     } catch {
-      setError('코드가 올바르지 않습니다. 토큰의 새 코드를 입력하세요.')
+      setError('코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.')
       setCode('')
     } finally {
       setPending(false)
@@ -781,7 +772,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
         <DialogHeader>
           <DialogTitle>보안 토큰 추가</DialogTitle>
           <DialogDescription>
-            {done ? '토큰을 확인했습니다.' : token ? '토큰 키를 토큰에 등록한 뒤, 토큰이 보여주는 코드를 입력하세요.' : view.methods.find((m) => m.key === 'hotp')?.description}
+            {done ? '토큰을 확인했어요.' : token ? '토큰 키를 토큰에 등록한 뒤, 토큰이 보여주는 코드를 입력하세요.' : view.methods.find((m) => m.key === 'hotp')?.description}
           </DialogDescription>
         </DialogHeader>
 
@@ -791,10 +782,10 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
               <Field>
                 <FieldLabel>{view.labels.hotpSecret}</FieldLabel>
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-xs">{token.secret}</code>
+                  <code className="min-w-0 flex-1 truncate rounded-md bg-tint px-2.5 py-1.5 font-mono text-xs">{token.secret}</code>
                   <CopyButton text={token.secret} label={view.labels.copy} />
                 </div>
-                <FieldDescription>이 키는 지금만 볼 수 있습니다.</FieldDescription>
+                <FieldDescription>이 키는 지금만 볼 수 있어요.</FieldDescription>
               </Field>
               <Field data-invalid={error ? true : undefined}>
                 <FieldLabel htmlFor="mfa-hotp-code">{view.labels.hotpVerify}</FieldLabel>
@@ -857,7 +848,7 @@ function BackupDialog({ view, open, onClose }: { view: EnrollmentView; open: boo
     } as { password: string })
     setPending(false)
     if (result.error || !result.data?.backupCodes) {
-      setError(message(result.error, '백업 코드를 만들지 못했습니다.'))
+      setError(message(result.error, '백업 코드를 만들지 못했어요.'))
       return
     }
     setCodes(result.data.backupCodes)
@@ -910,10 +901,10 @@ function DisableDialog({ view, open, onClose }: { view: EnrollmentView; open: bo
     } as { password: string })
     setPending(false)
     if (result.error) {
-      setError(message(result.error, '끄지 못했습니다.'))
+      setError(message(result.error, '끄지 못했어요.'))
       return
     }
-    toast.success('2차 인증을 껐습니다.')
+    toast.success('2차 인증을 껐어요.')
     setPassword('')
     await refresh()
     onClose()

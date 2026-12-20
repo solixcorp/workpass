@@ -45,24 +45,24 @@ export function TrustedDevicesSection() {
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-sm font-medium text-muted-foreground">신뢰한 기기</h2>
+        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">신뢰한 기기</h2>
         {active.length > 1 ? (
-          <Button variant="outline" size="sm" onClick={() => setTarget({ id: null, label: '모든 기기' })}>
+          <Button variant="destructive-ghost" size="sm" onClick={() => setTarget({ id: null, label: '모든 기기' })}>
             모두 해제
           </Button>
         ) : null}
       </div>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>신뢰한 기기를 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>신뢰한 기기를 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-16 rounded-xl" />
+        <Skeleton className="h-16 rounded-lg" />
       ) : active.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>신뢰한 기기가 없습니다</EmptyTitle>
-            <EmptyDescription>로그인할 때 이 기기를 신뢰하면 한동안 추가 인증을 건너뜁니다.</EmptyDescription>
+            <EmptyTitle>신뢰한 기기가 없어요</EmptyTitle>
+            <EmptyDescription>로그인할 때 이 기기를 신뢰하면 한동안 추가 인증을 건너뛰어요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -80,7 +80,7 @@ export function TrustedDevicesSection() {
               </ItemContent>
               <ItemActions>
                 <Button
-                  variant="ghost"
+                  variant="destructive-ghost"
                   size="icon-sm"
                   aria-label={`${device.label || '기기'} 신뢰 해제`}
                   onClick={() => setTarget({ id: device.id, label: device.label || '이 기기' })}
@@ -115,7 +115,7 @@ function RevokeDialog({
         body: JSON.stringify({ password }),
       }),
     onSuccess: async () => {
-      toast.success('신뢰를 해제했습니다.')
+      toast.success('신뢰를 해제했어요.')
       setPassword('')
       setFailure(null)
       onClose()
@@ -123,11 +123,11 @@ function RevokeDialog({
     },
     onError: (cause: unknown) => {
       if (cause instanceof ApiError && cause.status === 409) {
-        setFailure('이 계정은 비밀번호 확인을 쓸 수 없습니다. 관리자에게 신뢰한 기기 해제를 요청하세요.')
+        setFailure('이 계정은 비밀번호 확인을 쓸 수 없어요. 관리자에게 신뢰한 기기 해제를 요청하세요.')
       } else if (cause instanceof ApiError && (cause.status === 400 || cause.status === 401 || cause.status === 403)) {
-        setFailure('비밀번호가 올바르지 않습니다.')
+        setFailure('비밀번호가 올바르지 않아요.')
       } else {
-        setFailure('해제하지 못했습니다.')
+        setFailure('해제하지 못했어요.')
       }
     },
   })
@@ -143,7 +143,7 @@ function RevokeDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{target?.label} 신뢰 해제</DialogTitle>
-          <DialogDescription>해제하면 다음 로그인부터 이 기기에서도 추가 인증을 합니다. 계정 비밀번호로 확인합니다.</DialogDescription>
+          <DialogDescription>해제하면 다음 로그인부터 이 기기에서도 추가 인증을 해요. 계정 비밀번호로 확인해요.</DialogDescription>
         </DialogHeader>
         <form id="revoke-device" onSubmit={submit} noValidate>
           <FieldGroup>

@@ -1,4 +1,5 @@
 import { ConfirmAction } from '@/components/confirm-dialog'
+import { PageHeader } from '@/components/page'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -58,8 +59,8 @@ function message(cause: unknown, fallback: string) {
 
 export function AccessRequestsAdminPage() {
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
-      <h1 className="text-2xl font-semibold">접근 요청 관리</h1>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader title="접근 요청 관리" description="검토 규칙을 정하고, 요청을 받을 앱을 연결하고, 들어온 요청을 살펴봐요." />
       <RulesSection />
       <BindingsSection />
       <RequestsSection />
@@ -82,18 +83,18 @@ function RulesSection() {
   const remove = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/access-request-rules/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('규칙을 삭제했습니다.')
+      toast.success('규칙을 삭제했어요.')
       await queryClient.invalidateQueries({ queryKey: rulesKey })
     },
-    onError: (cause: unknown) => toast.error(message(cause, '규칙이 앱에 연결돼 있으면 삭제할 수 없습니다.')),
+    onError: (cause: unknown) => toast.error(message(cause, '규칙이 앱에 연결돼 있으면 삭제할 수 없어요.')),
   })
 
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="text-sm font-medium text-muted-foreground">검토 규칙</h2>
-          <p className="text-sm text-muted-foreground">누가, 몇 명이 요청을 승인하는지 정합니다.</p>
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">검토 규칙</h2>
+          <p className="text-[13px] text-ink-2">누가, 몇 명이 요청을 승인하는지 정해요.</p>
         </div>
         <Button variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
           <PlusIcon data-icon="inline-start" />규칙 추가
@@ -101,15 +102,15 @@ function RulesSection() {
       </div>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>규칙을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>규칙을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : data!.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>검토 규칙이 없습니다</EmptyTitle>
-            <EmptyDescription>규칙을 만들고 앱에 연결하면 사용자가 그 앱의 접근을 요청할 수 있습니다.</EmptyDescription>
+            <EmptyTitle>검토 규칙이 없어요</EmptyTitle>
+            <EmptyDescription>규칙을 만들고 앱에 연결하면 사용자가 그 앱의 접근을 요청할 수 있어요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -125,7 +126,7 @@ function RulesSection() {
               <ItemActions>
                 <ConfirmAction
                   title="이 규칙을 삭제할까요?"
-                  description="이 규칙에 연결된 앱은 접근 요청을 받을 수 없게 됩니다. 이미 대기 중인 요청은 남을 수 있습니다."
+                  description="이 규칙에 연결된 앱은 접근 요청을 받을 수 없게 돼요. 이미 대기 중인 요청은 남을 수 있어요."
                   details={[{ label: '규칙', value: rule.name }]}
                   confirmLabel="삭제"
                   onConfirm={() => remove.mutate(rule.id)}
@@ -180,7 +181,7 @@ function CreateRuleDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
         body: JSON.stringify({ name: name.trim(), minReviewers: Number(min), minReviewersPerGroup: perGroup, reviewerUsers: users, reviewerGroups: groups }),
       }),
     onSuccess: async () => {
-      toast.success('규칙을 만들었습니다.')
+      toast.success('규칙을 만들었어요.')
       setName('')
       setMin('1')
       setPerGroup(false)
@@ -190,7 +191,7 @@ function CreateRuleDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: rulesKey })
     },
-    onError: (cause: unknown) => setFailure(message(cause, '규칙을 만들지 못했습니다.')),
+    onError: (cause: unknown) => setFailure(message(cause, '규칙을 만들지 못했어요.')),
   })
 
   const toggle = (list: string[], set: (next: string[]) => void, id: string, on: boolean) =>
@@ -215,7 +216,7 @@ function CreateRuleDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>검토 규칙 추가</DialogTitle>
-          <DialogDescription>요청자는 자기 요청을 검토할 수 없습니다.</DialogDescription>
+          <DialogDescription>요청자는 자기 요청을 검토할 수 없어요.</DialogDescription>
         </DialogHeader>
         <form id="create-rule" onSubmit={submit} noValidate className="max-h-[60vh] overflow-y-auto pr-1">
           <FieldGroup>
@@ -244,15 +245,15 @@ function CreateRuleDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
             <Field orientation="horizontal">
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <FieldLabel htmlFor="rule-per-group">모든 검토 그룹의 승인 필요</FieldLabel>
-                <FieldDescription>선택한 그룹마다 정한 인원이 승인해야 합니다. 직접 지정한 검토자의 승인만으로는 충족되지 않습니다.</FieldDescription>
-                {perGroup ? <FieldDescription>여러 그룹에 속한 검토자의 승인은 각 소속 그룹에 반영됩니다.</FieldDescription> : null}
+                <FieldDescription>선택한 그룹마다 정한 인원이 승인해야 해요. 직접 지정한 검토자의 승인만으로는 충족되지 않아요.</FieldDescription>
+                {perGroup ? <FieldDescription>여러 그룹에 속한 검토자의 승인은 각 소속 그룹에 반영돼요.</FieldDescription> : null}
               </div>
               <Switch id="rule-per-group" checked={perGroup} onCheckedChange={setPerGroup} />
             </Field>
             <FieldSet>
               <FieldLegend variant="label">검토 그룹</FieldLegend>
               {(groupList.data?.groups ?? []).length === 0 ? (
-                <FieldDescription>그룹이 없습니다.</FieldDescription>
+                <FieldDescription>그룹이 없어요.</FieldDescription>
               ) : (
                 groupList.data!.groups.map((group) => (
                   <Item key={group.id} variant="outline" size="sm">
@@ -313,10 +314,10 @@ function BindingsSection() {
   const remove = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/access-request-bindings/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('요청 설정을 해제했습니다.')
+      toast.success('요청 설정을 해제했어요.')
       await queryClient.invalidateQueries({ queryKey: bindingsKey })
     },
-    onError: () => toast.error('해제하지 못했습니다.'),
+    onError: () => toast.error('해제하지 못했어요.'),
   })
 
   const ruleName = (id: string) => rules.data?.find((rule) => rule.id === id)?.name ?? '—'
@@ -325,8 +326,8 @@ function BindingsSection() {
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="text-sm font-medium text-muted-foreground">요청을 받는 앱</h2>
-          <p className="text-sm text-muted-foreground">규칙을 앱에 연결하면 사용자의 접근 요청 화면에 그 앱이 나타납니다.</p>
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">요청을 받는 앱</h2>
+          <p className="text-[13px] text-ink-2">규칙을 앱에 연결하면 사용자의 접근 요청 화면에 그 앱이 나타나요.</p>
         </div>
         <Button variant="outline" size="sm" disabled={(rules.data ?? []).length === 0} onClick={() => setCreateOpen(true)}>
           <PlusIcon data-icon="inline-start" />앱 연결
@@ -334,49 +335,47 @@ function BindingsSection() {
       </div>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>연결된 앱을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>연결된 앱을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : data!.length === 0 ? (
-        <p className="text-sm text-muted-foreground">연결된 앱이 없습니다.</p>
+        <p className="py-8 text-center text-sm text-ink-2">연결된 앱이 없어요.</p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>앱</TableHead>
-                <TableHead>규칙</TableHead>
-                <TableHead>최대 사용 기간</TableHead>
-                <TableHead>검토 대기</TableHead>
-                <TableHead className="w-12" />
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>앱</TableHead>
+              <TableHead>규칙</TableHead>
+              <TableHead>최대 사용 기간</TableHead>
+              <TableHead>검토 대기</TableHead>
+              <TableHead className="w-12" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data!.map((binding) => (
+              <TableRow key={binding.id}>
+                <TableCell className="font-mono text-xs">{binding.subject}</TableCell>
+                <TableCell>{ruleName(binding.ruleId)}</TableCell>
+                <TableCell className="tabular-nums">{formatDuration(binding.maxGrantedExpirySeconds)}</TableCell>
+                <TableCell className="tabular-nums">{formatDuration(binding.pendingExpirySeconds)}</TableCell>
+                <TableCell>
+                  <ConfirmAction
+                    title="이 연결을 해제할까요?"
+                    description="이 앱은 더 이상 이 규칙으로 접근 요청을 받지 않아요."
+                    details={[{ label: '앱', value: binding.subject }, { label: '규칙', value: ruleName(binding.ruleId) }]}
+                    confirmLabel="해제"
+                    onConfirm={() => remove.mutate(binding.id)}
+                  >
+                    <Button variant="ghost" size="icon-sm" aria-label={`${binding.subject} 연결 해제`}>
+                      <Trash2Icon />
+                    </Button>
+                  </ConfirmAction>
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data!.map((binding) => (
-                <TableRow key={binding.id}>
-                  <TableCell className="font-mono text-xs">{binding.subject}</TableCell>
-                  <TableCell>{ruleName(binding.ruleId)}</TableCell>
-                  <TableCell>{formatDuration(binding.maxGrantedExpirySeconds)}</TableCell>
-                  <TableCell>{formatDuration(binding.pendingExpirySeconds)}</TableCell>
-                  <TableCell>
-                    <ConfirmAction
-                      title="이 연결을 해제할까요?"
-                      description="이 앱은 더 이상 이 규칙으로 접근 요청을 받지 않습니다."
-                      details={[{ label: '앱', value: binding.subject }, { label: '규칙', value: ruleName(binding.ruleId) }]}
-                      confirmLabel="해제"
-                      onConfirm={() => remove.mutate(binding.id)}
-                    >
-                      <Button variant="ghost" size="icon-sm" aria-label={`${binding.subject} 연결 해제`}>
-                        <Trash2Icon />
-                      </Button>
-                    </ConfirmAction>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </Table>
       )}
       <CreateBindingDialog open={createOpen} onOpenChange={setCreateOpen} rules={rules.data ?? []} />
     </section>
@@ -411,13 +410,13 @@ function CreateBindingDialog({
         body: JSON.stringify({ subject, ruleId, maxGrantedExpirySeconds: Number(maxHours) * 3600 }),
       }),
     onSuccess: async () => {
-      toast.success('앱을 연결했습니다.')
+      toast.success('앱을 연결했어요.')
       setSubject('')
       setFailure(null)
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: bindingsKey })
     },
-    onError: (cause: unknown) => setFailure(message(cause, '연결하지 못했습니다.')),
+    onError: (cause: unknown) => setFailure(message(cause, '연결하지 못했어요.')),
   })
 
   function submit(event: FormEvent) {
@@ -436,7 +435,7 @@ function CreateBindingDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>요청을 받을 앱 연결</DialogTitle>
-          <DialogDescription>승인되면 정한 기간 동안만 앱을 열 수 있습니다. 앱 접근 정책의 그룹 제한을 넘어서는 일시 허용입니다.</DialogDescription>
+          <DialogDescription>승인되면 정한 기간 동안만 앱을 열 수 있어요. 앱 접근 정책의 그룹 제한을 넘어서는 일시 허용이에요.</DialogDescription>
         </DialogHeader>
         <form id="create-binding" onSubmit={submit} noValidate>
           <FieldGroup>
@@ -478,7 +477,7 @@ function CreateBindingDialog({
               <FieldLabel htmlFor="binding-hours">최대 사용 기간</FieldLabel>
               <div className="flex items-center gap-2">
                 <Input id="binding-hours" type="number" inputMode="numeric" className="w-28" min={1} max={720} value={maxHours} onChange={(event) => setMaxHours(event.target.value)} />
-                <span className="text-sm text-muted-foreground">시간</span>
+                <span className="text-sm text-ink-2">시간</span>
               </div>
               {failure ? <FieldError>{failure}</FieldError> : null}
             </Field>
@@ -508,63 +507,61 @@ function RequestsSection() {
   const revoke = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/access-requests/${id}/revoke`, { method: 'POST', body: '{}' }),
     onSuccess: async () => {
-      toast.success('허용을 회수했습니다.')
+      toast.success('허용을 회수했어요.')
       await queryClient.invalidateQueries({ queryKey: requestsKey })
     },
-    onError: () => toast.error('회수하지 못했습니다.'),
+    onError: () => toast.error('회수하지 못했어요.'),
   })
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">전체 요청</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">전체 요청</h2>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>요청 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>요청 목록을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-20 rounded-lg" />
       ) : data!.length === 0 ? (
-        <p className="text-sm text-muted-foreground">아직 요청이 없습니다.</p>
+        <p className="py-8 text-center text-sm text-ink-2">아직 요청이 없어요.</p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>앱</TableHead>
-                <TableHead>사유</TableHead>
-                <TableHead>상태</TableHead>
-                <TableHead>요청일</TableHead>
-                <TableHead className="w-20" />
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>앱</TableHead>
+              <TableHead>사유</TableHead>
+              <TableHead>상태</TableHead>
+              <TableHead>요청일</TableHead>
+              <TableHead className="w-20" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data!.map((request) => (
+              <TableRow key={request.id}>
+                <TableCell className="font-medium">{subjectLabel(request.subject, null)}</TableCell>
+                <TableCell className="max-w-xs truncate text-ink-2">{request.justification}</TableCell>
+                <TableCell>
+                  <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(request.createdAt)}</TableCell>
+                <TableCell>
+                  {request.status === 'approved' ? (
+                    <ConfirmAction
+                      title="승인한 접근을 회수할까요?"
+                      description="이 사용자는 바로 해당 앱 접근을 잃어요. 이미 앱에서 열어 둔 세션은 앱이 확인할 때까지 남을 수 있어요."
+                      confirmLabel="회수"
+                      onConfirm={() => revoke.mutate(request.id)}
+                    >
+                      <Button variant="destructive-ghost" size="sm" disabled={revoke.isPending}>
+                        회수
+                      </Button>
+                    </ConfirmAction>
+                  ) : null}
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data!.map((request) => (
-                <TableRow key={request.id}>
-                  <TableCell className="font-medium">{subjectLabel(request.subject, null)}</TableCell>
-                  <TableCell className="max-w-xs truncate text-muted-foreground">{request.justification}</TableCell>
-                  <TableCell>
-                    <Badge variant={request.status === 'approved' ? 'default' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(request.createdAt)}</TableCell>
-                  <TableCell>
-                    {request.status === 'approved' ? (
-                      <ConfirmAction
-                        title="승인한 접근을 회수할까요?"
-                        description="이 사용자는 바로 해당 앱 접근을 잃습니다. 이미 앱에서 열어 둔 세션은 앱이 확인할 때까지 남을 수 있습니다."
-                        confirmLabel="회수"
-                        onConfirm={() => revoke.mutate(request.id)}
-                      >
-                        <Button variant="outline" size="sm" disabled={revoke.isPending}>
-                          회수
-                        </Button>
-                      </ConfirmAction>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </section>
   )

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BuildingIcon, CheckIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,31 +34,33 @@ export function AccountsPage() {
     mutationFn: (accountId: string) =>
       apiFetch('/api/accounts/switch', { method: 'POST', body: JSON.stringify({ accountId }) }),
     onSuccess: async () => {
-      toast.success('활성 조직을 바꿨습니다.')
+      toast.success('활성 조직을 바꿨어요.')
       await queryClient.invalidateQueries({ queryKey: accountsKey })
     },
-    onError: () => toast.error('조직을 바꾸지 못했습니다.'),
+    onError: () => toast.error('조직을 바꾸지 못했어요.'),
   })
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <h1 className="text-2xl font-semibold">조직</h1>
+      <PageHeader title="조직" description="속한 조직을 확인하고, 일할 조직을 바꾸거나 새 조직에 참여해요." />
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-medium text-muted-foreground">내 조직</h2>
-        <p className="text-sm text-muted-foreground">
-          지금 일하는 조직을 고릅니다. 선택은 이 로그인 세션에만 적용됩니다. 외부 구성원의 허용 앱 제한은 조직 선택과 관계없이 유지됩니다.
-        </p>
+        <div className="flex flex-col gap-1">
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">내 조직</h2>
+          <p className="text-[13px] text-ink-2">
+            지금 일하는 조직을 골라요. 선택은 이 로그인 세션에만 적용돼요. 외부 구성원의 허용 앱 제한은 조직 선택과 관계없이 유지돼요.
+          </p>
+        </div>
         {error ? (
           <Alert variant="destructive">
-            <AlertDescription>조직 목록을 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>조직 목록을 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : isPending ? (
-          <Skeleton className="h-20 rounded-xl" />
+          <Skeleton className="h-20 rounded-lg" />
         ) : data.accounts.length === 0 ? (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>속한 조직이 없습니다</EmptyTitle>
+              <EmptyTitle>속한 조직이 없어요</EmptyTitle>
               <EmptyDescription>초대 코드를 받았다면 아래에서 입력해 참여하세요.</EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -71,9 +74,9 @@ export function AccountsPage() {
                 <ItemContent>
                   <ItemTitle>
                     {membership.account.displayName}
-                    <Badge variant="outline">{ORGANIZATION_KIND_LABELS[membership.account.kind]}</Badge>
-                    <Badge variant="outline">{ROLE_LABELS[membership.role]}</Badge>
-                    {membership.active ? <Badge>사용 중</Badge> : null}
+                    <Badge variant="secondary">{ORGANIZATION_KIND_LABELS[membership.account.kind]}</Badge>
+                    <Badge variant="secondary">{ROLE_LABELS[membership.role]}</Badge>
+                    {membership.active ? <Badge variant="success">사용 중</Badge> : null}
                   </ItemTitle>
                   <ItemDescription>
                     조직 ID: {membership.account.name}
@@ -84,7 +87,7 @@ export function AccountsPage() {
                 </ItemContent>
                 <ItemActions>
                   {membership.active ? (
-                    <CheckIcon className="text-muted-foreground" aria-label="사용 중" />
+                    <CheckIcon className="text-ink-2" aria-label="사용 중" />
                   ) : (
                     <Button
                       variant="outline"
@@ -119,13 +122,13 @@ function JoinSection() {
         body: JSON.stringify({ token: token.trim() }),
       }),
     onSuccess: async (result) => {
-      toast.success(`${result.account.displayName} 조직에 참여했습니다.`)
+      toast.success(`${result.account.displayName} 조직에 참여했어요.`)
       setToken('')
       setFailure(null)
       await queryClient.invalidateQueries({ queryKey: accountsKey })
     },
     // The server answers every bad code the same way; so does the screen.
-    onError: () => setFailure('초대 코드를 사용할 수 없습니다. 코드를 확인하거나 새 초대를 요청하세요.'),
+    onError: () => setFailure('초대 코드를 사용할 수 없어요. 코드를 확인하거나 새 초대를 요청하세요.'),
   })
 
   function submit(event: FormEvent) {
@@ -136,7 +139,7 @@ function JoinSection() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-medium text-muted-foreground">초대 코드로 참여</h2>
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">초대 코드로 참여</h2>
       <form onSubmit={submit} noValidate>
         <FieldGroup>
           <Field data-invalid={failure ? true : undefined}>
@@ -155,7 +158,7 @@ function JoinSection() {
                 참여
               </Button>
             </div>
-            <FieldDescription>코드는 한 번만 쓸 수 있습니다.</FieldDescription>
+            <FieldDescription>코드는 한 번만 쓸 수 있어요.</FieldDescription>
             {failure ? <FieldError>{failure}</FieldError> : null}
           </Field>
         </FieldGroup>

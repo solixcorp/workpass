@@ -55,7 +55,7 @@ export function VerifyDevicePage() {
     return (
       <AuthShell heading="기기 확인">
         <Alert variant="destructive">
-          <AlertDescription>잘못된 요청입니다. 로그인하려던 앱에서 다시 시도하세요.</AlertDescription>
+          <AlertDescription>잘못된 요청이에요. 로그인하려던 앱에서 다시 시도하세요.</AlertDescription>
         </Alert>
       </AuthShell>
     )
@@ -65,9 +65,9 @@ export function VerifyDevicePage() {
     const ui = stepUp.data.ui
     return (
       <AuthShell heading="추가 인증" badge={<ShieldCheckIcon />}>
-        <div className="flex flex-col gap-2 text-center">
-          <h1 className="text-xl font-semibold">{ui.title}</h1>
-          <p className="text-sm text-muted-foreground">{ui.description}</p>
+        <div className="flex flex-col gap-1 text-center">
+          <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.title}</h1>
+          <p className="text-sm text-ink-2">{ui.description}</p>
         </div>
         <TwoFactorForm
           ui={ui}
@@ -84,14 +84,14 @@ export function VerifyDevicePage() {
       {failed ? (
         <>
           <Alert variant="destructive">
-            <AlertDescription>기기를 확인하지 못했습니다. 잠시 후 다시 시도하세요.</AlertDescription>
+            <AlertDescription>기기를 확인하지 못했어요. 잠시 후 다시 시도하세요.</AlertDescription>
           </Alert>
-          <Button onClick={() => setAttempt((count) => count + 1)}>다시 시도</Button>
+          <Button size="lg" className="w-full" onClick={() => setAttempt((count) => count + 1)}>다시 시도</Button>
         </>
       ) : (
-        <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+        <div className="flex items-center justify-center gap-2 text-sm text-ink-2">
           <Spinner />
-          기기를 확인하는 중입니다…
+          기기를 확인하는 중이에요…
         </div>
       )}
     </AuthShell>

@@ -40,14 +40,14 @@ export function ActivationDeliveryOptions({
           <RadioGroupItem id={`${id}-email`} value="email" />
           <FieldContent>
             <FieldLabel htmlFor={`${id}-email`}>이메일 발송</FieldLabel>
-            <FieldDescription>사용자 이메일로 비밀번호 설정 링크를 보냅니다.</FieldDescription>
+            <FieldDescription>사용자 이메일로 비밀번호 설정 링크를 보내요.</FieldDescription>
           </FieldContent>
         </Field>
         <Field orientation="horizontal">
           <RadioGroupItem id={`${id}-link`} value="link" />
           <FieldContent>
             <FieldLabel htmlFor={`${id}-link`}>링크 직접 전달</FieldLabel>
-            <FieldDescription>이메일을 보내지 않고 링크를 복사해 메신저나 문자로 전달합니다.</FieldDescription>
+            <FieldDescription>이메일을 보내지 않고 링크를 복사해 메신저나 문자로 전달해요.</FieldDescription>
           </FieldContent>
         </Field>
       </RadioGroup>
@@ -63,9 +63,9 @@ function ActivationLinkResult({ state }: { state: ActivationLinkState }) {
     if (!url) return
     try {
       await navigator.clipboard.writeText(url)
-      toast.success('링크를 복사했습니다.')
+      toast.success('링크를 복사했어요.')
     } catch {
-      toast.error('복사하지 못했습니다. 링크를 선택해 직접 복사해 주세요.')
+      toast.error('복사하지 못했어요. 링크를 선택해 직접 복사해 주세요.')
     }
   }
 
@@ -75,21 +75,21 @@ function ActivationLinkResult({ state }: { state: ActivationLinkState }) {
       await navigator.share({ title: 'WorkPass 비밀번호 설정', url })
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        toast.error('공유하지 못했습니다. 링크를 복사해 전달해 주세요.')
+        toast.error('공유하지 못했어요. 링크를 복사해 전달해 주세요.')
       }
     }
   }
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground">
+      <p className="text-sm text-ink-2">
         {outcome.emailed
-          ? `${email}으로 링크를 보냈습니다.`
-          : '링크를 복사해 메신저나 문자로 전달하세요. 이 링크는 현재 화면에서만 확인할 수 있습니다.'}
+          ? `${email}으로 링크를 보냈어요.`
+          : '링크를 복사해 메신저나 문자로 전달하세요. 이 링크는 현재 화면에서만 확인할 수 있어요.'}
       </p>
       {outcome.emailError ? (
         <Alert variant="destructive">
-          <AlertDescription>메일 발송에 실패했습니다. 아래 링크를 직접 전달해 주세요.</AlertDescription>
+          <AlertDescription>메일 발송에 실패했어요. 아래 링크를 직접 전달해 주세요.</AlertDescription>
         </Alert>
       ) : null}
       {url ? (
@@ -107,8 +107,8 @@ function ActivationLinkResult({ state }: { state: ActivationLinkState }) {
           </div>
         </div>
       ) : null}
-      <p className="text-sm text-muted-foreground">
-        {formatDateTime(outcome.expiresAt)}까지 한 번 사용할 수 있습니다.
+      <p className="text-[13px] text-ink-2 tabular-nums">
+        {formatDateTime(outcome.expiresAt)}까지 한 번 사용할 수 있어요.
       </p>
     </div>
   )
@@ -120,7 +120,7 @@ export function ActivationResultDialog({ state, onClose }: { state: ActivationLi
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>비밀번호 설정 링크</DialogTitle>
-          <DialogDescription>사용자가 링크에서 비밀번호를 설정한 뒤 로그인할 수 있습니다.</DialogDescription>
+          <DialogDescription>사용자가 링크에서 비밀번호를 설정한 뒤 로그인할 수 있어요.</DialogDescription>
         </DialogHeader>
         {state ? <ActivationLinkResult state={state} /> : null}
         <DialogFooter><Button onClick={onClose}>확인</Button></DialogFooter>
@@ -150,9 +150,9 @@ export function ActivationLinkDialog({ user, onClose }: { user: { id: string; em
           <ActivationLinkResult state={{ email: user.email, outcome: issue.data }} />
         ) : (
           <>
-            {issue.error ? <Alert variant="destructive"><AlertDescription>링크를 만들지 못했습니다. 다시 시도해 주세요.</AlertDescription></Alert> : null}
+            {issue.error ? <Alert variant="destructive"><AlertDescription>링크를 만들지 못했어요. 다시 시도해 주세요.</AlertDescription></Alert> : null}
             <ActivationDeliveryOptions value={delivery} onChange={setDelivery} disabled={issue.isPending} />
-            <p className="text-xs text-muted-foreground">새 링크를 발급하면 이전에 발급한 미사용 링크는 만료됩니다.</p>
+            <p className="text-xs text-ink-3">새 링크를 발급하면 이전에 발급한 미사용 링크는 만료돼요.</p>
           </>
         )}
         <DialogFooter>

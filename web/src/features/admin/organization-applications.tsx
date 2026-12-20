@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
+import { PROTOCOL_LABELS } from '@/lib/integrations'
 
 type Application = { id: string; name: string; slug: string; protocol: string; enabled: boolean; protected: boolean }
 
@@ -29,16 +30,16 @@ export function OrganizationAppPicker({ value, onChange, disabled = false }: {
 
   return (
     <FieldSet className="gap-3" disabled={disabled}>
-      <FieldLegend variant="label">허용 앱 <span className="text-muted-foreground">{value.length}개 선택</span></FieldLegend>
-      <FieldDescription>선택한 앱만 이용할 수 있습니다. 선택하지 않으면 업무 앱을 이용할 수 없습니다. WorkPass의 내 정보와 보안 설정은 항상 이용할 수 있습니다.</FieldDescription>
+      <FieldLegend variant="label">허용 앱 <span className="font-normal text-ink-3 tabular-nums">{value.length}개 선택</span></FieldLegend>
+      <FieldDescription>선택한 앱만 이용할 수 있어요. 선택하지 않으면 업무 앱을 이용할 수 없어요. WorkPass의 내 정보와 보안 설정은 항상 이용할 수 있어요.</FieldDescription>
       {applications.isPending ? <Skeleton className="h-24" /> : applications.error ? (
-        <Alert variant="destructive"><AlertDescription>앱 목록을 불러오지 못했습니다. 잠시 후 다시 시도하세요.</AlertDescription></Alert>
+        <Alert variant="destructive"><AlertDescription>앱 목록을 불러오지 못했어요. 잠시 후 다시 시도하세요.</AlertDescription></Alert>
       ) : selectable.length === 0 ? (
-        <p className="text-sm text-muted-foreground">등록된 업무 앱이 없습니다. 앱을 등록한 뒤 이 조직의 관리 화면에서 선택하세요.</p>
+        <p className="text-sm text-ink-2">등록된 업무 앱이 없어요. 앱을 등록한 뒤 이 조직의 관리 화면에서 선택하세요.</p>
       ) : (
         <>
           <Input aria-label="허용할 앱 검색" placeholder="앱 이름으로 검색" value={search} onChange={(event) => setSearch(event.target.value)} />
-          <div className="max-h-48 overflow-y-auto divide-y">
+          <div className="max-h-48 divide-y overflow-y-auto rounded-md border px-3">
             {shown.map((app) => (
               <Field key={app.id} orientation="horizontal" className="py-2.5">
                 <Checkbox
@@ -51,13 +52,13 @@ export function OrganizationAppPicker({ value, onChange, disabled = false }: {
                 <FieldContent>
                   <FieldLabel htmlFor={`${id}-${app.id}`} className="flex-wrap">
                     {app.name}
-                    <Badge variant="outline">{app.protocol.toUpperCase()}</Badge>
-                    {!app.enabled ? <span className="text-xs text-muted-foreground">비활성</span> : null}
+                    <Badge variant="outline">{PROTOCOL_LABELS[app.protocol] ?? app.protocol.toUpperCase()}</Badge>
+                    {!app.enabled ? <span className="text-xs text-ink-3">비활성</span> : null}
                   </FieldLabel>
                 </FieldContent>
               </Field>
             ))}
-            {shown.length === 0 ? <p className="py-3 text-sm text-muted-foreground">검색 결과가 없습니다.</p> : null}
+            {shown.length === 0 ? <p className="py-3 text-sm text-ink-2">검색 결과가 없어요.</p> : null}
           </div>
         </>
       )}
@@ -72,13 +73,13 @@ export function OrganizationApplications({ accountId, applicationIds }: { accoun
   const save = useMutation({
     mutationFn: () => apiFetch(`/api/admin/accounts/${accountId}/applications`, { method: 'PUT', body: JSON.stringify({ applicationIds: selected }) }),
     onSuccess: async () => {
-      toast.success('허용 앱을 저장했습니다.')
+      toast.success('허용 앱을 저장했어요.')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin', 'account', accountId] }),
         queryClient.invalidateQueries({ queryKey: ['applications'] }),
       ])
     },
-    onError: () => toast.error('허용 앱을 저장하지 못했습니다. 다시 시도하세요.'),
+    onError: () => toast.error('허용 앱을 저장하지 못했어요. 다시 시도하세요.'),
   })
   return (
     <section className="flex flex-col gap-3">

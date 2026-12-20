@@ -4,6 +4,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { CheckCheckIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -45,27 +46,27 @@ export function NotificationsPage() {
   const markRead = useMutation({
     mutationFn: (ids?: string[]) => apiFetch('/api/me/notifications/read', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) }),
     onSuccess: refresh,
-    onError: () => toast.error('읽음으로 표시하지 못했습니다.'),
+    onError: () => toast.error('읽음으로 표시하지 못했어요.'),
   })
   const remove = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/me/notifications/${id}`, { method: 'DELETE' }),
     onSuccess: refresh,
-    onError: () => toast.error('지우지 못했습니다.'),
+    onError: () => toast.error('지우지 못했어요.'),
   })
   const clearRead = useMutation({
     mutationFn: () => apiFetch<{ deleted: number }>('/api/me/notifications?read=1', { method: 'DELETE' }),
     onSuccess: async (result) => {
-      toast.success(`읽은 알림 ${result.deleted}개를 지웠습니다.`)
+      toast.success(`읽은 알림 ${result.deleted}개를 지웠어요.`)
       setPage(1)
       await refresh()
     },
-    onError: () => toast.error('지우지 못했습니다.'),
+    onError: () => toast.error('지우지 못했어요.'),
   })
   const savePreference = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       apiFetch('/api/me/notification-preferences', { method: 'PUT', body: JSON.stringify({ categories: { [id]: enabled } }) }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: notificationPreferencesQuery.queryKey }),
-    onError: () => toast.error('저장하지 못했습니다.'),
+    onError: () => toast.error('저장하지 못했어요.'),
   })
 
   const items = query.data?.notifications ?? []
@@ -77,104 +78,105 @@ export function NotificationsPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">알림</h1>
-        <p className="text-sm text-muted-foreground">{unread ? `읽지 않은 알림 ${unread}개` : '읽지 않은 알림이 없습니다.'}</p>
-      </div>
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+      <PageHeader title="알림" description={unread ? `읽지 않은 알림 ${unread}개` : '읽지 않은 알림이 없어요.'} />
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={category} onValueChange={(value) => { setCategory(value); setPage(1) }}>
-          <SelectTrigger aria-label="종류" className="w-36">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectItem value="all">모든 종류</SelectItem>
-              {(Object.keys(CATEGORY_LABELS) as NotificationCategory[]).map((key) => (
-                <SelectItem key={key} value={key}>
-                  {CATEGORY_LABELS[key]}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-        <Button variant={unreadOnly ? 'secondary' : 'outline'} size="sm" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); setPage(1) }}>
-          읽지 않은 것만
-        </Button>
-        <div className="ml-auto flex items-center gap-2">
-          <Button variant="outline" size="sm" disabled={unread === 0 || markRead.isPending} onClick={() => markRead.mutate(undefined)}>
-            <CheckCheckIcon data-icon="inline-start" />
-            모두 읽음
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={category} onValueChange={(value) => { setCategory(value); setPage(1) }}>
+            <SelectTrigger aria-label="종류" size="sm" className="w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="all">모든 종류</SelectItem>
+                {(Object.keys(CATEGORY_LABELS) as NotificationCategory[]).map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {CATEGORY_LABELS[key]}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <Button variant={unreadOnly ? 'secondary' : 'outline'} size="sm" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); setPage(1) }}>
+            읽지 않은 것만
           </Button>
-          <Button variant="outline" size="sm" disabled={clearRead.isPending} onClick={() => clearRead.mutate()}>
-            <Trash2Icon data-icon="inline-start" />
-            읽은 알림 지우기
-          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={unread === 0 || markRead.isPending} onClick={() => markRead.mutate(undefined)}>
+              <CheckCheckIcon data-icon="inline-start" />
+              모두 읽음
+            </Button>
+            <Button variant="outline" size="sm" disabled={clearRead.isPending} onClick={() => clearRead.mutate()}>
+              <Trash2Icon data-icon="inline-start" />
+              읽은 알림 지우기
+            </Button>
+          </div>
         </div>
-      </div>
 
-      {query.error ? (
-        <Alert variant="destructive">
-          <AlertDescription>알림을 불러오지 못했습니다.</AlertDescription>
-        </Alert>
-      ) : query.isPending ? (
-        <Skeleton className="h-48 w-full" />
-      ) : items.length === 0 ? (
-        <p className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">알림이 없습니다.</p>
-      ) : (
-        <>
-          <ul className={`flex flex-col gap-2 transition-opacity ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
-            {items.map((notice) => (
-              <li key={notice.id} className="flex items-start gap-2 rounded-xl border bg-card p-4">
-                <button type="button" className="flex min-w-0 flex-1 flex-col gap-1 text-left" onClick={() => open(notice)}>
-                  <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                    {!notice.readAt ? <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="읽지 않음" /> : null}
-                    {notice.title}
-                    <Badge variant="outline">{CATEGORY_LABELS[notice.category] ?? notice.category}</Badge>
-                  </span>
-                  <span className="text-xs text-muted-foreground">{notice.body}</span>
-                  <span className="text-xs text-muted-foreground">{formatDateTime(notice.createdAt)}</span>
-                </button>
-                <ConfirmAction
-                  title="이 알림을 지울까요?"
-                  description="지운 알림은 다시 볼 수 없습니다."
-                  details={[{ label: '알림', value: notice.title }, { label: '시각', value: formatDateTime(notice.createdAt) }]}
-                  confirmLabel="지우기"
-                  onConfirm={() => remove.mutate(notice.id)}
-                >
-                  <Button variant="ghost" size="icon-sm" aria-label="알림 지우기" disabled={remove.isPending}>
-                    <Trash2Icon />
-                  </Button>
-                </ConfirmAction>
-              </li>
-            ))}
-          </ul>
-          <Paginator page={page} pageSize={pageSize} total={query.data?.total ?? 0} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1) }} sizes={[10, 25, 50]} />
-        </>
-      )}
+        {query.error ? (
+          <Alert variant="destructive">
+            <AlertDescription>알림을 불러오지 못했어요.</AlertDescription>
+          </Alert>
+        ) : query.isPending ? (
+          <Skeleton className="h-48 w-full rounded-lg" />
+        ) : items.length === 0 ? (
+          <p className="py-8 text-center text-sm text-ink-2">알림이 없어요.</p>
+        ) : (
+          <>
+            <ul className={`flex flex-col divide-y overflow-hidden rounded-lg border transition-opacity ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
+              {items.map((notice) => (
+                <li key={notice.id} className="flex items-start gap-2 px-4 py-3 transition-colors duration-(--dur-fast) hover:bg-surface-2">
+                  <button type="button" className="flex min-w-0 flex-1 flex-col gap-1 text-left" onClick={() => open(notice)}>
+                    <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+                      {!notice.readAt ? <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="읽지 않음" /> : null}
+                      {notice.title}
+                      <Badge variant="secondary">{CATEGORY_LABELS[notice.category] ?? notice.category}</Badge>
+                    </span>
+                    <span className="text-[13px] text-ink-2">{notice.body}</span>
+                    <span className="text-xs text-ink-3 tabular-nums">{formatDateTime(notice.createdAt)}</span>
+                  </button>
+                  <ConfirmAction
+                    title="이 알림을 지울까요?"
+                    description="지운 알림은 다시 볼 수 없어요."
+                    details={[{ label: '알림', value: notice.title }, { label: '시각', value: formatDateTime(notice.createdAt) }]}
+                    confirmLabel="지우기"
+                    onConfirm={() => remove.mutate(notice.id)}
+                  >
+                    <Button variant="destructive-ghost" size="icon-sm" aria-label="알림 지우기" disabled={remove.isPending}>
+                      <Trash2Icon />
+                    </Button>
+                  </ConfirmAction>
+                </li>
+              ))}
+            </ul>
+            <Paginator page={page} pageSize={pageSize} total={query.data?.total ?? 0} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1) }} sizes={[10, 25, 50]} />
+          </>
+        )}
+      </section>
 
-      <section className="flex flex-col gap-4 rounded-2xl border bg-card p-6">
+      <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
-          <h2 className="text-sm font-semibold">받을 알림</h2>
-          <p className="text-xs text-muted-foreground">끄면 그 종류의 새 알림이 생기지 않습니다. 보안 알림은 계정을 지키기 위해 끌 수 없습니다.</p>
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">받을 알림</h2>
+          <p className="text-[13px] text-ink-2">끄면 그 종류의 새 알림이 생기지 않아요. 보안 알림은 계정을 지키기 위해 끌 수 없어요.</p>
         </div>
         {preferences.isPending ? (
-          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full rounded-lg" />
         ) : preferences.error ? (
           <Alert variant="destructive">
-            <AlertDescription>설정을 불러오지 못했습니다.</AlertDescription>
+            <AlertDescription>설정을 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : (
-          preferences.data.categories.map((entry) => (
-            <Field key={entry.id} orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor={`pref-${entry.id}`}>{entry.label}</FieldLabel>
-                <FieldDescription>{entry.description}</FieldDescription>
-              </FieldContent>
-              <Switch id={`pref-${entry.id}`} checked={entry.enabled} disabled={entry.locked || savePreference.isPending} onCheckedChange={(enabled) => savePreference.mutate({ id: entry.id, enabled })} />
-            </Field>
-          ))
+          <div className="flex flex-col divide-y rounded-lg border">
+            {preferences.data.categories.map((entry) => (
+              <Field key={entry.id} orientation="horizontal" className="px-4 py-3">
+                <FieldContent>
+                  <FieldLabel htmlFor={`pref-${entry.id}`}>{entry.label}</FieldLabel>
+                  <FieldDescription>{entry.description}</FieldDescription>
+                </FieldContent>
+                <Switch id={`pref-${entry.id}`} checked={entry.enabled} disabled={entry.locked || savePreference.isPending} onCheckedChange={(enabled) => savePreference.mutate({ id: entry.id, enabled })} />
+              </Field>
+            ))}
+          </div>
         )}
       </section>
     </div>

@@ -17,8 +17,12 @@ function stored(): ThemeChoice {
 
 function apply(choice: ThemeChoice) {
   const dark = choice === 'dark' || (choice === 'system' && media?.matches === true)
-  document.documentElement.classList.toggle('dark', dark)
-  document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+  const root = document.documentElement
+  root.classList.toggle('dark', dark)
+  // Noon's tokens are light-dark() pairs; data-theme pins color-scheme to the chosen side.
+  root.dataset.theme = dark ? 'dark' : 'light'
+  root.style.colorScheme = dark ? 'dark' : 'light'
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#000000' : '#ffffff')
 }
 
 /** Run once before the first render so the page never flashes the wrong theme. */

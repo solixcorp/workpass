@@ -21,7 +21,7 @@ const MAX_ZOOM = 3
 /** A message that is already Korean and safe to show as it is. */
 class PictureError extends Error {}
 
-const UPLOAD_FAILED = '사진을 올리지 못했습니다. 잠시 후 다시 시도하세요.'
+const UPLOAD_FAILED = '사진을 올리지 못했어요. 잠시 후 다시 시도하세요.'
 
 function explain(error: unknown, fallback: string) {
   if (error instanceof PictureError) return error.message
@@ -43,7 +43,7 @@ async function uploadPicture(endpoint: string, form: FormData) {
     }
     if (response.ok && typeof (body as { picture?: unknown } | null)?.picture === 'string') return
   } catch {
-    throw new PictureError('서버에 연결하지 못했습니다. 연결을 확인하고 다시 시도하세요.')
+    throw new PictureError('서버에 연결하지 못했어요. 연결을 확인하고 다시 시도하세요.')
   }
   const message = (body as { error?: unknown } | null)?.error
   throw new ApiError(status, typeof message === 'string' ? message : `Request failed (${status})`, body)
@@ -63,13 +63,13 @@ export function ProfilePictureActions({ endpoint, hasPicture, onChanged }: { end
       if ((result as { deleted?: unknown } | null)?.deleted !== true) throw new Error('delete')
     },
     onSuccess: async () => {
-      toast.success('프로필 사진을 지웠습니다.')
+      toast.success('프로필 사진을 지웠어요.')
       setConfirming(false)
       await onChanged()
     },
     onError: (error) => {
       setConfirming(false)
-      toast.error(explain(error, '사진을 지우지 못했습니다. 잠시 후 다시 시도하세요.'))
+      toast.error(explain(error, '사진을 지우지 못했어요. 잠시 후 다시 시도하세요.'))
       if (isFieldLocked(error)) void onChanged()
     },
   })
@@ -90,7 +90,7 @@ export function ProfilePictureActions({ endpoint, hasPicture, onChanged }: { end
       <ConfirmDialog
         open={confirming}
         title="프로필 사진을 지울까요?"
-        description="지운 사진은 되돌릴 수 없고, 이름의 앞 글자가 대신 표시됩니다."
+        description="지운 사진은 되돌릴 수 없고, 이름의 앞 글자가 대신 표시돼요."
         confirmLabel="지우기"
         pending={remove.isPending}
         onConfirm={() => remove.mutate()}
@@ -104,14 +104,14 @@ function EditorDialog({ open, onOpenChange, endpoint, onChanged }: { open: boole
   const upload = useMutation({
     mutationFn: async ({ file, area }: { file: File; area: CropArea }) => {
       const blob = await cropToSquareJpeg(file, area).catch(() => {
-        throw new PictureError('이 파일은 사진으로 열 수 없습니다.')
+        throw new PictureError('이 파일은 사진으로 열 수 없어요.')
       })
       const body = new FormData()
       body.set('file', blob, 'picture.jpg')
       await uploadPicture(endpoint, body)
     },
     onSuccess: async () => {
-      toast.success('프로필 사진을 저장했습니다.')
+      toast.success('프로필 사진을 저장했어요.')
       await onChanged()
       onOpenChange(false)
     },
@@ -175,7 +175,7 @@ function EditorForm({
       setArea(null)
       setSource({ file, url })
     } catch {
-      if (pick === latestPick.current) setFailure('이 파일은 사진으로 열 수 없습니다.')
+      if (pick === latestPick.current) setFailure('이 파일은 사진으로 열 수 없어요.')
     } finally {
       if (pick === latestPick.current) setReading(false)
     }
@@ -198,13 +198,13 @@ function EditorForm({
     <>
       <DialogHeader>
         <DialogTitle>프로필 사진</DialogTitle>
-        <DialogDescription>사진을 고르면 정사각형으로 잘라 올립니다. 끌어서 위치를 맞추고 슬라이더로 크기를 조절하세요.</DialogDescription>
+        <DialogDescription>사진을 고르면 정사각형으로 잘라서 올려요. 끌어서 위치를 맞추고 슬라이더로 크기를 조절하세요.</DialogDescription>
       </DialogHeader>
       <form ref={form} onSubmit={submit} className="flex flex-col gap-4">
         {source ? (
           <>
             <div className="flex flex-col gap-4" onKeyDown={confirmWithEnter}>
-              <div role="group" aria-label="사진 자르기" className="relative h-72 w-full overflow-hidden rounded-lg bg-muted">
+              <div role="group" aria-label="사진 자르기" className="relative h-72 w-full overflow-hidden rounded-md bg-tint">
                 <Cropper
                   image={source.url}
                   crop={crop}
@@ -223,7 +223,7 @@ function EditorForm({
               <Field>
                 <FieldLabel htmlFor="picture-zoom">확대</FieldLabel>
                 <div className="flex items-center gap-3">
-                  <ZoomOutIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <ZoomOutIcon aria-hidden className="size-4 shrink-0 text-ink-3" />
                   <input
                     id="picture-zoom"
                     type="range"
@@ -236,9 +236,9 @@ function EditorForm({
                     onChange={(event) => setZoom(Number(event.target.value))}
                     className="h-6 w-full accent-primary"
                   />
-                  <ZoomInIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <ZoomInIcon aria-hidden className="size-4 shrink-0 text-ink-3" />
                 </div>
-                <FieldDescription>사진을 한 번 누른 뒤 방향키로 옮길 수 있고, Enter 키로 저장합니다.</FieldDescription>
+                <FieldDescription>사진을 한 번 누른 뒤 방향키로 옮길 수 있고, Enter 키로 저장해요.</FieldDescription>
               </Field>
             </div>
             <div>
@@ -254,11 +254,11 @@ function EditorForm({
           <Field data-invalid={failure ? true : undefined}>
             <FieldLabel htmlFor="picture-file">사진 파일</FieldLabel>
             <Input id="picture-file" type="file" accept="image/*" disabled={reading} aria-invalid={failure ? true : undefined} onChange={choose} />
-            <FieldDescription>JPEG, PNG, WebP 같은 사진 파일을 고르세요. 15MB 이하만 열 수 있습니다.</FieldDescription>
+            <FieldDescription>JPEG, PNG, WebP 같은 사진 파일을 고르세요. 15MB 이하만 열 수 있어요.</FieldDescription>
             {reading ? (
-              <span className="flex items-center gap-2 text-sm text-muted-foreground">
+              <span className="flex items-center gap-2 text-sm text-ink-2">
                 <Spinner />
-                사진을 여는 중입니다.
+                사진을 여는 중이에요.
               </span>
             ) : null}
           </Field>

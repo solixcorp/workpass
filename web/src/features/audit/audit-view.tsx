@@ -26,7 +26,12 @@ const RANGES = [
 ]
 
 const OUTCOMES = { success: '성공', failure: '실패', started: '시작' } as const
-const OUTCOME_VARIANTS = { success: 'secondary', failure: 'destructive', started: 'outline' } as const
+/** Only a failure carries colour; the normal outcomes read as plain text beside a quiet dot. */
+const OUTCOME_LOOKS = {
+  success: { dot: 'bg-ink-4', text: 'text-ink-2' },
+  failure: { dot: 'bg-danger', text: 'text-danger-text' },
+  started: { dot: 'bg-ink-4', text: 'text-ink-2' },
+} as const
 
 type Role = 'any' | 'actor' | 'target'
 type Filters = { family: string; outcome: string; range: string; text: string; person: PickedPerson | null; role: Role }
@@ -140,7 +145,7 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
 
       {query.error && !queryError ? (
         <Alert variant="destructive">
-          <AlertDescription>감사 로그를 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>감사 로그를 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : queryError && !query.data ? null : query.isPending ? (
         <div className="flex flex-col gap-2">
@@ -151,13 +156,13 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
       ) : events.length === 0 ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>조건에 맞는 이벤트가 없습니다</EmptyTitle>
+            <EmptyTitle>조건에 맞는 이벤트가 없어요</EmptyTitle>
             <EmptyDescription>필터를 바꾸거나 지워 보세요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
         <>
-          <div className={`overflow-x-auto rounded-xl border transition-opacity ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
+          <div className={`transition-opacity ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -171,11 +176,11 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
               <TableBody>
                 {events.map((event) => (
                   <TableRow key={event.id} className="cursor-pointer" tabIndex={0} onClick={() => setOpen(event)} onKeyDown={(key) => key.key === 'Enter' && setOpen(event)}>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">{formatDateTime(event.occurred_at)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-3 tabular-nums">{formatDateTime(event.occurred_at)}</TableCell>
                     <TableCell>
                       <div className="flex flex-col">
-                        <span className="font-medium">{eventLabel(event.event_type)}</span>
-                        {eventLabel(event.event_type) !== event.event_type ? <span className="font-mono text-xs text-muted-foreground">{event.event_type}</span> : null}
+                        <span className="font-medium text-ink">{eventLabel(event.event_type)}</span>
+                        {eventLabel(event.event_type) !== event.event_type ? <span className="font-mono text-xs text-ink-3">{event.event_type}</span> : null}
                       </div>
                     </TableCell>
                     {userId ? (
@@ -188,14 +193,17 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
                       </TableCell>
                     ) : (
                       <>
-                        <TableCell className="text-sm">{event.actor?.name ?? <span className="text-muted-foreground">{event.actor_user_id ? '삭제된 사용자' : '—'}</span>}</TableCell>
-                        <TableCell className="text-sm">{event.target?.name ?? <span className="font-mono text-xs text-muted-foreground" title={event.target_user_id ?? undefined}>{event.target_user_id ? (event.target_user_id.length > 14 ? `${event.target_user_id.slice(0, 8)}…` : event.target_user_id) : '—'}</span>}</TableCell>
+                        <TableCell className="text-ink">{event.actor?.name ?? <span className="text-ink-3">{event.actor_user_id ? '삭제된 사용자' : '—'}</span>}</TableCell>
+                        <TableCell className="text-ink">{event.target?.name ?? <span className="font-mono text-xs text-ink-3" title={event.target_user_id ?? undefined}>{event.target_user_id ? (event.target_user_id.length > 14 ? `${event.target_user_id.slice(0, 8)}…` : event.target_user_id) : '—'}</span>}</TableCell>
                       </>
                     )}
                     <TableCell>
-                      <Badge variant={OUTCOME_VARIANTS[event.outcome]}>{OUTCOMES[event.outcome]}</Badge>
+                      <span className={`inline-flex items-center gap-1.5 ${OUTCOME_LOOKS[event.outcome].text}`}>
+                        <span className={`size-1.5 shrink-0 rounded-full ${OUTCOME_LOOKS[event.outcome].dot}`} />
+                        {OUTCOMES[event.outcome]}
+                      </span>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell className="text-xs text-ink-3">
                       <div className="flex flex-col">
                         <span className="font-mono">{event.client_ip ?? '—'}</span>
                         {placeOf(event.client_geo) ? <span>{placeOf(event.client_geo)}</span> : null}

@@ -2,6 +2,7 @@ import * as React from "react"
 import { cn } from "cn"
 import { Separator as SeparatorPrimitive } from "radix-ui"
 
+/** Noon's hairline. */
 function Separator({
   className,
   orientation = "horizontal",

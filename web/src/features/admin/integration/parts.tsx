@@ -2,7 +2,7 @@ import { CheckIcon, CopyIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -21,8 +21,8 @@ export function SettingRow({
   return (
     <div className="grid gap-3 py-5 md:grid-cols-[16rem_minmax(0,1fr)] md:gap-8">
       <div className="flex flex-col gap-1">
-        <h3 className="text-sm font-medium">{title}</h3>
-        {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+        <h3 className="text-sm font-medium text-ink">{title}</h3>
+        {description ? <p className="text-[13px] text-ink-2">{description}</p> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-3">{children}</div>
     </div>
@@ -31,8 +31,8 @@ export function SettingRow({
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col rounded-2xl border bg-card px-6 py-2">
-      <h2 className="pt-4 text-sm font-semibold">{title}</h2>
+    <section className="flex flex-col rounded-lg border bg-card px-5">
+      <h2 className="pt-5 text-md font-semibold tracking-[-0.01em] text-ink">{title}</h2>
       <div className="divide-y">{children}</div>
     </section>
   )
@@ -42,11 +42,16 @@ export function CopyField({ value, label, mono = true }: { value: string; label:
   const [copied, setCopied] = useState(false)
   return (
     <div className="flex items-center gap-2">
-      <Input aria-label={label} readOnly value={value} className={mono ? 'h-8 font-mono text-xs md:text-xs' : 'h-8 text-xs md:text-xs'} />
+      <Input
+        aria-label={label}
+        readOnly
+        value={value}
+        className={mono ? 'h-8 rounded-md border-transparent bg-tint font-mono text-[13px]' : 'h-8 rounded-md border-transparent bg-tint text-[13px]'}
+      />
       <Button
         type="button"
-        variant="outline"
-        size="icon"
+        variant="ghost"
+        size="icon-sm"
         aria-label={`${label} 복사`}
         onClick={async () => {
           await navigator.clipboard.writeText(value)
@@ -93,7 +98,7 @@ export function UriListField({
           />
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="icon"
             aria-label={`${label} ${index + 1} 삭제`}
             disabled={rows.length === 1 && !allowEmpty && !value}
@@ -137,10 +142,10 @@ export function GrantsField({
               disabled={isLocked}
               onCheckedChange={(on) => onChange(on === true ? [...new Set([...value, key])] : value.filter((g) => g !== key))}
             />
-            <div className="flex flex-col gap-0.5">
+            <FieldContent>
               <FieldLabel htmlFor={`grant-${key}`}>{GRANT_LABELS[key].label}</FieldLabel>
               <FieldDescription>{GRANT_LABELS[key].description}</FieldDescription>
-            </div>
+            </FieldContent>
           </Field>
         )
       })}
@@ -182,15 +187,15 @@ export function AssignmentChooser({
         {allowLater ? (
           <Field orientation="horizontal">
             <RadioGroupItem id="assign-later" value="later" />
-            <FieldLabel htmlFor="assign-later">지금은 할당하지 않음 (앱은 꺼진 상태로 만들어집니다)</FieldLabel>
+            <FieldLabel htmlFor="assign-later">지금은 할당하지 않음 (앱은 꺼진 상태로 만들어져요)</FieldLabel>
           </Field>
         ) : null}
       </RadioGroup>
       {choice === 'groups' ? (
         loading ? (
-          <Skeleton className="h-16 rounded-lg" />
+          <Skeleton className="h-16 rounded-md" />
         ) : groups && groups.length > 0 ? (
-          <FieldGroup className="gap-3 rounded-lg border p-4">
+          <FieldGroup className="gap-3 rounded-md border p-4">
             {groups.map((group) => (
               <Field key={group.id} orientation="horizontal">
                 <Checkbox
@@ -205,7 +210,7 @@ export function AssignmentChooser({
             ))}
           </FieldGroup>
         ) : (
-          <p className="text-sm text-muted-foreground">그룹이 없습니다. 그룹 메뉴에서 먼저 만드세요.</p>
+          <p className="text-sm text-ink-2">그룹이 없어요. 그룹 메뉴에서 먼저 만드세요.</p>
         )
       ) : null}
     </div>

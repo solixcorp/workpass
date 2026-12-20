@@ -62,7 +62,7 @@ function appChallenge(body: unknown): StepUpUi | null {
   return ui && Array.isArray(ui.methods) && ui.methods.length > 0 ? ui : null
 }
 
-const CHECKING_DEVICE = '기기를 확인하는 중입니다…'
+const CHECKING_DEVICE = '기기를 확인하는 중이에요…'
 
 export function LoginPage() {
   const queryClient = useQueryClient()
@@ -346,7 +346,7 @@ export function LoginPage() {
     return (
       <AuthShell>
         <Alert variant="destructive">
-          <AlertDescription>지금은 로그인할 수 없습니다. 잠시 후 다시 시도하세요.</AlertDescription>
+          <AlertDescription>지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.</AlertDescription>
         </Alert>
       </AuthShell>
     )
@@ -363,12 +363,12 @@ export function LoginPage() {
         {view ? (
           <div className="flex flex-col gap-6">
             <div className="flex flex-col gap-1">
-              <h1 className="text-xl font-semibold">{view.signIn.title}</h1>
-              <p className="text-sm text-muted-foreground">{view.signIn.description}</p>
+              <h1 className="text-xl font-semibold tracking-[-0.01em]">{view.signIn.title}</h1>
+              <p className="text-sm text-ink-2">{view.signIn.description}</p>
             </div>
             <div className="flex flex-col gap-3">
-              <h2 className="text-sm font-medium text-muted-foreground">{view.signIn.requiredHeading}</h2>
-              <p className="text-sm text-muted-foreground">{view.signIn.hint}</p>
+              <h2 className="text-sm font-semibold text-ink">{view.signIn.requiredHeading}</h2>
+              <p className="text-[13px] text-ink-2">{view.signIn.hint}</p>
               <ItemGroup className="gap-2">
                 {options.map((method) => (
                   <Item key={method.key} variant="outline">
@@ -386,13 +386,13 @@ export function LoginPage() {
               </ItemGroup>
               {options.length === 0 ? (
                 <Alert>
-                  <AlertDescription>지금 설정할 수 있는 방법이 없습니다. 관리자에게 문의하세요.</AlertDescription>
+                  <AlertDescription>지금 설정할 수 있는 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
                 </Alert>
               ) : null}
             </div>
             <Button
               variant="link"
-              className="self-start px-0 text-muted-foreground"
+              className="self-start px-0 text-ink-2"
               onClick={async () => {
                 await authClient.signOut()
                 setEnrolling(false)
@@ -414,15 +414,15 @@ export function LoginPage() {
       <AuthShell folded={folded || !warm || finishing} identifier={identifier} badge={<ShieldCheckIcon />}>
         <div className="flex flex-col gap-6">
           <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold">{stepUp.title}</h1>
-            <p className="text-sm text-muted-foreground">{stepUp.description}</p>
+            <h1 className="text-xl font-semibold tracking-[-0.01em]">{stepUp.title}</h1>
+            <p className="text-sm text-ink-2">{stepUp.description}</p>
           </div>
           <TwoFactorForm ui={stepUp} onVerified={finish} />
           {stepUp.alternatives.map((alternative) => (
             <Button
               key={alternative.action}
               variant="link"
-              className="self-start px-0 text-muted-foreground"
+              className="self-start px-0 text-ink-2"
               onClick={async () => {
                 await authClient.signOut()
                 await runAlternative({ label: '', action: 'cancel', placement: 'after', variant: 'link' })
@@ -448,8 +448,8 @@ export function LoginPage() {
     >
       <div className="flex flex-col gap-6">
         <div className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold">{ui.title}</h1>
-          {ui.description ? <p className="text-sm text-muted-foreground">{ui.description}</p> : null}
+          <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.title}</h1>
+          {ui.description ? <p className="text-sm text-ink-2">{ui.description}</p> : null}
         </div>
 
         {before.map((alternative) => (
@@ -462,7 +462,7 @@ export function LoginPage() {
           />
         ))}
         {error && !ui.submit ? <FieldError>{error}</FieldError> : null}
-        {notice && !error && !ui.submit ? <p className="text-sm text-muted-foreground" role="status">{notice}</p> : null}
+        {notice && !error && !ui.submit ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
         {ui.separator ? <FieldSeparator>{ui.separator}</FieldSeparator> : null}
 
         {ui.options.length > 0 ? (
@@ -498,11 +498,12 @@ export function LoginPage() {
                 />
               ))}
               {error ? <FieldError>{error}</FieldError> : null}
-              {notice && !error ? <p className="text-sm text-muted-foreground" role="status">{notice}</p> : null}
+              {notice && !error ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
               <Field>
                 <Button
                   type="submit"
                   size="lg"
+                  className="w-full"
                   disabled={
                     pending || ui.fields.some((field) => field.required && !(values[field.name] ?? '').trim())
                   }
@@ -545,7 +546,7 @@ function AlternativeButton({
     <Button
       variant={alternative.variant}
       size={link ? 'default' : 'lg'}
-      className={link ? 'self-start px-0 text-muted-foreground' : 'w-full'}
+      className={link ? 'self-start px-0 text-ink-2' : 'w-full'}
       disabled={disabled}
       onClick={() => onRun(alternative)}
     >
@@ -646,7 +647,7 @@ function MethodItem({
           {description ? <ItemDescription>{description}</ItemDescription> : null}
         </ItemContent>
         <ItemActions>
-          <ArrowRightIcon className="text-muted-foreground" />
+          <ArrowRightIcon className="text-ink-3" />
         </ItemActions>
       </button>
     </Item>

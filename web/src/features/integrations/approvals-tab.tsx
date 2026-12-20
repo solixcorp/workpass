@@ -27,18 +27,18 @@ export function ApprovalsTab() {
     onSuccess: async () => {
       setUri('')
       setFailure(null)
-      toast.success('주소를 승인했습니다.')
+      toast.success('주소를 승인했어요.')
       await refresh()
     },
-    onError: (error) => setFailure(message(error, '승인하지 못했습니다.')),
+    onError: (error) => setFailure(message(error, '승인하지 못했어요.')),
   })
   const remove = useMutation({
     mutationFn: (value: string) => apiFetch(`/api/admin/oidc-logout-approvals?uri=${encodeURIComponent(value)}`, { method: 'DELETE' }),
     onSuccess: async () => {
-      toast.success('승인을 뺐습니다.')
+      toast.success('승인을 뺐어요.')
       await refresh()
     },
-    onError: (error) => toast.error(message(error, '빼지 못했습니다.')),
+    onError: (error) => toast.error(message(error, '빼지 못했어요.')),
   })
 
   function submit(event: FormEvent) {
@@ -49,8 +49,8 @@ export function ApprovalsTab() {
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="max-w-2xl text-sm text-muted-foreground">
-        앱을 로그아웃시킬 때 이 시스템이 로그아웃 토큰을 보내는 주소입니다. 여기서 승인한 공개 https 주소만 OIDC 앱의 ‘백채널 로그아웃 주소’로 저장할 수 있습니다. 앱이 쓰고 있는 주소는 승인을 뺄 수 없습니다.
+      <p className="max-w-2xl text-[13px] text-ink-2">
+        앱을 로그아웃시킬 때 이 시스템이 로그아웃 토큰을 보내는 주소예요. 여기서 승인한 공개 https 주소만 OIDC 앱의 ‘백채널 로그아웃 주소’로 저장할 수 있어요. 앱이 쓰고 있는 주소는 승인을 뺄 수 없어요.
       </p>
       <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
         <Input aria-label="승인할 주소" className="max-w-md flex-1" placeholder="https://app.example.com/backchannel-logout" autoComplete="off" spellCheck={false} value={uri} onChange={(event) => setUri(event.target.value)} />
@@ -65,42 +65,40 @@ export function ApprovalsTab() {
         </Alert>
       ) : null}
       {query.isPending ? (
-        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-24 w-full rounded-md" />
       ) : query.error ? (
         <Alert variant="destructive">
-          <AlertDescription>승인 목록을 불러오지 못했습니다.</AlertDescription>
+          <AlertDescription>승인 목록을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : query.data.approvals.length === 0 ? (
-        <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">승인한 주소가 없습니다.</p>
+        <p className="py-8 text-center text-sm text-ink-2">승인한 주소가 없어요.</p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>주소</TableHead>
-                <TableHead>쓰는 앱</TableHead>
-                <TableHead className="w-16" />
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>주소</TableHead>
+              <TableHead>쓰는 앱</TableHead>
+              <TableHead className="w-16" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {query.data.approvals.map((approval) => (
+              <TableRow key={approval.uri}>
+                <TableCell className="break-all font-mono text-xs">{approval.uri}</TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap gap-1">
+                    {approval.inUseBy.length ? approval.inUseBy.map((app) => <Badge key={app.clientId} variant="secondary">{app.applicationName}</Badge>) : <span className="text-xs text-ink-3">쓰는 앱 없음</span>}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button variant="ghost" size="icon-sm" aria-label="승인 빼기" disabled={approval.inUseBy.length > 0 || remove.isPending} title={approval.inUseBy.length ? '앱이 쓰고 있어 뺄 수 없어요' : undefined} onClick={() => remove.mutate(approval.uri)}>
+                    <Trash2Icon />
+                  </Button>
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {query.data.approvals.map((approval) => (
-                <TableRow key={approval.uri}>
-                  <TableCell className="break-all font-mono text-xs">{approval.uri}</TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {approval.inUseBy.length ? approval.inUseBy.map((app) => <Badge key={app.clientId} variant="secondary">{app.applicationName}</Badge>) : <span className="text-xs text-muted-foreground">쓰는 앱 없음</span>}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button variant="ghost" size="icon-sm" aria-label="승인 빼기" disabled={approval.inUseBy.length > 0 || remove.isPending} title={approval.inUseBy.length ? '앱이 쓰고 있어 뺄 수 없습니다' : undefined} onClick={() => remove.mutate(approval.uri)}>
-                      <Trash2Icon />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </div>
   )
