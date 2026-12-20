@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
 import { ChevronRightIcon, EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
-import { AuthShell, AuthStepHeading, AuthWait } from '@/components/auth-shell'
+import { AuthShell, AuthStepHeading, AuthWait, type AuthMotion } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
@@ -79,19 +79,27 @@ export function LoginPage() {
   const [enrollKind, setEnrollKind] = useState<'totp' | 'otp' | 'hotp' | null>(null)
   const enrollment = useQuery({ ...enrollmentQuery, enabled: enrolling })
 
-  /** Show the next step in place: no transition, and nothing from the last step carries over. */
-  function show(update: () => void) {
+  // Each step shown gets a new number, so the shell can bring it in from the side the person is heading.
+  const [screen, setScreen] = useState<{ step: number; direction: Exclude<AuthMotion, 'enter'> }>({
+    step: 0,
+    direction: 'forward',
+  })
+
+  /** Show the next step right away (nothing waits for an animation); nothing from the last step carries over. */
+  function show(update: () => void, direction: Exclude<AuthMotion, 'enter'> = 'forward') {
     setNotice(null)
     update()
+    setScreen((current) => ({ step: current.step + 1, direction }))
   }
 
-  async function start() {
+  /** Back to the first step: after a cancel, or forward once the location has been shared. */
+  async function start(direction: Exclude<AuthMotion, 'enter'> = 'back') {
     const state = await idxIntrospect(oq)
     show(() => {
       setValues({})
       setError(null)
       setIdx(state)
-    })
+    }, direction)
   }
 
   useEffect(() => {
@@ -256,7 +264,7 @@ export function LoginPage() {
       const outcome = await shareLocation()
       setPending(false)
       if (outcome === 'ok') {
-        await start().catch(() => setFatal(true))
+        await start('forward').catch(() => setFatal(true))
         return
       }
       const key = { outside: 'location_outside', inaccurate: 'location_inaccurate', blocked: 'location_blocked', rate_limited: 'rate_limited', unavailable: 'unavailable' } as const
@@ -341,7 +349,7 @@ export function LoginPage() {
       (method) => method.state === 'available' && (method.key === 'totp' || method.key === 'otp' || method.key === 'hotp'),
     )
     return (
-      <AuthShell pending={!view || finishing} identifier={identifier}>
+      <AuthShell pending={!view || finishing} identifier={identifier} step={screen.step} direction={screen.direction}>
         {view ? (
           <>
             <AuthStepHeading title={view.signIn.title} description={view.signIn.description} />
@@ -392,7 +400,7 @@ export function LoginPage() {
 
   if (stepUp) {
     return (
-      <AuthShell pending={finishing} identifier={identifier}>
+      <AuthShell pending={finishing} identifier={identifier} step={screen.step} direction={screen.direction}>
         <AuthStepHeading title={stepUp.title} description={stepUp.description} />
         <TwoFactorForm ui={stepUp} onVerified={finish} />
         {stepUp.alternatives.length > 0 ? (
@@ -423,7 +431,12 @@ export function LoginPage() {
   const titled = ui.action !== 'identify'
 
   return (
-    <AuthShell pending={finishing} identifier={idx.identifier ?? undefined}>
+    <AuthShell
+      pending={finishing}
+      identifier={idx.identifier ?? undefined}
+      step={screen.step}
+      direction={screen.direction}
+    >
       {titled ? <AuthStepHeading title={ui.title} description={ui.description} /> : null}
 
       {before.map((alternative) => (
@@ -645,14 +658,14 @@ function MethodItem({
 }) {
   return (
     <Item variant="outline" asChild>
-      <button type="button" className="text-left" disabled={disabled} onClick={onSelect}>
+      <button type="button" className="group/method text-left" disabled={disabled} onClick={onSelect}>
         <ItemMedia variant="icon">{icon}</ItemMedia>
         <ItemContent>
           <ItemTitle>{title}</ItemTitle>
           {description ? <ItemDescription>{description}</ItemDescription> : null}
         </ItemContent>
         <ItemActions>
-          <ChevronRightIcon className="text-ink-3" />
+          <ChevronRightIcon className="text-ink-3 transition-[color,translate] duration-(--dur-fast) ease-noon group-hover/method:translate-x-0.5 group-hover/method:text-ink" />
         </ItemActions>
       </button>
     </Item>

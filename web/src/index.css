@@ -151,13 +151,57 @@
     font-size: var(--fs-lg);
 }
 
-/* A wait that ends quickly shows nothing; the spinner appears, without a fade, once it has taken a moment. */
-.wait-in {
-    animation: wait-in 0s linear 0.5s both;
+/* Sign-in motion (src/components/auth-shell.tsx): short, once, and never in the way. Nothing animates out and
+   nothing waits for an animation, so a step can be used the moment it shows. Noon's motion tokens only. */
+@keyframes auth-rise {
+    from { opacity: 0; transform: translateY(8px); }
 }
-@keyframes wait-in {
-    from { visibility: hidden; }
-    to { visibility: visible; }
+@keyframes auth-from-right {
+    from { opacity: 0; transform: translateX(16px); }
+}
+@keyframes auth-from-left {
+    from { opacity: 0; transform: translateX(-16px); }
+}
+@keyframes auth-fade {
+    from { opacity: 0; }
+}
+/* The page arrives once: the mark, the heading, then the step row by row. */
+.auth-enter {
+    animation: auth-rise var(--dur-slow) var(--ease-out) both;
+}
+.auth-step > * {
+    --row: 0;
+    animation: auth-rise var(--dur-slow) var(--ease-out) both;
+    animation-delay: calc(120ms + var(--row) * 40ms);
+}
+.auth-step > :nth-child(2) { --row: 1; }
+.auth-step > :nth-child(3) { --row: 2; }
+.auth-step > :nth-child(4) { --row: 3; }
+.auth-step > :nth-child(5) { --row: 4; }
+.auth-step > :nth-child(n + 6) { --row: 5; }
+/* A new step slides in from the side the person is heading, a little quicker than the first arrival. */
+.auth-step:is([data-motion='forward'], [data-motion='back']) > * {
+    animation-duration: var(--dur-mid);
+    animation-delay: calc(var(--row) * 30ms);
+}
+.auth-step[data-motion='forward'] > * { animation-name: auth-from-right; }
+.auth-step[data-motion='back'] > * { animation-name: auth-from-left; }
+/* The account line that replaces the organization, and errors or notices as they appear. */
+.auth-swap {
+    animation: auth-fade var(--dur-mid) var(--ease) both;
+}
+.auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
+    animation: auth-rise var(--dur-mid) var(--ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+    .auth-enter, .auth-step > *, .auth-swap, .auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
+        animation: none;
+    }
+}
+
+/* A wait that ends quickly shows nothing; the spinner fades in only once it has taken a moment. */
+.wait-in {
+    animation: auth-fade var(--dur) var(--ease) 0.4s both;
 }
 
 /* The app's top bar (src/components/app-shell.tsx): no border at rest; a hairline fades in once the page
