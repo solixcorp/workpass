@@ -1,0 +1,460 @@
+/* Quick add — a ChatGPT-style composer: a rounded field with a soft edge, a leading +, and a round
+   send button that appears once there is something to add. Parsed tokens show as removable badges. */
+
+.wrap {
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 24px;
+  container-type: inline-size;
+}
+
+.modal {
+  margin: 0;
+}
+
+/* ───────── field */
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 8px 0 16px;
+  border: 1px solid var(--input);
+  border-radius: 24px;
+  background: var(--bg);
+  box-shadow: 0 1px 3px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.5));
+  cursor: text;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.field:hover {
+  border-color: var(--border-strong);
+}
+
+.field:focus-within {
+  border-color: var(--ring-color);
+  box-shadow:
+    0 1px 3px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.5)),
+    var(--ring);
+}
+
+.modal .field {
+  height: 52px;
+  padding: 0 10px 0 18px;
+  border-radius: 26px;
+  box-shadow: none;
+}
+
+.plus {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.active .plus {
+  color: var(--text);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-base);
+  text-overflow: ellipsis; /* long example placeholder on phones */
+}
+
+.modal .input {
+  font-size: var(--fs-lg);
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+/* phones: 16px avoids the iOS zoom-on-focus */
+@media (pointer: coarse) {
+  .input {
+    font-size: var(--fs-lg);
+  }
+}
+
+/* ───────── trailing controls */
+
+.submit,
+.helpBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+  outline: none;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.helpBtn:hover,
+.helpBtn[data-active='true'] {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* send: a round primary button, like ChatGPT's ↑ */
+.submit {
+  width: 32px;
+  padding: 0;
+  background: var(--primary);
+  color: var(--on-primary);
+  animation: in var(--dur) var(--ease-out);
+}
+
+.submit:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.submit:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.modal .submit {
+  width: 34px;
+  height: 34px;
+}
+
+.submit:focus-visible,
+.helpBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.submit:disabled {
+  cursor: not-allowed;
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+
+.helpBtn {
+  padding: 0 6px;
+}
+
+.helpGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.25px solid currentColor;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* label only while the field is in use (empty + focused) and there is room */
+.helpLabel {
+  display: none;
+}
+
+@container (min-width: 420px) {
+  .active .helpLabel,
+  .helpBtn[data-active='true'] .helpLabel {
+    display: inline;
+  }
+}
+
+/* ───────── parsed tokens */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0 0;
+  animation: in var(--dur) var(--ease-out);
+}
+
+@keyframes in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+.chips .chip {
+  height: 24px;
+  gap: 4px;
+  padding: 0 6px 0 8px;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  outline: none;
+  transition: box-shadow var(--dur-fast) var(--ease);
+  animation: in var(--dur) var(--ease-out);
+}
+
+button.chip:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 28%, transparent);
+}
+
+button.chip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.chips .chip[data-kind='default'] {
+  padding: 0 8px;
+  border-style: dashed;
+  color: var(--text-2);
+  cursor: default;
+}
+
+.chipX {
+  margin-left: 1px;
+  opacity: 0.55;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.chip:hover .chipX,
+.chip:focus-visible .chipX {
+  opacity: 1;
+}
+
+.chipNote {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+/* ───────── syntax help */
+
+.help {
+  margin-top: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--tint);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  animation: in var(--dur) var(--ease-out);
+}
+
+.modal .help {
+  margin-top: 14px;
+  background: transparent;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  padding: 14px 2px 0;
+}
+
+.helpHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: -4px -6px 8px 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.helpList {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.helpRow {
+  display: contents;
+}
+
+.helpRow dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.helpRow dt svg {
+  color: var(--text-3);
+}
+
+.helpRow dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  margin: 0;
+}
+
+.helpRow code,
+.helpExample {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.helpNote {
+  margin-left: 4px;
+  color: var(--text-3);
+}
+
+.helpFoot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.helpExample {
+  height: 20px;
+  margin: 0 2px;
+}
+
+@media (max-width: 480px) {
+  .helpList {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .helpRow dd {
+    margin-bottom: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chips,
+  .chip,
+  .help {
+    animation: none;
+  }
+}
+
+/* ───────── Jev suggestions (project / priority / fixed the text left open) */
+
+.jevRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0 0;
+  animation: in var(--dur) var(--ease-out);
+}
+
+.jevLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px 0 2px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+span.jevSpin {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+.chips .jevChip,
+.jevRow .jevChip {
+  height: 24px;
+  gap: 4px;
+  padding: 0 6px 0 8px;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-2);
+  animation: in var(--dur) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.jevRow .jevChip:hover {
+  color: var(--text);
+  border-style: solid;
+}
+
+.jevRow .jevChip[data-on] {
+  border-style: solid;
+  border-color: transparent;
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.jevRow .jevChip:active {
+  transform: scale(0.96);
+}
+
+.jevHint {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.jevHint kbd {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+/* "제때 72%": the chance to make the typed date (opens 약속하기 전에) */
+.oddsChip {
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.oddsChip[data-odds='ok'] {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.oddsChip[data-odds='warn'] {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.oddsChip[data-odds='danger'] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}

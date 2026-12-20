@@ -1,0 +1,78 @@
+.alert {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 12px;
+  row-gap: 2px;
+  padding: var(--inset-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--callout);
+  color: var(--text);
+  font-size: var(--fs-base);
+}
+
+.alert > svg {
+  grid-row: 1 / span 2;
+  margin-top: 2px;
+  color: var(--text-2);
+}
+
+.alert > :not(svg) {
+  grid-column: 2;
+}
+
+.alert:not(:has(> svg)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.alert:not(:has(> svg)) > * {
+  grid-column: 1;
+}
+
+.alertTitle {
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.alertDescription {
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.alert[data-tone='danger'] {
+  background: var(--danger-soft);
+}
+
+.alert[data-tone='danger'] > svg,
+.alert[data-tone='danger'] .alertTitle {
+  color: var(--danger-text);
+}
+
+.alert[data-tone='warn'] {
+  background: var(--warn-soft);
+}
+
+.alert[data-tone='warn'] > svg,
+.alert[data-tone='warn'] .alertTitle {
+  color: var(--warn-text);
+}
+
+.alert[data-tone='ok'] {
+  background: var(--ok-soft);
+}
+
+.alert[data-tone='ok'] > svg,
+.alert[data-tone='ok'] .alertTitle {
+  color: var(--ok-text);
+}
+
+.alert[data-tone='info'] {
+  background: var(--info-soft);
+}
+
+.alert[data-tone='info'] > svg,
+.alert[data-tone='info'] .alertTitle {
+  color: var(--info-text);
+}

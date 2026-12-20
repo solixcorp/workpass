@@ -1,0 +1,19 @@
+# Noon CI: typecheck, build the package and the static Storybook on every push and pull request.
+# (Inside Obelisk this folder sits at packages/ui/.github and does nothing; GitHub only reads the root.)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build
+      - run: bun run build-storybook

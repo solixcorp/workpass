@@ -1,0 +1,32 @@
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* a project colour (no data-tone) is an identity swatch: a small rounded square, as in the sidebar */
+.dot:not([data-tone]) {
+  border-radius: 2px;
+}
+
+.dot[data-tone='danger'] {
+  background: var(--danger);
+}
+
+.dot[data-tone='warn'] {
+  background: var(--warn);
+}
+
+.dot[data-tone='ok'] {
+  background: var(--ok);
+}
+
+.dot[data-tone='info'] {
+  background: var(--info);
+}
+
+.dot[data-tone='muted'] {
+  background: var(--text-4);
+}

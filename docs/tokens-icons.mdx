@@ -1,0 +1,36 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+import { IconGallery, IconSizes } from './blocks/Icons';
+import { ThemeSync } from './blocks/Layout';
+
+<Meta title="토큰/아이콘" />
+
+<ThemeSync />
+
+# 아이콘
+
+24×24 격자에 그린 선 아이콘입니다. 선 굵기는 1.75, 색은 둘레 글자색(`currentColor`)을 따릅니다. 아이콘은 글자를 돕는 표시라서, 혼자 쓰일 때(아이콘 버튼)는 `aria-label`로 이름을 주고 `tip()`으로 툴팁을 붙입니다.
+
+```tsx
+import { Icon } from 'noon-ui';
+
+<Icon name="calendar" />            // 16px
+<Icon name="postpone" size={14} />  // 촘촘한 메타 정보
+```
+
+## 크기
+
+<IconSizes />
+
+## 전체 목록
+
+이름으로 찾을 수 있고, 칸을 누르면 `<Icon name="…" />` 코드가 복사됩니다.
+
+<IconGallery />
+
+## 하지 않는 것
+
+- 제목 위에 색 사각형 안의 아이콘(아이콘 타일)을 두지 않습니다.
+- 빈 화면이나 페이지 머리를 큰 아이콘으로 채우지 않습니다. 24px을 넘기지 않습니다.
+- 반짝이(sparkle) 아이콘으로 AI 기능을 꾸미지 않습니다.
+- 아이콘에 의미 색을 칠하는 것은 그 뜻이 있을 때만입니다(지난 마감의 경고 아이콘 등). 메뉴와 버튼의 아이콘은 흐린 잉크색입니다.
+- 새 아이콘은 `src/icons/Icon.tsx`의 `PATHS`에 같은 격자와 선 굵기로 추가합니다.

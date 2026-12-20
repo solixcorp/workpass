@@ -1,0 +1,123 @@
+/* The button wears the boxed field look (inputClass); the list rows are MenuItems. This adds the
+   button's insides, the search strip and the list's scrolling. */
+
+.trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.trigger:disabled {
+  cursor: not-allowed;
+}
+
+.icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.placeholder {
+  color: var(--text-3);
+}
+
+.chevron {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+/* the search field runs edge to edge across the top of the popover (which has 6px padding) */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--control);
+  margin: -6px -6px 0;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-base);
+  color: var(--text);
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.list {
+  max-height: 288px;
+  overflow-y: auto;
+  padding-top: 6px;
+}
+
+.list:empty {
+  display: none;
+}
+
+.option {
+  cursor: pointer;
+}
+
+.option[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.option[aria-disabled='true']:hover {
+  background: transparent;
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* the tick's place is kept on every row, so hints line up whether or not a row is picked */
+.check {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 15px;
+}
+
+.option .check svg {
+  color: var(--text);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur) var(--ease-out);
+}
+
+/* picked: the tick settles in (a transition, so rows that are already picked when the list opens just show it) */
+.option .check[data-on] svg {
+  opacity: 1;
+  transform: none;
+}
+
+.empty {
+  padding: 14px 10px 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}

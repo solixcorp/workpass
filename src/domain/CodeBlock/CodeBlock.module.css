@@ -1,0 +1,53 @@
+/* Copy field (read-only input + button) and copyable code block: connection, webhook and invite settings. */
+
+.copyRow {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+input.copyInput {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  background: var(--tint);
+}
+
+.copyBtn {
+  min-width: 84px;
+}
+
+/* a quiet well: faint tint + hairline, no shadow */
+.code {
+  position: relative;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--tint);
+}
+
+.codePre {
+  margin: 0;
+  padding: 12px 48px 12px 14px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.codePre code {
+  font-family: inherit;
+}
+
+/* plain ghost icon button in the corner (IconButton handles hover + focus) */
+button.codeCopy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.codeCopy[data-copied='true'] {
+  color: var(--ok);
+}

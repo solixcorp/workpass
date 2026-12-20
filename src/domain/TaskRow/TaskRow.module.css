@@ -1,0 +1,335 @@
+/* Task row — a quiet list row.
+   Layout: [checkbox] [title + meta] [hover actions]
+   Meta is plain muted text with small icons; only an overdue date (red), today (bold) and
+   "N회 미룸" (orange) carry emphasis.
+   Wide rows (≥ 480px content) keep meta on the title line, right-aligned with the date last so
+   dates line up down the list; narrow rows stack meta under the title. */
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 44px;
+  padding: 11px 8px 11px 12px;
+  margin: 0 -12px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    opacity var(--dur-mid) var(--ease);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.row:hover {
+  background: var(--surface-2);
+}
+
+.row:focus-visible {
+  outline: none;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1.5px var(--ring-color);
+}
+
+.selected,
+.selected:hover {
+  background: var(--surface-3);
+}
+
+.selected:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--ring-color);
+}
+
+/* picked for a bulk action (⌘/Shift+click) */
+.picked,
+.picked:hover {
+  background: var(--surface-3);
+}
+
+/* right-clicked on its own: ringed while its menu is open (the picks need no ring, they are filled) */
+.row[data-context='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--ring-color);
+}
+
+/* the title is being edited in place (E / F2) */
+.row[data-renaming='true'] {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1.5px var(--ring-color);
+  cursor: default;
+}
+
+.renameInput {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: inherit;
+  outline: none;
+  cursor: text;
+}
+
+/* Completing: a line draws across the words (left to right, line after line), then the title and
+   its meta settle into the muted ink. TASK_ROW_COMPLETE_MS in TaskRow.tsx is how long this takes. */
+.completing .titleText {
+  transition: background-size var(--dur-slow) var(--ease-in-out);
+}
+
+.completing .title {
+  transition: color var(--dur-slow) var(--ease) var(--dur);
+}
+
+.completing .meta {
+  transition: opacity var(--dur-slow) var(--ease) var(--dur);
+}
+
+/* the checkbox (noon-ui Checkbox): a wider press target in a row, which has room for it */
+.row .check::before {
+  inset: -8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ───────── content */
+
+.main {
+  flex: 1 1 0;
+  min-width: 0;
+  container-type: inline-size;
+  transition: opacity var(--dur-mid) var(--ease);
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.titleLine {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.title {
+  min-width: 0;
+  font-size: var(--fs-base);
+  line-height: 20px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  transition: color var(--dur) var(--ease);
+}
+
+.noteIcon {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+/* The title's own words, so the strike runs under the text and not across the whole column. The line
+   is a background, not text-decoration, so it can be drawn in; it wraps with the words. */
+.titleText {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 58%;
+  background-size: 0% 1px;
+}
+
+.done .title,
+.canceled .title {
+  color: var(--text-3);
+}
+
+.done .titleText,
+.canceled .titleText {
+  background-size: 100% 1px;
+}
+
+.done .meta,
+.canceled .meta {
+  opacity: 0.7;
+}
+
+.meta:empty {
+  display: none;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+
+.item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.item svg {
+  flex-shrink: 0;
+}
+
+.item[data-tone='warn'] {
+  color: var(--warn-text);
+}
+
+.date[data-tone='overdue'] {
+  color: var(--danger-text);
+  font-weight: 500;
+}
+
+.date[data-tone='today'] {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.date[data-tone='soon'] {
+  color: var(--text-2);
+}
+
+/* due within the hour: "23분 남음" */
+.date[data-tone='imminent'] {
+  color: var(--warn-text);
+  font-weight: 500;
+}
+
+.project {
+  gap: 6px;
+  min-width: 0;
+  max-width: 180px;
+}
+
+.swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.projectName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* wide rows: one line — title left, meta right (date last so dates align) */
+@container (min-width: 480px) {
+  .content {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 16px;
+  }
+
+  .titleLine {
+    flex: 1 1 auto;
+  }
+
+  .meta {
+    flex: 0 1 auto;
+    max-width: 58%;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
+
+  .project {
+    order: 9;
+  }
+
+  .date {
+    order: 10;
+  }
+}
+
+/* ───────── row actions (hover / focus reveal; always on touch) */
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 58px;
+  margin: -4px -2px -4px 0;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.row:hover .actions,
+.row:focus-within .actions,
+.row:focus-visible .actions,
+.actions[data-open='true'] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .actions {
+    min-width: 0;
+    opacity: 1;
+  }
+
+  /* the whole row already opens the task on tap */
+  .openBtn {
+    display: none;
+  }
+}
+
+/* ───────── assignee (organizations) */
+
+.assignee {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 180px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+span.assigneeAvatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 9px;
+}
+
+.assigneeName {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* a clock is running on this task */
+.item[data-tone='running'] {
+  color: var(--info-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.liveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--info);
+  flex-shrink: 0;
+}

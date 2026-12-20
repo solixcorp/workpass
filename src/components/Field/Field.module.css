@@ -1,0 +1,30 @@
+.label {
+  display: block;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.field > .label {
+  margin-bottom: 0;
+}
+
+.help {
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+/* the message under an invalid field */
+.help[data-tone='danger'] {
+  color: var(--danger-text);
+}

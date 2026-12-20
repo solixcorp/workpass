@@ -1,0 +1,88 @@
+/* Toasts: bottom-centre, one quiet card each. */
+
+.toaster {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* the floating selection bar (SelectionBarDock) owns the bottom edge while it is up */
+:global(body[data-dock]) .toaster {
+  bottom: calc(84px + env(safe-area-inset-bottom));
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 8px 8px 16px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  animation: toastIn var(--dur-mid) var(--ease-out);
+}
+
+.toastIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+
+.toast[data-tone='success'] .toastIcon {
+  color: var(--ok);
+}
+
+.toast[data-tone='error'] .toastIcon {
+  color: var(--danger);
+}
+
+.toastMsg {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.toastAction {
+  flex-shrink: 0;
+}
+
+button.toastClose {
+  width: 24px;
+  height: 24px;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* Phones: full width. */
+@media (max-width: 640px) {
+  .toaster {
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: none;
+    transform: none;
+    align-items: stretch;
+  }
+}

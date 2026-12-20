@@ -1,0 +1,106 @@
+/* Signals: on-time odds (a toned label), priority (text + flag in the priority's ink), Jev's mark and
+   confidence. Jev is monochrome: colour only where it means something. */
+
+/* ───────── odds */
+
+.odds {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.odds[data-tone='ok'] {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.odds[data-tone='warn'] {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.odds[data-tone='danger'] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.odds[data-tone='muted'] {
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+/* ───────── Jev mark */
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+/* ───────── priority: plain text + a small flag in the priority's ink */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.pill[data-strong] {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.pillFlag {
+  flex-shrink: 0;
+  color: var(--tone);
+}
+
+/* ───────── confidence */
+
+.conf {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  min-width: 64px;
+  justify-content: flex-end;
+}
+
+.confTrack {
+  position: relative;
+  width: 28px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.confBar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--radius-full);
+  background: var(--text-3);
+}
+
+.conf[data-sure] {
+  color: var(--text-2);
+}
+
+.conf[data-sure] .confBar {
+  background: var(--text);
+}

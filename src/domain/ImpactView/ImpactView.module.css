@@ -1,0 +1,332 @@
+/* Impact report — one-line summary in a faint tone well · project slips · ripple tree (each task sits
+   under the task that pushed it). Kind badge = what happens (밀림 warn · 충돌 danger · 흡수 ok · 미정 muted),
+   amount = by how much (plain tabular text). Narrow containers stack the dates under the title. */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* ───────── summary: a faint tone well, no border */
+
+.summary {
+  --tone-text: var(--ok-text);
+  --tone-soft: var(--ok-soft);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: var(--inset-sm);
+  border-radius: var(--radius-lg);
+  background: var(--tone-soft);
+}
+
+.summary[data-tone='warn'] {
+  --tone-text: var(--warn-text);
+  --tone-soft: var(--warn-soft);
+}
+
+.summary[data-tone='danger'] {
+  --tone-text: var(--danger-text);
+  --tone-soft: var(--danger-soft);
+}
+
+.summaryIcon {
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--tone-text);
+}
+
+.summaryBody {
+  min-width: 0;
+}
+
+.summaryTitle {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--tone-text);
+}
+
+/* "밀림 2 · 충돌 1 · 흡수 0" — plain muted text */
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 0;
+  margin-top: 2px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.stat {
+  white-space: nowrap;
+}
+
+.stat + .stat::before {
+  content: '·';
+  margin: 0 6px;
+  color: var(--text-3);
+}
+
+.stat b {
+  font-weight: 500;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ───────── project slips */
+
+/* hairline rows, no box (it often sits inside a dialog or panel already) */
+.slips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.slip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 0;
+  font-size: var(--fs-sm);
+}
+
+.slip + .slip {
+  border-top: 1px solid var(--border);
+}
+
+.slipName {
+  min-width: 0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slipDates {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.slipShift {
+  min-width: 40px;
+  text-align: right;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--warn-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ───────── ripple tree */
+
+.tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.item {
+  --indent: calc(var(--depth, 0) * 16px);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 8px 6px calc(var(--indent) + 26px);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.item:hover {
+  background: var(--surface-2);
+}
+
+/* elbow from the parent's node down to this node */
+.item[data-nested='true']::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--indent) - 2px);
+  top: -10px;
+  width: 12px;
+  height: 27px;
+  border-left: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-bottom-left-radius: var(--radius-xs);
+  pointer-events: none;
+}
+
+.node {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--indent) + 10px);
+  top: 13px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.item[data-kind='root'] .node {
+  background: var(--text);
+}
+
+.item[data-kind='conflict'] .node {
+  background: var(--danger);
+}
+
+.item[data-kind='absorbed'] .node {
+  background: var(--ok);
+}
+
+.item[data-kind='unscheduled'] .node {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1.5px var(--text-4);
+}
+
+.body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 22px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: var(--fs-sm);
+  line-height: 22px;
+  color: var(--text);
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+
+.title:disabled {
+  cursor: inherit;
+}
+
+.title:not(:disabled):hover {
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+.title:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.item[data-kind='root'] .title {
+  font-weight: 500;
+}
+
+.item[data-kind='absorbed'] .title,
+.item[data-kind='unscheduled'] .title {
+  color: var(--text-2);
+}
+
+.num {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dates svg {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.from {
+  color: var(--text-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+}
+
+.tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+/* by how much: plain tabular text, right-aligned so amounts line up down the tree */
+.amount {
+  min-width: 52px;
+  text-align: right;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Narrow containers (side panel, cards, mobile): dates move under the title. */
+@container (max-width: 520px) {
+  .body {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .dates {
+    font-size: var(--fs-xs);
+    line-height: 18px;
+  }
+
+  .slip {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .slipName {
+    flex: 1;
+  }
+
+  .slipDates {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    padding-left: 16px;
+    font-size: var(--fs-xs);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item {
+    transition: none;
+  }
+}

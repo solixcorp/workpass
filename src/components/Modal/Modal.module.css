@@ -1,0 +1,139 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--overlay);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+  animation: fade var(--dur-fast) var(--ease);
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.modal {
+  position: relative;
+  width: 100%;
+  max-width: 560px;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 0;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-xl);
+  overflow: hidden;
+  animation: rise var(--dur-mid) var(--ease-out);
+}
+
+/* The box takes focus when nothing inside asks for it; it is not a control, so no ring. */
+.modal:focus,
+.modal:focus-visible {
+  outline: none;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 20px 0 24px;
+  flex-shrink: 0;
+}
+
+.modalTitle {
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  min-width: 0;
+}
+
+.modalDescription {
+  padding: 6px 24px 0;
+  font-size: var(--fs-base);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.modalBody {
+  padding: 24px;
+  overflow: auto;
+  min-height: 0;
+}
+
+.modalHeader + .modalBody,
+.modalDescription + .modalBody {
+  padding-top: 16px;
+}
+
+.modalBody:has(+ .modalFooter) {
+  padding-bottom: 20px;
+}
+
+.modalFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 24px 24px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .modal {
+    max-width: none !important;
+    max-height: 90vh;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    border-bottom: 0;
+    animation-name: sheetUp;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .modalHeader {
+    padding: 20px 16px 0 20px;
+  }
+
+  .modalDescription {
+    padding: 6px 20px 0;
+  }
+
+  .modalBody {
+    padding: 20px;
+  }
+
+  .modalFooter {
+    padding: 0 20px 20px;
+  }
+}
+
+@keyframes sheetUp {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+.confirmBody {
+  color: var(--text-2);
+  font-size: var(--fs-base);
+  line-height: 1.55;
+}
