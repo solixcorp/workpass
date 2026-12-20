@@ -1,16 +1,9 @@
 import { shareLocation } from '@/lib/location'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
-import {
-  ArrowRightIcon,
-  EyeIcon,
-  EyeOffIcon,
-  KeyRoundIcon,
-  RectangleEllipsisIcon,
-  ShieldCheckIcon,
-} from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { AuthShell } from '@/components/auth-shell'
+import { ChevronRightIcon, EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
+import { AuthShell, AuthStepHeading, AuthWait } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
@@ -81,31 +74,20 @@ export function LoginPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const [fatal, setFatal] = useState(false)
   const [finishing, setFinishing] = useState(false)
-  const [folded, setFolded] = useState(false)
-  const [warm, setWarm] = useState(false)
   const continued = useRef(false)
   const [enrolling, setEnrolling] = useState(false)
   const [enrollKind, setEnrollKind] = useState<'totp' | 'otp' | 'hotp' | null>(null)
   const enrollment = useQuery({ ...enrollmentQuery, enabled: enrolling })
 
-  // The first card waits a moment so the folded line is seen before it opens.
-  useEffect(() => {
-    const timer = setTimeout(() => setWarm(true), 700)
-    return () => clearTimeout(timer)
-  }, [])
-
-  /** Fold the card shut, swap what it shows, and open it again. */
-  async function fold(update: () => void) {
-    setFolded(true)
-    await new Promise((resolve) => setTimeout(resolve, 950))
+  /** Show the next step in place: no transition, and nothing from the last step carries over. */
+  function show(update: () => void) {
     setNotice(null)
     update()
-    setFolded(false)
   }
 
   async function start() {
     const state = await idxIntrospect(oq)
-    await fold(() => {
+    show(() => {
       setValues({})
       setError(null)
       setIdx(state)
@@ -149,7 +131,7 @@ export function LoginPage() {
       // The app asks for a second factor this session has not shown yet: offer exactly those.
       const challenge = failure instanceof ApiError && failure.status === 403 ? appChallenge(failure.body) : null
       if (challenge) {
-        await fold(() => setStepUp(challenge))
+        show(() => setStepUp(challenge))
         return
       }
       setStepUp(null)
@@ -166,7 +148,7 @@ export function LoginPage() {
   async function afterSignIn() {
     const view = await queryClient.fetchQuery({ ...enrollmentQuery, staleTime: 0 }).catch(() => null)
     if (view?.mustEnroll) {
-      await fold(() => setEnrolling(true))
+      show(() => setEnrolling(true))
       return
     }
     await finish()
@@ -255,7 +237,7 @@ export function LoginPage() {
         idxIdentify(idx.stateHandle, email, oq),
       )
       if (next) {
-        await fold(() => {
+        show(() => {
           setValues({})
           setIdx(next)
         })
@@ -299,7 +281,7 @@ export function LoginPage() {
       }
       if (result.stepUp) {
         const challenge = result.stepUp.ui
-        await fold(() => setStepUp(challenge))
+        show(() => setStepUp(challenge))
         return
       }
       await afterSignIn()
@@ -309,7 +291,7 @@ export function LoginPage() {
   async function chooseOption(id: string) {
     if (!idx) return
     const next = await run(() => idxChallenge(idx.stateHandle, id))
-    if (next) await fold(() => setIdx(next))
+    if (next) show(() => setIdx(next))
   }
 
   async function runAlternative(alternative: IdxUiAlternative) {
@@ -331,10 +313,10 @@ export function LoginPage() {
     } else if (alternative.action === 'skip-location') {
       // An exempt account can sign in from anywhere; the server decides at the end.
       const next = await run(() => idxIntrospect(oq, { skipLocation: true }))
-      if (next) await fold(() => setIdx(next))
+      if (next) show(() => setIdx(next))
     } else if (alternative.action === 'switch-method') {
       const next = await run(() => idxChallenge(idx.stateHandle))
-      if (next) await fold(() => setIdx(next))
+      if (next) show(() => setIdx(next))
     } else {
       setIdentifier('')
       setStepUp(null)
@@ -351,7 +333,7 @@ export function LoginPage() {
       </AuthShell>
     )
   }
-  if (!idx) return <AuthShell folded />
+  if (!idx) return <AuthWait />
 
   if (enrolling) {
     const view: EnrollmentView | undefined = enrollment.data
@@ -359,16 +341,15 @@ export function LoginPage() {
       (method) => method.state === 'available' && (method.key === 'totp' || method.key === 'otp' || method.key === 'hotp'),
     )
     return (
-      <AuthShell folded={folded || !view || finishing} identifier={identifier} badge={<ShieldCheckIcon />}>
+      <AuthShell pending={!view || finishing} identifier={identifier}>
         {view ? (
-          <div className="flex flex-col gap-6">
-            <div className="flex flex-col gap-1">
-              <h1 className="text-xl font-semibold tracking-[-0.01em]">{view.signIn.title}</h1>
-              <p className="text-sm text-ink-2">{view.signIn.description}</p>
-            </div>
+          <>
+            <AuthStepHeading title={view.signIn.title} description={view.signIn.description} />
             <div className="flex flex-col gap-3">
-              <h2 className="text-sm font-semibold text-ink">{view.signIn.requiredHeading}</h2>
-              <p className="text-[13px] text-ink-2">{view.signIn.hint}</p>
+              <div className="flex flex-col gap-0.5">
+                <h3 className="text-sm font-medium text-ink">{view.signIn.requiredHeading}</h3>
+                <p className="text-[13px] text-ink-2 break-keep">{view.signIn.hint}</p>
+              </div>
               <ItemGroup className="gap-2">
                 {options.map((method) => (
                   <Item key={method.key} variant="outline">
@@ -390,20 +371,20 @@ export function LoginPage() {
                 </Alert>
               ) : null}
             </div>
-            <Button
-              variant="link"
-              className="self-start px-0 text-ink-2"
-              onClick={async () => {
-                await authClient.signOut()
-                setEnrolling(false)
-                setIdentifier('')
-                await start().catch(() => setFatal(true))
-              }}
-            >
-              {view.signIn.back}
-            </Button>
+            <AuthLinks>
+              <AuthLink
+                onClick={async () => {
+                  await authClient.signOut()
+                  setEnrolling(false)
+                  setIdentifier('')
+                  await start().catch(() => setFatal(true))
+                }}
+              >
+                {view.signIn.back}
+              </AuthLink>
+            </AuthLinks>
             <EnrollmentDialogs view={view} kind={enrollKind} onClose={() => setEnrollKind(null)} />
-          </div>
+          </>
         ) : null}
       </AuthShell>
     )
@@ -411,27 +392,24 @@ export function LoginPage() {
 
   if (stepUp) {
     return (
-      <AuthShell folded={folded || !warm || finishing} identifier={identifier} badge={<ShieldCheckIcon />}>
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-[-0.01em]">{stepUp.title}</h1>
-            <p className="text-sm text-ink-2">{stepUp.description}</p>
-          </div>
-          <TwoFactorForm ui={stepUp} onVerified={finish} />
-          {stepUp.alternatives.map((alternative) => (
-            <Button
-              key={alternative.action}
-              variant="link"
-              className="self-start px-0 text-ink-2"
-              onClick={async () => {
-                await authClient.signOut()
-                await runAlternative({ label: '', action: 'cancel', placement: 'after', variant: 'link' })
-              }}
-            >
-              {alternative.label}
-            </Button>
-          ))}
-        </div>
+      <AuthShell pending={finishing} identifier={identifier}>
+        <AuthStepHeading title={stepUp.title} description={stepUp.description} />
+        <TwoFactorForm ui={stepUp} onVerified={finish} />
+        {stepUp.alternatives.length > 0 ? (
+          <AuthLinks>
+            {stepUp.alternatives.map((alternative) => (
+              <AuthLink
+                key={alternative.action}
+                onClick={async () => {
+                  await authClient.signOut()
+                  await runAlternative({ label: '', action: 'cancel', placement: 'after', variant: 'link' })
+                }}
+              >
+                {alternative.label}
+              </AuthLink>
+            ))}
+          </AuthLinks>
+        ) : null}
       </AuthShell>
     )
   }
@@ -439,94 +417,113 @@ export function LoginPage() {
   const { ui } = idx
   const before = ui.alternatives.filter((alternative) => alternative.placement === 'before')
   const after = ui.alternatives.filter((alternative) => alternative.placement === 'after')
+  const afterButtons = after.filter((alternative) => alternative.variant !== 'link')
+  const afterLinks = after.filter((alternative) => alternative.variant === 'link')
+  // The first step is what the header already says ("<App>에 로그인"); later steps name themselves.
+  const titled = ui.action !== 'identify'
 
   return (
-    <AuthShell
-      folded={folded || !warm || finishing}
-      identifier={idx.identifier ?? undefined}
-      badge={ui.badge ? ICONS[ui.badge] : undefined}
-    >
-      <div className="flex flex-col gap-6">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.title}</h1>
-          {ui.description ? <p className="text-sm text-ink-2">{ui.description}</p> : null}
-        </div>
+    <AuthShell pending={finishing} identifier={idx.identifier ?? undefined}>
+      {titled ? <AuthStepHeading title={ui.title} description={ui.description} /> : null}
 
-        {before.map((alternative) => (
-          <AlternativeButton
-            key={alternative.action}
-            alternative={alternative}
-            disabled={pending}
-            pending={pending}
-            onRun={runAlternative}
-          />
-        ))}
-        {error && !ui.submit ? <FieldError>{error}</FieldError> : null}
-        {notice && !error && !ui.submit ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
-        {ui.separator ? <FieldSeparator>{ui.separator}</FieldSeparator> : null}
+      {before.map((alternative) => (
+        <AlternativeButton
+          key={alternative.action}
+          alternative={alternative}
+          disabled={pending}
+          pending={pending}
+          onRun={runAlternative}
+        />
+      ))}
+      {error && !ui.submit ? <FieldError>{error}</FieldError> : null}
+      {notice && !error && !ui.submit ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
+      {ui.separator ? <FieldSeparator>{ui.separator}</FieldSeparator> : null}
 
-        {ui.options.length > 0 ? (
-          <ItemGroup className="gap-2">
-            {ui.options.map((option) => (
-              <MethodItem
-                key={option.id}
-                icon={ICONS[option.icon]}
-                title={option.label}
-                description={option.description}
+      {ui.options.length > 0 ? (
+        <ItemGroup className="gap-2">
+          {ui.options.map((option) => (
+            <MethodItem
+              key={option.id}
+              icon={ICONS[option.icon]}
+              title={option.label}
+              description={option.description}
+              disabled={pending}
+              onSelect={() => void chooseOption(option.id)}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
+
+      {ui.submit ? (
+        <form onSubmit={submit} noValidate>
+          {ui.action === 'opaque-password' ? (
+            /* Lets password managers pair the saved credential with this email. */
+            <input type="hidden" name="username" autoComplete="username" value={identifier} readOnly />
+          ) : null}
+          <FieldGroup>
+            {ui.fields.map((field) => (
+              <ServerField
+                key={field.name}
+                field={field}
+                // One field under the step's own title ("비밀번호로 확인") needs no second visible label.
+                quietLabel={titled && ui.fields.length === 1}
+                value={values[field.name] ?? ''}
+                invalid={Boolean(error)}
                 disabled={pending}
-                onSelect={() => void chooseOption(option.id)}
+                onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
               />
             ))}
-          </ItemGroup>
-        ) : null}
+            {error ? <FieldError>{error}</FieldError> : null}
+            {notice && !error ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
+            <Field>
+              <Button
+                type="submit"
+                size="lg"
+                className="w-full"
+                disabled={
+                  pending || ui.fields.some((field) => field.required && !(values[field.name] ?? '').trim())
+                }
+              >
+                {pending ? <Spinner data-icon="inline-start" /> : null}
+                {ui.submit.label}
+              </Button>
+            </Field>
+          </FieldGroup>
+        </form>
+      ) : null}
 
-        {ui.submit ? (
-          <form onSubmit={submit} noValidate>
-            {ui.action === 'opaque-password' ? (
-              /* Lets password managers pair the saved credential with this email. */
-              <input type="hidden" name="username" autoComplete="username" value={identifier} readOnly />
-            ) : null}
-            <FieldGroup>
-              {ui.fields.map((field) => (
-                <ServerField
-                  key={field.name}
-                  field={field}
-                  value={values[field.name] ?? ''}
-                  invalid={Boolean(error)}
-                  disabled={pending}
-                  onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
-                />
-              ))}
-              {error ? <FieldError>{error}</FieldError> : null}
-              {notice && !error ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
-              <Field>
-                <Button
-                  type="submit"
-                  size="lg"
-                  className="w-full"
-                  disabled={
-                    pending || ui.fields.some((field) => field.required && !(values[field.name] ?? '').trim())
-                  }
-                >
-                  {pending ? <Spinner data-icon="inline-start" /> : null}
-                  {ui.submit.label}
-                </Button>
-              </Field>
-            </FieldGroup>
-          </form>
-        ) : null}
-
-        {after.map((alternative) => (
-          <AlternativeButton
-            key={alternative.action}
-            alternative={alternative}
-            disabled={pending}
-            pending={false}
-            onRun={runAlternative}
-          />
-        ))}
-      </div>
+      {afterButtons.map((alternative) => (
+        <AlternativeButton
+          key={alternative.action}
+          alternative={alternative}
+          disabled={pending}
+          pending={false}
+          onRun={runAlternative}
+        />
+      ))}
+      {afterLinks.length > 0 ? (
+        <AuthLinks>
+          {afterLinks.map((alternative) => (
+            <AuthLink key={alternative.action} disabled={pending} onClick={() => void runAlternative(alternative)}>
+              {alternative.label}
+            </AuthLink>
+          ))}
+        </AuthLinks>
+      ) : null}
     </AuthShell>
+  )
+}
+
+/** The quiet ways out of a step, centred under it in one column. */
+function AuthLinks({ children }: { children: ReactNode }) {
+  return <div className="-mt-2 flex flex-col items-center gap-0.5">{children}</div>
+}
+
+function AuthLink({ children, ...props }: Omit<ComponentProps<typeof Button>, 'variant' | 'size'>) {
+  return (
+    <Button type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" {...props}>
+      {children}
+    </Button>
   )
 }
 
@@ -560,12 +557,14 @@ function AlternativeButton({
 
 function ServerField({
   field,
+  quietLabel,
   value,
   invalid,
   disabled,
   onChange,
 }: {
   field: IdxUiField
+  quietLabel: boolean
   value: string
   invalid: boolean
   disabled: boolean
@@ -577,7 +576,9 @@ function ServerField({
   if (field.kind === 'password') {
     return (
       <Field data-invalid={invalid ? true : undefined}>
-        <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
+        <FieldLabel htmlFor={id} className={quietLabel ? 'sr-only' : undefined}>
+          {field.label}
+        </FieldLabel>
         <InputGroup>
           <InputGroupInput
             id={id}
@@ -592,8 +593,10 @@ function ServerField({
           />
           <InputGroupAddon align="inline-end">
             <InputGroupButton
-              size="icon-xs"
-              aria-label={visible ? '숨기기' : '보기'}
+              size="icon-sm"
+              className="size-9 rounded-full text-ink-3 hover:text-ink"
+              aria-label={visible ? '비밀번호 숨기기' : '비밀번호 보기'}
+              aria-pressed={visible}
               onClick={() => setVisible((current) => !current)}
             >
               {visible ? <EyeOffIcon /> : <EyeIcon />}
@@ -606,7 +609,9 @@ function ServerField({
 
   return (
     <Field data-invalid={invalid ? true : undefined}>
-      <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
+      <FieldLabel htmlFor={id} className={quietLabel ? 'sr-only' : undefined}>
+          {field.label}
+        </FieldLabel>
       <Input
         id={id}
         type="email"
@@ -647,7 +652,7 @@ function MethodItem({
           {description ? <ItemDescription>{description}</ItemDescription> : null}
         </ItemContent>
         <ItemActions>
-          <ArrowRightIcon className="text-ink-3" />
+          <ChevronRightIcon className="text-ink-3" />
         </ItemActions>
       </button>
     </Item>

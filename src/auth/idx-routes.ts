@@ -68,19 +68,19 @@ const CATALOG: Record<AuthenticatorKey, AuthenticatorDefinition> = {
 
 /** Copy for outcomes that resolve on other endpoints (OPAQUE, WebAuthn). */
 const OUTCOME_MESSAGES = {
-  invalid_credentials: "비밀번호가 올바르지 않습니다.",
-  passkey_failed: "패스키 인증이 취소되었거나 실패했습니다.",
-  rate_limited: "시도가 너무 많습니다. 잠시 후 다시 시도하세요.",
-  denied: "이 계정으로는 로그인할 수 없습니다. 관리자에게 문의하세요.",
-  unavailable: "지금은 로그인할 수 없습니다. 잠시 후 다시 시도하세요.",
-  forbidden_app: "이 앱에 접근할 권한이 없습니다.",
-  incomplete: "로그인을 완료하지 못했습니다. 다시 시도하세요.",
-  link_sent: "해당 계정이 있으면 비밀번호를 설정할 수 있는 링크를 메일로 보냈습니다. 메일함을 확인하세요.",
-  link_unavailable: "지금은 링크를 보낼 수 없습니다. 잠시 후 다시 시도하세요.",
-  location_denied: "허용된 장소 밖에서는 로그인할 수 없습니다. 지정된 장소 근처에서 다시 시도하세요.",
-  location_outside: "지금 위치는 허용된 장소 근처가 아닙니다.",
-  location_inaccurate: "위치가 충분히 정확하지 않습니다. 위치 서비스를 켜고 다시 시도하세요.",
-  location_blocked: "브라우저가 위치 공유를 허용하지 않았습니다. 주소창의 위치 권한을 허용한 뒤 다시 시도하세요.",
+  invalid_credentials: "비밀번호가 맞지 않아요.",
+  passkey_failed: "패스키 확인이 취소됐거나 실패했어요.",
+  rate_limited: "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
+  denied: "이 계정으로는 로그인할 수 없어요. 관리자에게 문의하세요.",
+  unavailable: "지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.",
+  forbidden_app: "이 앱을 쓸 권한이 없어요. 관리자에게 문의하세요.",
+  incomplete: "로그인을 끝내지 못했어요. 다시 시도하세요.",
+  link_sent: "계정이 있다면 비밀번호를 설정할 수 있는 링크를 메일로 보냈어요. 메일함을 확인하세요.",
+  link_unavailable: "지금은 링크를 보낼 수 없어요. 잠시 후 다시 시도하세요.",
+  location_denied: "허용된 장소 밖에서는 로그인할 수 없어요. 지정된 장소 근처에서 다시 시도하세요.",
+  location_outside: "지금 위치는 허용된 장소 근처가 아니에요.",
+  location_inaccurate: "위치가 충분히 정확하지 않아요. 위치 서비스를 켜고 다시 시도하세요.",
+  location_blocked: "브라우저가 위치 공유를 막았어요. 주소창에서 위치 권한을 허용한 뒤 다시 시도하세요.",
 } as const;
 
 const POLICY_METHOD_TO_KEY: Record<string, AuthenticatorKey> = {
@@ -348,7 +348,7 @@ async function locationResponse(env: Env, handle: string, expiresAt: string, req
         accepts: ACCEPTS,
         ui: ui({
           title: "위치를 확인하세요",
-          description: "이 조직은 지정된 장소 근처에서만 로그인할 수 있습니다. 브라우저에서 내 위치를 공유해 주세요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인합니다.",
+          description: "이 조직은 지정된 장소 근처에서만 로그인할 수 있어요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요.",
           action: "share-location",
           submit: { label: "내 위치 공유" },
           alternatives: [{ label: "지금은 건너뛰기", action: "skip-location", placement: "after", variant: "link" }],

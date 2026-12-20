@@ -127,37 +127,37 @@
     }
 }
 
-/* The sign-in card body folds to its header's edge and opens again (src/components/auth-shell.tsx).
-   Folding: the content fades first, then the card closes. Opening: the card opens fully, then the content fades in. */
-.fold {
-    display: grid;
-    grid-template-rows: 1fr;
-    transition: grid-template-rows 0.7s var(--ease-in-out);
+/* The sign-in screens (src/components/auth-shell.tsx), Obelisk's auth language: touch-first 48px pill fields and
+   48px pill buttons for the main actions. Dialogs opened from there render outside .auth-form and keep 36px controls. */
+.auth-form :is([data-slot='input'], [data-slot='input-group']) {
+    height: 48px;
+    border-radius: var(--radius-full);
+    font-size: var(--fs-lg);
 }
-.fold[data-folded='true'] {
-    grid-template-rows: 0fr;
-    transition-delay: 0.2s;
+.auth-form [data-slot='input'] {
+    padding-inline: 20px;
 }
-.fold > .fold-inner {
-    min-height: 0;
-    overflow: hidden;
-    opacity: 1;
-    transition: opacity 0.35s var(--ease) 0.7s;
+.auth-form [data-slot='input-group'] > [data-slot='input-group-control'] {
+    padding-left: 20px;
+    font-size: inherit;
 }
-.fold[data-folded='true'] > .fold-inner {
-    opacity: 0;
-    transition: opacity 0.2s var(--ease) 0s;
+.auth-form [data-slot='field-label'] {
+    padding-left: 4px;
+    color: var(--text-2);
 }
-.fold-fade {
-    animation: fold-fade var(--dur-slow) var(--ease-out) both;
+.auth-form [data-slot='button'][data-size='lg'] {
+    height: 48px;
+    padding-inline: 20px;
+    font-size: var(--fs-lg);
 }
-@keyframes fold-fade {
-    from { opacity: 0; transform: translateY(4px); }
-    to { opacity: 1; transform: none; }
+
+/* A wait that ends quickly shows nothing; the spinner appears, without a fade, once it has taken a moment. */
+.wait-in {
+    animation: wait-in 0s linear 0.5s both;
 }
-@media (prefers-reduced-motion: reduce) {
-    .fold, .fold > .fold-inner { transition-duration: 0.01s; transition-delay: 0s; }
-    .fold-fade { animation: none; }
+@keyframes wait-in {
+    from { visibility: hidden; }
+    to { visibility: visible; }
 }
 
 /* The app's top bar (src/components/app-shell.tsx): no border at rest; a hairline fades in once the page

@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
-import { ShieldCheckIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { AuthShell } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -64,11 +63,8 @@ export function VerifyDevicePage() {
   if (needsSecondFactor && stepUp.data?.required) {
     const ui = stepUp.data.ui
     return (
-      <AuthShell heading="추가 인증" badge={<ShieldCheckIcon />}>
-        <div className="flex flex-col gap-1 text-center">
-          <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.title}</h1>
-          <p className="text-sm text-ink-2">{ui.description}</p>
-        </div>
+      <AuthShell heading={ui.title}>
+        <p className="text-sm leading-relaxed text-ink-2 text-pretty break-keep">{ui.description}</p>
         <TwoFactorForm
           ui={ui}
           onVerified={async () => {
@@ -80,7 +76,7 @@ export function VerifyDevicePage() {
   }
 
   return (
-    <AuthShell heading="기기 확인" badge={<ShieldCheckIcon />}>
+    <AuthShell heading="기기 확인">
       {failed ? (
         <>
           <Alert variant="destructive">
@@ -89,8 +85,8 @@ export function VerifyDevicePage() {
           <Button size="lg" className="w-full" onClick={() => setAttempt((count) => count + 1)}>다시 시도</Button>
         </>
       ) : (
-        <div className="flex items-center justify-center gap-2 text-sm text-ink-2">
-          <Spinner />
+        <div className="flex items-center justify-center gap-2 text-sm text-ink-2" role="status">
+          <Spinner aria-hidden="true" />
           기기를 확인하는 중이에요…
         </div>
       )}

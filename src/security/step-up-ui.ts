@@ -38,22 +38,22 @@ export interface StepUpUi {
 }
 
 const METHOD_UI: Record<StepUpMethodUi["key"], StepUpMethodUi> = {
-  totp: { key: "totp", label: "인증 앱", description: "인증 앱의 6자리 코드로 확인합니다.", fieldLabel: "6자리 코드", input: "otp6" },
+  totp: { key: "totp", label: "인증 앱", description: "인증 앱의 6자리 코드로 확인해요.", fieldLabel: "6자리 코드", input: "otp6" },
   otp: {
     key: "otp",
     label: "일회용 코드",
-    description: "등록된 휴대폰 또는 이메일로 받은 코드로 확인합니다.",
+    description: "등록된 휴대폰이나 이메일로 받은 코드로 확인해요.",
     fieldLabel: "6자리 코드",
     input: "otp6",
-    send: { label: "코드 보내기", hint: "등록된 휴대폰 또는 이메일로 일회용 코드를 보냅니다." },
+    send: { label: "코드 보내기", hint: "등록된 휴대폰이나 이메일로 일회용 코드를 보내요." },
   },
-  backup_code: { key: "backup_code", label: "백업 코드", description: "저장해 둔 백업 코드 하나로 확인합니다.", fieldLabel: "백업 코드", input: "text" },
-  hotp: { key: "hotp", label: "보안 토큰", description: "보안 토큰의 6자리 코드로 확인합니다.", fieldLabel: "토큰의 6자리 코드", input: "otp6" },
-  passkey: { key: "passkey", label: "패스키", description: "등록한 패스키로 확인합니다.", fieldLabel: "", input: "passkey" },
+  backup_code: { key: "backup_code", label: "백업 코드", description: "저장해 둔 백업 코드 하나로 확인해요.", fieldLabel: "백업 코드", input: "text" },
+  hotp: { key: "hotp", label: "보안 토큰", description: "보안 토큰의 6자리 코드로 확인해요.", fieldLabel: "토큰의 6자리 코드", input: "otp6" },
+  passkey: { key: "passkey", label: "패스키", description: "등록한 패스키로 확인해요.", fieldLabel: "", input: "passkey" },
   duo_push: {
     key: "duo_push",
     label: "Duo 푸시",
-    description: "휴대폰의 Duo 앱에서 승인합니다.",
+    description: "휴대폰의 Duo 앱에서 승인해요.",
     fieldLabel: "",
     input: "push",
     send: { label: "푸시 보내기", hint: "휴대폰의 Duo 앱에서 승인하세요." },
@@ -71,26 +71,26 @@ export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup 
   return {
     title: "추가 인증",
     description: policy
-      ? "관리자가 이 계정에 2차 인증을 필수로 정했습니다. 인증을 완료하세요."
-      : "새로운 기기나 위치에서 로그인했습니다. 2차 인증을 완료하세요.",
+      ? "관리자가 이 계정에 2차 인증을 필수로 정했어요. 인증을 마치면 계속할 수 있어요."
+      : "새로운 기기나 위치에서 로그인했어요. 2차 인증을 마치면 계속할 수 있어요.",
     submit: { label: "확인" },
     methods: offered.map((key) => METHOD_UI[key]),
     alternatives: [{ label: "로그인 화면으로 돌아가기", action: "cancel" }],
     banner: {
-      title: "추가 인증이 필요합니다",
+      title: "추가 인증이 필요해요",
       description: policy
-        ? "관리자가 2차 인증을 필수로 정했습니다. 앱을 열기 전에 인증을 완료하세요."
-        : "새로운 위치나 기기에서 로그인했습니다. 앱을 열기 전에 2차 인증을 완료하세요.",
-      expiredDescription: "추가 인증 기한이 지났습니다. 다시 로그인하세요.",
+        ? "관리자가 2차 인증을 필수로 정했어요. 앱을 열기 전에 인증을 마치세요."
+        : "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 2차 인증을 마치세요.",
+      expiredDescription: "추가 인증 기한이 지났어요. 다시 로그인하세요.",
       action: "인증하기",
       dialogTitle: "추가 인증",
       dialogDescription: "등록한 인증 수단으로 본인을 확인하세요.",
     },
     messages: {
-      push_denied: "승인이 거절되었거나 시간이 지났습니다.",
-      invalid_code: "코드가 올바르지 않거나 만료되었습니다.",
-      rate_limited: "시도가 너무 많습니다. 잠시 후 다시 시도하세요.",
-      record_failed: "인증 결과를 기록하지 못했습니다. 다시 시도하세요.",
+      push_denied: "승인이 거절됐거나 시간이 지났어요.",
+      invalid_code: "코드가 맞지 않거나 만료됐어요.",
+      rate_limited: "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
+      record_failed: "인증 결과를 기록하지 못했어요. 다시 시도하세요.",
     },
   };
 }
