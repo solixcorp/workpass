@@ -1,0 +1,177 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Dot, Heading, Icon, PopoverSurface, MenuItem } from '../src';
+import { Do, DocTable, DoDont, Dont, ThemeSync } from './blocks/Layout';
+import { Copy, GreyBase, HoverCard, IconTileHeading, NeutralTags, PillDot, ProjectCard, RainbowTags, ShadowedCard, SparkleButton, StripeCard } from './blocks/HouseRules';
+
+<Meta title="개요/하우스 룰" />
+
+<ThemeSync />
+
+# 하우스 룰
+
+Obelisk는 일정과 마감을 다루는 도구라서 화면이 조용해야 위험한 것이 눈에 띕니다. 아래 규칙은 `tokens.css` 맨 위 주석에 적힌 "no slop" 목록을 풀어 쓴 것입니다. 컴포넌트, 스토리, 이 문서 모두 같은 규칙을 지킵니다.
+
+## 바탕은 순수한 흰색과 검은색
+
+라이트는 페이지, 사이드바, 패널, 팝오버 모두 `#ffffff`, 다크는 모두 `#000000`입니다. 면은 회색 바탕을 깔아 나누지 않고 1px 테두리선과 아주 옅은 알파 채움(`--surface-2`, `--tint`)으로 나눕니다.
+
+<DoDont>
+  <Do caption="흰 바탕 위에 테두리선 하나로 카드를 나눠요.">
+    <ProjectCard />
+  </Do>
+  <Dont caption="회색 페이지 위에 흰 카드를 올려 면을 나누지 않아요.">
+    <GreyBase />
+  </Dont>
+</DoDont>
+
+## 색은 의미가 있을 때만
+
+잉크는 무채색이고, 주 버튼도 라이트에서 검정, 다크에서 흰색입니다. 색은 네 가지 뜻과 프로젝트 구별에만 씁니다.
+
+<DocTable
+  columns="160px 1fr"
+  head={['색', '뜻']}
+  rows={[
+    [<><Dot tone="danger" /> <code>danger</code></>, '마감 지남, 일정 충돌, 되돌릴 수 없는 삭제'],
+    [<><Dot tone="warn" /> <code>warn</code></>, '밀리는 중, 여유 없음, 여러 번 미룸'],
+    [<><Dot tone="ok" /> <code>ok</code></>, '완료, 일정 안'],
+    [<><Dot tone="info" /> <code>info</code></>, '진행 중, 안내'],
+    [<><Dot project="blue" /> <code>--c-*</code></>, '프로젝트를 알아보게 하는 색 10가지. 뜻은 없고 구별만 합니다'],
+  ]}
+/>
+
+<DoDont>
+  <Do caption="팀 이름은 무채색 칩으로, 색은 지난 마감 하나에만.">
+    <NeutralTags />
+  </Do>
+  <Dont caption="뜻 없이 의미 색을 돌려 쓰지 않아요. 주황이 '개발'인지 '밀림'인지 헷갈려요.">
+    <RainbowTags />
+  </Dont>
+</DoDont>
+
+## 가만히 있는 면은 테두리선, 그림자는 떠 있는 것에만
+
+카드, 타일, 표처럼 페이지에 놓인 면은 테두리선만 씁니다. 그림자는 팝오버, 메뉴, 툴팁, 대화상자, 끌고 있는 카드처럼 다른 것 위에 떠 있을 때만 씁니다. 자세한 단계는 [높이와 그림자](?path=/docs/토큰-높이와-그림자--docs)에 있습니다.
+
+<DoDont>
+  <Do caption="카드는 테두리선, 그 위에 뜬 메뉴만 그림자를 가져요." stageStyle={{ gap: 16 }}>
+    <ProjectCard style={{ width: 180 }} />
+    <PopoverSurface style={{ position: 'relative', width: 160, animation: 'none' }}>
+      <MenuItem><Icon name="postpone" /> 하루 미루기</MenuItem>
+      <MenuItem><Icon name="calendar" /> 날짜 바꾸기</MenuItem>
+    </PopoverSurface>
+  </Do>
+  <Dont caption="가만히 있는 카드를 그림자로 띄우지 않아요. 무엇이 떠 있는지 구별이 사라져요.">
+    <ShadowedCard />
+  </Dont>
+</DoDont>
+
+## 그라디언트, 유리, 글로우, 보라색 AI 강조, 반짝이 없음
+
+AI나 자동화 기능도 다른 기능과 같은 버튼을 씁니다. 그라디언트, 흐린 유리 효과, 빛 번짐, 네온, 보라색 강조, 반짝이 아이콘으로 "특별함"을 표시하지 않습니다.
+
+<DoDont>
+  <Do caption="하는 일을 그대로 적은 평범한 버튼.">
+    <Button variant="outline">
+      <Icon name="calendarClock" /> 일정 자동으로 짜기
+    </Button>
+  </Do>
+  <Dont caption="그라디언트, 글로우, 반짝이로 AI임을 꾸미지 않아요.">
+    <SparkleButton />
+  </Dont>
+</DoDont>
+
+## 가장자리 색 띠 없음
+
+카드, 행, 타일의 한쪽 가장자리에 색 띠를 두르지 않습니다. 상태는 연한 바탕의 Alert, Badge, 글자 색으로 알립니다.
+
+<DoDont>
+  <Do caption="테두리 없이 옅은 바탕과 제목 색으로 알려요.">
+    <Alert tone="danger" style={{ width: 260 }}>
+      <Icon name="alertCircle" />
+      <AlertTitle>2일 지났어요</AlertTitle>
+      <AlertDescription>디자인 시안 · 11월 24일 (화)</AlertDescription>
+    </Alert>
+  </Do>
+  <Dont caption="왼쪽에 빨간 띠를 두른 카드를 만들지 않아요.">
+    <StripeCard />
+  </Dont>
+</DoDont>
+
+## 점 달린 알약 칩 없음
+
+상태를 알약 안의 점과 글자로 겹쳐 표시하지 않습니다. 짧은 상태는 Badge 하나로, 목록의 상태 줄은 점과 평범한 글자로 씁니다.
+
+<DoDont>
+  <Do caption="Badge 하나, 또는 점과 평범한 글자." stageStyle={{ flexDirection: 'column', gap: 12 }}>
+    <Badge tone="warn">여유 없음</Badge>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-sm)', color: 'var(--text-2)' }}>
+      <Dot tone="warn" /> 여유 없음 1개
+    </span>
+  </Do>
+  <Dont caption="알약 안에 점을 넣은 칩을 만들지 않아요.">
+    <PillDot tone="warn">여유 없음</PillDot>
+  </Dont>
+</DoDont>
+
+## 아이콘 타일, 큰 아이콘, 대문자 머리말 없음
+
+제목 위에 색 사각형 안의 아이콘을 두지 않고, 빈 화면을 큰 아이콘으로 채우지 않습니다. 영문 대문자에 자간을 벌린 머리말(kicker)도 쓰지 않습니다. 제목은 제목만으로 충분합니다.
+
+<DoDont>
+  <Do caption="제목 하나.">
+    <Heading>지금 밀리고 있는 일정</Heading>
+  </Do>
+  <Dont caption="아이콘 타일과 대문자 머리말을 제목 위에 얹지 않아요.">
+    <IconTileHeading />
+  </Dont>
+</DoDont>
+
+## 움직임은 변화를 설명하고 멈춘다
+
+움직임은 무엇이 어디서 나타났고 무엇이 바뀌었는지 보여 줄 때만 씁니다. 짧게, 한 번, 튀지 않게 움직이고 멈춥니다.
+
+- 스프링, 튕김, 반짝 지나가는 빛(sheen), 핑, 숫자가 올라가는 애니메이션, 무한 반복을 쓰지 않습니다.
+- 반복은 실제로 무언가를 불러오는 동안의 Spinner 하나뿐입니다.
+- 마우스를 올렸을 때 떠오르지 않습니다. 바탕과 테두리만 옅게 바뀝니다.
+- 기기에서 동작 줄이기를 켜면 `base.css`가 모든 전환을 즉시 끝냅니다.
+- 시간과 곡선은 [움직임](?path=/docs/토큰-움직임--docs) 토큰에서만 고릅니다.
+- 일부러 화려하게 두는 순간이 둘 있습니다. 작업을 완료하면 제목에 선이 그어지고 글씨가 서서히 회색이 되고, 휴지통에서 영구 삭제하면 행이 먼지가 되어 흩어집니다(`dissolve()`). 다른 곳에 이런 효과를 늘리지 않습니다.
+
+<DoDont>
+  <Do caption="올리면 바탕과 테두리만 옅게 바뀌어요.">
+    <HoverCard />
+  </Do>
+  <Dont caption="튀어 오르며 커지고 그림자가 생기지 않아요.">
+    <HoverCard lift />
+  </Dont>
+</DoDont>
+
+## 문구
+
+쉽고 구체적으로, '-요'로 끝나는 존댓말로 씁니다. 느낌표와 이모지는 쓰지 않습니다. 무엇이 일어났고, 다음에 무엇을 할 수 있는지 씁니다.
+
+<DoDont>
+  <Do caption="무엇이 됐고, 되돌릴 수 있는지." stageStyle={{ flexDirection: 'column', gap: 10 }}>
+    <Copy>휴지통으로 옮겼어요. 30일 안에 되살릴 수 있어요.</Copy>
+    <Copy>"디자인 시안"이 이틀 밀려서 런칭일이 11월 29일 (일)로 바뀌어요.</Copy>
+  </Do>
+  <Dont caption="느낌표, 이모지, 뭉뚱그린 말, 딱딱한 '-습니다'." stageStyle={{ flexDirection: 'column', gap: 10 }}>
+    <Copy>삭제 완료! 🎉</Copy>
+    <Copy>앗! 일정에 문제가 발생했습니다!!</Copy>
+  </Dont>
+</DoDont>
+
+<DocTable
+  columns="1fr 1fr"
+  head={['이렇게', '이렇게 쓰지 않아요']}
+  rows={[
+    ['저장했어요', '저장 완료!'],
+    ['작업이 없어요', '할 일을 모두 끝냈어요! 멋져요'],
+    ['11월 28일 (토) · 2일 지남 · 3회 미룸', '2026-11-28 · D+2 · 3번 미뤘음'],
+    ['하루 미루기, 휴지통으로', '확인, 처리하기'],
+    ['메일 설정이 없어서 지금은 쓸 수 없어요. 관리자에게 SMTP 설정을 요청해 주세요.', '오류가 발생했습니다.'],
+  ]}
+/>
+
+버튼 이름은 하는 일을 짧은 동사로 씁니다. 날짜는 "11월 28일 (토)", 지연은 "N일 지남", 미룬 횟수는 "N회 미룸"처럼 화면마다 같은 말로 씁니다.

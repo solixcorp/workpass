@@ -1,0 +1,64 @@
+/* Story canvas and docs pages sit on the same pure base as the app, in both themes. */
+html,
+body,
+.sb-show-main,
+.sbdocs.sbdocs-wrapper,
+.docs-story {
+  background: var(--bg) !important;
+  color: var(--text);
+}
+
+.sbdocs.sbdocs-content {
+  max-width: 1040px;
+}
+
+/* Docs prose follows the tokens so the dark theme reads too. */
+.sbdocs.sbdocs-wrapper :is(h1, h2, h3, h4, p, li, td, th) {
+  color: var(--text);
+}
+
+.sbdocs.sbdocs-wrapper :is(p, li) {
+  color: var(--text-2);
+}
+
+.sb-story,
+.docs-story > div {
+  font-family: var(--font-sans);
+}
+
+/* Storybook's docs blocks (inline code, code blocks, tables, the props table) are themed once, in
+   light. Point their surfaces and ink at the tokens so the dark theme reads as well. */
+.sbdocs.sbdocs-wrapper :not(pre) > code {
+  background: var(--surface-2) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
+}
+
+.sbdocs.sbdocs-wrapper pre,
+.sbdocs.sbdocs-wrapper .docblock-source {
+  background: var(--tint) !important;
+  border-color: var(--border) !important;
+}
+
+.sbdocs.sbdocs-wrapper table tr,
+.sbdocs.sbdocs-wrapper table th,
+.sbdocs.sbdocs-wrapper table td {
+  background: transparent !important;
+  border-color: var(--border) !important;
+  color: var(--text);
+}
+
+.sbdocs.sbdocs-wrapper .docblock-argstable-body {
+  filter: none;
+  box-shadow: 0 0 0 1px var(--border) !important;
+}
+
+.sbdocs.sbdocs-wrapper .docblock-argstable-body td,
+.sbdocs.sbdocs-wrapper .docblock-argstable-body tr {
+  background: var(--bg) !important;
+}
+
+.sbdocs.sbdocs-wrapper .docs-story {
+  border-color: var(--border) !important;
+  box-shadow: 0 0 0 1px var(--border) !important;
+}

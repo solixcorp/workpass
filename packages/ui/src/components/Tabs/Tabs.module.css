@@ -1,0 +1,22 @@
+/* The row is a SegmentedControl and the tabs are Segments; this only styles the panel. */
+
+.panel {
+  border-radius: var(--radius);
+}
+
+.panel:focus-visible {
+  outline-offset: 4px;
+}
+
+/* A panel the user switched to settles in: a short fade and a 4px rise, like a popover opening.
+   Unhiding restarts the animation, so it plays once per switch; the first panel is just there. */
+.panel[data-enter='true'] {
+  animation: panelIn var(--dur-mid) var(--ease-out);
+}
+
+@keyframes panelIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}

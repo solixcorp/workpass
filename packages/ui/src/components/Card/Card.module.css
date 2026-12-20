@@ -1,0 +1,92 @@
+.card {
+  --card-pad: 20px; /* = --inset-lg; a plain length because headers/footers compute with it */
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--card-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.interactive {
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.interactive:hover {
+  border-color: var(--border-strong);
+  background: var(--tint);
+}
+
+.interactive:focus-visible {
+  outline: none;
+  border-color: var(--ring-color);
+  box-shadow: var(--ring);
+}
+
+.cardHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 12px;
+  row-gap: 4px;
+  padding: var(--card-pad, 20px) var(--card-pad, 20px) 0;
+}
+
+.cardHeader > :not(.cardAction) {
+  grid-column: 1;
+}
+
+.cardTitle {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cardDescription {
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.cardAction {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: start;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cardContent {
+  padding: var(--card-pad, 20px);
+  min-width: 0;
+}
+
+.cardHeader + .cardContent {
+  padding-top: 16px;
+}
+
+.cardFooter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--card-pad, 20px) var(--card-pad, 20px);
+}
+
+.cardHeader + .cardFooter {
+  padding-top: 16px;
+}

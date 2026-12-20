@@ -1,0 +1,548 @@
+/* Date picker — shadcn Calendar look: phrase input · quick picks · month nav · 7-column grid. */
+
+.panel {
+  width: 268px;
+  max-width: calc(100vw - 32px);
+  padding: 4px;
+}
+
+/* ───────── natural-language input */
+
+.inputRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 4px 0 10px;
+  gap: 8px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.inputRow:focus-within {
+  border-color: var(--ring-color);
+  box-shadow: var(--ring);
+}
+
+.inputIcon {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.parsed {
+  flex-shrink: 0;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  max-width: 60%;
+  overflow: hidden;
+  animation: pop var(--dur-fast) var(--ease-out);
+}
+
+.parsed:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.parsed:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.inputHint {
+  padding: 6px 4px 0;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+/* ───────── quick picks: small outline buttons */
+
+.quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 0 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.quickBtn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  box-shadow: var(--shadow-xs);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.quickBtn svg {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.quickBtn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.quickBtn:focus-visible {
+  outline: none;
+  border-color: var(--ring-color);
+  box-shadow: var(--ring);
+}
+
+.quickBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quickBtn[data-selected='true'] {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.quickBtn[data-selected='true'] svg {
+  color: var(--text);
+}
+
+.quickLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quickHint {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+/* ───────── month header */
+
+.calHeader {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 0 0 6px;
+  margin-bottom: 4px;
+}
+
+.month {
+  margin-right: auto;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.thisMonth {
+  height: 26px;
+  padding: 0 8px;
+  margin-right: 2px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+  outline: none;
+}
+
+.thisMonth:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.thisMonth:focus-visible,
+.nav:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.nav {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text-2);
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.nav:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* ───────── day grid */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  row-gap: 2px;
+}
+
+.wd {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.day {
+  position: relative;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.day:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+/* pressed: the day gives a little, then the pick fills it */
+.day:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.day:focus-visible {
+  outline: none;
+  z-index: 1;
+  box-shadow: var(--focus-ring);
+}
+
+.day:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.out {
+  color: var(--text-3);
+  opacity: 0.55;
+}
+
+/* range band (start → due) */
+.inRange {
+  background: var(--surface-2);
+  border-radius: 0;
+}
+
+.inRange.out {
+  opacity: 1;
+}
+
+.rangeStart {
+  border-top-left-radius: var(--radius-sm);
+  border-bottom-left-radius: var(--radius-sm);
+}
+
+.rangeEnd {
+  border-top-right-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
+}
+
+.inRange:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.today {
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.selected,
+.selected:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  opacity: 1;
+  box-shadow: none;
+}
+
+.selected:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ───────── clear */
+
+.clear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  margin-top: 8px;
+  border-radius: var(--radius);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.clear:hover {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.clear:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ───────── time of day: phrase input + half-hour slots */
+
+.timePanel {
+  width: 232px;
+}
+
+/* direct entry: [오전|오후] 3 : 47  [설정] — reads as one input with editable segments */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timeField {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 4px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.timeField:focus-within {
+  border-color: var(--ring-color);
+  box-shadow: var(--ring);
+}
+
+.timeField[data-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.meridiem {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 6px;
+  margin-right: 2px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+  outline: none;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.meridiem:hover,
+.meridiem:focus-visible {
+  background: var(--surface-2);
+}
+
+.seg {
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font-size: var(--fs-base);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--text);
+  outline: none;
+  caret-color: transparent;
+}
+
+.seg:focus {
+  background: var(--surface-2);
+}
+
+.seg::selection {
+  background: transparent;
+}
+
+.colon {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.apply {
+  flex-shrink: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  outline: none;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.apply:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.apply:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.apply:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  /* 16px keeps iOS from zooming into the field */
+  .seg {
+    font-size: var(--fs-lg);
+  }
+}
+
+.slots {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 248px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: var(--control-sm);
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  text-align: left;
+  outline: none;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.slot:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.slot:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.slot:disabled {
+  color: var(--text-3);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.slot[data-selected='true'] {
+  background: var(--surface-2);
+  font-weight: 500;
+}
+
+.slotTime {
+  font-variant-numeric: tabular-nums;
+}
+
+.slotHint {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.slotCheck {
+  margin-left: auto;
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .parsed {
+    animation: none;
+  }
+}

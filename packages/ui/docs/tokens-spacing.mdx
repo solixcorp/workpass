@@ -1,0 +1,56 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+import { DocTable, ThemeSync } from './blocks/Layout';
+import { Concentric, ControlHeights, Insets, RadiusScale, SpacingScale } from './blocks/Spacing';
+
+<Meta title="토큰/간격과 모서리" />
+
+<ThemeSync />
+
+# 간격과 모서리
+
+## 간격 격자
+
+16px보다 작은 간격은 2px 단위(2, 4, 6, 8, 10, 12, 14), 16px부터는 4px 단위(16, 20, 24, 28, 32, 40, 48)로 고릅니다. 격자 밖의 값(3, 5, 7, 9, 11, 18, 22)은 옆 요소와 1px씩 어긋나게 만들고, 가까운 것끼리 묶이고 먼 것끼리 나뉘는 위계를 흐립니다. 간격은 조합이 많아 토큰으로 만들지 않고 격자 규칙만 지킵니다.
+
+<SpacingScale />
+
+아이콘을 글자 줄 가운데에 맞추는 1~3px, 겹침용 -1px처럼 정렬을 위해 계산한 값은 예외입니다.
+
+## 컨트롤 높이
+
+버튼, 입력칸, 아이콘 버튼, 메뉴 행, 세그먼트가 이 네 높이 중 하나를 씁니다. 왼쪽 눈금이 토큰 높이입니다.
+
+<ControlHeights />
+
+## 패널 안쪽 여백
+
+테두리가 있는 패널의 안쪽 여백은 세 단계입니다. 좌우는 항상 16px 이상이라, 위아래로 쌓인 패널의 아이콘과 글자가 같은 세로선에서 시작합니다. 회색 부분이 여백입니다.
+
+<Insets />
+
+## 모서리
+
+작은 것일수록 모서리도 작습니다. 왼쪽 위 곡선이 그 반경이고, 오른쪽이 실제로 쓰는 곳입니다.
+
+<RadiusScale />
+
+진행 막대 끝처럼 1~3px짜리 장식만 예외로 원시 값을 씁니다.
+
+## 안쪽 모서리 = 바깥 모서리 - 여백
+
+면 안에 면을 둘 때는 안쪽 반경을 바깥 반경에서 여백을 뺀 값으로 맞춥니다. 팝오버와 메뉴 행이 그 예입니다.
+
+<Concentric />
+
+## 레이아웃
+
+<DocTable
+  columns="180px 120px 1fr"
+  head={['토큰', '값', '쓰는 곳']}
+  rows={[
+    [<code>--sidebar-w</code>, '260px', '펼친 사이드바 폭'],
+    [<code>--header-h</code>, '52px', '위쪽 막대 높이'],
+    [<code>--panel-w</code>, '460px', '작업 상세 패널 폭'],
+    [<code>--page-pad</code>, '64 / 40 / 16px', '페이지 좌우 여백. 1100px 이하에서 40, 640px 이하에서 16'],
+  ]}
+/>

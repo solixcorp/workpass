@@ -1,0 +1,138 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+import { DocTable, ThemeSync } from './blocks/Layout';
+
+<Meta title="개요/시작하기" />
+
+<ThemeSync />
+
+# 시작하기
+
+Noon은 Obelisk의 디자인 시스템입니다(패키지 이름 `noon-ui`). 이름은 정오, 그림자가 가장 짧은 순간에서 왔습니다. Obelisk 웹 앱이 쓰는 토큰, 기본 컴포넌트, 작업 화면 컴포넌트가 모두 여기에 있고, 이 Storybook에서 상태별 모습을 볼 수 있습니다.
+
+내부 전용 패키지입니다. `package.json`이 `"private": true`, `UNLICENSED`라서 공개 npm 레지스트리에 올라가지 않습니다.
+
+## 무엇이 들어 있나
+
+<DocTable
+  columns="140px 1fr"
+  head={['묶음', '내용']}
+  rows={[
+    ['토큰', <>순수 흰색/검은색 바탕, 글자 10단계, 컨트롤 높이, 모서리, 그림자, 움직임, 의미 색 4종, 프로젝트 색 10종. 모든 색은 라이트와 다크 값을 함께 가진 <code>light-dark()</code> 쌍입니다. 출처는 <code>src/styles/tokens.css</code> 하나입니다.</>],
+    ['기본 컴포넌트', 'Button, Input, Combobox, Field, SettingRow, Switch, RadioGroup, SegmentedControl, Tabs, Popover, Menu, Modal, Card, Badge, Dot, Avatar, Progress, Skeleton, Spinner, Table, Alert, Tooltip 같은 화면의 부품. 앱 데이터를 모릅니다.'],
+    ['작업 화면', 'TaskRow, Timeline, DatePicker, QuickAdd, ImpactView, Toast, SelectionBar처럼 Obelisk 화면을 이루는 큰 조각. 사이드바의 "작업 화면"에 있습니다.'],
+    ['도우미', <><code>cx</code>, <code>Slot</code>(asChild), <code>isEnter</code>(한글 입력 중 Enter 무시), <code>useDisclosure</code>, <code>markDismissPress</code>, 날짜 함수</>],
+  ]}
+/>
+
+## 쓰는 법
+
+스타일시트 하나와 컴포넌트를 가져옵니다.
+
+```tsx
+import 'noon-ui/styles.css'; // 토큰 + 기본 스타일 + 모든 컴포넌트 CSS
+import { Button, Modal, TaskRow, TooltipLayer } from 'noon-ui';
+
+export function App() {
+  return (
+    <>
+      <Button variant="outline" size="sm">
+        취소
+      </Button>
+      <TooltipLayer />
+    </>
+  );
+}
+```
+
+컴포넌트 없이 값만 필요하면 토큰만 가져옵니다. 리셋과 기본 요소 모양까지 원하면 `base.css`를 이어서 가져옵니다.
+
+```css
+@import 'noon-ui/tokens.css';
+@import 'noon-ui/base.css'; /* 선택: 리셋, 스크롤바, kbd, .sr-only */
+
+.panel {
+  padding: var(--inset-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-base);
+}
+```
+
+React 19 이상이 필요합니다(`peerDependencies`).
+
+## 라이트와 다크
+
+기본은 시스템 설정을 따릅니다(`color-scheme: light dark`). 한쪽으로 고정하려면 `<html>`에 `data-theme`을 줍니다.
+
+```html
+<html data-theme="dark">
+```
+
+모든 색 토큰이 `light-dark(라이트 값, 다크 값)` 쌍이라 컴포넌트마다 다크 모드 규칙을 따로 쓰지 않습니다. 새 스타일도 토큰만 쓰면 두 테마가 함께 맞습니다. 이 Storybook에서는 위쪽 도구 막대의 라이트/다크로 바꿉니다.
+
+## 툴팁
+
+`tip()`이 돌려주는 속성을 요소에 펼치면 툴팁이 생깁니다. 툴팁을 그리는 `<TooltipLayer />`는 앱 루트 가까이에 한 번만 둡니다. 화면마다 두지 않습니다.
+
+```tsx
+<IconButton aria-label="설정" {...tip('설정', { side: 'right', kbd: ',' })}>
+  <Icon name="settings" />
+</IconButton>
+```
+
+## 작업 화면 컴포넌트의 원칙
+
+작업 화면 컴포넌트는 데이터를 직접 가져오지 않습니다. 앱이 이미 만든 문구와 톤을 props로 받고, 사용자가 한 일은 콜백으로 알립니다. 스토어, API, 라우터, `localStorage`, 현재 시각은 모두 앱(Obelisk의 `web/`)이 맡습니다.
+
+```tsx
+<TaskRow
+  id="t_12"
+  title="디자인 시안"
+  status="todo"
+  date={{ label: '2일 지남', tone: 'overdue', full: '11월 24일 (화)' }}
+  postponed={2}
+  project={{ name: '제품 런칭', color: 'blue' }}
+  onToggle={() => complete('t_12')}
+  onOpen={() => openPanel('t_12')}
+/>
+```
+
+- 날짜는 `'2일 지남'`처럼 보여 줄 문구로, 위험도는 `tone`으로 넘깁니다. 컴포넌트가 오늘 날짜를 계산하지 않습니다.
+- 아이디는 문자열로 넘기고, 콜백은 `onToggle`, `onOpen`, `onMove(id, from, to)`처럼 무엇이 일어났는지만 알립니다.
+- 그래서 같은 컴포넌트를 Storybook, 웹 앱, 다른 내부 도구에서 똑같이 쓸 수 있습니다.
+
+## 어디에 무엇이 있나
+
+```text
+packages/ui/
+  src/styles/tokens.css   토큰과 하우스 룰 (모든 값의 출처)
+  src/styles/base.css     리셋, 기본 요소, 스크롤바, kbd, .sr-only
+  src/lib/                cx, Slot, isEnter, dismiss, useDisclosure, 날짜 함수
+  src/icons/Icon.tsx      Icon, Logo, ICON_NAMES
+  src/components/<Name>/  기본 컴포넌트: .tsx · .module.css · .stories.tsx
+  src/domain/<Name>/      작업 화면 컴포넌트
+  src/index.ts            공개 진입점
+  docs/                   이 문서 페이지들 (MDX)
+  .storybook/             Storybook 설정과 테마
+```
+
+원본은 비공개 레포 `luvxxxu/noon`이고, Obelisk에는 같은 내용이 `packages/ui`에 git subtree로 들어 있습니다(Obelisk 루트에서 `bun run noon:pull`로 받고 `bun run noon:push`로 보냅니다). Obelisk의 `web/`은 이 패키지를 소스 그대로 씁니다(tsconfig `paths`, `next.config.ts`의 `transpilePackages`). 컴포넌트를 고치면 `next dev`에 바로 보이고, 빌드한 `dist/`는 다른 프로젝트가 설치할 때 씁니다.
+
+## 명령
+
+Noon 레포 루트(Obelisk 안에서는 `packages/ui`)에서 실행합니다.
+
+<DocTable
+  columns="220px 1fr"
+  head={['명령', '하는 일']}
+  rows={[
+    [<code>bun run storybook</code>, 'Storybook을 http://localhost:6006 에서 엽니다.'],
+    [<code>bun run build</code>, <><code>dist/</code>에 ESM, 타입(<code>.d.ts</code>), <code>styles.css</code>·<code>tokens.css</code>·<code>base.css</code>를 만듭니다.</>],
+    [<code>bun run typecheck</code>, 'src, .storybook, docs를 타입 검사합니다.'],
+    [<code>bun run build-storybook</code>, <>정적 Storybook을 <code>storybook-static/</code>에 만듭니다.</>],
+  ]}
+/>
+
+## 고치거나 만들기 전에
+
+`CONTRIBUTING.md`에 컴포넌트 규칙(토큰만 쓰기, `className`과 기본 속성 받기, `asChild`, 클라이언트 경계, 앱을 모르기)과 스토리 작성법이 있습니다. 화면에서 지키는 규칙은 [하우스 룰](?path=/docs/개요-하우스-룰--docs) 페이지에 예시와 함께 있습니다.

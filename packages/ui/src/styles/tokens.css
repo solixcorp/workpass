@@ -1,0 +1,231 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Noon (noon-ui) · tokens.css — Obelisk's design tokens: calm, ChatGPT-like chrome on PURE bases.
+   Light: #ffffff everywhere (page, sidebar, panels, popovers). Dark: #000000 everywhere.
+   Surfaces are separated by hairlines and faint alpha fills, never by grey bases.
+   Neutral ink only. Colour means something or it is not used:
+   danger = overdue/conflict · warn = slipping · ok = done/on track · info = in progress · project hue = identity.
+   Primary is monochrome (black on light, white on dark).
+   Every token is a light-dark() pair; `color-scheme` (system, or data-theme) picks the side.
+
+   House rules (the "no slop" list; README.md and the Storybook "House rules" page explain each):
+     · no gradients, glows, glass/blur, neon, or violet "AI" accents; no sparkle icons
+     · no coloured stripes on the edge of cards/rows/tiles; no "pill + dot" status chips
+     · no icon tiles above headings, no giant page icons, no ALL-CAPS kickers or tracked-out labels
+     · resting cards get a hairline, never a drop shadow; shadows are for things that float
+     · motion explains a change and stops: no springs, bounces, sheens, pings, count-ups, infinite loops
+       (a spinner while something is actually loading is the one loop), no hover lifts.
+       Two moments get a flourish on purpose: completing a task (the strike draws in, the ink greys)
+       and a permanent delete in 휴지통 (the row turns to dust: dissolve() in lib/dissolve.ts)
+     · copy is plain and specific; no exclamation marks, no emoji
+
+   Scales — every module picks from these; no raw px / seconds for type, radius or motion:
+     type     --fs-2xs 11 · xs 12 · sm 13 · base 14 · md 15 · lg 16 · xl 18 · 2xl 20 · 3xl 24 · display 28
+              weights 400 / 500 / 600 · line-height 1.25 (headings) / 1.45 (UI) / 1.6 (prose)
+     control  --control-xs 24 · sm 30 · (default) 36 · lg 40   (buttons, inputs, rows, icon buttons)
+     radius   --radius-xs 6 (tags, kbd) · sm 8 (small controls) · (default) 10 (rows, inputs, menu items)
+              · lg 16 (cards, popovers) · xl 20 (dialogs, sheets) · full (buttons, pills, avatars)
+     motion   --dur-fast (hover, press) · --dur (menus, toggles) · --dur-mid (panels, layout)
+              · --dur-slow (page entrance); --ease for state, --ease-out for entrances.
+              --ease-spring is kept as an alias of --ease-out so nothing overshoots.
+     focus    boxed controls: var(--focus-ring) · everything else: the global 2px outline
+     spacing  2px grid below 16 (2 4 6 8 10 12 14), 4px grid from 16 up (16 20 24 28 32 40 48 …).
+     inset    bordered panels: --inset-sm 12/16 (callouts, strips) · --inset 16 (tiles) · --inset-lg 20 (cards).
+   ───────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  color-scheme: light dark;
+
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo',
+    'Noto Sans KR', 'Segoe UI Variable Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'JetBrains Mono', monospace;
+
+  /* type scale */
+  --fs-2xs: 11px; /* kbd, counts */
+  --fs-xs: 12px; /* meta, captions, tags */
+  --fs-sm: 13px; /* secondary UI, dense rows, small buttons */
+  --fs-base: 14px; /* body, task titles, controls, sidebar */
+  --fs-md: 15px; /* card / block titles, page lead */
+  --fs-lg: 16px; /* emphasised line, touch-size inputs */
+  --fs-xl: 18px; /* dialog titles, workspace title */
+  --fs-2xl: 20px; /* page sections */
+  --fs-3xl: 24px; /* figures; page title on phones */
+  --fs-display: 28px; /* page title */
+
+  /* panel insets */
+  --inset-sm: 12px 16px;
+  --inset: 16px;
+  --inset-lg: 20px;
+
+  /* control heights */
+  --control-xs: 24px;
+  --control-sm: 30px;
+  --control: 36px;
+  --control-lg: 40px;
+
+  /* surfaces — pure */
+  --bg: light-dark(#ffffff, #000000);
+  --bg-sidebar: light-dark(#ffffff, #000000);
+  --surface: light-dark(#ffffff, #000000); /* popover / dialog / panel */
+  --card-bg: light-dark(#ffffff, #000000);
+  --surface-2: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.075)); /* hover · muted */
+  --surface-3: light-dark(rgba(0, 0, 0, 0.075), rgba(255, 255, 255, 0.12)); /* pressed · selected row */
+  --tint: light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.04)); /* board columns, wells */
+  --callout: var(--tint);
+  --overlay: light-dark(rgba(0, 0, 0, 0.36), rgba(0, 0, 0, 0.7));
+  --segment-bg: light-dark(#ffffff, rgba(255, 255, 255, 0.14));
+  --input-bg: transparent;
+
+  /* lines */
+  --border: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+  --border-strong: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.18));
+  --input: light-dark(rgba(0, 0, 0, 0.13), rgba(255, 255, 255, 0.16));
+
+  /* text — neutral (text-3 stays ≥ 4.5:1 on its base) */
+  --text: light-dark(#0d0d0d, #f3f3f3);
+  --text-2: light-dark(#4f4f4f, #b4b4b4);
+  --text-3: light-dark(#767676, #8c8c8c);
+  --text-4: light-dark(#c2c2c2, #404040); /* placeholders / disabled only */
+
+  /* primary — monochrome */
+  --primary: light-dark(#0d0d0d, #f3f3f3);
+  --primary-hover: light-dark(#333333, #d4d4d4);
+  --on-primary: light-dark(#ffffff, #000000);
+  --accent: var(--primary);
+  --accent-hover: var(--primary-hover);
+  --accent-text: var(--text);
+  --accent-soft: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08));
+  --accent-softer: light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.04));
+  --on-accent: var(--on-primary);
+
+  /* semantic — vivid inks (≥3:1 on the base, for dots, icons, bars); -text stays ≥4.5:1 on its own tint */
+  --info: light-dark(#0a6cff, #0a84ff);
+  --info-text: light-dark(#0051d6, #7cbcff);
+  --info-soft: light-dark(rgba(10, 108, 255, 0.08), rgba(10, 132, 255, 0.16));
+  --danger: light-dark(#f0233b, #ff453a);
+  --danger-text: light-dark(#c8102e, #ff8a82);
+  --danger-soft: light-dark(rgba(240, 35, 59, 0.07), rgba(255, 69, 58, 0.15));
+  --danger-solid: #e0162f; /* white text on it: 4.9:1 */
+  --warn: light-dark(#f76300, #ff9500);
+  --warn-text: light-dark(#b84200, #ffbb5c);
+  --warn-soft: light-dark(rgba(247, 99, 0, 0.08), rgba(255, 149, 0, 0.14));
+  --ok: light-dark(#17a94a, #30d158);
+  --ok-text: light-dark(#0b7a33, #7ae895);
+  --ok-soft: light-dark(rgba(23, 169, 74, 0.08), rgba(48, 209, 88, 0.14));
+
+  /* focus */
+  --ring-color: light-dark(rgba(0, 0, 0, 0.5), rgba(255, 255, 255, 0.55));
+  --ring: 0 0 0 3px light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.12));
+  --focus-ring: 0 0 0 1px var(--ring-color), var(--ring); /* the one focus look for boxed controls */
+  --selection: light-dark(rgba(10, 108, 255, 0.18), rgba(10, 132, 255, 0.38));
+
+  /* elevation — resting things get a hairline; only floating layers cast a shadow */
+  --shadow-xs: none;
+  --shadow-sm: 0 0 0 1px var(--border), 0 1px 2px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.6));
+  --shadow-md: 0 0 0 1px var(--border-strong), 0 8px 24px -6px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.9)),
+    0 2px 6px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.6));
+  --shadow-lg: var(--shadow-md);
+  --shadow-xl: 0 0 0 1px var(--border-strong), 0 24px 56px -12px light-dark(rgba(0, 0, 0, 0.22), rgba(0, 0, 0, 0.95)),
+    0 4px 12px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.6));
+  --shadow-card: 0 0 0 1px var(--border);
+  --shadow-lift: 0 0 0 1px var(--border-strong), 0 12px 28px -8px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.9));
+
+  /* shape */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-full: 999px;
+
+  /* motion — calm, no overshoot */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: var(--ease-out);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 0.12s; /* hover, press, colour */
+  --dur: 0.18s; /* menus, toggles, small moves */
+  --dur-mid: 0.26s; /* panels, layout shifts */
+  --dur-slow: 0.36s; /* page entrance */
+
+  /* layout */
+  --sidebar-w: 260px;
+  --sidebar-w-collapsed: 0px;
+  --header-h: 52px;
+  --panel-w: 460px;
+  --page-pad: 64px;
+
+  /* colours — ink (icons, dots, bars): vivid, ≥3:1 on the base (amber, a yellow, is the one lighter ink) */
+  --c-slate: light-dark(#6b6b78, #9d9daa);
+  --c-red: light-dark(#f0233b, #ff453a);
+  --c-orange: light-dark(#f76300, #ff9500);
+  --c-amber: light-dark(#d99400, #ffcc00);
+  --c-green: light-dark(#17a94a, #30d158);
+  --c-teal: light-dark(#00a4a0, #40d9d0);
+  --c-blue: light-dark(#0a6cff, #0a84ff);
+  --c-indigo: light-dark(#5747ff, #6e6bff);
+  --c-violet: light-dark(#9b3df5, #bf5af2);
+  --c-pink: light-dark(#f02d8c, #ff4fa3);
+
+  /* colours — tag background (alpha, so they sit cleanly on pure bases) */
+  --c-slate-bg: light-dark(rgba(107, 107, 120, 0.12), rgba(157, 157, 170, 0.2));
+  --c-red-bg: light-dark(rgba(240, 35, 59, 0.12), rgba(255, 69, 58, 0.2));
+  --c-orange-bg: light-dark(rgba(247, 99, 0, 0.12), rgba(255, 149, 0, 0.2));
+  --c-amber-bg: light-dark(rgba(217, 148, 0, 0.16), rgba(255, 204, 0, 0.18));
+  --c-green-bg: light-dark(rgba(23, 169, 74, 0.12), rgba(48, 209, 88, 0.2));
+  --c-teal-bg: light-dark(rgba(0, 164, 160, 0.12), rgba(64, 217, 208, 0.18));
+  --c-blue-bg: light-dark(rgba(10, 108, 255, 0.12), rgba(10, 132, 255, 0.24));
+  --c-indigo-bg: light-dark(rgba(87, 71, 255, 0.12), rgba(110, 107, 255, 0.24));
+  --c-violet-bg: light-dark(rgba(155, 61, 245, 0.12), rgba(191, 90, 242, 0.22));
+  --c-pink-bg: light-dark(rgba(240, 45, 140, 0.12), rgba(255, 79, 163, 0.2));
+
+  /* colours — tag text (≥4.5:1 on its tag background) */
+  --c-slate-text: light-dark(#3b3b45, #dadae2);
+  --c-red-text: light-dark(#c8102e, #ff8a82);
+  --c-orange-text: light-dark(#b84200, #ffbb5c);
+  --c-amber-text: light-dark(#8f5c00, #ffdc5c);
+  --c-green-text: light-dark(#0b7a33, #7ae895);
+  --c-teal-text: light-dark(#00716d, #86f0ea);
+  --c-blue-text: light-dark(#0051d6, #7cbcff);
+  --c-indigo-text: light-dark(#3f2fe0, #b0aeff);
+  --c-violet-text: light-dark(#7a1fd0, #dca6ff);
+  --c-pink-text: light-dark(#c4106a, #ffa3cf);
+
+  /* colours — faint block tint */
+  --c-slate-soft: var(--tint);
+  --c-red-soft: var(--danger-soft);
+  --c-orange-soft: var(--warn-soft);
+  --c-amber-soft: light-dark(rgba(217, 148, 0, 0.07), rgba(255, 204, 0, 0.13));
+  --c-green-soft: var(--ok-soft);
+  --c-teal-soft: light-dark(rgba(0, 164, 160, 0.07), rgba(64, 217, 208, 0.13));
+  --c-blue-soft: var(--info-soft);
+  --c-indigo-soft: light-dark(rgba(87, 71, 255, 0.07), rgba(110, 107, 255, 0.13));
+  --c-violet-soft: light-dark(rgba(155, 61, 245, 0.07), rgba(191, 90, 242, 0.13));
+  --c-pink-soft: light-dark(rgba(240, 45, 140, 0.07), rgba(255, 79, 163, 0.13));
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+@media (max-width: 1100px) {
+  :root {
+    --page-pad: 40px;
+  }
+}
+
+@media (max-width: 640px) {
+  :root {
+    --page-pad: 16px;
+  }
+}
+
+/* Theme switch: a short crossfade (View Transitions), plain swap elsewhere. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--dur-mid);
+  animation-timing-function: var(--ease);
+}

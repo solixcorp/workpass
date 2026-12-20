@@ -1,0 +1,1060 @@
+/* Gantt timeline — calm, hairline grid on the pure base.
+   Geometry lives in Timeline.tsx (ROW_H 40 · HEAD_H 52) and geometry.ts (zoom = px per day,
+   hour scale from 300px/day) plus the 220px task column below.
+   Colour is used only for meaning: project colour = identity (bar tint), neutral ink = today,
+   warn = would slip, danger = overdue / fixed-date conflict, ok = absorbed by slack.
+   The fine hatch on fixed bars means "immovable"; it is the only pattern. */
+
+.wrap {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.wrap[data-dragging='true'] {
+  cursor: grabbing;
+}
+
+/* while a drag is on, its cursor holds everywhere: passing over another bar or a handle doesn't flip it */
+.wrap[data-drag-mode='move'] * {
+  cursor: grabbing;
+}
+
+.wrap[data-drag-mode='start'],
+.wrap[data-drag-mode='start'] *,
+.wrap[data-drag-mode='end'],
+.wrap[data-drag-mode='end'] * {
+  cursor: ew-resize;
+}
+
+.viewport {
+  position: relative;
+}
+
+.scroller {
+  overflow: auto;
+  max-height: calc(100vh - 260px);
+  max-height: calc(100dvh - 260px);
+  min-height: 220px;
+  overscroll-behavior-x: contain;
+}
+
+.canvas {
+  position: relative;
+}
+
+/* ───────── header */
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 9;
+  display: flex;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.corner {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  width: 220px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 8px 14px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.cornerCount {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-bottom: 3px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.todayBtn {
+  flex-shrink: 0;
+  height: var(--control-xs);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.todayBtn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.todayBtn:focus-visible {
+  outline: none;
+  border-color: var(--ring-color);
+  box-shadow: var(--ring);
+}
+
+.cornerTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* − / + zoom: one pill split by a hairline */
+.zoom {
+  display: inline-flex;
+  height: var(--control-xs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.zoomBtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 100%;
+  color: var(--text-2);
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.zoomBtn + .zoomBtn {
+  border-left: 1px solid var(--border);
+}
+
+.zoomBtn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.zoomBtn:disabled {
+  color: var(--text-4);
+  cursor: not-allowed;
+}
+
+.zoomBtn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring-color);
+}
+
+.days {
+  position: relative;
+  height: 100%;
+}
+
+.dayHead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding-bottom: 6px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.weekend {
+  background: var(--tint);
+}
+
+.weekStart {
+  box-shadow: inset 1px 0 0 var(--border);
+}
+
+.monthStart {
+  box-shadow: inset 1px 0 0 var(--border-strong);
+}
+
+/* month name takes the weekday slot on the 1st (absolutely placed it covered the weekday) */
+.month {
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* "오늘" takes the weekday slot on today's column (it used to sit on top of it) */
+.todayTag {
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.wd {
+  font-size: var(--fs-2xs);
+  line-height: 1;
+}
+
+.dnum {
+  width: 24px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.weekend .dnum {
+  color: var(--text-3);
+}
+
+.month + .wd,
+.todayTag + .wd {
+  display: none;
+}
+
+.isToday .dnum {
+  border-radius: var(--radius-full);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+}
+
+/* short stub that connects the date pill to the today line in the body */
+.isToday::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  height: 5px;
+  margin-left: -0.5px;
+  background: var(--text-3);
+}
+
+/* ───────── hour scale header: the date on top (it stays readable while the day scrolls past), hours below */
+
+.dayBlock {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  box-shadow: inset 1px 0 0 var(--border-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.dayBlockLabel {
+  position: sticky;
+  left: 220px;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 8px 8px 0 10px;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.dayBlockDate {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.weekend .dayBlockDate {
+  color: var(--text-2);
+}
+
+.dayBlockWd {
+  color: var(--text-3);
+}
+
+.dayBlockToday {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+}
+
+.hourTick {
+  position: absolute;
+  bottom: 0;
+  height: 22px;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 0 6px 5px;
+  border-left: 1px solid var(--border);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.hourTickDay {
+  border-left-color: transparent;
+}
+
+/* ───────── body */
+
+.body {
+  position: relative;
+  display: flex;
+}
+
+.labels {
+  position: sticky;
+  left: 0;
+  z-index: 8;
+  width: 220px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  text-align: left;
+  color: var(--text);
+  outline: none;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.label:hover {
+  background: var(--surface-2);
+}
+
+.label:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring-color);
+}
+
+.labelActive,
+.labelActive:hover {
+  background: var(--surface-3);
+  font-weight: 500;
+}
+
+/* picked with Shift (several at once) */
+.labelPicked,
+.labelPicked:hover {
+  background: var(--surface-3);
+}
+
+/* right-clicked on its own: ringed while its menu is open */
+.labelContext {
+  box-shadow: inset 0 0 0 1.5px var(--ring-color);
+}
+
+.label[data-kind='shifted'] {
+  background: var(--warn-soft);
+}
+
+.label[data-kind='conflict'] {
+  background: var(--danger-soft);
+}
+
+.wrap[data-dragging='true'] .label:hover:not([data-kind]) {
+  background: transparent;
+}
+
+/* project swatch (identity), same shape as the task row's */
+.labelDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.labelDotEmpty {
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+}
+
+.labelText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.labelDone {
+  color: var(--text-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-4);
+}
+
+.labelPin {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.tracks {
+  position: relative;
+  /* faint day grid */
+  background-image: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--border) 45%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: var(--day-w, 36px) 100%;
+}
+
+/* hour scale: faint hour lines (every --hour-w); day edges come from the column boxes */
+.wrap[data-scale='hour'] .tracks {
+  background-size: var(--hour-w, 60px) 100%;
+}
+
+.wrap[data-scale='hour'] .todayLine {
+  background: var(--text-2);
+}
+
+/* "now" at hour scale: a small dot heads the line */
+.wrap[data-scale='hour'] .todayLine::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  border-radius: var(--radius-full);
+  background: var(--text-2);
+}
+
+.col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.weekendCol {
+  background: var(--tint);
+}
+
+.weekCol {
+  box-shadow: inset 1px 0 0 var(--border);
+}
+
+.monthCol {
+  box-shadow: inset 1px 0 0 var(--border-strong);
+}
+
+.rowLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.todayCol {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--tint);
+  pointer-events: none;
+}
+
+.todayLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--text-3);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.arrows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: visible;
+}
+
+.arrow {
+  fill: none;
+  stroke: var(--text-4);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.arrowBad {
+  stroke: var(--danger);
+  stroke-dasharray: 4 3;
+}
+
+.arrowDone {
+  opacity: 0.35;
+}
+
+/* ───────── bars (later rules win: base → fixed/done → overdue → impact → dragging) */
+
+.bar {
+  --bar: var(--c-slate); /* no project: neutral ink */
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bar) 16%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bar) 36%, transparent);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  outline: 0 solid transparent;
+  outline-offset: 2px;
+  transition:
+    left var(--dur) var(--ease),
+    width var(--dur) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    outline-color var(--dur-fast) var(--ease);
+}
+
+.bar:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bar) 62%, transparent);
+}
+
+.barSelected {
+  outline: 2px solid color-mix(in srgb, var(--bar) 45%, transparent);
+}
+
+.barPicked,
+.barPicked:hover {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+/* right-clicked on its own: the same ring as its label while the menu is open */
+.barContext {
+  outline: 1.5px solid var(--ring-color);
+  outline-offset: 1px;
+}
+
+.barFixed {
+  /* fine hatch = immovable commitment (meaningful, kept faint) */
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      transparent 0 5px,
+      color-mix(in srgb, var(--bar) 12%, transparent) 5px 6px
+    ),
+    color-mix(in srgb, var(--bar) 12%, var(--surface));
+  cursor: pointer;
+}
+
+.barDone {
+  opacity: 0.45;
+  cursor: pointer;
+}
+
+.barOverdue {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.barOverdue:hover {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.barAbsorbed,
+.barAbsorbed:hover {
+  box-shadow: inset 0 0 0 1.5px var(--ok);
+}
+
+.barShifted,
+.barShifted:hover {
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--warn);
+}
+
+.barConflict,
+.barConflict:hover {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.barDragging,
+.barDragging:hover {
+  z-index: 6;
+  cursor: grabbing;
+  transition: none;
+  box-shadow:
+    inset 0 0 0 1.5px var(--bar),
+    var(--shadow-lg);
+}
+
+.barText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.barPin {
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+
+/* "9:00" leading a timed bar at hour scale */
+.barTime {
+  flex-shrink: 0;
+  margin-right: 2px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.handleL,
+.handleR {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+
+.handleL {
+  left: -2px;
+}
+
+.handleR {
+  right: -2px;
+}
+
+/* small grip that appears on hover */
+.handleR::after,
+.handleL::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  height: 12px;
+  margin-top: -6px;
+  left: 3px;
+  width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--bar);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.handleL::after {
+  left: 5px;
+}
+
+.handleR::after {
+  left: 1px;
+}
+
+.bar:hover .handleR::after,
+.bar:hover .handleL::after,
+.barDragging .handleR::after,
+.barDragging .handleL::after {
+  opacity: 0.8;
+}
+
+@media (hover: none) {
+  .handleR::after,
+  .handleL::after {
+    opacity: 0.5;
+  }
+}
+
+/* where the bar was before this drag */
+.ghost {
+  position: absolute;
+  z-index: 2;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: color-mix(in srgb, var(--surface-2) 50%, transparent);
+  pointer-events: none;
+}
+
+/* "+2일" / "1일 충돌" right of a pushed bar: plain tone text on the base, fades in */
+.shiftTag {
+  position: absolute;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--warn-text);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  animation: tagIn var(--dur) var(--ease-out);
+}
+
+.conflictTag {
+  color: var(--danger-text);
+}
+
+@keyframes tagIn {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────── live drag readout (follows the pointer) */
+
+.dragTip {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 132px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+}
+
+.dragTipHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.dragTipHead strong {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dragTipDate {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.dragTipImpact {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ok-text);
+}
+
+.dragTip[data-tone='warn'] .dragTipImpact {
+  color: var(--warn-text);
+}
+
+.dragTip[data-tone='danger'] .dragTipImpact {
+  color: var(--danger-text);
+}
+
+/* Shift + drag on the empty grid: the box that picks bars */
+.marquee {
+  position: absolute;
+  z-index: 7;
+  border: 1px solid color-mix(in srgb, var(--text) 45%, transparent);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  pointer-events: none;
+}
+
+.wrap[data-marquee='true'] {
+  cursor: crosshair;
+  user-select: none;
+}
+
+/* a zoom rescales bars at once; their slide is for date changes */
+.wrap[data-zooming] .bar,
+.wrap[data-zooming] .ghost {
+  transition: none;
+}
+
+/* ───────── empty, unscheduled, legend */
+
+.empty {
+  position: absolute;
+  left: 220px;
+  right: 0;
+  top: 52px;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.emptyText {
+  max-width: 360px;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.unscheduled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.unschedTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.unschedTitle svg {
+  color: var(--text-3);
+}
+
+.unschedCount {
+  color: var(--text-3);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.unschedItem {
+  max-width: 220px;
+  height: var(--control-xs);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: transparent;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.unschedItem:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.unschedItem:focus-visible {
+  outline: none;
+  border-color: var(--ring-color);
+  box-shadow: var(--ring);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.legendHint {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--text-2);
+}
+
+.legendHint > svg {
+  color: var(--text-3);
+}
+
+.legendEsc {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+}
+
+.legendEsc kbd {
+  height: 18px;
+  min-width: 18px;
+  font-size: var(--fs-2xs);
+}
+
+@media (hover: none) {
+  .legendEsc {
+    display: none;
+  }
+}
+
+.legendItems {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.legendItems > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.legend i {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 16px;
+  height: 10px;
+  border-radius: calc(var(--radius-xs) / 2);
+}
+
+.lgBar {
+  background: color-mix(in srgb, var(--text-3) 16%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-3) 40%, transparent);
+}
+
+.lgFixed {
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      transparent 0 3px,
+      color-mix(in srgb, var(--text-3) 26%, transparent) 3px 4px
+    ),
+    color-mix(in srgb, var(--text-3) 10%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-3) 40%, transparent);
+}
+
+.lgShift {
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+
+.lgConflict {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+.legend i.lgToday {
+  width: 1px;
+  height: 12px;
+  border-radius: 0;
+  background: var(--text-3);
+}
+
+/* ───────── small screens */
+
+@media (max-width: 640px) {
+  .corner,
+  .labels {
+    width: 130px;
+  }
+
+  .corner {
+    padding-left: 10px;
+    padding-right: 8px;
+  }
+
+  .label {
+    padding-left: 10px;
+    padding-right: 8px;
+  }
+
+  .canvas {
+    min-width: 0;
+  }
+
+  .empty {
+    left: 130px;
+  }
+
+  .dayBlockLabel {
+    left: 130px;
+  }
+
+  .cornerCount {
+    display: none;
+  }
+
+  .legend {
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar,
+  .todayBtn,
+  .zoomBtn,
+  .label,
+  .unschedItem {
+    transition: none;
+  }
+
+  .shiftTag {
+    animation: none;
+  }
+}

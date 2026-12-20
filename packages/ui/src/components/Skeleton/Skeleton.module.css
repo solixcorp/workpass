@@ -1,0 +1,7 @@
+/* A still placeholder block. It does not pulse: the house rules keep the spinner as the one loop,
+   and a page of throbbing blocks reads as busier than the content it stands in for. */
+.skeleton {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}

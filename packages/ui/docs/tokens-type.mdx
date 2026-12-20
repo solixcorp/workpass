@@ -1,0 +1,40 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+import { ThemeSync } from './blocks/Layout';
+import { FontStacks, LineHeights, TypeScale, Weights } from './blocks/Type';
+
+<Meta title="토큰/글자" />
+
+<ThemeSync />
+
+# 글자
+
+글자 크기는 10단계, 굵기는 세 가지, 줄 간격은 세 가지만 씁니다. 반 픽셀(12.5px 같은) 단계는 기기마다 다르게 반올림되고 위계로 읽히지도 않아서 없앴습니다. 차이를 낼 거면 한 단계 이상 분명하게, 아니면 같게 둡니다.
+
+## 크기
+
+역할로 고릅니다. 날짜, 개수, 설명 같은 메타 정보는 `--fs-xs`(12), 버튼과 사이드바 같은 조작 요소는 `--fs-sm`(13)이나 `--fs-base`(14), 읽는 본문과 작업 제목은 `--fs-base`(14)입니다.
+
+<TypeScale />
+
+휴대폰에서 입력칸은 16px(`--fs-lg`)을 씁니다. iOS Safari는 16px보다 작은 입력칸에 초점이 가면 화면을 확대합니다.
+
+## 굵기
+
+<Weights />
+
+450이나 550 같은 중간 굵기는 시스템 글꼴에 따라 지원되지 않아 쓰지 않습니다.
+
+## 줄 간격
+
+<LineHeights />
+
+## 글꼴
+
+<FontStacks />
+
+## 함께 지키는 것
+
+- 숫자가 세로로 줄 서는 곳(개수, 시간, 날짜, 표)은 `font-variant-numeric: tabular-nums`를 씁니다.
+- 본문은 `word-break: keep-all`(`base.css`)이라 단어 중간에서 줄이 바뀌지 않습니다.
+- 제목은 자간을 살짝 좁힙니다(`-0.01em`). 영문 대문자에 자간을 벌린 이름표는 쓰지 않습니다.
+- 문장 색은 `--text-2`, 짧은 메타 정보만 `--text-3`입니다. 자세한 대비는 [색](?path=/docs/토큰-색--docs)에 있습니다.
