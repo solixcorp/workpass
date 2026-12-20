@@ -1,14 +1,17 @@
-import { ConfirmAction } from '@/components/confirm-dialog'
+import { ConfirmAction, ConfirmDialog } from '@/components/confirm-dialog'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2Icon, MinusCircleIcon } from 'lucide-react'
+import { CheckCircle2Icon, LogOutIcon, MinusCircleIcon } from 'lucide-react'
 import { toast } from 'sonner'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { PickAllHead, PickRow, TargetList, usePrunePicks } from '@/components/pick'
+import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
 import { UserMfaDialog } from '../user-mfa-dialog'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
 
@@ -218,6 +221,33 @@ export function DevicesTab({ id }: { id: string }) {
     },
     onError: (error) => toast.error(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '세션을 종료하지 못했어요.'),
   })
+
+  // Picking: end several of the person's sessions at once. The session you are using yourself
+  // (when this is your own account) cannot be picked, as it cannot be ended one by one either.
+  const picks = usePicked()
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const loaded = query.data?.sessions
+  const endable = (loaded ?? []).filter((session) => !session.current)
+  const ids = endable.map((session) => session.id)
+  useSelectAll(() => ids)
+  usePrunePicks(loaded ? ids : undefined)
+  useEffect(() => clearPicks, [])
+  const chosen = endable.filter((session) => picks.has(session.id))
+
+  const bulkRevoke = useMutation({
+    mutationFn: (targets: typeof chosen) =>
+      runBulk(targets, (session) => apiFetch(`/api/admin/users/${id}/sessions/${session.id}`, { method: 'DELETE' }), {
+        done: (n) => `세션 ${n}개를 종료했어요.`,
+        partial: (done, failed) => `세션 ${done}개는 종료했지만 ${failed}개는 종료하지 못했어요.`,
+        failed: '세션을 종료하지 못했어요.',
+      }),
+    onSuccess: (run) => {
+      if (!run.failed.length) clearPicks()
+      setBulkOpen(false)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['admin', 'users', 'detail', id] }),
+  })
+
   if (query.isPending) return <Loading />
   if (query.error) return <Failed what="기기" />
   const { devices, sessions, trusted, logins, reports, fingerprints } = query.data
@@ -310,6 +340,7 @@ export function DevicesTab({ id }: { id: string }) {
           <Table>
             <TableHeader>
               <TableRow>
+                <PickAllHead ids={ids} label="종료할 수 있는 세션 모두 선택" />
                 <TableHead>기기</TableHead>
                 <TableHead>IP</TableHead>
                 <TableHead>시작</TableHead>
@@ -318,30 +349,42 @@ export function DevicesTab({ id }: { id: string }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sessions.map((session) => (
-                <TableRow key={session.id}>
-                  <TableCell className="font-medium">
-                    {session.device}
-                    {session.current ? <Badge variant="outline" className="ml-2">지금 쓰는 세션</Badge> : null}
-                  </TableCell>
-                  <TableCell className="text-ink-2">{session.ip ?? '알 수 없음'}</TableCell>
-                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.createdAt)}</TableCell>
-                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.expiresAt)}</TableCell>
-                  <TableCell className="text-right">
-                    <ConfirmAction
-                      title="이 사용자의 세션을 종료할까요?"
-                      description="그 기기는 바로 로그아웃돼요. 이 사용자의 앱 로그인 상태와 토큰은 그대로 남을 수 있으니, 계정이 도용된 것 같다면 모든 세션 종료나 계정 잠금을 쓰세요. 아래 세션이 맞는지 확인하세요."
-                      details={[{ label: 'IP', value: session.ip ?? '알 수 없음' }, { label: '시작', value: formatDateTime(session.createdAt) }, { label: '만료', value: formatDateTime(session.expiresAt) }]}
-                      confirmLabel="종료"
-                      onConfirm={() => revoke.mutate(session.id)}
-                    >
-                      <Button variant="destructive-ghost" size="sm" disabled={session.current || revoke.isPending}>
-                        종료
-                      </Button>
-                    </ConfirmAction>
-                  </TableCell>
-                </TableRow>
-              ))}
+              {sessions.map((session) => {
+                const cells = (
+                  <>
+                    <TableCell className="font-medium">
+                      {session.device}
+                      {session.current ? <Badge variant="outline" className="ml-2">지금 쓰는 세션</Badge> : null}
+                    </TableCell>
+                    <TableCell className="text-ink-2">{session.ip ?? '알 수 없음'}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.createdAt)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.expiresAt)}</TableCell>
+                    <TableCell className="text-right">
+                      <ConfirmAction
+                        title="이 사용자의 세션을 종료할까요?"
+                        description="그 기기는 바로 로그아웃돼요. 이 사용자의 앱 로그인 상태와 토큰은 그대로 남을 수 있으니, 계정이 도용된 것 같다면 모든 세션 종료나 계정 잠금을 쓰세요. 아래 세션이 맞는지 확인하세요."
+                        details={[{ label: 'IP', value: session.ip ?? '알 수 없음' }, { label: '시작', value: formatDateTime(session.createdAt) }, { label: '만료', value: formatDateTime(session.expiresAt) }]}
+                        confirmLabel="종료"
+                        onConfirm={() => revoke.mutate(session.id)}
+                      >
+                        <Button variant="destructive-ghost" size="sm" disabled={session.current || revoke.isPending || bulkRevoke.isPending}>
+                          종료
+                        </Button>
+                      </ConfirmAction>
+                    </TableCell>
+                  </>
+                )
+                return session.current ? (
+                  <TableRow key={session.id}>
+                    <TableCell className="w-10 pr-0" />
+                    {cells}
+                  </TableRow>
+                ) : (
+                  <PickRow key={session.id} id={session.id} label={`${session.device} 세션`}>
+                    {cells}
+                  </PickRow>
+                )
+              })}
             </TableBody>
           </Table>
         )}
@@ -410,6 +453,45 @@ export function DevicesTab({ id }: { id: string }) {
           </Table>
         )}
       </Panel>
+
+      <ConfirmDialog
+        open={bulkOpen}
+        title={`세션 ${chosen.length}개를 종료할까요?`}
+        description="고른 기기는 바로 로그아웃돼요. 이 사용자의 앱 로그인 상태와 토큰은 그대로 남을 수 있으니, 계정이 도용된 것 같다면 모든 세션 종료나 계정 잠금을 쓰세요. 아래 세션이 맞는지 확인하세요."
+        details={[
+          {
+            label: '세션',
+            value: (
+              <TargetList
+                items={chosen.map((session) => ({
+                  key: session.id,
+                  label: (
+                    <>
+                      {session.device} <span className="text-ink-3">{session.ip ?? 'IP 알 수 없음'}</span>
+                    </>
+                  ),
+                }))}
+              />
+            ),
+          },
+        ]}
+        confirmLabel="종료"
+        pending={bulkRevoke.isPending}
+        onConfirm={() => bulkRevoke.mutate(chosen)}
+        onCancel={() => setBulkOpen(false)}
+      />
+      <SelectionDock count={chosen.length}>
+        <SelectionBar count={chosen.length} label="고른 세션" onClear={clearPicks}>
+          <BarButton
+            icon={LogOutIcon}
+            label="세션 종료"
+            hotkey={DELETE_KEY}
+            danger
+            disabled={bulkRevoke.isPending || revoke.isPending}
+            onClick={() => setBulkOpen(true)}
+          />
+        </SelectionBar>
+      </SelectionDock>
     </div>
   )
 }

@@ -2,7 +2,7 @@ import { ConfirmAction } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
@@ -27,9 +27,20 @@ import { BindingDialog } from './policy-binding-dialog'
 import { BindingEditDialog } from './policy-binding-edit-dialog'
 import { NotificationRules, useNotificationRules } from './notification-rules'
 import { PolicyDialog } from './policy-dialog'
+import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
+import { getPicked, useSelectAll, visibleRowIds } from '@/lib/selection'
+import { BindingsBulkBar, PoliciesBulkBar } from './policies-bulk-bar'
 
 const policiesKey = ['admin', 'policies'] as const
 const bindingsKey = ['admin', 'policy-bindings'] as const
+
+const fetchPolicies = async () => (await apiFetch<{ policies: Policy[] }>('/api/admin/policies')).policies
+const fetchBindings = async () => (await apiFetch<{ bindings: Binding[] }>('/api/admin/policy-bindings')).bindings
+
+/** What a connection applies: its policy, or the group or user condition it carries. */
+function bindingPolicy(binding: Binding) {
+  return binding.policyName ?? (binding.bindGroupId ? '그룹 조건' : binding.bindUserId ? '사용자 조건' : '—')
+}
 
 export function PoliciesPage() {
   return (
@@ -38,16 +49,15 @@ export function PoliciesPage() {
       <PolicyList />
       <BindingList />
       <NotificationRules />
+      <PolicyPicks />
     </div>
   )
 }
 
 function PolicyList() {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useQuery({
-    queryKey: policiesKey,
-    queryFn: async () => (await apiFetch<{ policies: Policy[] }>('/api/admin/policies')).policies,
-  })
+  const { data, isPending, error } = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
+  const ids = useMemo(() => data?.map((policy) => policy.id) ?? [], [data])
   const [dialog, setDialog] = useState<{ policy: Policy | null } | null>(null)
   const [pendingDelete, setPendingDelete] = useState<Policy | null>(null)
 
@@ -99,6 +109,7 @@ function PolicyList() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={ids} label="정책 모두 선택" />
               <TableHead>이름</TableHead>
               <TableHead>유형</TableHead>
               <TableHead>내용</TableHead>
@@ -107,7 +118,7 @@ function PolicyList() {
           </TableHeader>
           <TableBody>
             {data!.map((policy) => (
-              <TableRow key={policy.id}>
+              <PickRow key={policy.id} id={policy.id} label={policy.name}>
                 <TableCell className="font-medium">
                   {policy.name}
                   {policy.name === 'workpass-password-rules' ? (
@@ -134,7 +145,7 @@ function PolicyList() {
                     </Button>
                   </div>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
@@ -167,14 +178,9 @@ function PolicyList() {
 
 function BindingList() {
   const queryClient = useQueryClient()
-  const policies = useQuery({
-    queryKey: policiesKey,
-    queryFn: async () => (await apiFetch<{ policies: Policy[] }>('/api/admin/policies')).policies,
-  })
-  const { data, isPending, error } = useQuery({
-    queryKey: bindingsKey,
-    queryFn: async () => (await apiFetch<{ bindings: Binding[] }>('/api/admin/policy-bindings')).bindings,
-  })
+  const policies = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
+  const { data, isPending, error } = useQuery({ queryKey: bindingsKey, queryFn: fetchBindings })
+  const ids = useMemo(() => data?.map((binding) => binding.id) ?? [], [data])
   const rules = useNotificationRules()
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Binding | null>(null)
@@ -220,6 +226,7 @@ function BindingList() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={ids} label="연결 모두 선택" />
               <TableHead>대상</TableHead>
               <TableHead>정책</TableHead>
               <TableHead>순서</TableHead>
@@ -229,7 +236,7 @@ function BindingList() {
           </TableHeader>
           <TableBody>
             {data!.map((binding) => (
-              <TableRow key={binding.id}>
+              <PickRow key={binding.id} id={binding.id} label={`${TARGET_INFO[binding.target]?.label ?? binding.target} ${bindingPolicy(binding)} 연결`}>
                 <TableCell>
                   <div className="flex flex-col">
                     <span className="font-medium">{TARGET_INFO[binding.target]?.label ?? binding.target}</span>
@@ -240,9 +247,7 @@ function BindingList() {
                     </span>
                   </div>
                 </TableCell>
-                <TableCell>
-                  {binding.policyName ?? (binding.bindGroupId ? '그룹 조건' : binding.bindUserId ? '사용자 조건' : '—')}
-                </TableCell>
+                <TableCell>{bindingPolicy(binding)}</TableCell>
                 <TableCell className="tabular-nums">{binding.orderIndex}</TableCell>
                 <TableCell className="text-ink-2">
                   {binding.negate ? '결과 뒤집기 · ' : ''}오류 시 {binding.failureResult === 'pass' ? '통과' : '거절'}
@@ -270,7 +275,7 @@ function BindingList() {
                     </ConfirmAction>
                   </div>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
@@ -278,5 +283,44 @@ function BindingList() {
       <BindingDialog open={open} onOpenChange={setOpen} policies={policies.data ?? []} />
       <BindingEditDialog binding={editing} onClose={() => setEditing(null)} />
     </section>
+  )
+}
+
+/**
+ * The picks of the page's two tables (each its own list, so picking in one lets go of the other's):
+ * ⌘A takes the list being picked in, policies when nothing is, and each list's bar rises from the
+ * foot of the page.
+ */
+function PolicyPicks() {
+  const policies = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
+  const bindings = useQuery({ queryKey: bindingsKey, queryFn: fetchBindings })
+  const rules = useNotificationRules()
+  const policyIds = useMemo(() => policies.data?.map((policy) => policy.id) ?? [], [policies.data])
+  const bindingIds = useMemo(() => bindings.data?.map((binding) => binding.id) ?? [], [bindings.data])
+
+  useSelectAll(() => {
+    const picked = getPicked()
+    if (bindingIds.some((id) => picked.has(id))) return bindingIds
+    // Another list of the page (notification rules) is being picked in: its rows.
+    if (picked.size && !policyIds.some((id) => picked.has(id))) return visibleRowIds()
+    return policyIds
+  })
+  usePrunePicks(policies.data ? policyIds : undefined)
+  usePrunePicks(bindings.data ? bindingIds : undefined)
+
+  const describe = (binding: Binding) => ({
+    key: binding.id,
+    label: `${TARGET_INFO[binding.target]?.label ?? binding.target} · ${bindingPolicy(binding)}`,
+    hint:
+      binding.target === 'notification_rule'
+        ? (rules.data?.find((rule) => rule.id === binding.targetRef)?.name ?? binding.targetRef)
+        : binding.targetRef,
+  })
+
+  return (
+    <>
+      <PoliciesBulkBar policies={policies.data ?? []} bindings={bindings.data} />
+      <BindingsBulkBar bindings={bindings.data ?? []} describe={describe} />
+    </>
   )
 }

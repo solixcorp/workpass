@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLinkIcon, MapPinIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page'
+import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -17,6 +18,8 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
 import { shareLocation } from '@/lib/location'
+import { useSelectAll } from '@/lib/selection'
+import { PlacesBulkBar } from './places-bulk-bar'
 import { PlaceDialog } from './places-dialog'
 import { ScopeRules } from './scope-rules'
 import type { LocationView, Place, Policy, Verdict } from './types'
@@ -64,6 +67,10 @@ export function LocationsPage() {
   const query = useQuery({ queryKey: ['admin', 'location'], queryFn: () => apiFetch<LocationView>('/api/admin/location') })
   const [editing, setEditing] = useState<Place | 'new' | null>(null)
   const [removing, setRemoving] = useState<Place | null>(null)
+  const places = query.data?.places
+  const placeIds = useMemo(() => places?.map((place) => place.id) ?? [], [places])
+  useSelectAll(() => placeIds)
+  usePrunePicks(places ? placeIds : undefined)
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'location'] })
   const toggle = useMutation({
@@ -153,6 +160,7 @@ export function LocationsPage() {
           <Table>
             <TableHeader>
               <TableRow>
+                <PickAllHead ids={placeIds} label="장소 모두 선택" />
                 <TableHead>이름</TableHead>
                 <TableHead>중심 좌표</TableHead>
                 <TableHead>반경</TableHead>
@@ -162,7 +170,7 @@ export function LocationsPage() {
             </TableHeader>
             <TableBody>
               {view.places.map((place) => (
-                <TableRow key={place.id}>
+                <PickRow key={place.id} id={place.id} label={place.name}>
                   <TableCell className="font-medium">{place.name}</TableCell>
                   <TableCell>
                     <a className="inline-flex items-center gap-1 text-ink-2 tabular-nums hover:text-ink hover:underline" target="_blank" rel="noopener noreferrer" href={`https://www.openstreetmap.org/?mlat=${place.latitude}&mlon=${place.longitude}#map=15/${place.latitude}/${place.longitude}`}>
@@ -182,7 +190,7 @@ export function LocationsPage() {
                       <Trash2Icon />
                     </Button>
                   </TableCell>
-                </TableRow>
+                </PickRow>
               ))}
             </TableBody>
           </Table>
@@ -213,6 +221,8 @@ export function LocationsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <PlacesBulkBar places={view.places} />
     </div>
   )
 }

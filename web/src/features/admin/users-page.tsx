@@ -32,6 +32,9 @@ import {
 } from '@/components/ui/table'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { UserActions } from './user-actions'
+import { UsersBulkBar } from './users-bulk-bar'
+import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
+import { useSelectAll } from '@/lib/selection'
 import { UserAppsDialog, type ActivityUser } from './user-apps-dialog'
 import { UserMfaDialog, type MfaUser } from './user-mfa-dialog'
 import {
@@ -94,6 +97,9 @@ export function UsersPage() {
 
   const users = data?.users ?? []
   const total = data?.total ?? 0
+  const ids = users.map((user) => user.id)
+  useSelectAll(() => ids)
+  usePrunePicks(data ? ids : undefined)
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
@@ -152,6 +158,7 @@ export function UsersPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <PickAllHead ids={ids} label="이 페이지의 사용자 모두 선택" />
                   <TableHead>사용자</TableHead>
                   <TableHead>역할</TableHead>
                   <TableHead>상태</TableHead>
@@ -161,7 +168,7 @@ export function UsersPage() {
               </TableHeader>
               <TableBody>
                 {users.map((user) => (
-                  <TableRow key={user.id}>
+                  <PickRow key={user.id} id={user.id} label={user.name || user.email}>
                     <TableCell>
                       <div className="flex items-center gap-3">
                         <Avatar size="sm">
@@ -230,7 +237,7 @@ export function UsersPage() {
                       </Button>
                       <UserActions user={user} currentUserId={session?.user.id} onUnlocked={() => setLinkUser(user)} />
                     </TableCell>
-                  </TableRow>
+                  </PickRow>
                 ))}
               </TableBody>
             </Table>
@@ -238,6 +245,7 @@ export function UsersPage() {
           </>
         )}
       </div>
+      <UsersBulkBar users={users} currentUserId={session?.user.id} />
       <UserMfaDialog user={mfaUser} onClose={() => setMfaUser(null)} />
       <UserAppsDialog user={appsUser} onClose={() => setAppsUser(null)} />
       <AttributesDialog target={attrTarget} onClose={() => setAttrTarget(null)} />

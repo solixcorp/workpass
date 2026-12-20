@@ -31,6 +31,8 @@ import {
   type Requestable,
 } from '@/lib/access-requests'
 import { formatDateTime } from '@/lib/format'
+import { PickItem, PickSpacer, usePrunePicks, useSelectAllOf } from '@/components/pick'
+import { RequestsBulkBar } from './requests-bulk-bar'
 
 const requestableKey = ['access', 'requestable'] as const
 const mineKey = ['access', 'mine'] as const
@@ -46,14 +48,39 @@ function refreshAll(queryClient: ReturnType<typeof useQueryClient>) {
 }
 
 export function RequestsPage() {
+  const queryClient = useQueryClient()
+  const reviews = useReviews()
+  const mine = useMine()
+
+  // Two pickable lists, each on its own: the requests to review, and my own requests still waiting (the ones I can cancel).
+  const waiting = (mine.data ?? []).filter((request) => request.status === 'pending')
+  const lists = [(reviews.data ?? []).map((request) => request.id), waiting.map((request) => request.id)]
+  useSelectAllOf(lists)
+  usePrunePicks(!reviews.isPending && !mine.isPending ? lists.flat() : undefined)
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="접근 요청" description="필요한 앱에 접근을 요청하고, 요청이 어떻게 처리되는지 확인해요." />
       <ReviewSection />
       <RequestableSection />
       <MineSection />
+      <RequestsBulkBar reviews={reviews.data ?? []} mine={waiting} onDone={() => refreshAll(queryClient)} />
     </div>
   )
+}
+
+function useReviews() {
+  return useQuery({
+    queryKey: reviewsKey,
+    queryFn: async () => (await apiFetch<{ pending: AccessRequest[] }>('/api/access-requests/reviews')).pending,
+  })
+}
+
+function useMine() {
+  return useQuery({
+    queryKey: mineKey,
+    queryFn: async () => (await apiFetch<{ requests: AccessRequest[] }>('/api/access-requests/me')).requests,
+  })
 }
 
 function SectionError({ children }: { children: string }) {
@@ -66,10 +93,7 @@ function SectionError({ children }: { children: string }) {
 
 function ReviewSection() {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useQuery({
-    queryKey: reviewsKey,
-    queryFn: async () => (await apiFetch<{ pending: AccessRequest[] }>('/api/access-requests/reviews')).pending,
-  })
+  const { data, isPending, error } = useReviews()
   const [target, setTarget] = useState<{ request: AccessRequest; decision: 'approved' | 'denied' } | null>(null)
 
   // The section stays out of the way for people who review nothing.
@@ -83,9 +107,9 @@ function ReviewSection() {
       ) : isPending ? (
         <Skeleton className="h-20 rounded-lg" />
       ) : (
-        <ItemGroup className="gap-2">
+        <ItemGroup className="gap-2" data-pick-scope="reviews">
           {data!.map((request) => (
-            <Item key={request.id} variant="outline">
+            <PickItem key={request.id} id={request.id} label={`${subjectLabel(request.subject, request.displayName)} 요청`} variant="outline">
               <ItemContent>
                 <ItemTitle>{subjectLabel(request.subject, request.displayName)}</ItemTitle>
                 <ItemDescription>{request.justification}</ItemDescription>
@@ -101,7 +125,7 @@ function ReviewSection() {
                   <CheckIcon data-icon="inline-start" />승인
                 </Button>
               </ItemActions>
-            </Item>
+            </PickItem>
           ))}
         </ItemGroup>
       )}
@@ -192,10 +216,7 @@ function RequestableSection() {
     queryKey: requestableKey,
     queryFn: async () => (await apiFetch<{ requestable: Requestable[] }>('/api/access-requests/requestable')).requestable,
   })
-  const mine = useQuery({
-    queryKey: mineKey,
-    queryFn: async () => (await apiFetch<{ requests: AccessRequest[] }>('/api/access-requests/me')).requests,
-  })
+  const mine = useMine()
   const [target, setTarget] = useState<Requestable | null>(null)
 
   const pendingSubjects = new Set(mine.data?.filter((request) => request.status === 'pending').map((request) => request.subject))
@@ -337,10 +358,8 @@ function CreateDialog({ target, onClose }: { target: Requestable | null; onClose
 
 function MineSection() {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useQuery({
-    queryKey: mineKey,
-    queryFn: async () => (await apiFetch<{ requests: AccessRequest[] }>('/api/access-requests/me')).requests,
-  })
+  const { data, isPending, error } = useMine()
+  const anyWaiting = (data ?? []).some((request) => request.status === 'pending')
 
   const cancel = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/access-requests/${id}/cancel`, { method: 'POST', body: '{}' }),
@@ -361,41 +380,54 @@ function MineSection() {
       ) : data!.length === 0 ? (
         <p className="py-8 text-center text-sm text-ink-2">아직 요청한 내역이 없어요.</p>
       ) : (
-        <ItemGroup className="gap-2">
-          {data!.map((request) => (
-            <Item key={request.id} variant="outline">
-              <ItemContent>
-                <ItemTitle>
-                  {subjectLabel(request.subject, request.displayName)}
-                  <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
-                </ItemTitle>
-                <ItemDescription>{request.justification}</ItemDescription>
-                <ItemDescription>
-                  {request.status === 'approved' && request.grantedExpiresAt
-                    ? `${formatDateTime(request.grantedExpiresAt)}까지 사용할 수 있어요.`
-                    : request.status === 'pending'
-                      ? `${formatDateTime(request.pendingExpiresAt)}까지 검토를 기다려요.`
-                      : formatDateTime(request.decidedAt ?? request.createdAt)}
-                  {request.decisionNote ? ` · ${request.decisionNote}` : ''}
-                </ItemDescription>
-              </ItemContent>
-              {request.status === 'pending' ? (
-                <ItemActions>
-                  <ConfirmAction
-                    title="이 접근 요청을 취소할까요?"
-                    description="취소하면 검토가 중단돼요. 다시 필요하면 새로 요청해야 해요."
-                    details={[{ label: '앱', value: subjectLabel(request.subject, request.displayName) }]}
-                    confirmLabel="요청 취소"
-                    onConfirm={() => cancel.mutate(request.id)}
-                  >
-                    <Button variant="destructive-ghost" size="sm" disabled={cancel.isPending}>
-                      취소
-                    </Button>
-                  </ConfirmAction>
-                </ItemActions>
-              ) : null}
-            </Item>
-          ))}
+        <ItemGroup className="gap-2" data-pick-scope="mine">
+          {data!.map((request) => {
+            const body = (
+              <>
+                <ItemContent>
+                  <ItemTitle>
+                    {subjectLabel(request.subject, request.displayName)}
+                    <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
+                  </ItemTitle>
+                  <ItemDescription>{request.justification}</ItemDescription>
+                  <ItemDescription>
+                    {request.status === 'approved' && request.grantedExpiresAt
+                      ? `${formatDateTime(request.grantedExpiresAt)}까지 사용할 수 있어요.`
+                      : request.status === 'pending'
+                        ? `${formatDateTime(request.pendingExpiresAt)}까지 검토를 기다려요.`
+                        : formatDateTime(request.decidedAt ?? request.createdAt)}
+                    {request.decisionNote ? ` · ${request.decisionNote}` : ''}
+                  </ItemDescription>
+                </ItemContent>
+                {request.status === 'pending' ? (
+                  <ItemActions>
+                    <ConfirmAction
+                      title="이 접근 요청을 취소할까요?"
+                      description="취소하면 검토가 중단돼요. 다시 필요하면 새로 요청해야 해요."
+                      details={[{ label: '앱', value: subjectLabel(request.subject, request.displayName) }]}
+                      confirmLabel="요청 취소"
+                      onConfirm={() => cancel.mutate(request.id)}
+                    >
+                      <Button variant="destructive-ghost" size="sm" disabled={cancel.isPending}>
+                        취소
+                      </Button>
+                    </ConfirmAction>
+                  </ItemActions>
+                ) : null}
+              </>
+            )
+            // Only a request still waiting can be cancelled, so only those cards are picked.
+            return request.status === 'pending' ? (
+              <PickItem key={request.id} id={request.id} label={`${subjectLabel(request.subject, request.displayName)} 요청`} variant="outline">
+                {body}
+              </PickItem>
+            ) : (
+              <Item key={request.id} variant="outline">
+                {anyWaiting ? <PickSpacer /> : null}
+                {body}
+              </Item>
+            )
+          })}
         </ItemGroup>
       )}
     </section>

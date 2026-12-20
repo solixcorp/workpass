@@ -1,9 +1,11 @@
-import { ConfirmAction } from '@/components/confirm-dialog'
+import { ConfirmAction, ConfirmDialog } from '@/components/confirm-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { PlusIcon, XIcon } from 'lucide-react'
-import { useState } from 'react'
+import { PlusIcon, UserMinusIcon, XIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { PickAllHead, PickRow, TargetList, usePrunePicks } from '@/components/pick'
+import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -11,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { groupsQuery } from '@/lib/integrations'
+import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
 import { UserAppsDialog } from '../user-apps-dialog'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
 
@@ -135,6 +138,36 @@ export function GroupsTab({ id }: { id: string }) {
     onError: () => toast.error('그룹에서 빼지 못했어요.'),
   })
 
+  // Picking: take the person out of several groups at once (and put them back from the toast).
+  const picks = usePicked()
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const loaded = query.data?.groups
+  const ids = (loaded ?? []).map((group) => group.id)
+  useSelectAll(() => ids)
+  usePrunePicks(loaded ? ids : undefined)
+  useEffect(() => clearPicks, [])
+  const chosen = (loaded ?? []).filter((group) => picks.has(group.id))
+
+  const bulkRemove = useMutation({
+    mutationFn: (targets: typeof chosen) =>
+      runBulk(
+        targets,
+        (group) => apiFetch(`/api/admin/directory-groups/${group.id}/members/${id}`, { method: 'DELETE' }),
+        {
+          done: (n) => `그룹 ${n}개에서 뺐어요.`,
+          partial: (done, failed) => `그룹 ${done}개에서는 뺐지만 ${failed}개에서는 빼지 못했어요.`,
+          failed: '그룹에서 빼지 못했어요.',
+        },
+        (done) =>
+          Promise.all(done.map((group) => apiFetch(`/api/admin/directory-groups/${group.id}/members`, { method: 'POST', body: JSON.stringify({ userId: id }) }))).finally(refresh),
+      ),
+    onSuccess: (run) => {
+      if (!run.failed.length) clearPicks()
+      setBulkOpen(false)
+    },
+    onSettled: refresh,
+  })
+
   if (query.isPending) return <Loading />
   if (query.error) return <Failed what="그룹" />
   const joined = new Set(query.data.groups.map((group) => group.id))
@@ -171,6 +204,7 @@ export function GroupsTab({ id }: { id: string }) {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={ids} label="그룹 모두 선택" />
               <TableHead>그룹</TableHead>
               <TableHead>설명</TableHead>
               <TableHead className="w-12" />
@@ -178,7 +212,7 @@ export function GroupsTab({ id }: { id: string }) {
           </TableHeader>
           <TableBody>
             {query.data.groups.map((group) => (
-              <TableRow key={group.id}>
+              <PickRow key={group.id} id={group.id} label={group.name}>
                 <TableCell className="font-medium">{group.name}</TableCell>
                 <TableCell className="text-ink-2">{group.description || '—'}</TableCell>
                 <TableCell>
@@ -189,16 +223,38 @@ export function GroupsTab({ id }: { id: string }) {
                     confirmLabel="빼기"
                     onConfirm={() => remove.mutate(group.id)}
                   >
-                    <Button variant="destructive-ghost" size="icon-sm" aria-label={`${group.name}에서 빼기`} disabled={remove.isPending}>
+                    <Button variant="destructive-ghost" size="icon-sm" aria-label={`${group.name}에서 빼기`} disabled={remove.isPending || bulkRemove.isPending}>
                       <XIcon />
                     </Button>
                   </ConfirmAction>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
       )}
+      <ConfirmDialog
+        open={bulkOpen}
+        title={`그룹 ${chosen.length}개에서 뺄까요?`}
+        description="이 그룹들로 받던 앱 접근과 권한이 바로 사라져요. 앱에 이미 연결된 로그인 상태는 앱이 확인할 때까지 남을 수 있어요."
+        details={[{ label: '그룹', value: <TargetList items={chosen.map((group) => ({ key: group.id, label: group.name }))} /> }]}
+        confirmLabel="빼기"
+        pending={bulkRemove.isPending}
+        onConfirm={() => bulkRemove.mutate(chosen)}
+        onCancel={() => setBulkOpen(false)}
+      />
+      <SelectionDock count={chosen.length}>
+        <SelectionBar count={chosen.length} label="고른 그룹" onClear={clearPicks}>
+          <BarButton
+            icon={UserMinusIcon}
+            label="그룹에서 빼기"
+            hotkey={DELETE_KEY}
+            danger
+            disabled={bulkRemove.isPending || remove.isPending}
+            onClick={() => setBulkOpen(true)}
+          />
+        </SelectionBar>
+      </SelectionDock>
     </Panel>
   )
 }

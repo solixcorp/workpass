@@ -34,6 +34,9 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { deleteMessage, type DeleteResult } from '@/lib/application-delete'
 import { formatDateTime } from '@/lib/format'
 import { PROTOCOL_LABELS } from '@/lib/integrations'
+import { useSelectAll } from '@/lib/selection'
+import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
+import { ApplicationsBulkBar } from './applications-bulk-bar'
 import { AppPolicyDialog, type PolicyApp } from './app-policy-dialog'
 import { ApplicationEditDialog } from './application-edit-dialog'
 import { NewIntegrationDialog } from './integration/new-integration-dialog'
@@ -106,6 +109,10 @@ export function ApplicationsPage() {
     })
   }, [data, query, status])
 
+  const ids = useMemo(() => shown.map((app) => app.slug), [shown])
+  useSelectAll(() => ids)
+  usePrunePicks(data ? ids : undefined)
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       <PageHeader
@@ -163,6 +170,7 @@ export function ApplicationsPage() {
           <Table>
             <TableHeader>
               <TableRow>
+                <PickAllHead ids={ids} label="보이는 앱 모두 선택" />
                 <TableHead>앱</TableHead>
                 <TableHead>방식</TableHead>
                 <TableHead>그룹</TableHead>
@@ -172,7 +180,7 @@ export function ApplicationsPage() {
             </TableHeader>
             <TableBody>
               {shown.map((application) => (
-                <TableRow key={application.slug}>
+                <PickRow key={application.slug} id={application.slug} label={application.name}>
                   <TableCell>
                     <div className="flex min-w-0 items-center gap-3">
                       <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-sm border bg-card">
@@ -247,7 +255,7 @@ export function ApplicationsPage() {
                       )}
                     </div>
                   </TableCell>
-                </TableRow>
+                </PickRow>
               ))}
             </TableBody>
           </Table>
@@ -280,6 +288,8 @@ export function ApplicationsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ApplicationsBulkBar applications={shown} />
     </div>
   )
 }

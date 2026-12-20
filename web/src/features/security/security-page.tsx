@@ -22,34 +22,17 @@ import {
 } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { PickItem, PickSpacer } from '@/components/pick'
 import { authClient } from '@/lib/auth-client'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { TrustedDevicesSection } from './devices-section'
+import { placeOf, sessionPick, sessionsQuery, type DeviceSession } from './lists'
 import { LockdownSection } from './lockdown-section'
 import { MfaSection, VerificationDialog } from './mfa-section'
+import { SecurityBulkBar } from './security-bulk-bar'
 import { enrollmentQuery } from '@/lib/mfa'
 import { loginConfigQuery } from '@/lib/fingerprint'
-
-type DeviceSession = {
-  id: string
-  token: string
-  createdAt: string
-  updatedAt: string | null
-  expiresAt: string | null
-  current: boolean
-  ipAddress: string | null
-  userAgent: string | null
-  label: string
-  location: { city: string | null; region: string | null; country: string | null } | null
-  trust: {
-    level: 'trusted' | 'normal' | 'review' | 'risky' | 'unknown'
-    score: number
-    observedAt: string | null
-    trusted: boolean
-    canTrust: boolean
-  }
-}
 
 const TRUST_COPY: Record<DeviceSession['trust']['level'], { label: string; particle: '으로' | '로'; note: string; className: string }> = {
   trusted: { label: '안전', particle: '으로', note: '로그인할 때 위험 신호가 없었어요.', className: 'text-ok-text' },
@@ -61,10 +44,6 @@ const TRUST_COPY: Record<DeviceSession['trust']['level'], { label: string; parti
 
 type PasskeyRow = { id: string; name?: string | null; createdAt?: string | Date | null }
 
-function placeOf(location: DeviceSession['location']): string {
-  return location ? [location.city, location.region, location.country].filter(Boolean).join(', ') : ''
-}
-
 function SessionsSection() {
   const queryClient = useQueryClient()
   const [target, setTarget] = useState<DeviceSession | null>(null)
@@ -72,10 +51,7 @@ function SessionsSection() {
   const [verifying, setVerifying] = useState(false)
   const [confirmingTrust, setConfirmingTrust] = useState(false)
   const enrollment = useQuery(enrollmentQuery)
-  const { data, isPending, error } = useQuery({
-    queryKey: ['security', 'sessions'],
-    queryFn: async () => (await apiFetch<{ sessions: DeviceSession[] }>('/api/security/sessions/overview')).sessions,
-  })
+  const { data, isPending, error } = useQuery(sessionsQuery)
 
   const revoke = useMutation({
     mutationFn: async (token: string) => {
@@ -133,14 +109,14 @@ function SessionsSection() {
       ) : isPending ? (
         <Skeleton className="h-16 rounded-lg" />
       ) : (
-        <ItemGroup className="gap-2">
+        <ItemGroup data-pick-scope="sessions" className="gap-2">
           {data.map((entry) => {
             const isCurrent = entry.current
             const location = entry.location
               ? [entry.location.city, entry.location.region, entry.location.country].filter(Boolean).join(', ')
               : ''
-            return (
-              <Item key={entry.id} variant="outline">
+            const body = (
+              <>
                 <ItemMedia variant="icon">
                   {entry.label === '알 수 없는 기기' ? (
                     <MonitorSmartphoneIcon />
@@ -187,7 +163,18 @@ function SessionsSection() {
                     ) : null}
                   </ItemActions>
                 ) : null}
+              </>
+            )
+            // The session in use here is never picked: a bulk sign-out never takes the device you are on.
+            return isCurrent ? (
+              <Item key={entry.id} variant="outline">
+                <PickSpacer />
+                {body}
               </Item>
+            ) : (
+              <PickItem key={entry.id} id={sessionPick(entry.id)} label={entry.label} variant="outline">
+                {body}
+              </PickItem>
             )
           })}
         </ItemGroup>
@@ -502,6 +489,7 @@ export function SecurityPage() {
       <SessionsSection />
       <TrustedDevicesSection />
       <LockdownSection />
+      <SecurityBulkBar />
     </div>
   )
 }

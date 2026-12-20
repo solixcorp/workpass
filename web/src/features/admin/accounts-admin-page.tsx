@@ -39,9 +39,12 @@ import { ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } from '@/lib/accou
 import { OrganizationApplications, OrganizationAppPicker } from './organization-applications'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
+import { PickAllHead, PickItem, PickRow, PickSpacer, usePrunePicks } from '@/components/pick'
+import { clearPicks, getPicked, useSelectAll } from '@/lib/selection'
+import { AccountsBulkBar, ManageBulkBar } from './accounts-admin-bulk-bar'
 
-type Member = { userId: string; role: 'admin' | 'member'; grantedAt: string }
-type Invitation = {
+export type Member = { userId: string; role: 'admin' | 'member'; grantedAt: string }
+export type Invitation = {
   id?: string
   tokenPrefix: string
   role: 'admin' | 'member'
@@ -111,6 +114,16 @@ export function AccountsAdminPage() {
   })
 
   const accounts = data?.accounts ?? []
+  const ids = accounts.map((account) => account.id)
+  useSelectAll(() => ids)
+  // While an organization is open, the picks belong to its dialog's lists.
+  usePrunePicks(data && openId === null ? ids : undefined)
+
+  /** Opening or closing an organization starts its lists (and the table's) with nothing picked. */
+  const manage = (id: string | null) => {
+    clearPicks()
+    setOpenId(id)
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
@@ -145,6 +158,7 @@ export function AccountsAdminPage() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={ids} label="조직 모두 선택" />
               <TableHead>이름</TableHead>
               <TableHead>유형</TableHead>
               <TableHead>설명</TableHead>
@@ -154,7 +168,7 @@ export function AccountsAdminPage() {
           </TableHeader>
           <TableBody>
             {accounts.map((account) => (
-              <TableRow key={account.id}>
+              <PickRow key={account.id} id={account.id} label={account.displayName}>
                 <TableCell>
                   <div className="font-medium">{account.displayName}</div>
                   <div className="font-mono text-xs text-ink-3">{account.name}</div>
@@ -164,7 +178,7 @@ export function AccountsAdminPage() {
                 <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(account.createdAt)}</TableCell>
                 <TableCell className="whitespace-nowrap sticky right-0 bg-background">
                   <div className="flex items-center justify-end gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setOpenId(account.id)}>
+                    <Button variant="outline" size="sm" onClick={() => manage(account.id)}>
                       관리
                     </Button>
                     <Button
@@ -180,14 +194,15 @@ export function AccountsAdminPage() {
                     </Button>
                   </div>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
       )}
 
+      <AccountsBulkBar accounts={accounts} onDone={() => queryClient.invalidateQueries({ queryKey: listKey })} />
       <CreateAccountDialog open={createOpen} onOpenChange={setCreateOpen} />
-      <ManageDialog accountId={openId} onClose={() => setOpenId(null)} />
+      <ManageDialog accountId={openId} onClose={() => manage(null)} />
       <AttributesDialog target={attrTarget} onClose={() => setAttrTarget(null)} />
 
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
@@ -408,6 +423,11 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
   const memberIds = new Set(detail.data?.members.map((member) => member.userId))
   const candidates = (users.data ?? []).filter((user) => !memberIds.has(user.id))
 
+  // Members and pending invitations can be picked, each list on its own, for the bar at the bottom.
+  const pickMembers = (detail.data?.members ?? []).map((member) => member.userId)
+  const pickInvites = (invitations.data ?? []).flatMap((entry) => (entry.id && entry.status === 'pending' ? [entry.id] : []))
+  usePrunePicks(accountId !== null && detail.data && !invitations.isPending ? [...pickMembers, ...pickInvites] : undefined)
+
   return (
     <Dialog
       open={accountId !== null}
@@ -418,7 +438,16 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
         }
       }}
     >
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent
+        className="sm:max-w-xl"
+        onEscapeKeyDown={(event) => {
+          // Esc lets go of the picks first, as it does on the page; the next Esc closes the dialog.
+          if (getPicked().size) {
+            event.preventDefault()
+            clearPicks()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center gap-2">
             {detail.data?.account.displayName ?? '조직'}
@@ -450,11 +479,11 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
               <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
                 멤버 <Badge variant="secondary" className="tabular-nums">{detail.data.members.length}</Badge>
               </h3>
-              <ItemGroup className="gap-2">
+              <ItemGroup className="gap-2" data-pick-scope="members">
                 {detail.data.members.map((member) => {
                   const person = people.get(member.userId)
                   return (
-                    <Item key={member.userId} variant="outline" size="sm">
+                    <PickItem key={member.userId} id={member.userId} label={person?.name ?? person?.email ?? member.userId} variant="outline" size="sm">
                       <ItemContent>
                         <ItemTitle>{person?.name ?? member.userId}</ItemTitle>
                         <ItemDescription>{person?.email ?? formatDateTime(member.grantedAt)}</ItemDescription>
@@ -491,7 +520,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                           </Button>
                         </ConfirmAction>
                       </ItemActions>
-                    </Item>
+                    </PickItem>
                   )
                 })}
               </ItemGroup>
@@ -581,11 +610,12 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                 </div>
               ) : null}
               {(invitations.data ?? []).length > 0 ? (
-                <ItemGroup className="gap-2">
+                <ItemGroup className="gap-2" data-pick-scope="invitations">
                   {invitations.data!.map((entry) => {
                     const status = INVITATION_STATUS[entry.status] ?? { label: entry.status, variant: 'outline' as const }
-                    return (
-                      <Item key={entry.id ?? entry.tokenPrefix + entry.createdAt} variant="outline" size="sm">
+                    const pickable = entry.id && entry.status === 'pending' ? entry.id : null
+                    const body = (
+                      <>
                         <ItemContent>
                           <ItemTitle>
                             <span className="font-mono text-[13px]">{entry.tokenPrefix}</span>
@@ -625,12 +655,32 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                             ) : null}
                           </ItemActions>
                         ) : null}
+                      </>
+                    )
+                    return pickable ? (
+                      <PickItem key={pickable} id={pickable} label={`초대 코드 ${entry.tokenPrefix}`} variant="outline" size="sm">
+                        {body}
+                      </PickItem>
+                    ) : (
+                      <Item key={entry.id ?? entry.tokenPrefix + entry.createdAt} variant="outline" size="sm">
+                        {pickInvites.length ? <PickSpacer /> : null}
+                        {body}
                       </Item>
                     )
                   })}
                 </ItemGroup>
               ) : null}
             </div>
+            {accountId !== null ? (
+              <ManageBulkBar
+                accountId={accountId}
+                members={detail.data.members}
+                invitations={invitations.data ?? []}
+                people={people}
+                refreshMembers={refresh}
+                refreshInvites={refreshInvites}
+              />
+            ) : null}
           </div>
         )}
         <DialogFooter>

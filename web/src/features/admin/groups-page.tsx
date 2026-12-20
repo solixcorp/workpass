@@ -1,7 +1,7 @@
 import { ConfirmAction } from '@/components/confirm-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlusIcon, TagsIcon, Trash2Icon, UserMinusIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
@@ -17,6 +17,7 @@ import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -36,6 +37,9 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
+import { PickAllHead, PickCheckbox, PickRow, usePickRow, usePrunePicks } from '@/components/pick'
+import { clearPicks, enterScope, getPicked, setPicked, unpick, usePicked, useSelectAll } from '@/lib/selection'
+import { GroupsBulkBar, MembersBulkBar, type BulkMember } from './groups-bulk-bar'
 
 type Group = { id: string; name: string; description: string; createdAt: string }
 type GroupDetail = {
@@ -75,7 +79,17 @@ export function GroupsPage() {
     },
   })
 
-  const groups = data?.groups ?? []
+  const groups = useMemo(() => data?.groups ?? [], [data])
+  const ids = useMemo(() => groups.map((group) => group.id), [groups])
+  useSelectAll(() => ids)
+  // While a group's member dialog is open its members are what is picked; closing it lets them go here.
+  usePrunePicks(data && openId === null ? ids : undefined)
+
+  // One list is picked at a time: opening a group's members starts over.
+  const openMembers = (id: string) => {
+    clearPicks()
+    setOpenId(id)
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
@@ -110,6 +124,7 @@ export function GroupsPage() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={ids} label="그룹 모두 선택" />
               <TableHead>이름</TableHead>
               <TableHead>설명</TableHead>
               <TableHead>만든 날짜</TableHead>
@@ -118,13 +133,13 @@ export function GroupsPage() {
           </TableHeader>
           <TableBody>
             {groups.map((group) => (
-              <TableRow key={group.id}>
+              <PickRow key={group.id} id={group.id} label={group.name}>
                 <TableCell className="font-medium">{group.name}</TableCell>
                 <TableCell className="max-w-xs truncate text-ink-2">{group.description || '—'}</TableCell>
                 <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(group.createdAt)}</TableCell>
                 <TableCell className="whitespace-nowrap sticky right-0 bg-background">
                   <div className="flex items-center gap-1">
-                    <Button variant="outline" size="sm" className="mr-1" onClick={() => setOpenId(group.id)}>
+                    <Button variant="outline" size="sm" className="mr-1" onClick={() => openMembers(group.id)}>
                       멤버
                     </Button>
                     <Button
@@ -145,7 +160,7 @@ export function GroupsPage() {
                     </Button>
                   </div>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
@@ -178,6 +193,8 @@ export function GroupsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <GroupsBulkBar groups={groups} />
     </div>
   )
 }
@@ -296,13 +313,40 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
     onError: (cause: unknown) => toast.error(reason(cause, '멤버를 내보내지 못했어요.')),
   })
 
-  const memberIds = new Set(detail.data?.members.map((member) => member.userId))
+  const members = detail.data?.members
+  const memberOrder = useMemo(() => members?.map((member) => member.userId) ?? [], [members])
+  const memberIds = new Set(memberOrder)
   const nameOf = (userId: string) => users.data?.find((user) => user.id === userId)
   const candidates = (users.data ?? []).filter((user) => !memberIds.has(user.id))
+  const bulkMembers: BulkMember[] = (members ?? []).map((member) => {
+    const user = nameOf(member.userId)
+    return { userId: member.userId, name: user?.name ?? null, email: user?.email ?? null }
+  })
+  // Picks of members who left the group (taken out here, or elsewhere) go with them.
+  usePrunePicks(groupId !== null && members ? memberOrder : undefined)
 
   return (
     <Dialog open={groupId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        className="sm:max-w-lg"
+        // The page's pick keys stand aside while a dialog is open, so the member list keeps its own:
+        // Esc lets the picks go before it closes the dialog, ⌘A/Ctrl+A picks every member.
+        onEscapeKeyDown={(event) => {
+          if (memberOrder.some((id) => getPicked().has(id))) {
+            event.preventDefault()
+            unpick(memberOrder)
+          }
+        }}
+        onKeyDown={(event) => {
+          if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'a' || !memberOrder.length) return
+          const target = event.target instanceof Element ? event.target : null
+          if (target?.closest('input, textarea, [role="alertdialog"]')) return
+          event.preventDefault()
+          window.getSelection()?.removeAllRanges()
+          enterScope(event.currentTarget.querySelector('[data-pick-scope="group-members"]'))
+          setPicked(memberOrder)
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{detail.data?.group.name ?? '그룹'} 멤버</DialogTitle>
           <DialogDescription>{detail.data?.group.description || '멤버를 추가하거나 내보내요.'}</DialogDescription>
@@ -316,10 +360,13 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
           <Skeleton className="h-32 rounded-lg" />
         ) : (
           <div className="flex flex-col gap-5">
-            <div className="flex flex-col gap-2">
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-                현재 멤버 <Badge variant="secondary" className="tabular-nums">{detail.data.members.length}</Badge>
-              </h3>
+            <div data-pick-scope="group-members" className="flex flex-col gap-2">
+              <div className={memberOrder.length ? 'flex items-center gap-2.5 pl-3' : 'flex items-center'}>
+                {memberOrder.length ? <PickAllMembers ids={memberOrder} /> : null}
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                  현재 멤버 <Badge variant="secondary" className="tabular-nums">{detail.data.members.length}</Badge>
+                </h3>
+              </div>
               {detail.data.members.length === 0 ? (
                 <p className="text-sm text-ink-2">아직 멤버가 없어요.</p>
               ) : (
@@ -327,7 +374,7 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
                   {detail.data.members.map((member) => {
                     const user = nameOf(member.userId)
                     return (
-                      <Item key={member.userId} variant="muted" size="sm">
+                      <MemberItem key={member.userId} id={member.userId} label={user?.name ?? user?.email ?? member.userId}>
                         <ItemContent>
                           <ItemTitle>{user?.name ?? member.userId}</ItemTitle>
                           <ItemDescription>{user?.email ?? formatDateTime(member.grantedAt)}</ItemDescription>
@@ -350,7 +397,7 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
                             </Button>
                           </ConfirmAction>
                         </ItemActions>
-                      </Item>
+                      </MemberItem>
                     )
                   })}
                 </ItemGroup>
@@ -394,7 +441,38 @@ function MembersDialog({ groupId, onClose }: { groupId: string | null; onClose: 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>닫기</Button>
         </DialogFooter>
+        {detail.data ? <MembersBulkBar groupId={detail.data.group.id} groupName={detail.data.group.name} members={bulkMembers} /> : null}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** One member in the dialog, pickable like a row of the page's lists (checkbox, ⌘/Ctrl or Shift click). */
+function MemberItem({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  const pick = usePickRow(id)
+  return (
+    <Item variant="muted" size="sm" {...pick}>
+      <PickCheckbox id={id} label={label} />
+      {children}
+    </Item>
+  )
+}
+
+/** Picks every member of the group, or lets them all go. */
+function PickAllMembers({ ids }: { ids: readonly string[] }) {
+  const picked = usePicked()
+  const count = ids.filter((id) => picked.has(id)).length
+  const all = count === ids.length
+  return (
+    <Checkbox
+      checked={all ? true : count ? 'indeterminate' : false}
+      aria-label="멤버 모두 선택"
+      onClick={(event) => {
+        event.preventDefault()
+        enterScope(event.currentTarget)
+        if (all) unpick(ids)
+        else setPicked(new Set([...getPicked(), ...ids]))
+      }}
+    />
   )
 }

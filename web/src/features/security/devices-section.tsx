@@ -15,39 +15,28 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { runBulk } from '@/components/selection-bar'
+import { PickItem } from '@/components/pick'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
-
-type Device = {
-  id: string
-  label: string
-  created_at: string
-  last_seen_at: string
-  expires_at: string
-  revoked_at: string | null
-}
-
-const devicesKey = ['security', 'trusted-devices'] as const
+import { devicePick, isActiveDevice, trustedDevicesQuery } from './lists'
 
 /** Browsers the user chose to trust, with revocation (the server asks for the account password). */
 export function TrustedDevicesSection() {
-  const { data, isPending, error } = useQuery({
-    queryKey: devicesKey,
-    queryFn: () => apiFetch<{ devices: Device[] }>('/api/security/trusted-devices'),
-  })
-  const [target, setTarget] = useState<{ id: string | null; label: string } | null>(null)
+  const { data, isPending, error } = useQuery(trustedDevicesQuery)
+  const [target, setTarget] = useState<RevokeTarget | null>(null)
 
-  const active = (data?.devices ?? []).filter((device) => !device.revoked_at && new Date(device.expires_at) > new Date())
+  const active = (data?.devices ?? []).filter(isActiveDevice)
 
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">신뢰한 기기</h2>
         {active.length > 1 ? (
-          <Button variant="destructive-ghost" size="sm" onClick={() => setTarget({ id: null, label: '모든 기기' })}>
+          <Button variant="destructive-ghost" size="sm" onClick={() => setTarget({ ids: null, label: '모든 기기' })}>
             모두 해제
           </Button>
         ) : null}
@@ -66,9 +55,9 @@ export function TrustedDevicesSection() {
           </EmptyHeader>
         </Empty>
       ) : (
-        <ItemGroup className="gap-2">
+        <ItemGroup data-pick-scope="trusted-devices" className="gap-2">
           {active.map((device) => (
-            <Item key={device.id} variant="outline">
+            <PickItem key={device.id} id={devicePick(device.id)} label={device.label || '이름 없는 기기'} variant="outline">
               <ItemMedia variant="icon">
                 <LaptopIcon />
               </ItemMedia>
@@ -83,12 +72,12 @@ export function TrustedDevicesSection() {
                   variant="destructive-ghost"
                   size="icon-sm"
                   aria-label={`${device.label || '기기'} 신뢰 해제`}
-                  onClick={() => setTarget({ id: device.id, label: device.label || '이 기기' })}
+                  onClick={() => setTarget({ ids: [device.id], label: device.label || '이 기기' })}
                 >
                   <Trash2Icon />
                 </Button>
               </ItemActions>
-            </Item>
+            </PickItem>
           ))}
         </ItemGroup>
       )}
@@ -97,29 +86,57 @@ export function TrustedDevicesSection() {
   )
 }
 
-function RevokeDialog({
+/** Which trust to take back: some devices by id, or every one (`ids: null`). `names` lists them for a bulk revoke. */
+export type RevokeTarget = { ids: string[] | null; label: string; names?: string[] }
+
+/**
+ * Takes back trust after the account password. For several devices the first request checks the
+ * password on its own, so a mistyped one is turned down once rather than once per device.
+ */
+export function RevokeDialog({
   target,
   onClose,
+  onRevoked,
 }: {
-  target: { id: string | null; label: string } | null
+  target: RevokeTarget | null
   onClose: () => void
+  /** The ids whose trust was taken back (null: every device). */
+  onRevoked?: (ids: string[] | null) => void
 }) {
   const queryClient = useQueryClient()
   const [password, setPassword] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
 
   const revoke = useMutation({
-    mutationFn: () =>
-      apiFetch(`/api/security/trusted-devices${target?.id ? `/${target.id}` : ''}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ password }),
-      }),
-    onSuccess: async () => {
-      toast.success('신뢰를 해제했어요.')
+    mutationFn: async (): Promise<{ bulk: boolean; done: string[] | null }> => {
+      const ids = target?.ids ?? null
+      const send = (id: string | null) =>
+        apiFetch(`/api/security/trusted-devices${id ? `/${id}` : ''}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ password }),
+        })
+      if (ids === null) {
+        await send(null)
+        return { bulk: false, done: null }
+      }
+      const [first, ...rest] = ids
+      if (first === undefined) return { bulk: false, done: [] }
+      await send(first)
+      if (!rest.length) return { bulk: false, done: [first] }
+      const run = await runBulk(rest, send, {
+        done: (n) => `기기 ${n + 1}개의 신뢰를 해제했어요.`,
+        partial: (done, failed) => `기기 ${done + 1}개는 해제했지만 ${failed}개는 해제하지 못했어요.`,
+        failed: `기기 1개만 해제하고 ${rest.length}개는 해제하지 못했어요.`,
+      })
+      return { bulk: true, done: [first, ...run.done] }
+    },
+    onSuccess: async ({ bulk, done }) => {
+      if (!bulk) toast.success('신뢰를 해제했어요.')
       setPassword('')
       setFailure(null)
+      onRevoked?.(done)
       onClose()
-      await queryClient.invalidateQueries({ queryKey: devicesKey })
+      await queryClient.invalidateQueries({ queryKey: trustedDevicesQuery.queryKey })
     },
     onError: (cause: unknown) => {
       if (cause instanceof ApiError && cause.status === 409) {
@@ -143,8 +160,22 @@ function RevokeDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{target?.label} 신뢰 해제</DialogTitle>
-          <DialogDescription>해제하면 다음 로그인부터 이 기기에서도 추가 인증을 해요. 계정 비밀번호로 확인해요.</DialogDescription>
+          <DialogDescription>
+            {target?.names
+              ? '해제하면 다음 로그인부터 고른 기기에서도 추가 인증을 해요. 계정 비밀번호로 한 번만 확인해요.'
+              : '해제하면 다음 로그인부터 이 기기에서도 추가 인증을 해요. 계정 비밀번호로 확인해요.'}
+          </DialogDescription>
         </DialogHeader>
+        {target?.names ? (
+          <ul className="flex flex-col gap-0.5 rounded-md border bg-tint px-3.5 py-3 text-[13px]">
+            {target.names.slice(0, 5).map((name, index) => (
+              <li key={index} className="truncate">
+                {name}
+              </li>
+            ))}
+            {target.names.length > 5 ? <li className="text-ink-3">외 {target.names.length - 5}개</li> : null}
+          </ul>
+        ) : null}
         <form id="revoke-device" onSubmit={submit} noValidate>
           <FieldGroup>
             <Field data-invalid={failure ? true : undefined}>

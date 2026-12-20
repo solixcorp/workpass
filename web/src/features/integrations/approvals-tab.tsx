@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { PickAllHead, PickRow, TargetList, usePrunePicks } from '@/components/pick'
+import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
+import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
 
 type Approval = { uri: string; inUseBy: Array<{ clientId: string; applicationName: string }> }
 const message = (error: unknown, fallback: string) => (error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : fallback)
@@ -39,6 +43,37 @@ export function ApprovalsTab() {
       await refresh()
     },
     onError: (error) => toast.error(message(error, '빼지 못했어요.')),
+  })
+
+  // Picking: take several approvals back at once. An address an app still uses stays, as it does one by one.
+  const picks = usePicked()
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const approvals = query.data?.approvals
+  const ids = (approvals ?? []).map((approval) => approval.uri)
+  useSelectAll(() => ids)
+  usePrunePicks(approvals ? ids : undefined)
+  useEffect(() => clearPicks, [])
+  const chosen = (approvals ?? []).filter((approval) => picks.has(approval.uri))
+  const removable = chosen.filter((approval) => approval.inUseBy.length === 0)
+
+  const bulkRemove = useMutation({
+    mutationFn: (targets: Approval[]) =>
+      runBulk(
+        targets,
+        (approval) => apiFetch(`/api/admin/oidc-logout-approvals?uri=${encodeURIComponent(approval.uri)}`, { method: 'DELETE' }),
+        {
+          done: (n) => `주소 ${n}개의 승인을 뺐어요.`,
+          partial: (done, failed) => `주소 ${done}개는 승인을 뺐지만 ${failed}개는 빼지 못했어요.`,
+          failed: '승인을 빼지 못했어요.',
+        },
+        (done) =>
+          Promise.all(done.map((approval) => apiFetch('/api/admin/oidc-logout-approvals', { method: 'POST', body: JSON.stringify({ uri: approval.uri }) }))).finally(refresh),
+      ),
+    onSuccess: (run) => {
+      if (!run.failed.length) clearPicks()
+      setBulkOpen(false)
+    },
+    onSettled: refresh,
   })
 
   function submit(event: FormEvent) {
@@ -76,6 +111,7 @@ export function ApprovalsTab() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={ids} label="승인한 주소 모두 선택" />
               <TableHead>주소</TableHead>
               <TableHead>쓰는 앱</TableHead>
               <TableHead className="w-16" />
@@ -83,7 +119,7 @@ export function ApprovalsTab() {
           </TableHeader>
           <TableBody>
             {query.data.approvals.map((approval) => (
-              <TableRow key={approval.uri}>
+              <PickRow key={approval.uri} id={approval.uri} label={approval.uri}>
                 <TableCell className="break-all font-mono text-xs">{approval.uri}</TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
@@ -91,15 +127,42 @@ export function ApprovalsTab() {
                   </div>
                 </TableCell>
                 <TableCell className="text-right">
-                  <Button variant="ghost" size="icon-sm" aria-label="승인 빼기" disabled={approval.inUseBy.length > 0 || remove.isPending} title={approval.inUseBy.length ? '앱이 쓰고 있어 뺄 수 없어요' : undefined} onClick={() => remove.mutate(approval.uri)}>
+                  <Button variant="ghost" size="icon-sm" aria-label="승인 빼기" disabled={approval.inUseBy.length > 0 || remove.isPending || bulkRemove.isPending} title={approval.inUseBy.length ? '앱이 쓰고 있어 뺄 수 없어요' : undefined} onClick={() => remove.mutate(approval.uri)}>
                     <Trash2Icon />
                   </Button>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
       )}
+      <ConfirmDialog
+        open={bulkOpen}
+        title={`주소 ${removable.length}개의 승인을 뺄까요?`}
+        description={
+          removable.length < chosen.length
+            ? `앱이 쓰고 있는 ${chosen.length - removable.length}개는 빼지 않아요. 승인을 뺀 주소는 OIDC 앱의 백채널 로그아웃 주소로 저장할 수 없게 돼요.`
+            : '승인을 뺀 주소는 OIDC 앱의 백채널 로그아웃 주소로 저장할 수 없게 돼요.'
+        }
+        details={[{ label: '주소', value: <TargetList items={removable.map((approval) => ({ key: approval.uri, label: <span className="font-mono text-xs">{approval.uri}</span> }))} /> }]}
+        confirmLabel="승인 빼기"
+        pending={bulkRemove.isPending}
+        onConfirm={() => bulkRemove.mutate(removable)}
+        onCancel={() => setBulkOpen(false)}
+      />
+      <SelectionDock count={chosen.length}>
+        <SelectionBar count={chosen.length} label="고른 주소" onClear={clearPicks}>
+          <BarButton
+            icon={Trash2Icon}
+            label="승인 빼기"
+            hotkey={DELETE_KEY}
+            danger
+            note={removable.length ? (removable.length < chosen.length ? `쓰는 앱이 없는 ${removable.length}개만` : null) : '앱이 쓰고 있어 뺄 수 없어요'}
+            disabled={!removable.length || bulkRemove.isPending || remove.isPending}
+            onClick={() => setBulkOpen(true)}
+          />
+        </SelectionBar>
+      </SelectionDock>
     </div>
   )
 }

@@ -28,16 +28,18 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { formatDuration, STATUS_LABELS, subjectLabel } from '@/lib/access-requests'
 import { formatDateTime } from '@/lib/format'
+import { PickAllHead, PickItem, PickRow, usePrunePicks, useSelectAllOf } from '@/components/pick'
+import { AccessRequestsBulkBar } from './access-requests-bulk-bar'
 
-type Rule = { id: string; name: string; minReviewers: number; minReviewersPerGroup: boolean; notifyMode: 'all' | 'random'; reviewerUsers: string[]; reviewerGroups: string[] }
-type Binding = {
+export type Rule = { id: string; name: string; minReviewers: number; minReviewersPerGroup: boolean; notifyMode: 'all' | 'random'; reviewerUsers: string[]; reviewerGroups: string[] }
+export type Binding = {
   id: string
   subject: string
   ruleId: string
   pendingExpirySeconds: number
   maxGrantedExpirySeconds: number
 }
-type AdminRequest = {
+export type AdminRequest = {
   id: string
   subject: string
   userId: string
@@ -58,12 +60,33 @@ function message(cause: unknown, fallback: string) {
 }
 
 export function AccessRequestsAdminPage() {
+  const queryClient = useQueryClient()
+  const rules = useRules()
+  const bindings = useBindings()
+  const requests = useAdminRequests()
+
+  // Three pickable lists, each on its own: rules, app bindings, and approved requests (the only ones that can be revoked).
+  const revocable = (requests.data ?? []).filter((request) => request.status === 'approved')
+  const lists = [(rules.data ?? []).map((rule) => rule.id), (bindings.data ?? []).map((binding) => binding.id), revocable.map((request) => request.id)]
+  useSelectAllOf(lists)
+  usePrunePicks(!rules.isPending && !bindings.isPending && !requests.isPending ? lists.flat() : undefined)
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       <PageHeader title="접근 요청 관리" description="검토 규칙을 정하고, 요청을 받을 앱을 연결하고, 들어온 요청을 살펴봐요." />
       <RulesSection />
       <BindingsSection />
       <RequestsSection />
+      <AccessRequestsBulkBar
+        rules={rules.data ?? []}
+        bindings={bindings.data ?? []}
+        requests={revocable}
+        refresh={{
+          rules: () => queryClient.invalidateQueries({ queryKey: rulesKey }),
+          bindings: () => queryClient.invalidateQueries({ queryKey: bindingsKey }),
+          requests: () => queryClient.invalidateQueries({ queryKey: requestsKey }),
+        }}
+      />
     </div>
   )
 }
@@ -72,6 +95,20 @@ function useRules() {
   return useQuery({
     queryKey: rulesKey,
     queryFn: async () => (await apiFetch<{ rules: Rule[] }>('/api/admin/access-request-rules')).rules,
+  })
+}
+
+function useBindings() {
+  return useQuery({
+    queryKey: bindingsKey,
+    queryFn: async () => (await apiFetch<{ bindings: Binding[] }>('/api/admin/access-request-bindings')).bindings,
+  })
+}
+
+function useAdminRequests() {
+  return useQuery({
+    queryKey: requestsKey,
+    queryFn: async () => (await apiFetch<{ requests: AdminRequest[] }>('/api/admin/access-requests')).requests,
   })
 }
 
@@ -114,9 +151,9 @@ function RulesSection() {
           </EmptyHeader>
         </Empty>
       ) : (
-        <ItemGroup className="gap-2">
+        <ItemGroup className="gap-2" data-pick-scope="rules">
           {data!.map((rule) => (
-            <Item key={rule.id} variant="outline">
+            <PickItem key={rule.id} id={rule.id} label={rule.name} variant="outline">
               <ItemContent>
                 <ItemTitle>{rule.name}</ItemTitle>
                 <ItemDescription>
@@ -141,7 +178,7 @@ function RulesSection() {
                   </Button>
                 </ConfirmAction>
               </ItemActions>
-            </Item>
+            </PickItem>
           ))}
         </ItemGroup>
       )}
@@ -305,10 +342,7 @@ function CreateRuleDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
 function BindingsSection() {
   const queryClient = useQueryClient()
   const rules = useRules()
-  const { data, isPending, error } = useQuery({
-    queryKey: bindingsKey,
-    queryFn: async () => (await apiFetch<{ bindings: Binding[] }>('/api/admin/access-request-bindings')).bindings,
-  })
+  const { data, isPending, error } = useBindings()
   const [createOpen, setCreateOpen] = useState(false)
 
   const remove = useMutation({
@@ -345,6 +379,7 @@ function BindingsSection() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={data!.map((binding) => binding.id)} label="연결된 앱 모두 선택" />
               <TableHead>앱</TableHead>
               <TableHead>규칙</TableHead>
               <TableHead>최대 사용 기간</TableHead>
@@ -354,7 +389,7 @@ function BindingsSection() {
           </TableHeader>
           <TableBody>
             {data!.map((binding) => (
-              <TableRow key={binding.id}>
+              <PickRow key={binding.id} id={binding.id} label={binding.subject}>
                 <TableCell className="font-mono text-xs">{binding.subject}</TableCell>
                 <TableCell>{ruleName(binding.ruleId)}</TableCell>
                 <TableCell className="tabular-nums">{formatDuration(binding.maxGrantedExpirySeconds)}</TableCell>
@@ -372,7 +407,7 @@ function BindingsSection() {
                     </Button>
                   </ConfirmAction>
                 </TableCell>
-              </TableRow>
+              </PickRow>
             ))}
           </TableBody>
         </Table>
@@ -499,10 +534,7 @@ function CreateBindingDialog({
 
 function RequestsSection() {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useQuery({
-    queryKey: requestsKey,
-    queryFn: async () => (await apiFetch<{ requests: AdminRequest[] }>('/api/admin/access-requests')).requests,
-  })
+  const { data, isPending, error } = useAdminRequests()
 
   const revoke = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/access-requests/${id}/revoke`, { method: 'POST', body: '{}' }),
@@ -528,6 +560,7 @@ function RequestsSection() {
         <Table>
           <TableHeader>
             <TableRow>
+              <PickAllHead ids={data!.filter((request) => request.status === 'approved').map((request) => request.id)} label="회수할 수 있는 요청 모두 선택" />
               <TableHead>앱</TableHead>
               <TableHead>사유</TableHead>
               <TableHead>상태</TableHead>
@@ -536,30 +569,43 @@ function RequestsSection() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {data!.map((request) => (
-              <TableRow key={request.id}>
-                <TableCell className="font-medium">{subjectLabel(request.subject, null)}</TableCell>
-                <TableCell className="max-w-xs truncate text-ink-2">{request.justification}</TableCell>
-                <TableCell>
-                  <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(request.createdAt)}</TableCell>
-                <TableCell>
-                  {request.status === 'approved' ? (
-                    <ConfirmAction
-                      title="승인한 접근을 회수할까요?"
-                      description="이 사용자는 바로 해당 앱 접근을 잃어요. 이미 앱에서 열어 둔 세션은 앱이 확인할 때까지 남을 수 있어요."
-                      confirmLabel="회수"
-                      onConfirm={() => revoke.mutate(request.id)}
-                    >
-                      <Button variant="destructive-ghost" size="sm" disabled={revoke.isPending}>
-                        회수
-                      </Button>
-                    </ConfirmAction>
-                  ) : null}
-                </TableCell>
-              </TableRow>
-            ))}
+            {data!.map((request) => {
+              const cells = (
+                <>
+                  <TableCell className="font-medium">{subjectLabel(request.subject, null)}</TableCell>
+                  <TableCell className="max-w-xs truncate text-ink-2">{request.justification}</TableCell>
+                  <TableCell>
+                    <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(request.createdAt)}</TableCell>
+                  <TableCell>
+                    {request.status === 'approved' ? (
+                      <ConfirmAction
+                        title="승인한 접근을 회수할까요?"
+                        description="이 사용자는 바로 해당 앱 접근을 잃어요. 이미 앱에서 열어 둔 세션은 앱이 확인할 때까지 남을 수 있어요."
+                        confirmLabel="회수"
+                        onConfirm={() => revoke.mutate(request.id)}
+                      >
+                        <Button variant="destructive-ghost" size="sm" disabled={revoke.isPending}>
+                          회수
+                        </Button>
+                      </ConfirmAction>
+                    ) : null}
+                  </TableCell>
+                </>
+              )
+              // Only an approved request can be revoked, so only those rows are picked.
+              return request.status === 'approved' ? (
+                <PickRow key={request.id} id={request.id} label={`${subjectLabel(request.subject, null)} 요청`}>
+                  {cells}
+                </PickRow>
+              ) : (
+                <TableRow key={request.id}>
+                  <TableCell className="w-10 pr-0" />
+                  {cells}
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       )}

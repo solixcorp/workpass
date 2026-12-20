@@ -49,21 +49,27 @@ import {
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
 import { authClient, isAdministrator } from '@/lib/auth-client'
+import { apiFetch } from '@/lib/api'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
+import { ListGestures } from '@/components/list-gestures'
+import { SelectionKeys } from '@/components/selection-bar'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
 
 type NavItem = { to: string; label: string; icon: typeof AppWindowIcon; exact?: boolean }
+/** What waits on a page, beside its name in the sidebar: a muted number, amber when it needs someone soon. */
+type NavCounts = Record<string, { count: number; tone?: 'warn' }>
 
 const PORTAL_NAV: NavItem[] = [
   { to: '/', label: '내 앱', icon: AppWindowIcon, exact: true },
@@ -102,7 +108,7 @@ function initials(name: string | undefined, email: string | undefined): string {
   return source.slice(0, 2).toUpperCase()
 }
 
-function NavGroup({ label, items }: { label: string; items: NavItem[] }) {
+function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; counts?: NavCounts }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   return (
     <SidebarGroup>
@@ -111,14 +117,20 @@ function NavGroup({ label, items }: { label: string; items: NavItem[] }) {
         <SidebarMenu>
           {items.map((item) => {
             const active = item.exact ? pathname === item.to : pathname.startsWith(item.to)
+            const waiting = counts?.[item.to]
             return (
               <SidebarMenuItem key={item.to}>
-                <SidebarMenuButton asChild isActive={active} tooltip={item.label}>
+                <SidebarMenuButton asChild isActive={active} tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
                   <Link to={item.to}>
                     <item.icon />
                     <span>{item.label}</span>
                   </Link>
                 </SidebarMenuButton>
+                {waiting ? (
+                  <SidebarMenuBadge data-tone={waiting.tone} className="text-[13px] data-[tone=warn]:font-medium data-[tone=warn]:text-warn-text" aria-label={`${waiting.count}건 대기`}>
+                    {waiting.count > 99 ? '99+' : waiting.count}
+                  </SidebarMenuBadge>
+                ) : null}
               </SidebarMenuItem>
             )
           })}
@@ -138,6 +150,27 @@ export function AppShell() {
   const user = session?.user
   const themeChoice = useThemeChoice()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  // Counts beside the sidebar's pages, as in Obelisk: requests waiting on me, and the overview's to-dos.
+  const reviews = useQuery({
+    queryKey: ['access', 'reviews'],
+    queryFn: async () => (await apiFetch<{ pending: unknown[] }>('/api/access-requests/reviews')).pending,
+    enabled: Boolean(session),
+    staleTime: 30_000,
+  })
+  const overview = useQuery({
+    queryKey: ['admin', 'overview'],
+    queryFn: () => apiFetch<{ tasks: Array<{ count: number; to: string; severity: 'high' | 'normal' }> }>('/api/admin/overview'),
+    enabled: admin,
+    staleTime: 30_000,
+  })
+  const portalCounts: NavCounts = reviews.data?.length ? { '/requests': { count: reviews.data.length } } : {}
+  const adminCounts: NavCounts = {}
+  for (const task of overview.data?.tasks ?? []) {
+    // Only what waits on a decision; a count beside 사용자 would read as the number of users.
+    if (!task.count || task.to !== '/admin/access-requests') continue
+    const previous = adminCounts[task.to]
+    adminCounts[task.to] = { count: (previous?.count ?? 0) + task.count, tone: task.severity === 'high' || previous?.tone ? 'warn' : undefined }
+  }
   useEffect(() => {
     const title = pageTitle(pathname)
     document.title = title ? `${title} · WorkPass` : 'WorkPass'
@@ -171,8 +204,8 @@ export function AppShell() {
           </SidebarMenu>
         </SidebarHeader>
         <SidebarContent>
-          <NavGroup label="포털" items={PORTAL_NAV} />
-          {admin ? <NavGroup label="관리" items={ADMIN_NAV} /> : null}
+          <NavGroup label="포털" items={PORTAL_NAV} counts={portalCounts} />
+          {admin ? <NavGroup label="관리" items={ADMIN_NAV} counts={adminCounts} /> : null}
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
@@ -232,8 +265,13 @@ export function AppShell() {
         </header>
         <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
-          <Outlet />
+          {/* Keyed by the path so each page fades and rises in on navigation, as in Obelisk. */}
+          <div key={pathname} className="route-in flex min-w-0 flex-1 flex-col">
+            <Outlet />
+          </div>
         </div>
+        <ListGestures />
+        <SelectionKeys />
       </SidebarInset>
     </SidebarProvider>
   )
