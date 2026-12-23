@@ -17,6 +17,16 @@ export const notificationsQuery = queryOptions({
   refetchInterval: 60_000,
 })
 
+/** The read call takes this many ids at a time and ignores the rest. */
+const READ_AT_ONCE = 50
+
+/** Marks these notifications read, or every one. */
+export async function readNotifications(ids?: readonly string[]) {
+  const read = (body: object) => apiFetch('/api/me/notifications/read', { method: 'POST', body: JSON.stringify(body) })
+  if (!ids) return read({})
+  for (let at = 0; at < ids.length; at += READ_AT_ONCE) await read({ ids: ids.slice(at, at + READ_AT_ONCE) })
+}
+
 /** The profile fields an administrator may close to self-service edits. */
 export type SelfEditField = 'name' | 'phoneNumber' | 'telegramUsername' | 'picture'
 
