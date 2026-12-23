@@ -252,7 +252,7 @@ export class FakeProduction implements Backend {
 
   private isWrite(argv: string[]): boolean {
     const key = argv.join(" ");
-    return /^bun run (web:build|scripts\/ensure-audit-backup-bucket\.ts)$/.test(key) || /^bunx wrangler (deploy( |$)|secret put)/.test(key) || key.startsWith("git notes");
+    return /^bun run (web:build|scripts\/ensure-audit-backup-bucket\.ts --rollout)$/.test(key) || /^bunx wrangler (deploy( |$)|secret put)/.test(key) || key.startsWith("git notes");
   }
 
   /** whether a before snapshot was on disk when the first write happened (null until then) */
@@ -283,9 +283,9 @@ export class FakeProduction implements Backend {
       return ok("");
     }
     if (key === "bun run web:build") return ok("built\n");
-    if (key === "bun run scripts/ensure-audit-backup-bucket.ts") return ok("=== ensuring R2 bucket\n");
+    if (key === "bun run scripts/ensure-audit-backup-bucket.ts --rollout") return ok("=== ensuring R2 bucket\n");
     if (!key.startsWith("bunx wrangler ")) return { code: 127, stdout: "", stderr: `unknown command ${key}` };
-    const words = argv.slice(2);
+    const words = argv.slice(2, key.endsWith(" --config wrangler.jsonc --env-file /dev/null") ? -4 : undefined);
     const sub = words.join(" ");
     if (sub === "whoami --json") {
       if (!this.loggedIn) return { code: 1, stdout: `${BANNER}\nYou are not authenticated. Please run \`wrangler login\`.\n`, stderr: "" };

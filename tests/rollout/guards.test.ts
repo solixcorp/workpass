@@ -160,31 +160,27 @@ describe("lineage: the code now serving production", () => {
       expect(await right.run(["run", "--accept-live-version", CODE_VERSION])).toBe(0);
     });
 
-    test("when the history cannot say, it is no mark, and the active version is what can be accepted", async () => {
+    test("when the history cannot identify the code, accepting the active version cannot override it", async () => {
       const s = await make();
       s.fake.removeMarks();
       const secret = addSecretChange(s.fake);
       s.fake.deployments.splice(0, s.fake.deployments.length - 1);
-      await expectRefused(s, ["run"], "cannot tell which version holds the code now serving");
-      expect(text(s)).toContain(`--accept-live-version ${secret}`);
-      const ok = await make();
-      ok.fake.removeMarks();
-      const okSecret = addSecretChange(ok.fake);
-      ok.fake.deployments.splice(0, ok.fake.deployments.length - 1);
-      expect(await ok.run(["run", "--accept-live-version", okSecret])).toBe(0);
+      await expectRefused(s, ["run", "--accept-live-version", secret], "cannot tell which version holds the code now serving");
+      expect(text(s)).not.toContain(`--accept-live-version ${secret}`);
     });
 
     test("even a marked code version is not trusted when the history cannot reach it", async () => {
       const s = await make();
       addSecretChange(s.fake);
       s.fake.deployments.splice(0, s.fake.deployments.length - 1);
-      await expectRefused(s, ["plan"], "treated as having no lineage mark");
+      await expectRefused(s, ["plan"], "cannot tell which version holds the code now serving");
     });
 
-    test("a deployment history that cannot be read is treated the same", async () => {
+    test("an unreadable deployment history cannot be overridden", async () => {
       const s = await make();
+      const secret = addSecretChange(s.fake);
       s.fake.deploymentsListFails = true;
-      await expectRefused(s, ["run"], "the deployment history could not be read");
+      await expectRefused(s, ["run", "--accept-live-version", secret], "cannot read lineage");
     });
   });
 
@@ -193,8 +189,8 @@ describe("lineage: the code now serving production", () => {
     expect(await s.run(["run"])).toBe(0);
     const deploys = s.fake.writes.filter((event) => event.what.includes("wrangler deploy"));
     expect(deploys).toHaveLength(2);
-    expect(deploys[0]!.what).toMatch(new RegExp(`^bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout commit=${HEAD} flag=on$`));
-    expect(deploys[1]!.what).toMatch(new RegExp(`^bunx wrangler deploy --message rollout commit=${HEAD} flag=off$`));
+    expect(deploys[0]!.what).toBe(`bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout commit=${HEAD} flag=on --config wrangler.jsonc --env-file /dev/null`);
+    expect(deploys[1]!.what).toBe(`bunx wrangler deploy --message rollout commit=${HEAD} flag=off --config wrangler.jsonc --env-file /dev/null`);
     // and production now reports the mark on the version it serves
     expect(s.fake.active.message).toBe(`rollout commit=${HEAD} flag=off`);
   });

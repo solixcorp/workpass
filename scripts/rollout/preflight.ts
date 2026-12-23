@@ -7,16 +7,15 @@
  * facts run on it. Every refusal names its reason.
  */
 
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "./context";
 import { flagAnswer } from "./flag";
-import { resolveLineage, type Lineage, type VersionFacts } from "./lineage";
+import { MARK_PATTERN, resolveLineage, type Lineage, type VersionFacts } from "./lineage";
 import { buildSourceIndex, describeUnknown, findUnknownLiveData, parseAcknowledged, type UnknownLiveData } from "./live-data";
 import { hasGaps, schemaGaps, type SchemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
-import { deploymentsList, failureDetail, versionView, whoami } from "./wrangler";
+import { deploymentsList, failureDetail, versionView, whoami, type VersionView } from "./wrangler";
 
 export interface MigrationNeed {
   needed: boolean;
@@ -53,7 +52,7 @@ export const WINDOW_MARKER = "flag-window.json";
 export function closeFlagInstruction(ctx: Context): string {
   const probe = `curl -s -o /dev/null -w "%{http_code}" -X POST ${ctx.config.origin}/_internal/migrate`;
   return (
-    `FLAG MAY STILL BE ON: ENABLE_MIGRATIONS may be true in production. Turn it off with: bunx wrangler deploy (in ${ctx.cwd}, on a clean checkout; wrangler.jsonc has it "false"), ` +
+    `FLAG MAY STILL BE ON: ENABLE_MIGRATIONS may be true in production. Turn it off with: BUN_OPTIONS=--no-env-file bunx wrangler deploy --config wrangler.jsonc --env-file /dev/null (in ${ctx.cwd}, on a clean checkout with the production account and no Wrangler target overrides), ` +
     `then run '${probe}' until it prints 404 several times in a row (401 means a flag-on version is still serving).`
   );
 }
@@ -89,18 +88,19 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
   const who = await whoami(gate);
   if (!who.loggedIn) reasons.push(`wrangler is not authenticated (${who.problem ?? "no login"})`);
   else if (who.accounts.length !== 1) {
-    reasons.push(`the login sees ${who.accounts.length} accounts; wrangler would have to ask which one (set CLOUDFLARE_ACCOUNT_ID)`);
+    reasons.push(`the login sees ${who.accounts.length} accounts; use credentials with access to one account`);
   }
   if (reasons.length > 0) return empty("static checks failed");
 
   // 3. Read production and keep the before snapshot.
-  let snapshot: Snapshot;
+  let production: Awaited<ReturnType<typeof takeSnapshot>>;
   try {
-    snapshot = await takeSnapshot(ctx);
+    production = await takeSnapshot(ctx);
   } catch (error) {
-    reasons.push(`cannot read production: ${(error as Error).message.slice(0, 240)}`);
+    reasons.push(`cannot read production: ${gate.scrub((error as Error).message).slice(0, 240)}`);
     return empty("production unreadable");
   }
+  const { snapshot, view } = production;
   let snapshotPath: string | null = null;
   if (options.save) {
     snapshotPath = join(rolloutDirectory(ctx.cwd), snapshotFileName("before", snapshot.commit, ctx.now()));
@@ -124,23 +124,20 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
   }
   for (const bucket of snapshot.buckets) {
     if (bucket.exists === null) {
-      reasons.push(`cannot read R2 buckets with this login (${(bucket.error ?? "unknown error").slice(0, 120)}); the bucket step would fail`);
+      reasons.push(`cannot read R2 buckets with this login (${gate.scrub(bucket.error ?? "unknown error").slice(0, 120)}); the bucket step would fail`);
       break;
     }
   }
   const flag = await flagAnswer(ctx);
-  const markerPath = join(rolloutDirectory(ctx.cwd), WINDOW_MARKER);
   if (flag.answer === "on") {
     reasons.push("the migration flag is already on in production (POST /_internal/migrate answered 401)");
     reasons.push(closeFlagInstruction(ctx));
   } else if (flag.answer === "unknown") {
     reasons.push(`cannot tell whether the migration flag is off (POST /_internal/migrate answered ${flag.status ?? "nothing"})`);
-  } else if (existsSync(markerPath)) {
-    ctx.out(`note: ${markerPath} is left over from an interrupted run, and the flag is off now; it will be cleared`);
   }
 
   // 5. Lineage: production must run nothing that HEAD does not contain.
-  const lineageCheck = await checkLineage(ctx, snapshot, options.acceptLiveVersion);
+  const lineageCheck = await checkLineage(ctx, view, options.acceptLiveVersion);
   reasons.push(...lineageCheck.reasons);
 
   // 6. Is the migration needed, and does production hold data this tree does not know?
@@ -174,10 +171,10 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
         liveDataLine = `no unknown tables or columns (${acknowledged.tables.size} tables and ${acknowledged.columns.size} columns acknowledged)`;
       }
     } catch (error) {
-      reasons.push(`cannot check live data against the code: ${(error as Error).message.slice(0, 200)}`);
+      reasons.push(`cannot check live data against the code: ${gate.scrub((error as Error).message).slice(0, 200)}`);
     }
   } catch (error) {
-    reasons.push(`cannot compute the expected schema: ${(error as Error).message.slice(0, 200)}`);
+    reasons.push(`cannot compute the expected schema: ${gate.scrub((error as Error).message).slice(0, 200)}`);
   }
 
   const account = snapshot.account.names[0] ?? "unknown account";
@@ -196,15 +193,15 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
 /**
  * Which commit built the code now serving, and may a deploy of HEAD replace it?
  * With a mark: the commit must exist here and be an ancestor of HEAD. Without
- * one (deployed outside the tool, or the history cannot say): only an exact
- * --accept-live-version for that code version lets the run go on.
+ * one: only an exact --accept-live-version for the known code version lets
+ * the run go on. A gap in the evidence refuses either way.
  */
 async function checkLineage(
   ctx: Context,
-  snapshot: Snapshot,
+  active: VersionView,
   accept: string | null,
 ): Promise<{ reasons: string[]; decision: LineageDecision }> {
-  const activeId = snapshot.active.versionId;
+  const activeId = active.id;
   const decide = (reasons: string[], line: string, markCommit: string | null, codeVersionId: string | null, accepted: string | null) => ({
     reasons,
     decision: { line, markCommit, codeVersionId, accepted },
@@ -212,18 +209,15 @@ async function checkLineage(
 
   let lineage: Lineage;
   try {
-    const deployments = await deploymentsList(ctx.gate);
+    const deployments = active.trigger === "secret" && !MARK_PATTERN.test(active.message ?? "") ? await deploymentsList(ctx.gate) : [];
     lineage = await resolveLineage(activeId, deployments, async (id): Promise<VersionFacts | null> => {
-      try {
-        const view = await versionView(ctx.gate, id);
-        return { id: view.id, number: view.number, createdAt: view.uploadedAt, author: view.author, trigger: view.trigger ?? "unknown", message: view.message };
-      } catch {
-        return null;
-      }
+      const view = id === activeId ? active : await versionView(ctx.gate, id);
+      return { id: view.id, number: view.number, createdAt: view.uploadedAt, author: view.author, trigger: view.trigger ?? "unknown", message: view.message };
     });
   } catch (error) {
-    lineage = { activeVersionId: activeId, codeVersionId: null, code: null, mark: null, how: `the deployment history could not be read (${(error as Error).message.slice(0, 120)})` };
+    return decide([`cannot read lineage for active version ${activeId}: ${ctx.gate.scrub((error as Error).message).slice(0, 120)}`], "", null, null, null);
   }
+  if (!lineage.code) return decide([`cannot tell which version holds the code now serving (${lineage.how})`], "", null, null, null);
 
   if (lineage.mark) {
     const mark = lineage.mark;
@@ -243,14 +237,9 @@ async function checkLineage(
     return decide([], `lineage: production runs ${mark.slice(0, 7)} (code version ${lineage.codeVersionId!.slice(0, 8)}, ${lineage.how}), an ancestor of HEAD${unused}`, mark, lineage.codeVersionId, null);
   }
 
-  // No mark: either the code version was deployed outside this tool, or the history cannot say which version it is.
-  const acceptable = lineage.codeVersionId ?? activeId;
-  const who = lineage.code
-    ? `code version ${lineage.code.id}, created ${lineage.code.createdAt ?? "at an unknown time"} by ${lineage.code.author ?? "an unknown author"}`
-    : `active version ${activeId}, created ${snapshot.active.uploadedAt ?? "at an unknown time"} by ${snapshot.active.author ?? "an unknown author"}`;
-  const state = lineage.code
-    ? `production runs a version with no lineage mark, so it was deployed outside this tool and its source is unknown: ${who}`
-    : `cannot tell which version holds the code now serving (${lineage.how}), so it is treated as having no lineage mark: ${who}`;
+  const acceptable = lineage.code.id;
+  const who = `code version ${acceptable}, created ${lineage.code.createdAt ?? "at an unknown time"} by ${lineage.code.author ?? "an unknown author"}`;
+  const state = `production runs a version with no lineage mark, so it was deployed outside this tool and its source is unknown: ${who}`;
   if (accept === null) {
     return decide([`${state}. To replace it anyway, pass --accept-live-version ${acceptable}`], "", null, lineage.codeVersionId, null);
   }

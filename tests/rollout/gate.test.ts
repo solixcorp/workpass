@@ -6,6 +6,7 @@ const VERSION = "e36c9ddf-094d-49c0-a920-3ca2c7d6b2a0";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const MARK_OFF = `rollout commit=${SHA} flag=off`;
 const MARK_ON = `rollout commit=${SHA} flag=on`;
+const wrangler = (...words: string[]) => ["bunx", "wrangler", ...words, "--config", "wrangler.jsonc", "--env-file", "/dev/null"];
 
 function recordingBackend(): Backend & { spawned: string[][]; fetched: string[] } {
   const spawned: string[][] = [];
@@ -26,11 +27,11 @@ function recordingBackend(): Backend & { spawned: string[][]; fetched: string[] 
 
 /** Every call the tool may make that changes state, with the input that makes it. */
 const WRITES: Array<{ name: string; run: (gate: Gate) => Promise<unknown> }> = [
-  { name: "bucket step", run: (gate) => gate.exec(["bun", "run", "scripts/ensure-audit-backup-bucket.ts"]) },
+  { name: "bucket step", run: (gate) => gate.exec(["bun", "run", "scripts/ensure-audit-backup-bucket.ts", "--rollout"]) },
   { name: "web build", run: (gate) => gate.exec(["bun", "run", "web:build"]) },
-  { name: "secret put", run: (gate) => gate.exec(["bunx", "wrangler", "secret", "put", "MIGRATION_TOKEN"], { stdin: "value" }) },
-  { name: "deploy", run: (gate) => gate.exec(["bunx", "wrangler", "deploy", "--message", MARK_OFF]) },
-  { name: "deploy flag on", run: (gate) => gate.exec(["bunx", "wrangler", "deploy", "--var", "ENABLE_MIGRATIONS:true", "--message", MARK_ON]) },
+  { name: "secret put", run: (gate) => gate.exec(wrangler("secret", "put", "MIGRATION_TOKEN"), { stdin: "value" }) },
+  { name: "deploy", run: (gate) => gate.exec(wrangler("deploy", "--message", MARK_OFF)) },
+  { name: "deploy flag on", run: (gate) => gate.exec(wrangler("deploy", "--var", "ENABLE_MIGRATIONS:true", "--message", MARK_ON)) },
   { name: "migrate", run: (gate) => gate.http(`${TARGET.origin}/_internal/migrate`, { method: "POST", headers: { Authorization: "Bearer abc" } }) },
   { name: "git note", run: (gate) => gate.exec(["git", "notes", "append", "-m", "summary", "HEAD"]) },
 ];
@@ -59,16 +60,16 @@ describe("read-only gate", () => {
 
 describe("read calls", () => {
   const reads: string[][] = [
-    ["bunx", "wrangler", "whoami", "--json"],
-    ["bunx", "wrangler", "secret", "list"],
-    ["bunx", "wrangler", "deployments", "status", "--json"],
-    ["bunx", "wrangler", "deployments", "list", "--json"],
-    ["bunx", "wrangler", "versions", "list", "--json"],
-    ["bunx", "wrangler", "versions", "view", VERSION, "--json"],
-    ["bunx", "wrangler", "d1", "info", "internal-auth", "--json"],
-    ["bunx", "wrangler", "d1", "time-travel", "info", "internal-auth"],
-    ["bunx", "wrangler", "d1", "execute", "internal-auth", "--remote", "--json", "--command", "SELECT count(*) AS n FROM sqlite_master"],
-    ["bunx", "wrangler", "r2", "bucket", "list"],
+    wrangler("whoami", "--json"),
+    wrangler("secret", "list"),
+    wrangler("deployments", "status", "--json"),
+    wrangler("deployments", "list", "--json"),
+    wrangler("versions", "list", "--json"),
+    wrangler("versions", "view", VERSION, "--json"),
+    wrangler("d1", "info", "internal-auth", "--json"),
+    wrangler("d1", "time-travel", "info", "internal-auth"),
+    wrangler("d1", "execute", "internal-auth", "--remote", "--json", "--command", "SELECT count(*) AS n FROM sqlite_master"),
+    wrangler("r2", "bucket", "list"),
     ["git", "status", "--porcelain"],
     ["git", "fetch", "origin", "main"],
     ["git", "rev-parse", "HEAD"],
@@ -138,11 +139,26 @@ describe("everything outside the known set is refused, in either mode", () => {
       test(`${mode}: refuses ${name}`, async () => {
         const backend = recordingBackend();
         const gate = new Gate(backend, TARGET, mode);
-        await expect(gate.exec(argv, options)).rejects.toBeInstanceOf(Error);
+        await expect(gate.exec(argv[0] === "bunx" ? wrangler(...argv.slice(2)) : argv, options)).rejects.toBeInstanceOf(Error);
         expect(backend.spawned).toEqual([]);
       });
     }
   }
+
+  test("refuses missing, substituted, or duplicate config and dotenv arguments", async () => {
+    const backend = recordingBackend();
+    const gate = new Gate(backend, TARGET, "read-write");
+    for (const argv of [
+      ["bunx", "wrangler", "deploy", "--message", MARK_OFF],
+      ["bunx", "wrangler", "secret", "list", "--config", "other.jsonc", "--env-file", "/dev/null"],
+      ["bunx", "wrangler", "secret", "list", "--config", "wrangler.jsonc", "--env-file", ".env"],
+      wrangler("deploy", "--message", MARK_OFF, "--config", "other.jsonc"),
+      wrangler("d1", "info", "internal-auth", "--json", "--env-file", ".env"),
+    ]) {
+      await expect(gate.exec(argv)).rejects.toBeInstanceOf(CallRefused);
+    }
+    expect(backend.spawned).toEqual([]);
+  });
 
   const refusedHttp: Array<[string, string, { method?: string; headers?: Record<string, string>; body?: string }]> = [
     ["bootstrap", "https://auth.example.test/api/admin/bootstrap", { method: "POST" }],
@@ -174,7 +190,7 @@ describe("d1 execute", () => {
   const run = (sql: string) => {
     const backend = recordingBackend();
     const gate = new Gate(backend, TARGET, "read-write");
-    return { backend, result: gate.exec(["bunx", "wrangler", "d1", "execute", "internal-auth", "--remote", "--json", "--command", sql]) };
+    return { backend, result: gate.exec(wrangler("d1", "execute", "internal-auth", "--remote", "--json", "--command", sql)) };
   };
 
   test("accepts one SELECT, with leading space and any case", async () => {
@@ -213,7 +229,7 @@ describe("d1 execute", () => {
     const backend = recordingBackend();
     const gate = new Gate(backend, TARGET, "read-write");
     await expect(
-      gate.exec(["bunx", "wrangler", "d1", "execute", "internal-auth", "--remote", "--json", "--command", "SELECT 1", "--file", "x.sql"]),
+      gate.exec(wrangler("d1", "execute", "internal-auth", "--remote", "--json", "--command", "SELECT 1", "--file", "x.sql")),
     ).rejects.toBeInstanceOf(CallRefused);
   });
 });
@@ -233,7 +249,7 @@ describe("secrets never travel in argv or URLs", () => {
     const backend = recordingBackend();
     const gate = new Gate(backend, TARGET, "read-write");
     gate.protect("s3cr3t-token-value");
-    await gate.exec(["bunx", "wrangler", "secret", "put", "MIGRATION_TOKEN"], { stdin: "s3cr3t-token-value" });
+    await gate.exec(wrangler("secret", "put", "MIGRATION_TOKEN"), { stdin: "s3cr3t-token-value" });
     await gate.http(`${TARGET.origin}/_internal/migrate`, { method: "POST", headers: { Authorization: "Bearer s3cr3t-token-value" } });
     expect(JSON.stringify(gate.calls)).not.toContain("s3cr3t-token-value");
     expect(gate.calls.map((call) => [call.stdin, call.authorization])).toEqual([[true, false], [false, true]]);

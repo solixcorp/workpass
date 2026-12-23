@@ -9,6 +9,7 @@
 
 import type { Context } from "./context";
 import { throwIfInterrupted } from "./context";
+import { deploymentStatus, type DeploymentStatus } from "./wrangler";
 
 export type FlagAnswer = "on" | "off" | "unknown";
 
@@ -58,6 +59,22 @@ export async function waitForFlag(ctx: Context, want: "on" | "off", signal?: Abo
   }
 }
 
+export function servesOnly(versions: DeploymentStatus["versions"], expectedId: string): boolean {
+  return versions.length === 1 && versions[0]!.versionId === expectedId && versions[0]!.percentage === 100;
+}
+
+/** Confirm the exact deploy on both sides of the settle wait, including at the migrate endpoint. */
+export async function confirmFlagOff(ctx: Context, versionId: string): Promise<void> {
+  const confirm = async (): Promise<void> => {
+    await waitForFlag(ctx, "off");
+    const { versions } = await deploymentStatus(ctx.gate);
+    if (!servesOnly(versions, versionId)) throw new Error(`flag-off version ${versionId} is not the sole version serving 100% of traffic`);
+  };
+  await confirm();
+  await ctx.sleep(ctx.timing.settleMs);
+  await confirm();
+}
+
 /**
  * The one authorized migrate call. Retried only on 404 (an isolate that does
  * not have the flag yet, so nothing ran). Any other answer, or no answer, ends
@@ -76,7 +93,7 @@ export async function sendMigration(ctx: Context, token: string, signal?: AbortS
       status = response.status;
     } catch (error) {
       throw new MigrationFailed(
-        `the migrate request got no answer (${(error as Error).message.slice(0, 100)}); the migration may have run, so it was not sent again`,
+        `the migrate request got no answer (${ctx.gate.scrub((error as Error).message).slice(0, 100)}); the migration may have run, so it was not sent again`,
       );
     }
     if (status === 200) return { attempts: attempt };

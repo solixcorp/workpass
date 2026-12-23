@@ -81,6 +81,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PROBE_PATHS = new Set(["/", "/health", "/.well-known/openid-configuration", "/saml/metadata"]);
 const CACHE_BUST = /^\?[A-Za-z0-9=_.-]{1,40}$/;
 const FORBIDDEN_SQL_WORDS = /\b(pragma|attach|detach|vacuum|reindex|load_extension|writable_schema)\b/i;
+export const WRANGLER_CONFIG = "wrangler.jsonc";
+const WRANGLER_OPTIONS = ["--config", WRANGLER_CONFIG, "--env-file", "/dev/null"];
+
+export function wranglerCommand(...words: string[]): string[] {
+  return ["bunx", "wrangler", ...words, ...WRANGLER_OPTIONS];
+}
 
 /** A single SELECT without a semicolon, comment or schema-changing keyword. */
 export function selectRefusal(sql: string): string | null {
@@ -107,7 +113,7 @@ export function classifyExec(argv: string[], target: GateTarget, hasStdin: boole
   if (program === "git") return classifyGit(argv, noStdin, refuse);
   if (program === "bun") {
     noStdin();
-    if (argv.length === 3 && second === "run" && rest[0] === "scripts/ensure-audit-backup-bucket.ts") {
+    if (argv.length === 4 && second === "run" && rest[0] === "scripts/ensure-audit-backup-bucket.ts" && rest[1] === "--rollout") {
       return { class: "write", name: "bucket-step" };
     }
     if (argv.length === 3 && second === "run" && rest[0] === "web:build") {
@@ -117,7 +123,11 @@ export function classifyExec(argv: string[], target: GateTarget, hasStdin: boole
   }
   if (program !== "bunx" || second !== "wrangler") return refuse("unknown program");
 
-  const words = rest;
+  const end = rest.length - WRANGLER_OPTIONS.length;
+  if (end < 0 || !WRANGLER_OPTIONS.every((word, index) => rest[end + index] === word)) {
+    return refuse("wrangler must use the reviewed config and an empty env file");
+  }
+  const words = rest.slice(0, end);
   const is = (...expected: string[]): boolean =>
     words.length === expected.length && expected.every((word, index) => word === words[index]);
 
@@ -238,27 +248,36 @@ export class Gate {
 
   /** Belt and braces for output: mask protected values that reached a message by accident. */
   scrub(text: string): string {
-    let result = text;
+    let result = text.replace(/\u001b\[[0-9;]*m/g, "");
     for (const value of this.protectedValues) result = result.split(value).join("***");
     return result;
   }
 
   async exec(argv: string[], options: { stdin?: string } = {}): Promise<ExecResult> {
     const hasStdin = options.stdin !== undefined;
+    this.assertNoProtectedValue(argv.join("\u0000"));
     const classification = classifyExec(argv, this.target, hasStdin);
     this.admit(classification, argv.join(" "));
-    this.assertNoProtectedValue(argv.join("\u0000"));
     this.record("exec", classification, argv.join(" "), hasStdin, false);
-    return this.backend.spawn(argv, hasStdin ? { stdin: options.stdin } : {});
+    try {
+      const result = await this.backend.spawn(argv, hasStdin ? { stdin: options.stdin } : {});
+      return { code: result.code, stdout: this.scrub(result.stdout), stderr: this.scrub(result.stderr) };
+    } catch (error) {
+      throw new Error(this.scrub(error instanceof Error ? error.message : String(error)));
+    }
   }
 
   async http(url: string, init: HttpInit = {}): Promise<HttpResult> {
+    this.assertNoProtectedValue(`${init.method ?? "GET"} ${url}`);
     const classification = classifyHttp(url, init, this.target);
     this.admit(classification, `${init.method ?? "GET"} ${url}`);
-    this.assertNoProtectedValue(url);
     const authorization = Object.keys(init.headers ?? {}).some((name) => name.toLowerCase() === "authorization");
     this.record("http", classification, `${(init.method ?? "GET").toUpperCase()} ${url}`, false, authorization);
-    return this.backend.fetch(url, init);
+    try {
+      return await this.backend.fetch(url, init);
+    } catch (error) {
+      throw new Error(this.scrub(error instanceof Error ? error.message : String(error)));
+    }
   }
 
   private admit(classification: Classification, description: string): void {

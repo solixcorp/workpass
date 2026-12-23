@@ -3,7 +3,7 @@
  * their output. Every call goes through the Gate.
  */
 
-import type { ExecResult, Gate } from "./gate";
+import { wranglerCommand, type ExecResult, type Gate } from "./gate";
 
 const ANSI = /\u001b\[[0-9;]*m/g;
 
@@ -50,8 +50,6 @@ function ensureOk(result: ExecResult, what: string): void {
   if (result.code !== 0) throw new CommandFailed(what, result.code, failureDetail(result));
 }
 
-const WRANGLER = ["bunx", "wrangler"];
-
 export interface WhoAmI {
   loggedIn: boolean;
   authType: string;
@@ -60,7 +58,7 @@ export interface WhoAmI {
 }
 
 export async function whoami(gate: Gate): Promise<WhoAmI> {
-  const result = await gate.exec([...WRANGLER, "whoami", "--json"]);
+  const result = await gate.exec(wranglerCommand("whoami", "--json"));
   let parsed: { loggedIn?: boolean; authType?: string; accounts?: Array<{ name: string; id: string }> };
   try {
     parsed = extractJson(result.stdout + result.stderr) as typeof parsed;
@@ -74,7 +72,7 @@ export async function whoami(gate: Gate): Promise<WhoAmI> {
 }
 
 export async function secretNames(gate: Gate): Promise<string[]> {
-  const result = await gate.exec([...WRANGLER, "secret", "list"]);
+  const result = await gate.exec(wranglerCommand("secret", "list"));
   ensureOk(result, "secret list");
   const list = extractJson(result.stdout) as Array<{ name: string }>;
   return list.map((entry) => entry.name).sort();
@@ -88,7 +86,7 @@ export interface DeploymentStatus {
 }
 
 export async function deploymentStatus(gate: Gate): Promise<DeploymentStatus> {
-  const result = await gate.exec([...WRANGLER, "deployments", "status", "--json"]);
+  const result = await gate.exec(wranglerCommand("deployments", "status", "--json"));
   ensureOk(result, "deployments status");
   const parsed = extractJson(result.stdout) as {
     id: string;
@@ -106,7 +104,7 @@ export async function deploymentStatus(gate: Gate): Promise<DeploymentStatus> {
 
 /** The deployment history, newest last. */
 export async function deploymentsList(gate: Gate): Promise<Array<{ id: string; createdAt: string; versions: Array<{ versionId: string; percentage: number }> }>> {
-  const result = await gate.exec([...WRANGLER, "deployments", "list", "--json"]);
+  const result = await gate.exec(wranglerCommand("deployments", "list", "--json"));
   ensureOk(result, "deployments list");
   const parsed = extractJson(result.stdout) as Array<{ id: string; created_on: string; versions: Array<{ version_id: string; percentage: number }> }>;
   return parsed
@@ -125,7 +123,7 @@ export interface VersionSummary {
 }
 
 export async function versionsList(gate: Gate): Promise<VersionSummary[]> {
-  const result = await gate.exec([...WRANGLER, "versions", "list", "--json"]);
+  const result = await gate.exec(wranglerCommand("versions", "list", "--json"));
   ensureOk(result, "versions list");
   const parsed = extractJson(result.stdout) as Array<{ id: string; number?: number; metadata?: { created_on?: string } }>;
   return parsed
@@ -148,7 +146,7 @@ export interface VersionView {
 }
 
 export async function versionView(gate: Gate, id: string): Promise<VersionView> {
-  const result = await gate.exec([...WRANGLER, "versions", "view", id, "--json"]);
+  const result = await gate.exec(wranglerCommand("versions", "view", id, "--json"));
   ensureOk(result, "versions view");
   const parsed = extractJson(result.stdout) as {
     id: string;
@@ -157,6 +155,12 @@ export async function versionView(gate: Gate, id: string): Promise<VersionView> 
     annotations?: Record<string, string | undefined>;
     resources?: { bindings?: VersionView["bindings"]; script_runtime?: Record<string, unknown>; script?: Record<string, unknown> };
   };
+  if (parsed.id !== id || !parsed.metadata || typeof parsed.metadata !== "object" || Array.isArray(parsed.metadata) ||
+      (parsed.annotations !== undefined && (!parsed.annotations || typeof parsed.annotations !== "object" || Array.isArray(parsed.annotations))) ||
+      (parsed.annotations?.["workers/message"] != null && typeof parsed.annotations["workers/message"] !== "string") ||
+      (parsed.annotations?.["workers/triggered_by"] != null && typeof parsed.annotations["workers/triggered_by"] !== "string")) {
+    throw new Error("wrangler printed incomplete or mismatched version metadata");
+  }
   return {
     id: parsed.id,
     number: parsed.number ?? null,
@@ -178,14 +182,14 @@ export interface D1Info {
 }
 
 export async function d1Info(gate: Gate, name: string): Promise<D1Info> {
-  const result = await gate.exec([...WRANGLER, "d1", "info", name, "--json"]);
+  const result = await gate.exec(wranglerCommand("d1", "info", name, "--json"));
   ensureOk(result, "d1 info");
   const parsed = extractJson(result.stdout) as { uuid: string; name: string; database_size?: number; num_tables?: number };
   return { id: parsed.uuid, name: parsed.name, sizeBytes: parsed.database_size ?? null, numTables: parsed.num_tables ?? null };
 }
 
 export async function timeTravelBookmark(gate: Gate, name: string): Promise<string> {
-  const result = await gate.exec([...WRANGLER, "d1", "time-travel", "info", name]);
+  const result = await gate.exec(wranglerCommand("d1", "time-travel", "info", name));
   ensureOk(result, "d1 time-travel info");
   const match = /bookmark is '([^']+)'/.exec(stripAnsi(result.stdout + result.stderr));
   if (!match) throw new Error("d1 time-travel info printed no bookmark");
@@ -194,7 +198,7 @@ export async function timeTravelBookmark(gate: Gate, name: string): Promise<stri
 
 /** One SELECT against the remote database; returns its rows. */
 export async function d1Select(gate: Gate, name: string, sql: string): Promise<Array<Record<string, unknown>>> {
-  const result = await gate.exec([...WRANGLER, "d1", "execute", name, "--remote", "--json", "--command", sql]);
+  const result = await gate.exec(wranglerCommand("d1", "execute", name, "--remote", "--json", "--command", sql));
   let parsed: unknown;
   try {
     parsed = extractJson(result.stdout + result.stderr);
@@ -213,7 +217,7 @@ export async function d1Select(gate: Gate, name: string, sql: string): Promise<A
 
 /** Names of the buckets in the account (default jurisdiction). Throws when the login cannot read R2. */
 export async function r2BucketNames(gate: Gate): Promise<string[]> {
-  const result = await gate.exec([...WRANGLER, "r2", "bucket", "list"]);
+  const result = await gate.exec(wranglerCommand("r2", "bucket", "list"));
   ensureOk(result, "r2 bucket list");
   const names: string[] = [];
   for (const line of stripAnsi(result.stdout).split("\n")) {

@@ -10,6 +10,14 @@ const SPAWN_TIMEOUT_MS = 10 * 60_000;
 const READ_TIMEOUT_MS = 20_000;
 const MIGRATE_TIMEOUT_MS = 120_000;
 const MAX_BODY = 1_000_000;
+const TARGET_OVERRIDES = [
+  "WRANGLER_CI_OVERRIDE_NAME", "WRANGLER_CI_MATCH_TAG", "CLOUDFLARE_ACCOUNT_ID", "CF_ACCOUNT_ID",
+  "CLOUDFLARE_ENV", "WRANGLER_ENV", "CLOUDFLARE_CONFIG_FILE", "WRANGLER_CONFIG",
+  "CLOUDFLARE_CONFIG_FILENAME", "WRANGLER_CONFIG_FILENAME", "CLOUDFLARE_API_BASE_URL", "CF_API_BASE_URL", "CLOUDFLARE_BASE_URL",
+  "WRANGLER_API_ENVIRONMENT", "CLOUDFLARE_API_ENVIRONMENT", "CLOUDFLARE_COMPLIANCE_REGION",
+  "WRANGLER_AUTH_DOMAIN", "WRANGLER_AUTH_URL", "WRANGLER_TOKEN_URL", "WRANGLER_REVOKE_URL",
+  "WRANGLER_LOG_PATH", "WRANGLER_OUTPUT_FILE_PATH", "WRANGLER_OUTPUT_FILE_DIRECTORY",
+];
 
 export function createBackend(options: { cwd: string; concurrency?: number }): Backend {
   const limit = options.concurrency ?? 4;
@@ -29,9 +37,14 @@ export function createBackend(options: { cwd: string; concurrency?: number }): B
       await acquire();
       try {
         return await new Promise<ExecResult>((resolve) => {
+          const env: NodeJS.ProcessEnv = {
+            ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0", BUN_OPTIONS: "--no-env-file",
+            WRANGLER_LOG_SANITIZE: "true", WRANGLER_WRITE_LOGS: "false",
+          };
+          for (const name of TARGET_OVERRIDES) delete env[name];
           const child = spawn(argv[0]!, argv.slice(1), {
             cwd: options.cwd,
-            env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
+            env,
             stdio: [spawnOptions.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
             timeout: SPAWN_TIMEOUT_MS,
           });

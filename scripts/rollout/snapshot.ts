@@ -34,7 +34,7 @@ export interface SnapshotDeps {
   now: () => Date;
 }
 
-export async function takeSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
+export async function takeSnapshot(deps: SnapshotDeps): Promise<{ snapshot: Snapshot; view: VersionView }> {
   const { gate, config } = deps;
   const readAt = deps.now().toISOString();
 
@@ -66,7 +66,7 @@ export async function takeSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
     .filter((version) => !deployment.versions.some((entry) => entry.versionId === version.id))
     .map((version) => ({ id: version.id, number: version.number, createdAt: version.createdAt }));
 
-  return {
+  const snapshot: Snapshot = {
     format: 1,
     takenAt: deps.now().toISOString(),
     commit: commit.stdout.trim(),
@@ -85,6 +85,7 @@ export async function takeSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
     buckets: describeBuckets(config, active.bindings, bucketNames),
     probes,
   };
+  return { snapshot, view };
 }
 
 function describeActive(deployment: Awaited<ReturnType<typeof deploymentStatus>>, view: VersionView): ActiveVersion {
@@ -173,7 +174,7 @@ export async function runProbes(gate: Gate, origin: string, now: () => Date): Pr
         if (path === "/saml/metadata" && response.status === 200) Object.assign(probe, describeMetadata(response.body));
         return probe;
       } catch (error) {
-        return { path, status: null, error: (error as Error).message.slice(0, 160) };
+        return { path, status: null, error: gate.scrub((error as Error).message).slice(0, 160) };
       }
     }),
   );

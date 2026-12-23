@@ -4,7 +4,7 @@
  */
 
 import type { Binding, Snapshot } from "./types";
-import { VOLATILE_TABLES } from "./volatile";
+import { SCHEDULED_ROW_DELETIONS, VOLATILE_TABLES } from "./volatile";
 
 export interface Finding {
   kind: string;
@@ -90,7 +90,11 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, options: Com
     }
     if (now < was) {
       if (table in VOLATILE_TABLES) note("volatile-decreased", table, `${was} -> ${now}`);
-      else fail("rows-decreased", table, `${was} -> ${now}`);
+      else {
+        const cleanup = Object.hasOwn(SCHEDULED_ROW_DELETIONS, table) ? SCHEDULED_ROW_DELETIONS[table] : undefined;
+        const hint = cleanup ? `. Check whether scheduled ${cleanup} (daily, 04:17 UTC) accounts for the decrease` : "";
+        fail("rows-decreased", table, `${was} -> ${now}${hint}`);
+      }
     } else if (now > was) {
       note("rows-increased", table, `${was} -> ${now}`);
     }

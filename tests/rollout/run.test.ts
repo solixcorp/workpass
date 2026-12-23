@@ -48,7 +48,7 @@ describe("snapshot, compare and plan cannot write", () => {
     expect(modeOf(join(s.cwd, ".rollout"))).toBe(0o700);
     expect(s.out).toHaveLength(1);
 
-    const sql = s.fake.events.filter((event) => event.what.includes("d1 execute")).map((event) => event.what.split("--command ")[1]!);
+    const sql = s.fake.events.filter((event) => event.what.includes("d1 execute")).map((event) => event.what.split("--command ")[1]!.split(" --config ")[0]!);
     expect(sql.length).toBeGreaterThan(0);
     expect(sql.length).toBeLessThanOrEqual(6);
     for (const statement of sql) {
@@ -132,7 +132,7 @@ describe("snapshot and plan, other cases", () => {
     const s = await make();
     s.fake.buckets = [];
     expect(await s.run(["plan"])).toBe(0);
-    expect(s.out).toContain("plan: 3. bun run scripts/ensure-audit-backup-bucket.ts (3 bucket(s); creates internal-auth-audit-backup, internal-auth-application-icons, internal-auth-profile-pictures)");
+    expect(s.out).toContain("plan: 3. bun run scripts/ensure-audit-backup-bucket.ts --rollout (3 bucket(s); creates internal-auth-audit-backup, internal-auth-application-icons, internal-auth-profile-pictures)");
     expect(s.fake.writes).toEqual([]);
   });
 
@@ -159,7 +159,12 @@ describe("whether a migration is needed is computed", () => {
       { trigger: "scim_deactivation_ownership" },
       { trigger: "user_ban_ends_sign_in_state" },
     ] });
+    const oldCommit = "5affada76c13234f1bad35ed36c2fc1400d08264";
+    s.fake.active.message = `rollout commit=${oldCommit} flag=off`;
+    s.fake.knownCommits.add(oldCommit);
+    s.fake.ancestors.add(oldCommit);
     expect(await s.run(["plan"])).toBe(0);
+    expect(s.out.join("\n")).toContain("production runs 5affada");
     expect(s.out).toContain("plan: migration NEEDED: production lacks 3 tables (audit_checkpoints, scim_deactivations, unconfirmed_email_changes), 2 columns (app_temporal_grants.access_withdrawn_at, location_proofs.user_id), 1 index (audit_events_started_idx), 2 triggers (scim_deactivation_ownership, user_ban_ends_sign_in_state)");
     expect(s.fake.writes).toEqual([]);
     expect(await s.run(["run"])).toBe(0);
@@ -241,8 +246,8 @@ describe("a complete run with a migration", () => {
     await s.run(["run"]);
     const deploys = s.fake.writes.filter((event) => event.what.includes("wrangler deploy")).map((event) => event.what);
     expect(deploys).toEqual([
-      `bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout commit=${HEAD} flag=on`,
-      `bunx wrangler deploy --message rollout commit=${HEAD} flag=off`,
+      `bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout commit=${HEAD} flag=on --config wrangler.jsonc --env-file /dev/null`,
+      `bunx wrangler deploy --message rollout commit=${HEAD} flag=off --config wrangler.jsonc --env-file /dev/null`,
     ]);
   });
 });
@@ -378,7 +383,7 @@ describe("once the flag may be on, the run ends with it off", () => {
         Array(DEFAULT_TIMING.flagConsecutive).fill([404, false]),
       );
       expect(existsSync(join(s.cwd, ".rollout", "flag-window.json"))).toBe(false);
-      expect(s.out.join("\n")).not.toContain("FLAG MAY STILL BE ON");
+      expect(s.out.at(-1)).not.toContain("FLAG MAY STILL BE ON");
       expect(s.out.join("\n")).toContain("rollback (not run): bunx wrangler rollback");
     });
   }

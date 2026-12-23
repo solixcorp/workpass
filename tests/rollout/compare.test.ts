@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { compareSnapshots, formatComparison, type Comparison } from "../../scripts/rollout/compare";
-import { VOLATILE_TABLES } from "../../scripts/rollout/volatile";
+import { SCHEDULED_ROW_DELETIONS, VOLATILE_TABLES } from "../../scripts/rollout/volatile";
 import { computeExpectedSchema } from "../../scripts/rollout/expected-schema";
 import type { Snapshot } from "../../scripts/rollout/types";
 import { baseSnapshot } from "./fixtures";
@@ -129,7 +129,7 @@ describe("compare: the volatile list", () => {
     expect(comparison.notes.map((note) => `${note.kind}:${note.subject}`)).toContain("volatile-decreased:session");
   });
 
-  test("scheduled OAuth expiry is noted without excusing loss of durable rows", () => {
+  test("scheduled OAuth expiry is named without excusing the decrease", () => {
     const expiring = ["oauth1_access_tokens", "oauthAccessToken", "oauthRefreshToken", "oauthConsent"];
     const before = after((s) => {
       for (const table of expiring) s.rows[table] = 2;
@@ -138,8 +138,11 @@ describe("compare: the volatile list", () => {
     for (const table of expiring) next.rows[table] = 1;
     next.rows.audit_events = before.rows.audit_events! - 1;
     const comparison = compareSnapshots(before, next);
-    expect(comparison.notes).toEqual(expiring.map((subject) => ({ kind: "volatile-decreased", subject, detail: "2 -> 1" })));
-    expect(comparison.failures).toEqual([{ kind: "rows-decreased", subject: "audit_events", detail: "3262 -> 3261" }]);
+    expect(comparison.notes).toEqual([]);
+    expect(comparison.failures).toEqual([
+      { kind: "rows-decreased", subject: "audit_events", detail: "3262 -> 3261" },
+      ...expiring.map((subject) => ({ kind: "rows-decreased", subject, detail: `2 -> 1. Check whether scheduled ${subject === "oauth1_access_tokens" ? "cleanupOAuth1Temporaries" : "cleanupAccessRequests"} (daily, 04:17 UTC) accounts for the decrease` })),
+    ]);
   });
 
   test("a decrease in a table the list has never heard of fails, whether or not the schema knows it", () => {
@@ -151,7 +154,7 @@ describe("compare: the volatile list", () => {
   });
 
   test("tables that hold administrators' and users' data are not volatile", () => {
-    for (const table of ["user", "account", "audit_events", "audit_checkpoints", "applications", "app_temporal_grants", "saml_service_providers", "user_profiles", "object_attributes", "app_settings", "directory_groups", "policies", "oauthClient", "twoFactor", "passkey", "opaque_credential_records", "scim_deactivations", "unconfirmed_email_changes"]) {
+    for (const table of ["user", "account", "audit_events", "audit_checkpoints", "applications", "app_temporal_grants", "saml_service_providers", "user_profiles", "object_attributes", "app_settings", "directory_groups", "policies", "oauthClient", "oauthConsent", "twoFactor", "passkey", "opaque_credential_records", "scim_deactivations", "unconfirmed_email_changes", ...Object.keys(SCHEDULED_ROW_DELETIONS)]) {
       expect(VOLATILE_TABLES[table]).toBeUndefined();
     }
   });
@@ -160,7 +163,7 @@ describe("compare: the volatile list", () => {
     for (const [table, reason] of Object.entries(VOLATILE_TABLES)) expect(reason.length, table).toBeGreaterThan(10);
   });
 
-  test("every scheduled cleanup function in src/ only deletes from volatile tables", () => {
+  test("scheduled cleanup deletes only from declared tables", () => {
     const deleted = new Map<string, Set<string>>();
     for (const file of listTypeScript("src")) {
       const text = readFileSync(file, "utf8");
@@ -175,9 +178,17 @@ describe("compare: the volatile list", () => {
         }
       }
     }
+    const grants = readFileSync("src/access/requests.ts", "utf8");
+    const offboarding = readFileSync("src/db/oidc-offboarding.ts", "utf8");
+    expect(grants).toMatch(/function cleanupAccessRequests[\s\S]*?await withdrawExpiredGrantAccess\(env, cutoff\)/);
+    expect(grants).toMatch(/function withdrawExpiredGrantAccess[\s\S]*?oidcAccessWithdrawalStatements\(env, clientId, grant.userId\)/);
+    const withdrawnTables = /function oidcAccessWithdrawalStatements[\s\S]*?return \[([^\]]+)\]\.map\(\(table\)/.exec(offboarding);
+    expect(withdrawnTables).not.toBeNull();
+    for (const [, table] of withdrawnTables![1]!.matchAll(/"(\w+)"/g)) deleted.set(table!, new Set([...(deleted.get(table!) ?? []), "cleanupAccessRequests"]));
     expect(deleted.size).toBeGreaterThan(20);
-    const missing = [...deleted.entries()].filter(([table]) => !(table in VOLATILE_TABLES)).map(([table, by]) => `${table} (${[...by].join(", ")})`);
+    const missing = [...deleted.entries()].filter(([table, jobs]) => !Object.hasOwn(VOLATILE_TABLES, table) && [...jobs].some((job) => SCHEDULED_ROW_DELETIONS[table] !== job)).map(([table, by]) => `${table} (${[...by].join(", ")})`);
     expect(missing).toEqual([]);
+    for (const [table, job] of Object.entries(SCHEDULED_ROW_DELETIONS)) expect(deleted.get(table)).toContain(job);
   });
 
   test("every volatile table name occurs in the code that creates or uses it", () => {
@@ -189,7 +200,7 @@ describe("compare: the volatile list", () => {
   test("tables the migration creates and the volatile list names exist in the expected schema, except those created lazily", async () => {
     const expected = await computeExpectedSchema();
     // These tables are created on first use by their modules (src/oauth1, src/ssf).
-    const lazy = new Set(["oauth1_temporary_tokens", "oauth1_access_tokens", "oauth1_nonce_claims", "ssf_inbox", "ssf_deliveries"]);
+    const lazy = new Set(["oauth1_temporary_tokens", "oauth1_nonce_claims", "ssf_inbox", "ssf_deliveries"]);
     const absent = Object.keys(VOLATILE_TABLES).filter((table) => !(table in expected.tables) && !lazy.has(table));
     // A name here is a typo or a table that moved: check it before extending `lazy`.
     expect(absent).toEqual([]);

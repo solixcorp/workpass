@@ -9,8 +9,8 @@
  *   - Better Auth, which deletes expired sessions and verification codes and
  *     prunes rate-limit rows older than its longest window.
  * Rows that disappear only through deliberate user or administrator action
- * (applications, groups, policies, accounts, ...) are protected. tests/rollout/compare.test.ts
- * fails when a `cleanup*` function in src/ deletes from a table missing here.
+ * (applications, groups, policies, accounts, ...) are protected, as are the
+ * credential tables listed separately below.
  */
 export const VOLATILE_TABLES: Readonly<Record<string, string>> = {
   session: "sessions expire, end at sign-out and are revoked by password change, lockdown and ban (Better Auth)",
@@ -30,13 +30,7 @@ export const VOLATILE_TABLES: Readonly<Record<string, string>> = {
   swa_grants: "SWA sign-in nonces are consumed or expire in minutes",
   oauth_device_grants: "device grants expire or are consumed, and the cleanup job removes them",
   oauth_ciba_requests: "CIBA requests expire or are consumed, and the cleanup job removes them",
-  // cleanupAccessRequests withdraws access by client and user when a grant expires
-  // and no other entitlement permits access (src/db/oidc-offboarding.ts).
-  oauthAccessToken: "scheduled grant expiry deletes access tokens when access is withdrawn",
-  oauthRefreshToken: "scheduled grant expiry deletes refresh tokens when access is withdrawn",
-  oauthConsent: "scheduled grant expiry deletes stored consent when access is withdrawn",
   oauth1_temporary_tokens: "OAuth 1.0a temporary credentials expire in ten minutes",
-  oauth1_access_tokens: "the cleanup job deletes expired OAuth 1.0a access tokens, including legacy tokens older than 30 days",
   oauth1_nonce_claims: "OAuth 1.0a nonces are kept only for the replay window",
   account_activation_tokens: "activation links are removed a week after use or expiry",
   account_recovery_tokens: "recovery links are removed a week after use or expiry",
@@ -55,4 +49,12 @@ export const VOLATILE_TABLES: Readonly<Record<string, string>> = {
   location_proofs: "location proofs live minutes and are removed after a day",
   phone_verifications: "phone verification codes are removed a day after expiry",
   user_notifications: "read notifications are removed after 90 days; users can dismiss them",
+};
+
+/** These scheduled jobs can reduce counts, but a rollout must still flag any decrease. */
+export const SCHEDULED_ROW_DELETIONS: Readonly<Record<string, string>> = {
+  oauthAccessToken: "cleanupAccessRequests",
+  oauthRefreshToken: "cleanupAccessRequests",
+  oauthConsent: "cleanupAccessRequests",
+  oauth1_access_tokens: "cleanupOAuth1Temporaries",
 };

@@ -11,14 +11,15 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackend } from "./backend";
 import { compareSnapshots, formatComparison } from "./compare";
 import { parseRolloutConfig } from "./config";
 import { DEFAULT_TIMING, Interrupted, type Context } from "./context";
-import { Gate, type Backend } from "./gate";
+import { Gate, WRANGLER_CONFIG, type Backend } from "./gate";
+import { closeFlagInstruction, WINDOW_MARKER } from "./preflight";
 import { plan, run } from "./run";
 import { readSnapshot, rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { SchemaShape } from "./schema";
@@ -49,34 +50,36 @@ const USAGE = [
 export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Promise<number> {
   const deps = withDefaults(overrides);
   const [command, ...rest] = argv;
-  const accept = flagValue(rest, "--accept-live-version");
-  const words = accept === null ? rest : rest.filter((word, index) => !(word === "--accept-live-version" || rest[index - 1] === "--accept-live-version"));
-  const flags = new Set(words.filter((word) => word.startsWith("--")));
-  const positional = words.filter((word) => !word.startsWith("--"));
   const usage = (): number => {
     for (const line of USAGE) deps.out(line);
     return 2;
   };
+  if (command !== "compare" && command !== "snapshot" && command !== "plan" && command !== "run") return usage();
+  const args = parseArguments(command, rest);
+  if (!args) return usage();
+  const accept = args.values.get("--accept-live-version") ?? null;
+  if (accept !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(accept)) return usage();
+  let gate: Gate | undefined;
+  let ctx: Context | undefined;
+  const markerPath = join(rolloutDirectory(deps.cwd), WINDOW_MARKER);
 
   try {
     if (command === "compare") {
-      if (positional.length !== 2) return usage();
-      const comparison = compareSnapshots(readSnapshot(positional[0]!), readSnapshot(positional[1]!), {
-        allowCertificateChange: flags.has("--allow-certificate-change"),
+      const comparison = compareSnapshots(readSnapshot(args.positional[0]!), readSnapshot(args.positional[1]!), {
+        allowCertificateChange: args.values.has("--allow-certificate-change"),
       });
       for (const line of formatComparison(comparison)) deps.out(line);
       return comparison.failures.length === 0 ? 0 : 1;
     }
 
-    if (command !== "snapshot" && command !== "plan" && command !== "run") return usage();
-    if (rest.includes("--accept-live-version") && (accept === null || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(accept) || command === "snapshot")) {
-      deps.out("error: --accept-live-version takes the full version id (plan and run only)");
-      return 2;
+    const config = parseRolloutConfig(readFileSync(join(deps.cwd, WRANGLER_CONFIG), "utf8"));
+    const commandGate = new Gate(deps.backend, { d1Name: config.d1Name, origin: config.origin }, command === "run" ? "read-write" : "read-only");
+    gate = commandGate;
+    for (const name of ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN", "CLOUDFLARE_API_KEY", "CF_API_KEY", "CLOUDFLARE_API_USER_SERVICE_KEY", "CLOUDFLARE_ACCESS_CLIENT_SECRET", "WRANGLER_CF_AUTHORIZATION_TOKEN"]) {
+      commandGate.protect(process.env[name] ?? "");
     }
-    const config = parseRolloutConfig(readFileSync(join(deps.cwd, "wrangler.jsonc"), "utf8"));
-    const gate = new Gate(deps.backend, { d1Name: config.d1Name, origin: config.origin }, command === "run" ? "read-write" : "read-only");
-    const ctx: Context = {
-      gate,
+    ctx = {
+      gate: commandGate,
       config,
       cwd: deps.cwd,
       now: deps.now,
@@ -85,15 +88,20 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       expectedSchema: deps.expectedSchema,
       readSourceFiles: deps.readSourceFiles,
       readAcknowledged: deps.readAcknowledged,
-      out: (line) => deps.out(gate.scrub(line)),
+      out: (line) => deps.out(commandGate.scrub(line)),
       timing: deps.timing,
       ...(deps.signal ? { signal: deps.signal } : {}),
     };
+    const hasWindowMarker = existsSync(markerPath);
+    if (hasWindowMarker) {
+      ctx.out(`warning: ${markerPath} is left over from an interrupted run`);
+      ctx.out(closeFlagInstruction(ctx));
+    }
 
     if (command === "snapshot") {
-      const out = flagValue(rest, "--out");
+      const out = args.values.get("--out");
       const started = deps.now().getTime();
-      const snapshot = await takeSnapshot(ctx);
+      const { snapshot } = await takeSnapshot(ctx);
       const path = out ? resolve(deps.cwd, out) : join(rolloutDirectory(deps.cwd), snapshotFileName("snapshot", snapshot.commit, deps.now()));
       writeSnapshot(path, snapshot);
       const rows = Object.values(snapshot.rows).reduce((total, count) => total + count, 0);
@@ -102,10 +110,16 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       for (const bucket of snapshot.buckets) if (bucket.exists !== true) ctx.out(`warning: bucket ${bucket.name} ${bucket.exists === null ? `unknown (${bucket.error})` : "does not exist"}`);
       return 0;
     }
-    const options = { forceMigrate: flags.has("--migrate"), acceptLiveVersion: accept };
-    return command === "plan" ? await plan(ctx, options) : await run(ctx, options);
+    const options = { forceMigrate: args.values.has("--migrate"), acceptLiveVersion: accept };
+    return command === "plan" ? await plan(ctx, options) : await run(ctx, options, hasWindowMarker);
   } catch (error) {
-    deps.out(`error: ${error instanceof Error ? error.message : String(error)}`.slice(0, 400));
+    const detail = `error: ${error instanceof Error ? error.message : String(error)}`;
+    deps.out((gate?.scrub(detail) ?? detail).slice(0, 400));
+    if (command === "run" && ctx && existsSync(markerPath)) {
+      ctx.out("RESULT: FAILED, flag closure unverified");
+      ctx.out(closeFlagInstruction(ctx));
+      return 3;
+    }
     return 1;
   }
 }
@@ -120,9 +134,28 @@ function readSourceFiles(directory: string): SourceFile[] {
   return files;
 }
 
-function flagValue(words: string[], name: string): string | null {
-  const index = words.indexOf(name);
-  return index >= 0 && index + 1 < words.length ? words[index + 1]! : null;
+function parseArguments(command: "compare" | "snapshot" | "plan" | "run", words: string[]) {
+  const allowed = command === "compare" ? ["--allow-certificate-change"]
+    : command === "snapshot" ? ["--out"] : ["--migrate", "--accept-live-version"];
+  const positional: string[] = [];
+  const values = new Map<string, string>();
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (!word) return null;
+    if (!word.startsWith("-")) {
+      positional.push(word);
+      continue;
+    }
+    if (!allowed.includes(word) || values.has(word)) return null;
+    if (word === "--out" || word === "--accept-live-version") {
+      const value = words[++index];
+      if (!value || value.startsWith("-")) return null;
+      values.set(word, value);
+    } else {
+      values.set(word, "");
+    }
+  }
+  return positional.length === (command === "compare" ? 2 : 0) ? { positional, values } : null;
 }
 
 function withDefaults(overrides: Partial<CliDeps>): CliDeps {

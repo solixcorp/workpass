@@ -7,7 +7,7 @@
  * active version is not enough: a `wrangler secret put` makes a new version
  * (annotation `workers/triggered_by` = `secret`) whose code is that of the
  * deployment before it, and it carries no message. The walk back therefore
- * follows the deployment history, not version numbers, and gives up (no mark)
+ * follows the deployment history, not version numbers, and gives up
  * whenever the history cannot answer reliably.
  */
 
@@ -60,14 +60,14 @@ export async function resolveLineage(
   for (let hops = 0; hops <= MAX_HOPS; hops += 1) {
     const version = await getVersion(current);
     if (!version) return unreliable(`wrangler reports nothing about version ${current}`);
-    if (version.trigger !== "secret") {
-      const mark = version.message ? MARK_PATTERN.exec(version.message)?.[1] ?? null : null;
+    const mark = MARK_PATTERN.exec(version.message ?? "")?.[1] ?? null;
+    if (mark || version.trigger !== "secret") {
       return {
         activeVersionId,
         codeVersionId: version.id,
         code: version,
         mark,
-        how: hops === 0 ? "the active version is a code upload" : `walked back over ${hops} secret change${hops === 1 ? "" : "s"}`,
+        how: hops === 0 ? (version.trigger === "secret" ? "the active secret version carries its own mark" : "the active version is a code upload") : `walked back over ${hops} secret change${hops === 1 ? "" : "s"}`,
       };
     }
     // A secret change keeps the code of the deployment before the one that first served it.

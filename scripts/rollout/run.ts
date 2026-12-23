@@ -13,13 +13,14 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { compareSnapshots, formatComparison, type Comparison } from "./compare";
 import { Interrupted, throwIfInterrupted, type Context } from "./context";
-import { sendMigration, waitForFlag } from "./flag";
+import { confirmFlagOff, sendMigration, servesOnly, waitForFlag } from "./flag";
+import { wranglerCommand, type ExecResult } from "./gate";
 import { rolloutMessage } from "./lineage";
 import { assess, closeFlagInstruction, describeGaps, WINDOW_MARKER, type Assessment } from "./preflight";
 import { hasGaps, schemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
-import { failureDetail } from "./wrangler";
+import { failureDetail, stripAnsi } from "./wrangler";
 
 export interface RunOptions {
   /** Run the migrate cycle even when nothing is missing. */
@@ -35,7 +36,7 @@ export class StepFailed extends Error {
   }
 }
 
-const BUCKET_STEP = ["bun", "run", "scripts/ensure-audit-backup-bucket.ts"];
+const BUCKET_STEP = ["bun", "run", "scripts/ensure-audit-backup-bucket.ts", "--rollout"];
 const WEB_BUILD = ["bun", "run", "web:build"];
 
 export async function plan(ctx: Context, options: RunOptions): Promise<number> {
@@ -54,7 +55,7 @@ export async function plan(ctx: Context, options: RunOptions): Promise<number> {
   const steps = [
     "snapshot before -> .rollout/before-<time>-<commit>.json",
     "bun run web:build",
-    `bun run scripts/ensure-audit-backup-bucket.ts (${snapshot.buckets.length} bucket(s); ${creating.length > 0 ? `creates ${creating.join(", ")}` : "none to create"})`,
+    `${BUCKET_STEP.join(" ")} (${snapshot.buckets.length} bucket(s); ${creating.length > 0 ? `creates ${creating.join(", ")}` : "none to create"})`,
     ...(migration.needed
       ? [
         "wrangler secret put MIGRATION_TOKEN (fresh random token, through stdin)",
@@ -64,7 +65,7 @@ export async function plan(ctx: Context, options: RunOptions): Promise<number> {
       ]
       : []),
     "wrangler deploy (flag off, as wrangler.jsonc has it; every deploy carries the mark rollout commit=<HEAD> flag=on|off)",
-    `observe the flag off: tokenless POST answers 404 ${ctx.timing.flagConsecutive} times in a row, then wait ${Math.round(ctx.timing.settleMs / 1000)}s`,
+    `verify the flag-off version serves 100% and tokenless POST answers 404 ${ctx.timing.flagConsecutive} times in a row, then repeat both checks after ${Math.round(ctx.timing.settleMs / 1000)}s`,
     "snapshot after, compare with before, write the summary and a git note on HEAD",
   ];
   steps.forEach((step, index) => ctx.out(`plan: ${index + 1}. ${step}`));
@@ -82,18 +83,22 @@ function migrationSentence(migration: NonNullable<Assessment["migration"]>, asse
 
 interface RunState {
   flagMayBeOn: boolean;
-  offDeployed: boolean;
   anyDeploy: boolean;
   migrationStatus: "skipped" | "ran" | "failed";
 }
 
-export async function run(ctx: Context, options: RunOptions): Promise<number> {
+export async function run(ctx: Context, options: RunOptions, hasWindowMarker: boolean): Promise<number> {
   const startedAt = ctx.now();
   mkdirSync(rolloutDirectory(ctx.cwd), { recursive: true, mode: 0o700 });
   const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: true, acceptLiveVersion: options.acceptLiveVersion });
   if (assessment.reasons.length > 0) {
     for (const reason of assessment.reasons) ctx.out(`refused: ${reason}`);
     ctx.out("run: nothing was changed");
+    if (hasWindowMarker) {
+      ctx.out("RESULT: FAILED, flag closure unverified");
+      ctx.out(closeFlagInstruction(ctx));
+      return 3;
+    }
     return 1;
   }
   const before = assessment.snapshot!;
@@ -105,10 +110,12 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
   ctx.out(`D1 restore point (Time Travel bookmark): ${before.d1.bookmark}`);
   ctx.out(`migration: ${migrationSentence(migration, assessment)}`);
 
-  const state: RunState = { flagMayBeOn: false, offDeployed: false, anyDeploy: false, migrationStatus: "skipped" };
+  const state: RunState = { flagMayBeOn: hasWindowMarker, anyDeploy: false, migrationStatus: "skipped" };
   const commit7 = before.commit.slice(0, 7);
   const accepted = assessment.lineage!.accepted;
   let failure: Error | null = null;
+  let openedWindow = false;
+  let offVersionId: string | null = null;
 
   try {
     throwIfInterrupted(ctx.signal);
@@ -122,7 +129,7 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
       const token = ctx.randomToken();
       ctx.gate.protect(token);
       throwIfInterrupted(ctx.signal);
-      await command(ctx, ["bunx", "wrangler", "secret", "put", "MIGRATION_TOKEN"], "secret put", token);
+      await command(ctx, wranglerCommand("secret", "put", "MIGRATION_TOKEN"), "secret put", token);
       ctx.out("secret put MIGRATION_TOKEN: ok (a new random token, kept in memory only)");
 
       // From here on the flag may be on, even if the deploy command fails half way.
@@ -131,6 +138,8 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
         `${JSON.stringify({ since: ctx.now().toISOString(), commit: before.commit, note: "ENABLE_MIGRATIONS may be on" })}\n`,
         { mode: 0o600 },
       );
+      ctx.out(`Recovery if interrupted: ${closeFlagInstruction(ctx)}`);
+      openedWindow = true;
       state.flagMayBeOn = true;
       await deploy(ctx, true, before.commit, state);
       ctx.out("deploy flag on: ok");
@@ -145,56 +154,66 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
     }
 
     throwIfInterrupted(ctx.signal);
-    await deploy(ctx, false, before.commit, state);
-    state.offDeployed = true;
+    offVersionId = await deploy(ctx, false, before.commit, state);
     ctx.out("deploy flag off: ok");
-    const offPolls = await waitForFlag(ctx, "off", ctx.signal);
-    state.flagMayBeOn = false;
-    clearMarker(ctx);
-    ctx.out(`flag off observed: 404 x${ctx.timing.flagConsecutive} (${offPolls} polls, no token sent)`);
+    throwIfInterrupted(ctx.signal);
   } catch (error) {
     failure = error as Error;
-    ctx.out(`FAILED: ${describeError(failure)}`);
+    ctx.out(`FAILED: ${describeError(ctx, failure)}`);
   }
 
   // Whatever happened: if the flag may be on, close it. Signals are ignored from here on.
-  if (state.flagMayBeOn) {
-    ctx.out("closing the migration window: deploy with the flag off, then observe it");
+  if (openedWindow && offVersionId === null) {
+    ctx.out("closing the migration window: deploy with the flag off");
     try {
-      if (!state.offDeployed) {
-        await deploy(ctx, false, before.commit, state);
-        state.offDeployed = true;
-      }
-      await waitForFlag(ctx, "off");
-      state.flagMayBeOn = false;
-      clearMarker(ctx);
-      ctx.out(`flag off observed: 404 x${ctx.timing.flagConsecutive}`);
+      offVersionId = await deploy(ctx, false, before.commit, state);
     } catch (error) {
-      ctx.out(`could not close the migration window: ${describeError(error as Error)}`);
+      ctx.out(`could not close the migration window: ${describeError(ctx, error as Error)}`);
     }
   }
 
   let after: Snapshot | null = null;
   let comparison: Comparison | null = null;
   let verifyProblem: string | null = null;
-  if (!state.flagMayBeOn && state.anyDeploy && !(failure instanceof Interrupted)) {
+  let offConfirmed = false;
+  if (offVersionId !== null) {
     try {
-      if (failure === null) await ctx.sleep(ctx.timing.settleMs, ctx.signal);
-      after = await takeSnapshot(ctx);
+      await confirmFlagOff(ctx, offVersionId);
+      offConfirmed = true;
+      ctx.out(`flag off confirmed: ${offVersionId} serves 100%, 404 x${ctx.timing.flagConsecutive} again after settling`);
+    } catch (error) {
+      verifyProblem = `could not close the migration window: ${describeError(ctx, error as Error)}`;
+      ctx.out(`FAILED: ${verifyProblem}`);
+    }
+  }
+  if (ctx.signal?.aborted) failure ??= new Interrupted();
+  if (offConfirmed && offVersionId !== null && !(failure instanceof Interrupted)) {
+    try {
+      ({ snapshot: after } = await takeSnapshot(ctx));
+      offConfirmed = servesOnly(after.active.versions, offVersionId) && after.active.plainTextVars.ENABLE_MIGRATIONS === "false";
       const afterPath = join(rolloutDirectory(ctx.cwd), snapshotFileName("after", after.commit, ctx.now()));
       writeSnapshot(afterPath, after);
       comparison = compareSnapshots(before, after);
       const problems: string[] = [];
-      if (after.active.versionId === before.active.versionId) problems.push("the active version did not change");
+      if (!offConfirmed) problems.push(`after snapshot did not confirm flag-off version ${offVersionId} as the sole version serving 100%`);
       const gaps = schemaGaps(await ctx.expectedSchema(), after.schema);
       if (hasGaps(gaps)) problems.push(`production still lacks ${describeGaps(gaps)}`);
-      if (after.active.plainTextVars.ENABLE_MIGRATIONS !== "false") problems.push("ENABLE_MIGRATIONS is not \"false\" in the active version");
       verifyProblem = problems.length > 0 ? problems.join("; ") : null;
       ctx.out(`snapshot after: ${relative(ctx.cwd, afterPath)} (version ${after.active.versionId.slice(0, 8)})`);
       for (const line of formatComparison(comparison)) ctx.out(line);
       if (verifyProblem) ctx.out(`FAILED: ${verifyProblem}`);
     } catch (error) {
-      verifyProblem = `the after snapshot could not be taken or compared: ${describeError(error as Error)}`;
+      if (after === null) offConfirmed = false;
+      verifyProblem = `the after snapshot could not be taken or compared: ${describeError(ctx, error as Error)}`;
+      ctx.out(`FAILED: ${verifyProblem}`);
+    }
+  }
+  if (offConfirmed && state.flagMayBeOn) {
+    try {
+      clearMarker(ctx);
+      state.flagMayBeOn = false;
+    } catch (error) {
+      verifyProblem = `could not clear the migration marker: ${describeError(ctx, error as Error)}`;
       ctx.out(`FAILED: ${verifyProblem}`);
     }
   }
@@ -205,7 +224,7 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
   await appendNote(ctx, lines);
 
   if (!ok && state.anyDeploy) {
-    ctx.out(`rollback (not run): bunx wrangler rollback ${before.active.versionId} --message "rollback after rollout ${commit7}" --yes`);
+    ctx.out(`rollback (not run): bunx wrangler rollback ${before.active.versionId} --message "rollback after rollout ${commit7}" --yes --config wrangler.jsonc --env-file /dev/null`);
   }
   ctx.out(ok
     ? `RESULT: ok, version ${before.active.versionId.slice(0, 8)} -> ${after!.active.versionId.slice(0, 8)}, migration ${state.migrationStatus}`
@@ -217,23 +236,27 @@ export async function run(ctx: Context, options: RunOptions): Promise<number> {
   return ok ? 0 : 1;
 }
 
-async function command(ctx: Context, argv: string[], what: string, stdin?: string): Promise<void> {
+async function command(ctx: Context, argv: string[], what: string, stdin?: string): Promise<ExecResult> {
   const result = await ctx.gate.exec(argv, stdin === undefined ? {} : { stdin });
   if (result.code !== 0) throw new StepFailed(`${what} failed (exit ${result.code}): ${failureDetail(result)}`);
+  return result;
 }
 
-async function deploy(ctx: Context, flagOn: boolean, commit: string, state: RunState): Promise<void> {
+async function deploy(ctx: Context, flagOn: boolean, commit: string, state: RunState): Promise<string> {
   state.anyDeploy = true;
-  const argv = ["bunx", "wrangler", "deploy", ...(flagOn ? ["--var", "ENABLE_MIGRATIONS:true"] : []), "--message", rolloutMessage(commit, flagOn)];
-  await command(ctx, argv, `deploy (flag ${flagOn ? "on" : "off"})`);
+  const argv = wranglerCommand("deploy", ...(flagOn ? ["--var", "ENABLE_MIGRATIONS:true"] : []), "--message", rolloutMessage(commit, flagOn));
+  const result = await command(ctx, argv, `deploy (flag ${flagOn ? "on" : "off"})`);
+  const ids = [...stripAnsi(result.stdout).matchAll(/^Current Version ID:[ \t]+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t]*\r?$/gm)];
+  if (ids.length !== 1) throw new StepFailed("wrangler deploy did not report exactly one current version ID");
+  return ids[0]![1]!;
 }
 
 function clearMarker(ctx: Context): void {
   rmSync(join(rolloutDirectory(ctx.cwd), WINDOW_MARKER), { force: true });
 }
 
-function describeError(error: Error): string {
-  return `${error.name === "Error" ? "" : `${error.name}: `}${error.message}`.slice(0, 300);
+function describeError(ctx: Context, error: Error): string {
+  return ctx.gate.scrub(`${error.name === "Error" ? "" : `${error.name}: `}${error.message}`).slice(0, 300);
 }
 
 function sum(rows: Record<string, number>): number {
@@ -265,7 +288,7 @@ function summaryLines(input: {
     `d1 bookmark before ${before.d1.bookmark} read ${before.d1.bookmarkReadAt}`,
     `migration ${state.migrationStatus}${migration.needed ? "" : " (not needed)"}${migration.forced ? " (forced)" : ""}`,
     `compare ${comparison ? (comparison.failures.length === 0 ? "ok" : `${comparison.failures.length} failure(s)`) : "not done"}`,
-    ...(input.failure ? [`failure ${describeError(input.failure)}`] : []),
+    ...(input.failure ? [`failure ${describeError(input.ctx, input.failure)}`] : []),
     ...(input.verifyProblem ? [`verification ${input.verifyProblem}`] : []),
     ...(state.flagMayBeOn ? ["FLAG MAY STILL BE ON"] : []),
   ];
@@ -285,6 +308,6 @@ async function appendNote(ctx: Context, lines: string[]): Promise<void> {
     const result = await ctx.gate.exec(["git", "notes", "append", "-m", lines.join("\n"), "HEAD"]);
     ctx.out(result.code === 0 ? "git note: appended to HEAD" : `git note: not written (${failureDetail(result)})`);
   } catch (error) {
-    ctx.out(`git note: not written (${(error as Error).message.slice(0, 100)})`);
+    ctx.out(`git note: not written (${ctx.gate.scrub((error as Error).message).slice(0, 100)})`);
   }
 }
