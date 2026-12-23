@@ -21,8 +21,9 @@ import { auditStandaloneOperation } from "../audit/store";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
 import { userMustUseMfa } from "../mfa/policy";
 import { issuanceAllowed } from "../security/issuance-guard";
+import { locationGate } from "../security/location-gate";
+import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import {
-  consumeSwaGrant,
   createSwaApplication,
   getEnabledSwaApplicationByOrigin,
   getSwaApplication,
@@ -173,6 +174,8 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
   }
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: GENERIC_REJECTION }, 401);
+  const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (binding) return binding;
   let body: unknown;
   try { body = await context.req.json(); } catch { return context.json({ error: GENERIC_REJECTION }, 400); }
   const value = (body ?? {}) as Record<string, unknown>;
@@ -195,6 +198,10 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
   }
   const policySubject = `swa:${application.origin}`;
   if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return context.json({ error: GENERIC_REJECTION }, 403);
+  const location = await locationGate(context.env, {
+    request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject,
+  });
+  if (!location.allowed) return context.json({ error: GENERIC_REJECTION }, 403);
   const policy = await loadAppAccessPolicy(context.env, policySubject);
   if (policy) {
     // requireMfa honors session-bound proofs, not enrollment.
@@ -247,19 +254,21 @@ swaUserRoutes.post("/api/swa/exchange", async (context) => {
   }
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: GENERIC_REJECTION }, 401);
+  const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (binding) return binding;
   let body: unknown;
   try { body = await context.req.json(); } catch { return context.json({ error: GENERIC_REJECTION }, 400); }
   const value = (body ?? {}) as Record<string, unknown>;
   const nonce = typeof value.nonce === "string" ? value.nonce : "";
   if (nonce.length === 0 || nonce.length > 128) return context.json({ error: GENERIC_REJECTION }, 400);
-  const consumed = await consumeSwaGrant(context.env, nonce);
+  const now = new Date().toISOString();
+  const consumed = await context.env.DB.prepare(
+    `UPDATE swa_grants SET consumed_at = ?
+     WHERE nonce = ? AND user_id = ? AND consumed_at IS NULL AND expires_at > ?
+     RETURNING application_id AS applicationId, expires_at AS expiresAt`,
+  ).bind(now, nonce, session.user.id, now).first<{ applicationId: string; expiresAt: string }>();
   if (!consumed) {
     console.error("SWA exchange rejected", { stage: "invalid-or-replayed-nonce" });
-    return context.json({ error: GENERIC_REJECTION }, 401);
-  }
-  if (consumed.userId !== session.user.id) {
-    // A grant is only valid for its own acting user's session.
-    console.error("SWA exchange rejected", { stage: "user-mismatch" });
     return context.json({ error: GENERIC_REJECTION }, 401);
   }
   // The attestation is the issuance; re-check in case the account or session

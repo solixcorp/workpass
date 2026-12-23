@@ -17,6 +17,8 @@ async function fixture() {
   const token = btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   sqlite.query('INSERT INTO "oauthRefreshToken" VALUES (?, ?, ?, ?)').run("r", token, "u", "client");
   sqlite.exec(`INSERT INTO "oauthAccessToken" VALUES ('a','u','client'), ('b','other','client');
+    INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at)
+      VALUES ('app-client', 'app-client', 'Client', 'oidc', 'client', 1, 'admin', 'now', 'now');
     INSERT INTO app_access_policies (subject, allowed_methods, bypass_window_seconds, enforcement_mode, require_mfa, mfa_methods, updated_by, updated_at)
       VALUES ('oidc:client', 'password', 0, 'enforce', 0, '', 'admin', 'now');
     INSERT INTO directory_groups (id, name, description, created_by, created_at, updated_at) VALUES ('group', 'Group', '', 'admin', 'now', 'now');

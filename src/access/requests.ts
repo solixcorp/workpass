@@ -587,9 +587,9 @@ export async function reviewAccessRequest(
 
   // Quorums are checked inside the final UPDATE, including current group
   // memberships, so concurrent reviews cannot finalize from a stale count.
-  const grantedExpiresAt = new Date(
-    Date.parse(request.createdAt) + request.requestedExpirySeconds * 1000,
-  ).toISOString();
+  const approvedAt = Date.now();
+  const decidedAt = new Date(approvedAt).toISOString();
+  const grantedExpiresAt = new Date(approvedAt + request.requestedExpirySeconds * 1000).toISOString();
   const result = await env.DB.prepare(
     `UPDATE access_requests
      SET status = 'approved', granted_expires_at = ?, decided_at = ?, decided_by = ?, decision_note = ?
@@ -612,7 +612,7 @@ export async function reviewAccessRequest(
             )
           )
         )`,
-  ).bind(grantedExpiresAt, nowIso(), input.reviewerId, note, request.id, nowIso(), request.id, request.id).run();
+  ).bind(grantedExpiresAt, decidedAt, input.reviewerId, note, request.id, decidedAt, request.id, request.id).run();
   if (result.meta.changes !== 1) {
     return (await finalizeRecordedVeto(env, request)) ?? { request, newStatus: null };
   }
@@ -623,7 +623,7 @@ export async function reviewAccessRequest(
     await env.DB.prepare(
       `INSERT INTO app_temporal_grants (request_id, subject, user_id, granted_at, expires_at, approved_by)
        VALUES (?, ?, ?, ?, ?, ?)`,
-    ).bind(request.id, request.subject, request.userId, nowIso(), grantedExpiresAt, input.reviewerId).run();
+    ).bind(request.id, request.subject, request.userId, decidedAt, grantedExpiresAt, input.reviewerId).run();
     await auditLifecycle(env, "access_request.approved", input.reviewerId, request.userId);
   }
   return { request: { ...request, status: "approved", grantedExpiresAt }, newStatus: "approved" };
@@ -754,10 +754,20 @@ export async function notifyAccessRequestEvent(
     // The webhook carries request justifications: never to an internal host,
     // and a redirect counts as a failed delivery rather than a new destination.
     const destination = assertOutboundHttpsUrl(url, "ACCESS_REQUEST_WEBHOOK_URL");
+    const now = new Date();
+    const timestamp = Math.floor(now.getTime() / 1000);
+    const body = JSON.stringify({ ...event, occurredAt: now.toISOString() });
+    const encoder = new TextEncoder();
+    const hmac = { name: "HMAC", hash: "SHA-256" };
+    const rootKey = await crypto.subtle.importKey("raw", encoder.encode(env.AUTH_SECRET), hmac, false, ["sign"]);
+    const derived = await crypto.subtle.sign("HMAC", rootKey, encoder.encode("workpass:webhook:access-request:v1"));
+    const key = await crypto.subtle.importKey("raw", derived, hmac, false, ["sign"]);
+    const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${timestamp}.${body}`)));
+    const hex = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
     const response = await fetch(destination, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...event, occurredAt: nowIso() }),
+      headers: { "content-type": "application/json", "X-WorkPass-Signature": `t=${timestamp},v1=${hex}` },
+      body,
       redirect: "manual",
       signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     });

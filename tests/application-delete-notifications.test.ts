@@ -47,6 +47,7 @@ describe("application deletion", () => {
     const { client: svc, clientSecret } = await service.json() as any;
     await db.prepare('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').bind(svc.clientId).run();
     expect((await call("/api/admin/applications", "POST", { slug: "delete-service", name: "service", protocol: "oidc", binding: svc.clientId })).status).toBe(201);
+    await db.prepare("UPDATE applications SET enabled = 1 WHERE protocol = 'oidc' AND binding = ?").bind(svc.clientId).run();
     const token = await mod.fetch(new Request(origin + "/api/auth/oauth2/token", { method: "POST", headers: { Authorization: `Basic ${btoa(`${svc.clientId}:${clientSecret}`)}`, "Content-Type": "application/x-www-form-urlencoded" }, body: "grant_type=client_credentials&scope=reports.read" }), env, { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext);
     expect(token.status).toBe(200);
     expect(await db.prepare('SELECT 1 FROM "oauthAccessToken" WHERE clientId = ?').bind(svc.clientId).first()).not.toBeNull();

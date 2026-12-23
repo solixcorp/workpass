@@ -35,7 +35,7 @@ export async function emitAttributeChangedEvent(
       await dispatchSSFEvent(env, {
         recipientId: recipient.id,
         eventType: ATTRIBUTE_CHANGED_EVENT_TYPE,
-        subject: { [input.objectType]: { [`${input.objectType}_id`]: input.objectId } },
+        subject: { format: "opaque", [input.objectType]: { [`${input.objectType}_id`]: input.objectId } },
         description: {
           object_type: input.objectType,
           object_id: input.objectId,

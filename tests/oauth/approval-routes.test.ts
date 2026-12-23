@@ -42,7 +42,7 @@ async function fixture(kind: "device" | "ciba", proof = true) {
   const call = (override: Record<string, string> = {}) => {
     const routes = kind === "device" ? deviceFlowRoutes : cibaRoutes;
     return routes.request(kind === "device" ? "/api/device/flow/approve" : "/api/ciba/decide", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, ...override }),
+      method: "POST", headers: { "content-type": "application/json", origin: "https://auth.example.test" }, body: JSON.stringify({ ...body, ...override }),
     }, env);
   };
   return { env, body, call, state };

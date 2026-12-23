@@ -8,6 +8,7 @@
  */
 
 import { Hono } from "hono";
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
 import { evaluateAppAccess, hasRecentAppIssuance, loadAppAccessPolicy } from "../access/policies";
@@ -22,7 +23,11 @@ consentRoutes.get("/api/consent/context", async (context) => {
   if (!session) return context.json({ error: "unauthorized" }, 401);
   const query = new URL(context.req.url).searchParams;
   const clientId = query.get("client_id") ?? "";
-  if (!clientId || clientId.length > 200) return context.json({ error: "The single sign-on request cannot be processed" }, 400);
+  const signed = query.toString();
+  if (!clientId || clientId.length > 200 || signed.length > 16384 ||
+      !await verifyOAuthQueryParams(signed, context.env.AUTH_SECRET).catch(() => false)) {
+    return context.json({ error: "The single sign-on request cannot be processed" }, 400);
+  }
   const scopes = (query.get("scope") ?? "").split(" ").filter(Boolean).slice(0, 32);
 
   // The per-application access policy: group gating at the consent step.

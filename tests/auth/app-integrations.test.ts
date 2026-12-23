@@ -114,7 +114,11 @@ describe("app integrations", () => {
       name: "Batch", applicationType: "service", scopes: ["reports.read"],
     } }));
     expect(client.grants).toEqual(["client_credentials"]);
+    expect((await call("/api/admin/applications", { method: "POST", body: {
+      slug: "batch-service", name: "Batch", protocol: "oidc", binding: client.clientId,
+    } })).status).toBe(201);
     await db.prepare('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').bind(client.clientId).run();
+    await db.prepare("UPDATE applications SET enabled = 1 WHERE protocol = 'oidc' AND binding = ?").bind(client.clientId).run();
     const token = (secret: string) => call("/api/auth/oauth2/token", {
       method: "POST", headers: { Authorization: `Basic ${btoa(`${client.clientId}:${secret}`)}` },
       form: new URLSearchParams({ grant_type: "client_credentials", scope: "reports.read" }).toString(),

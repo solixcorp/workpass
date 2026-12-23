@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import mod from "../src/index";
 import type { Env } from "../src/env";
 import { createTestD1 } from "./test-d1";
@@ -32,6 +32,7 @@ describe("SCIM and the account lifecycle", () => {
   let adminId = "";
   let userId = "";
   let ipCounter = 10;
+  const realFetch = globalThis.fetch;
 
   async function call(path: string, init: { method?: string; body?: unknown; as?: Jar; headers?: Record<string, string> } = {}) {
     const jar = jars[init.as ?? "admin"];
@@ -86,12 +87,13 @@ describe("SCIM and the account lifecycle", () => {
     const created = await call("/api/auth/admin/create-user", { method: "POST", body: { email: "ana@life.test", name: "Ana", password: PASSWORD } });
     expect(created.status).toBe(200);
     userId = ((await created.json()) as any).user.id;
-    const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).startsWith("https://mail.test/")) { sent.push(JSON.parse(String(init?.body))); return new Response("ok"); }
       return realFetch(input, init);
     }) as typeof fetch;
   });
+
+  afterAll(() => { globalThis.fetch = realFetch; });
 
   test("a SCIM deactivation ends the user's live sessions (PATCH and DELETE)", async () => {
     await signInUser("ana@life.test");
@@ -147,8 +149,8 @@ describe("SCIM and the account lifecycle", () => {
     expect((await scim(`/Users/${adminId}`, "DELETE")).status).toBe(403);
     const admin = await db.prepare('SELECT email, COALESCE(banned, 0) AS banned FROM "user" WHERE id = ?').bind(adminId).first<{ email: string; banned: number }>();
     expect(admin).toEqual({ email: "admin@life.test", banned: 0 });
-    // Attributes and the display name still sync.
-    expect((await scim(`/Users/${adminId}`, "PUT", { userName: "lifeadmin", name: { formatted: "Admin Renamed" }, emails: [{ value: "admin@life.test" }], active: true })).status).toBe(200);
+    expect((await scim(`/Users/${adminId}`, "PUT", { userName: "lifeadmin", name: { formatted: "Admin Renamed" }, emails: [{ value: "admin@life.test" }], active: true })).status).toBe(403);
+    expect(await db.prepare('SELECT name FROM "user" WHERE id = ?').bind(adminId).first()).toEqual({ name: "Admin" });
   });
 
   test("an email SCIM writes is unconfirmed: links are burned and self-service links are not mailed there", async () => {

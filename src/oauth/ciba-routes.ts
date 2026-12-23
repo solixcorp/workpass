@@ -20,6 +20,8 @@ import {
 import { authenticateClientSecret, clientAllowsGrant, loadRegisteredClient, readClientCredentials } from "./client-registry";
 import { clientAddress, consumeBudget, firstRefusal, type Budget } from "./rate-limit";
 import { userMayUseOidcClient } from "../access/policies";
+import { locationGate } from "../security/location-gate";
+import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 
 type FormBody = Record<string, string | File>;
 
@@ -187,6 +189,8 @@ cibaRoutes.get("/api/ciba/pending", async (context) => {
   if (!enabled(env)) return context.notFound();
   const session = await createAuth(env).api.getSession({ headers: context.req.raw.headers });
   if (!session) return cibaError(context, 401, "invalid_request", "Sign in through your organization's portal first");
+  const binding = await enforceAuthenticatedSessionGeoBinding(env, context.req.raw, session);
+  if (binding) return binding;
   const pending = await listPendingCibaRequests(env, session.user.id);
   const names = await Promise.all(pending.map(async (request) =>
     applicationName(env, request.clientId, (await loadRegisteredClient(env, request.clientId))?.name ?? request.clientId)));
@@ -205,9 +209,13 @@ cibaRoutes.get("/api/ciba/pending", async (context) => {
 cibaRoutes.post("/api/ciba/decide", async (context) => {
   const env = context.env;
   if (!enabled(env)) return context.notFound();
+  const request = context.req.raw;
+  if (request.headers.get("origin") !== new URL(env.AUTH_BASE_URL).origin) return cibaError(context, 403, "access_denied");
   const auth = createAuth(env);
-  const session = await auth.api.getSession({ headers: context.req.raw.headers });
+  const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return cibaError(context, 401, "invalid_request", "Sign in through your organization's portal first");
+  const binding = await enforceAuthenticatedSessionGeoBinding(env, request, session);
+  if (binding) return binding;
   const form = await formBody(context);
   const requestId = typeof form.request === "string" ? form.request : "";
   const decision = form.decision;
@@ -220,8 +228,10 @@ cibaRoutes.post("/api/ciba/decide", async (context) => {
       const pending = await listPendingCibaRequests(env, session.user.id);
       const target = pending.find((item) => item.id === requestId);
       if (!target) return cibaError(context, 409, "invalid_request");
-      const denied = await checkOidcAccess(env, target.clientId, session);
+      const denied = await checkOidcAccess(env, target.clientId, session, { clientIp: request.headers.get("cf-connecting-ip") });
       if (denied) return denied;
+      const location = await locationGate(env, { request, userId: session.user.id, path: context.req.path, subject: `oidc:${target.clientId}` });
+      if (!location.allowed) return cibaError(context, 403, "access_denied", "Sign-in is not allowed from this location");
     } catch {
       return cibaError(context, 503, "temporarily_unavailable", "Authorization policy unavailable");
     }

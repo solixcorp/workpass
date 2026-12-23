@@ -39,7 +39,7 @@ describe("attribute delivery regressions", () => {
       expect((await call(path, "PUT", { [urn]: { a: 2 } })).status).toBe(200);
       expect((await call(path, "PATCH", { Operations: [{ op: "replace", path: urn, value: { b: 3 } }] })).status).toBe(200);
       expect((await call(path, "PATCH", { Operations: [{ op: "replace", path: urn, value: { b: 3 } }] })).status).toBe(200);
-      expect(tokens.map(subject)).toEqual(Array(3).fill({ user: { user_id: id } }));
+      expect(tokens.map(subject)).toEqual(Array(3).fill({ format: "opaque", user: { user_id: id } }));
     } finally { globalThis.fetch = original; }
   });
 
@@ -51,7 +51,7 @@ describe("attribute delivery regressions", () => {
     for (const objectType of ["user", "group", "account"] as const) {
       await emitAttributeChangedEvent(env, { userId: "admin", objectType, objectId: "target", changedKeys: [] }, send);
     }
-    expect(tokens.map(subject)).toEqual([{ user: { user_id: "target" } }, { group: { group_id: "target" } }, { account: { account_id: "target" } }]);
+    expect(tokens.map(subject)).toEqual([{ format: "opaque", user: { user_id: "target" } }, { format: "opaque", group: { group_id: "target" } }, { format: "opaque", account: { account_id: "target" } }]);
   });
 
   test("persisted pending rows recover after a crash and concurrent retries claim only once", async () => {

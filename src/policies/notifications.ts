@@ -173,17 +173,27 @@ export async function dispatchPendingEventNotifications(env: Env, nowMs = Date.n
           // Rules stored before the destination check existed are judged
           // here too; a redirect counts as a failed attempt, not a new target.
           assertOutboundHttpsUrl(transport.url, "The webhook URL");
+          const body = JSON.stringify({
+            kind: "policy.event", action: projection.action, eventUuid: projection.event_uuid,
+            occurredAt: projection.created, clientIp: projection.clientIp,
+          });
+          const headers: Record<string, string> = { "content-type": "application/json" };
+          const secret = env.AUTH_SECRET || env.AUDIT_CHAIN_SECRET;
+          if (secret) {
+            const encoder = new TextEncoder();
+            const root = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+            const derived = await crypto.subtle.sign("HMAC", root, encoder.encode("workpass:webhook:notification:v1"));
+            const key = await crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+            const timestamp = Math.floor(nowMs / 1000);
+            const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${timestamp}.${body}`)));
+            const signature = Array.from(mac, (byte) => byte.toString(16).padStart(2, "0")).join("");
+            headers["X-WorkPass-Signature"] = `t=${timestamp},v1=${signature}`;
+          }
           const response = await fetch(transport.url, {
             method: "POST",
             redirect: "manual",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              kind: "policy.event",
-              action: projection.action,
-              eventUuid: projection.event_uuid,
-              occurredAt: projection.created,
-              clientIp: projection.clientIp,
-            }),
+            headers,
+            body,
             signal: AbortSignal.timeout(5_000),
           });
           if (!response.ok) throw new Error(`webhook responded ${response.status}`);

@@ -38,7 +38,7 @@ test("the ID token carries email and profile claims for the scopes that were gra
     response_types: ["code"], scope: "openid profile email" } });
   expect(registration.status).toBe(201);
   const { client_id: clientId } = await registration.json() as { client_id: string };
-  await db.prepare("INSERT OR IGNORE INTO applications (id, slug, name, protocol, binding, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, 'test', '2026-01-01', '2026-01-01')").bind(`app-${clientId}`, `app-${clientId}`, "RP", clientId).run();
+  await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, 1, 'test', '2026-01-01', '2026-01-01')").bind(`app-${clientId}`, `app-${clientId}`, "RP", clientId).run();
   const pkce = await generatePKCEPair();
   const authorize = await call(`/api/auth/oauth2/authorize?${new URLSearchParams({ client_id: clientId,
     redirect_uri: "https://rp.example.test/callback", response_type: "code", scope: "openid profile email",
@@ -53,10 +53,11 @@ test("the ID token carries email and profile claims for the scopes that were gra
     redirect_uri: "https://rp.example.test/callback", code_verifier: pkce.verifier }).toString() });
   expect(token.status).toBe(200);
   const tok = await token.json() as { id_token: string };
-  const idClaims = JSON.parse(atob(tok.id_token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>;
-  expect(idClaims.email).toBe("admin@logout.test");
-  expect(idClaims.email_verified).toBe(true);
-  expect(idClaims.name).toBe("Admin");
-  expect(idClaims.sub).not.toBe("admin@logout.test");
+  const jwks = await call("/api/auth/jwks");
+  expect(jwks.status).toBe(200);
+  const { keys } = await jwks.json() as { keys: Parameters<typeof jwtVerify>[1] };
+  const idClaims = await jwtVerify(tok.id_token, keys);
+  expect(idClaims).toMatchObject({ email: "admin@logout.test", email_verified: true, name: "Admin", sub: expect.any(String) });
+  expect(idClaims?.sub).not.toBe("admin@logout.test");
   sqlite.close();
 });

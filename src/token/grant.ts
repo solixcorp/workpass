@@ -92,7 +92,7 @@ export async function handleTokenExchange(
   // whose just-in-time grant ran out) must not trade a still-live access
   // token for a fresh one. A policy read failure never permits issuance.
   let entitled = false;
-  try { entitled = await userMayUseOidcClient(env, authorized.userId, clientId); }
+  try { entitled = await userMayUseOidcClient(env, authorized.userId, clientId, { requireRegistration: true }); }
   catch { entitled = false; }
   if (!entitled) return reject("invalid_request");
   const user = await ctx.context.internalAdapter.findUserById(authorized.userId);

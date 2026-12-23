@@ -155,6 +155,25 @@ describe("notification webhooks", () => {
     expect(summary).toEqual({ dispatched: 1, skipped: 1 });
     expect(calls.map((call) => call.url)).toEqual(["https://hooks.example.com/events"]);
     expect(calls[0]!.init?.redirect).toBe("manual");
+    expect(new Headers(calls[0]!.init?.headers).has("X-WorkPass-Signature")).toBe(false);
+
+    const publicRule = await db.prepare("SELECT id FROM notification_rules WHERE name = 'public'").first<{ id: string }>();
+    const signatures: string[] = [];
+    for (const secrets of [
+      { AUTH_SECRET: "signing-secret", AUDIT_CHAIN_SECRET: "other-secret" },
+      { AUDIT_CHAIN_SECRET: "signing-secret" },
+      { AUTH_SECRET: "other-secret" },
+    ]) {
+      await db.prepare("INSERT INTO pending_event_notifications (id, rule_id, event_id, attempts, created_at) VALUES (?, ?, ?, 0, '2026-01-01T00:00:00Z')")
+        .bind(crypto.randomUUID(), publicRule!.id, eventId).run();
+      calls = [];
+      await dispatchPendingEventNotifications({ DB: db, ...secrets } as Env, 1_700_000_000_000);
+      expect(calls).toHaveLength(1);
+      signatures.push(new Headers(calls[0]!.init?.headers).get("X-WorkPass-Signature") ?? "");
+    }
+    expect(signatures[0]).toMatch(/^t=1700000000,v1=[0-9a-f]{64}$/);
+    expect(signatures[1]).toBe(signatures[0]);
+    expect(signatures[2]).not.toBe(signatures[0]);
   });
 });
 

@@ -23,7 +23,7 @@
 import type { Env } from "../env";
 import { getObjectAttributes, type AttributeValue } from "../objects/attributes";
 import { getSessionAccountContext } from "../accounts/store";
-import { claimReleaseDecision, userAttributesForSubject } from "./release-policy";
+import { claimReleaseDecision, getClaimReleasePolicy, userAttributesForSubject } from "./release-policy";
 import { entitlementsForSubject } from "../entitlements/store";
 
 export async function entitlementClaimForSubject(env: Env, userId: string | null | undefined, subject: string | undefined): Promise<Record<string, unknown>> {
@@ -166,12 +166,28 @@ export async function groupAttributesClaimForSubject(
 }
 
 /**
+ * Whether the consented OIDC `groups` scope may release directory group names
+ * for this subject. Allowed by default unless a per-application policy row
+ * explicitly sets `allow_group_attributes = 0` (or reading the policy fails).
+ */
+async function groupsScopeAllowed(env: Env, subject: string | undefined): Promise<boolean> {
+  if (!subject) return true;
+  try {
+    const policy = await getClaimReleasePolicy(env, subject);
+    return policy ? policy.allowGroupAttributes : true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Scope-gated claims: released only when the granted scopes include the
- * requesting scope, on top of the fail-closed release gates.
+ * requesting scope.
  *
- * - "groups": the acting user's directory group names. Rides the same gate as
- *   the group-attribute bundle (ENABLE_ATTRIBUTE_CLAIMS and the per-application
- *   `allowGroupAttributes` policy), capped to the same 100-group read.
+ * - "groups": the acting user's directory group names. Decoupled from the
+ *   global ENABLE_ATTRIBUTE_CLAIMS custom-object-attribute gate; released by
+ *   default when the scope was granted unless the per-application
+ *   `allowGroupAttributes` policy explicitly denies it, capped to 100 groups.
  * - "phone": the phone number recorded by the phoneNumber plugin, released with
  *   its verification status per OIDC Core §5.4.
  */
@@ -184,7 +200,7 @@ export async function scopeClaimsForSubject(
 ): Promise<{ [claim: string]: unknown }> {
   if (!userId || !scopes || scopes.length === 0) return {};
   const claims: { [claim: string]: unknown } = {};
-  if (scopes.includes("groups") && (await claimReleaseDecision(env, subject, "groupAttributes"))) {
+  if (scopes.includes("groups") && (await groupsScopeAllowed(env, subject))) {
     const result = await env.DB.prepare(
       `SELECT g.name
        FROM directory_group_members m
@@ -259,10 +275,50 @@ export function samlAttributeNames(env: Env): {
   };
 }
 
+/**
+ * Strip characters forbidden in XML 1.0 (C0 controls other than tab/LF/CR,
+ * U+FFFE, U+FFFF, and unpaired UTF-16 surrogates) and normalize NEL/LS to LF.
+ */
+function sanitizeXml10(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value[i]! + value[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (
+      code <= 0x08 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      continue;
+    }
+    if (code === 0x0085 || code === 0x2028) {
+      out += "\n";
+      continue;
+    }
+    out += value[i]!;
+  }
+  return out;
+}
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function attributeValue(attributes: Record<string, AttributeValue>, key: string): string | null {
   const value = attributes[key];
   if (value === null) return null;
-  return String(value);
+  return sanitizeXml10(String(value));
 }
 
 export async function samlAttributeRelease(
@@ -277,16 +333,18 @@ export async function samlAttributeRelease(
   const attributes: SamlReleasedAttribute[] = [];
   const entitlementClaim = await entitlementClaimForSubject(env, userId, subject);
   if (Array.isArray(entitlementClaim.entitlements)) {
-    for (const value of entitlementClaim.entitlements) attributes.push({ name: "entitlements", value });
+    for (const value of entitlementClaim.entitlements) {
+      attributes.push({ name: "entitlements", value: sanitizeXml10(String(value)) });
+    }
   }
   if (accountClaimsEnabled(env) && sessionToken && sessionId &&
       (await claimReleaseDecision(env, subject, "account"))) {
     const context = await getSessionAccountContext(env, sessionId);
     if (context) {
       attributes.push(
-        { name: names.accountId, value: context.account.id },
-        { name: names.accountName, value: context.account.name },
-        { name: names.accountRole, value: context.role },
+        { name: names.accountId, value: sanitizeXml10(context.account.id) },
+        { name: names.accountName, value: sanitizeXml10(context.account.name) },
+        { name: names.accountRole, value: sanitizeXml10(context.role) },
       );
       if (await claimReleaseDecision(env, subject, "accountAttributes")) {
         const accountAttributes = await getObjectAttributes(env, "account", context.account.id);
@@ -326,7 +384,7 @@ export async function samlAttributeRelease(
       }
     }
   }
-  return attributes.sort((left, right) => left.name.localeCompare(right.name));
+  return attributes.sort((left, right) => compareCodeUnits(left.name, right.name));
 }
 
 /**

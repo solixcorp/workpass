@@ -1,5 +1,7 @@
 import type { Env } from "../env";
 import { hashPassword } from "../auth/password";
+import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
+import { scheduleScimDeactivation } from "../scim/executor";
 
 /**
  * Account Lockdown (modeled after authentik's account lockdown feature,
@@ -61,6 +63,7 @@ export async function performAccountLockdown(input: {
   if (!user) {
     return emptyResult("user_not_found");
   }
+  const snapshot = await appSessionSnapshot(input.env, input.userId).catch(() => null);
 
   // Unusable password: a random secret nobody holds, hashed like any other
   // password so verification always fails without special-casing the login.
@@ -147,6 +150,9 @@ export async function performAccountLockdown(input: {
     // a prior lockdown); the account state is the expected one either way.
     return emptyResult("already_locked");
   }
+  if (snapshot) await logoutUserFromApps(input.env, input.userId, { reason: "account lockdown", snapshot });
+  await db.prepare("DELETE FROM oauth1_access_tokens WHERE user_id = ?").bind(input.userId).run().catch(() => undefined);
+  await scheduleScimDeactivation(input.env, input.userId).catch((error) => console.error("SCIM deactivation scheduling failed", error));
   const lockdownRow = (results[5]?.meta.changes ?? 0) === 1 ? lockdownId : null;
   return {
     status: lockdownRow ? "performed" : "already_locked",

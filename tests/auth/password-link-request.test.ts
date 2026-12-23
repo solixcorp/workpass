@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn,
 } from "@cloudflare/opaque-ts";
@@ -31,6 +31,7 @@ describe("password link request", () => {
   const cookies = new Map<string, string>();
   const pending: Promise<unknown>[] = [];
   const realFetch = globalThis.fetch;
+  afterAll(() => { globalThis.fetch = realFetch; });
   const testExecution = {
     waitUntil(promise: Promise<unknown>) { pending.push(promise); },
     passThroughOnException() {},
@@ -308,5 +309,4 @@ describe("password link request", () => {
     expect(await expired!.json()).toEqual(challengeBody);
   });
 
-  test("email delivery stub is restored", () => { globalThis.fetch = realFetch; });
 });

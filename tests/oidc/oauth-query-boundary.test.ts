@@ -69,6 +69,7 @@ test("signed login handoff resumes only through the external policy gate", async
   const clientId = created.client.clientId;
   sqlite.query('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').run(clientId);
   await call("/api/admin/applications", { slug: "wiki", name: "Wiki", protocol: "oidc", binding: clientId });
+  sqlite.query("UPDATE applications SET enabled = 1 WHERE protocol = 'oidc' AND binding = ?").run(clientId);
   const group = (await (await call("/api/admin/directory-groups", { name: "sales", description: "" })).json() as any).group;
   // Assignment endpoint uses PUT.
   const assignment = async (mode: string, groups?: string[]) => {

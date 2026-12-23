@@ -125,8 +125,9 @@ describe("OAuth 1.0a server end to end", () => {
     // 2. Browser authorization: approve with the signed-in session.
     const authorize = await call(`/api/oauth1/authorize?oauth_token=${temp.oauth_token}`);
     expect(authorize.status).toBe(200);
+    expect((await call("/api/oauth1/authorize/approve", { method: "POST", form: new URLSearchParams({ oauth_token: temp.oauth_token!, decision: "approve" }).toString() })).status).toBe(403);
     const approve = await call("/api/oauth1/authorize/approve", {
-      method: "POST", form: new URLSearchParams({ oauth_token: temp.oauth_token!, decision: "approve" }).toString(), redirect: "manual",
+      method: "POST", headers: { Origin: "http://127.0.0.1:8787" }, form: new URLSearchParams({ oauth_token: temp.oauth_token!, decision: "approve" }).toString(), redirect: "manual",
     });
     expect(approve.status).toBe(200);
     // The verifier is delivered on the out-of-band page.

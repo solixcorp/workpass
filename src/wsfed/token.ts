@@ -1,9 +1,11 @@
 /**
  * WS-Federation passive sign-in for the profile documented in
  * docs/design/wsfed-profile.md: a bearer SAML 1.1 token wrapped in a
- * WS-Trust RequestSecurityTokenResponse, posted to the registered reply URL.
- * The XML is produced canonically by construction with the same rules as the
- * SAML 2.0 response builder, using the shared identity-provider signing pair.
+ * WS-Trust RequestSecurityTokenResponse, posted to the registered reply URL
+ * as raw XML in `wresult` alongside `wa=wsignin1.0` per WS-Federation 1.2
+ * §13.2.2. The XML is produced canonically by construction with the same rules
+ * as the SAML 2.0 response builder, using the shared identity-provider signing
+ * pair.
  */
 
 import { escapeSamlAttribute, escapeSamlText, escapeSamlXml } from "../saml/request-binding";
@@ -39,6 +41,8 @@ export interface WsfedSignInParams {
   identity: { nameId: string };
   signing: WsfedSigningMaterial;
   now?: Date;
+  /** Per-application token lifetime override in seconds (defaults to 300s). */
+  lifetimeSeconds?: number;
   /**
    * Attribute release (active account, custom user attributes), built with
    * `samlAttributeRelease` and delivered in a SAML 1.1 AttributeStatement.
@@ -59,15 +63,19 @@ function generateId(prefix: string): string {
   return value;
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * Build the SAML 1.1 attribute statement for released claims. Every
  * attribute lives in the release namespace and carries an escaped simple
- * string value; callers pass attributes already sorted by name so the built
- * bytes stay canonical.
+ * string value; attributes and XML attributes (`AttributeName` before
+ * `AttributeNamespace`) are emitted in canonical code-unit order.
  */
 function buildAttributeStatement(release: NonNullable<WsfedSignInParams["attributeRelease"]>): string {
   if (release.attributes.length === 0) return "";
-  const entries = [...release.attributes].sort((left, right) => left.name.localeCompare(right.name));
+  const entries = [...release.attributes].sort((left, right) => compareCodeUnits(left.name, right.name));
   return (
     `<saml:AttributeStatement>` +
     `<saml:Subject>` +
@@ -76,7 +84,7 @@ function buildAttributeStatement(release: NonNullable<WsfedSignInParams["attribu
     entries
       .filter((attribute, index) => index === 0 || entries[index - 1]!.name !== attribute.name)
       .map((attribute) =>
-        `<saml:Attribute AttributeNamespace="${escapeSamlAttribute(release.namespace)}" AttributeName="${escapeSamlAttribute(attribute.name)}">` +
+        `<saml:Attribute AttributeName="${escapeSamlAttribute(attribute.name)}" AttributeNamespace="${escapeSamlAttribute(release.namespace)}">` +
         entries.filter((entry) => entry.name === attribute.name).map((entry) =>
           `<saml:AttributeValue>${escapeSamlText(entry.value)}</saml:AttributeValue>`).join("") +
         `</saml:Attribute>`,
@@ -89,17 +97,21 @@ function buildAttributeStatement(release: NonNullable<WsfedSignInParams["attribu
 /**
  * Build and sign the complete RequestSecurityTokenResponse (wresult). The
  * assertion carries the enveloped signature over the assertion minus the
- * Signature element, exactly like the SAML 2.0 builder.
+ * Signature element, with expanded non-self-closing elements inside SignedInfo
+ * so Exclusive XML Canonicalization verifies in xml-crypto and WS-Fed RPs.
  */
 export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise<{ wresult: string; postPage: string; scriptNonce: string }> {
   const now = params.now ?? new Date();
+  const lifetimeSeconds = params.lifetimeSeconds ?? 5 * 60;
   const issueInstant = formatSaml11Instant(now);
   const notBefore = formatSaml11Instant(new Date(now.getTime() - 30_000));
-  const notOnOrAfter = formatSaml11Instant(new Date(now.getTime() + 5 * 60_000));
+  const notOnOrAfter = formatSaml11Instant(new Date(now.getTime() + lifetimeSeconds * 1000));
   const assertionId = generateId("id");
   const attributeStatement = params.attributeRelease ? buildAttributeStatement(params.attributeRelease) : "";
 
-  const coreAssertion =
+  // SAML 1.1 places Signature last. Use the same canonical bytes on both
+  // sides of that insertion when hashing and when emitting the assertion.
+  const assertionContent =
     `<saml:Assertion xmlns:saml="${SAML11_URN}" AssertionID="${assertionId}" IssueInstant="${issueInstant}" Issuer="${escapeSamlAttribute(params.signing.entityId)}" MajorVersion="1" MinorVersion="1">` +
     `<saml:Conditions NotBefore="${notBefore}" NotOnOrAfter="${notOnOrAfter}">` +
     `<saml:AudienceRestrictionCondition><saml:Audience>${escapeSamlText(params.realm)}</saml:Audience></saml:AudienceRestrictionCondition>` +
@@ -110,8 +122,9 @@ export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise
     `<saml:NameIdentifier Format="${NAMEID_EMAIL_URN}">${escapeSamlText(params.identity.nameId)}</saml:NameIdentifier>` +
     `<saml:SubjectConfirmation><saml:ConfirmationMethod>urn:oasis:names:tc:SAML:1.0:cm:bearer</saml:ConfirmationMethod></saml:SubjectConfirmation>` +
     `</saml:Subject>` +
-    `</saml:AuthenticationStatement>` +
-    `</saml:Assertion>`;
+    `</saml:AuthenticationStatement>`;
+  const assertionEnd = `</saml:Assertion>`;
+  const coreAssertion = assertionContent + assertionEnd;
 
   const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(coreAssertion));
   let digestBinary = "";
@@ -120,14 +133,14 @@ export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise
 
   const signedInfo =
     `<ds:SignedInfo xmlns:ds="${DS_URN}">` +
-    `<ds:CanonicalizationMethod Algorithm="${C14N_URN}"/>` +
-    `<ds:SignatureMethod Algorithm="${RSA_SHA256_URN}"/>` +
+    `<ds:CanonicalizationMethod Algorithm="${C14N_URN}"></ds:CanonicalizationMethod>` +
+    `<ds:SignatureMethod Algorithm="${RSA_SHA256_URN}"></ds:SignatureMethod>` +
     `<ds:Reference URI="#${assertionId}">` +
     `<ds:Transforms>` +
-    `<ds:Transform Algorithm="${ENVELOPED_TRANSFORM_URN}"/>` +
-    `<ds:Transform Algorithm="${C14N_URN}"/>` +
+    `<ds:Transform Algorithm="${ENVELOPED_TRANSFORM_URN}"></ds:Transform>` +
+    `<ds:Transform Algorithm="${C14N_URN}"></ds:Transform>` +
     `</ds:Transforms>` +
-    `<ds:DigestMethod Algorithm="${SHA256_DIGEST_URN}"/>` +
+    `<ds:DigestMethod Algorithm="${SHA256_DIGEST_URN}"></ds:DigestMethod>` +
     `<ds:DigestValue>${digestValue}</ds:DigestValue>` +
     `</ds:Reference>` +
     `</ds:SignedInfo>`;
@@ -151,7 +164,7 @@ export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise
 
   // The enveloped-signature transform removes exactly this element, so the
   // relying party recomputes the digest over coreAssertion's canonical form.
-  const signedAssertion = coreAssertion.replace("</saml:AuthenticationStatement>", `</saml:AuthenticationStatement>${signature}`);
+  const signedAssertion = assertionContent + signature + assertionEnd;
 
   const wresult =
     `<t:RequestSecurityTokenResponse xmlns:t="${TRUST_URN}">` +
@@ -173,10 +186,6 @@ export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise
 }
 
 function buildSignInPostPage(params: WsfedSignInParams, wresult: string, nonce: string): string {
-  const encoded = new TextEncoder().encode(wresult);
-  let wresultBinary = "";
-  for (const byte of encoded) wresultBinary += String.fromCharCode(byte);
-  const base64Wresult = btoa(wresultBinary);
   // HTML attribute context: quotes must be escaped too (wctx is caller-chosen).
   const reply = escapeSamlXml(params.replyUrl);
   const ctx = params.wctx === null
@@ -187,7 +196,8 @@ function buildSignInPostPage(params: WsfedSignInParams, wresult: string, nonce: 
     '<html lang="en"><head><meta charset="utf-8"/><title>Continue to your application</title>',
     "</head><body>",
     `<form method="post" action="${reply}">`,
-    `<input type="hidden" name="wresult" value="${escapeSamlXml(base64Wresult)}"/>`,
+    '<input type="hidden" name="wa" value="wsignin1.0"/>',
+    `<input type="hidden" name="wresult" value="${escapeSamlXml(wresult)}"/>`,
     ctx,
     "<noscript><button type=\"submit\">Continue</button></noscript>",
     "</form>",

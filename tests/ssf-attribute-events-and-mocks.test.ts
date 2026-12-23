@@ -80,7 +80,7 @@ describe("SSF attribute-change event", () => {
       expect(Object.keys(claims.events as Record<string, unknown>)).toEqual([ATTRIBUTE_CHANGED_EVENT_TYPE]);
       const event = (claims.events as Record<string, Record<string, unknown>>)[ATTRIBUTE_CHANGED_EVENT_TYPE]!;
       expect(event).toEqual({ object_type: "user", object_id: "u1", changed_keys: ["team", "level"] });
-      expect(claims.sub_id).toEqual({ user: { user_id: "u1" } });
+      expect(claims.sub_id).toEqual({ format: "opaque", user: { user_id: "u1" } });
     } finally {
       restoreFetch();
     }

@@ -3,6 +3,7 @@ import { ensureSsfSigningKey, importSsfPrivateKey } from "./keys";
 import { deliverPush } from "./push";
 import type { Env } from "../env";
 import { looksSealed, sealString, unsealString } from "../crypto/sealed";
+import { assertOutboundHttpsUrl } from "../delivery/outbound";
 
 /**
  * Outbound SSF dispatch: events are signed with the platform RS256 key,
@@ -154,7 +155,7 @@ function issuerFor(env: Env): string {
 }
 
 function validateEndpoint(endpoint: string): string {
-  const url = new URL(endpoint);
+  const url = assertOutboundHttpsUrl(endpoint, "Recipient endpoint");
   if (url.protocol !== "https:" || url.username || url.password || url.hash) {
     throw new Error("Recipient endpoint must be a https URL without credentials or fragment");
   }

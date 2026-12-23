@@ -23,10 +23,13 @@ import {
 import { buildWsfedSignInResult } from "./token";
 import { redirectToSignIn } from "../pages/sso-login";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
-import { userMustUseMfa } from "../mfa/policy";
+import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
+import { usableSecondFactors } from "../security/step-up";
+import { requestClientIp } from "../security/rate-budget";
 import { loadSamlIdpSigningMaterial } from "../saml/protocol-routes";
 import { postPageCsp } from "../saml/post-page";
 import { issuanceAllowed } from "../security/issuance-guard";
+import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { digestVisitorId } from "../security/fingerprint";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { claimNamespace, samlAttributeRelease } from "../claims/protocol-claims";
@@ -34,6 +37,8 @@ import {
   evaluateAppAccess,
   loadAppAccessPolicy,
   policyTtlSeconds,
+  recordAppIssuance,
+  type AppAccessPolicy,
 } from "../access/policies";
 
 export const WSFED_SIGNIN_PATH = "/wsfed/signin";
@@ -46,6 +51,20 @@ const MAX_CTX_BYTES = 256;
 const WA_SIGNIN = "wsignin1.0";
 const WA_SIGNOUT = "wsignout1.0";
 const WA_SIGNOUT_CLEANUP = "wsignoutcleanup1.0";
+
+function defaultEmptyPolicy(subject: string): AppAccessPolicy {
+  return {
+    subject,
+    allowedMethods: "password,passkey",
+    sessionTtlSeconds: null,
+    bypassWindowSeconds: 28800,
+    enforcementMode: "enforce",
+    requireMfa: false,
+    mfaMethods: [],
+    groups: [],
+    requiredAccount: null,
+  };
+}
 
 export const wsfedAdminRoutes = new Hono<{ Bindings: Env }>();
 
@@ -187,29 +206,39 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     // A deactivated account or an open step-up challenge withholds the token,
     // the same answer as an unmet MFA requirement.
     if (!(await issuanceAllowed(context.env, session))) return rejectSignin(context, "step-up-or-inactive");
+    const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+    if (geoViolation) return geoViolation;
     const email = session.user.email;
     if (!email || email.length > 256) return rejectSignin(context, "no-nameid");
-    // The per-application access policy: group gating plus per-app MFA
-    // requirement, evaluated against the signed-in user.
-    if (userMustUseMfa(context.env, session.user as { role?: unknown }) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
+    // Self-enrolled second factors and global MFA requirements apply identically to OIDC/SAML.
+    const sessionUser = session.user as { id: string; role?: unknown };
+    const usable = await usableSecondFactors(context.env, sessionUser.id);
+    const holdsFactor = heldSecondFactors(usable).length > 0;
+    if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
       return rejectSignin(context, "mfa-required");
     }
     const policySubject = `wsfed:${party.realm}`;
-    if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return rejectSignin(context, "external-organization-restricted");
+    if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) {
+      return rejectSignin(context, "external-organization-restricted");
+    }
     const location = await locationGate(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject });
     if (!location.allowed) return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
     const policy = await loadAppAccessPolicy(context.env, policySubject);
-    if (policy) {
-      if (policy.requireMfa) {
-        const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
-        if (!satisfied) {
-          if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods);
-          return rejectSignin(context, "mfa-required");
-        }
+    if (policy?.requireMfa) {
+      const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
+      if (!satisfied) {
+        if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods);
+        return rejectSignin(context, "mfa-required");
       }
-      const evaluation = await evaluateAppAccess(context.env, policy, session.user.id);
-      if (!evaluation.allowed) return rejectSignin(context, "app-policy-denied");
     }
+    const evaluation = await evaluateAppAccess(
+      context.env,
+      policy ?? defaultEmptyPolicy(policySubject),
+      session.user.id,
+      { clientIp: requestClientIp(context.req.raw) },
+    );
+    if (!evaluation.allowed) return rejectSignin(context, "app-policy-denied");
+
     const authenticatedAt = new Date(session.session?.createdAt);
     if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt.getTime() > now.getTime() + 2 * 60_000) {
       return rejectSignin(context, "invalid-session-time");
@@ -227,7 +256,7 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       wsfedSessionToken(session),
       sessionUserId(session),
       session.user.id,
-      `wsfed:${party.realm}`,
+      policySubject,
     );
     const issued = await buildWsfedSignInResult({
       wctx,
@@ -236,11 +265,12 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       identity: { nameId: email },
       signing,
       now,
+      lifetimeSeconds: policy ? policyTtlSeconds(policy, 5 * 60) : undefined,
       attributeRelease: releasedAttributes.length > 0
         ? { namespace: claimNamespace(context.env), attributes: releasedAttributes }
         : undefined,
     });
-    await (await import("../access/policies")).recordAppIssuance(
+    await recordAppIssuance(
       context.env,
       policySubject,
       session.user.id,

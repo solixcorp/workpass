@@ -15,7 +15,7 @@ export interface TestD1 {
 export function createTestD1(): TestD1 {
   const sqlite = new Database(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
-  const MUTATION = /^(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM)\b/i;
+  const MUTATION = /^(?:WITH\b[\s\S]*?\b(?:INSERT|UPDATE|DELETE|REPLACE)\b|(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM)\b)/i;
 
   type Statement = {
     bind: (...args: unknown[]) => Promise<unknown>;
@@ -27,8 +27,9 @@ export function createTestD1(): TestD1 {
   };
 
   const execute = (sql: string, params: unknown[]) => {
-    const statement = sqlite.prepare(sql);
-    if (!MUTATION.test(sql) || /\bRETURNING\b/i.test(sql)) {
+    const normalizedSql = sql.trimStart();
+    const statement = sqlite.prepare(normalizedSql);
+    if (!MUTATION.test(normalizedSql) || /\bRETURNING\b/i.test(normalizedSql)) {
       const results = statement.all(...(params as never[])) as Record<string, unknown>[];
       return { success: true, results, meta: { changes: 0, last_row_id: 0 } };
     }

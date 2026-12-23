@@ -98,8 +98,17 @@ describe("second factor owed by a password-only session", () => {
     expect(codes.status).toBe(200);
     expect(((await codes.json()) as { backupCodes: string[] }).backupCodes.length).toBeGreaterThan(5);
     // A passkey sign-in's proof satisfies the issuance gate.
-    expect(await recordSessionMfaProof(h.env, h.admin.token(), userId, "passkey")).toBeTrue();
-    expect(await checkOidcAccess(h.env, await workpassClientId(h.env), { user: { id: userId }, session: { token: h.admin.token() } })).toBeNull();
+    const sessionToken = h.admin.token();
+    const session = { user: { id: userId }, session: { token: sessionToken } };
+    const clientId = await workpassClientId(h.env);
+    expect(await recordSessionMfaProof(h.env, sessionToken, userId, "passkey")).toBeTrue();
+    expect(await checkOidcAccess(h.env, clientId, session)).toBeNull();
+
+    // The same proof leaves a separate risk challenge pending.
+    expect(await openStepUpChallenge({ env: h.env, sessionToken, userId, reasons: ["untrusted_device"], requestPath: "/api/auth/passkey/verify-authentication" })).toBeTrue();
+    const blocked = await checkOidcAccess(h.env, clientId, session);
+    expect(blocked?.status).toBe(403);
+    expect(await blocked?.json()).toEqual({ error: "access_denied", reason: "step_up_required" });
   });
 });
 

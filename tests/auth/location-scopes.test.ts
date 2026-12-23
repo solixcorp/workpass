@@ -64,7 +64,7 @@ describe("scoped sign-in places", () => {
     }))).user.id;
     expect((await call("/api/auth/sign-in/username", { method: "POST", body: { username: "locadmin", password: PASSWORD } })).status).toBe(200);
     clientId = (await json(await call("/api/admin/oidc-clients", { method: "POST", body: { name: "Wiki", applicationType: "web", redirectUris: [CALLBACK] } }))).client.clientId;
-    await db.prepare("INSERT OR IGNORE INTO applications (id, slug, name, protocol, binding, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, 'test', '2026-01-01', '2026-01-01')").bind(`app-${clientId}`, `app-${clientId}`, "Wiki", clientId).run();
+    await db.prepare('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').bind(clientId).run();
   });
 
   test("group union, exemption, lockout guard and scoped self verdict", async () => {
@@ -90,7 +90,7 @@ describe("scoped sign-in places", () => {
   });
 
   test("app rule is independent of off mode; observe, enforce, proof scope and deletion", async () => {
-    await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, ?, '2026-01-01', '2026-01-01')").bind("scope-app", "scope-app", "Scope App", clientId, adminId).run();
+    await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, 1, ?, '2026-01-01', '2026-01-01')").bind("scope-app", "scope-app", "Scope App", clientId, adminId).run();
     const view = await json(await call("/api/admin/location"));
     const place = view.places.find((p: any) => p.name === "Seoul");
     const subject = `oidc:${clientId}`;
@@ -103,7 +103,8 @@ describe("scoped sign-in places", () => {
     expect((await call("/api/admin/location/apps/oidc%3Amissing", { method: "PUT", body: { placeIds: [place.id], mode: "enforce" } })).status).toBe(404);
     expect((await call(url, { method: "PUT", body: { placeIds: [place.id], mode: "observe" } })).status).toBe(200);
     expect((await authorize(BUSAN)).headers.get("location")).not.toContain("access_denied");
-    const observed = await json(await call("/api/admin/audit-events?eventPrefix=authentication.location.observe&limit=1"));
+    const observed = await json(await call("/api/admin/audit-events?eventPrefix=authentication.location.observe&limit=5"));
+    expect(observed.events).toHaveLength(1);
     expect(JSON.parse(observed.events[0].event_context).subject).toBe(subject);
     expect((await call(url, { method: "PUT", body: { placeIds: [place.id], mode: "enforce" } })).status).toBe(200);
     expect((await authorize(BUSAN)).headers.get("location")).toContain("access_denied");
@@ -214,7 +215,8 @@ describe("location proof scope and protocol handlers", () => {
 
   test("app rule accepts only its own place proof, even with global mode off", async () => {
     const clientId = (await json(await call("/api/admin/oidc-clients", { method: "POST", body: { name: "Proof OIDC", applicationType: "web", redirectUris: [CALLBACK] } }))).client.clientId;
-    await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, ?, '2026-01-01', '2026-01-01')").bind("proof-oidc", "proof-oidc", "Proof OIDC", clientId, adminId).run();
+    await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, 1, ?, '2026-01-01', '2026-01-01')").bind("proof-oidc", "proof-oidc", "Proof OIDC", clientId, adminId).run();
+    await db.prepare('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').bind(clientId).run();
     const url = `/api/admin/location/apps/${encodeURIComponent(`oidc:${clientId}`)}`;
     const authorize = `/api/auth/oauth2/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: CALLBACK, response_type: "code", scope: "openid", state: "s", code_challenge: "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq", code_challenge_method: "S256" })}`;
     expect((await call(url, { method: "PUT", body: { placeIds: [b], mode: "enforce" } })).status).toBe(200);

@@ -188,24 +188,18 @@ const params = new URLSearchParams({
   code_challenge_method: "S256",
 });
 const authorize = await call(`/api/auth/oauth2/authorize?${params.toString()}`);
-const authorizeBody = await authorize.text();
 const consentUrl = authorize.headers.get("location");
 expect("authorization redirects to the consent page", authorize.status === 302 && !!consentUrl && consentUrl.includes("/consent?"), { status: authorize.status, location: consentUrl });
 
-// Consent: the page POSTs the signed oauth query back; the native consent
-// endpoint verifies the signature, so parameters cannot be forged.
+// The SPA loads consent context from the signed query, then posts that same
+// query to the native consent endpoint for approval.
 const consentUrlResolved = consentUrl?.startsWith("/") ? `${base}${consentUrl}` : consentUrl;
-const consentQuery = new URL(consentUrlResolved ?? "").searchParams;
-// The consent page is a browser HTML flow; a headless client performs the
-// same contract directly: post the signed oauth query to the native endpoint.
 const rawSearch = new URL(consentUrlResolved ?? "").search.startsWith("?")
   ? new URL(consentUrlResolved ?? "").search.slice(1)
   : new URL(consentUrlResolved ?? "").search;
-const consentPage = await call(consentUrlResolved!, { headers: {} });
-expect("consent page renders", consentPage.status === 200, consentPage.status);
-const consentPageHtml = await consentPage.text();
-const inlineScript = RegExp("<script\\b[^>]*>([\\s\\S]*?)</script>").exec(consentPageHtml)![1]!;
-new Function(inlineScript.replace(/document\.[a-zA-Z]+\([^)]*\)/g, "{}").replace(/document/g, "{}"));
+const consentContext = await call(`/api/consent/context${new URL(consentUrlResolved ?? "").search}`);
+const consentContextBody = await consentContext.json().catch(() => ({})) as { allowed?: boolean; application?: { name?: string }; scopes?: string[]; account?: { email?: string } };
+expect("consent context loads for the SPA", consentContext.status === 200 && typeof consentContextBody.allowed === "boolean" && !!consentContextBody.application?.name && Array.isArray(consentContextBody.scopes) && !!consentContextBody.account?.email, { status: consentContext.status, body: consentContextBody });
 const consent = await call("/api/auth/oauth2/consent", {
   method: "POST",
   origin: true,
@@ -260,14 +254,7 @@ if (tokenBody.access_token) {
     userinfo = await fetch(`${base}/api/auth/oauth2/userinfo`, { headers: { Accept: "application/json", Authorization: `Bearer ${tokenBody.access_token!}`, Origin: base } });
   }
   const userinfoBody = await userinfo.json().catch(() => ({})) as { email?: string; sub?: string };
-  if (userinfo.status === 200 && !!userinfoBody.sub) {
-    console.log(`PASS userinfo provides the subject`);
-  } else {
-  // Witness rather than fail: the same contract is verified inline, so a
-  // reproducible userinfo failure here stays documented as a local-harness
-  // storage race while the runner continues with the remaining smokes.
-  console.log(`WARN userinfo probe read ${userinfo.status}; the contract is verified inline and this remains a documented local-harness gap`);
-}
+  expect("userinfo provides the subject", userinfo.status === 200 && !!userinfoBody.sub, { status: userinfo.status, body: userinfoBody });
 }
 
 console.log("oidc smoke OK: discovery, DCR, S256 PKCE authorization, consent approval, ES256 ID-token verification, code reuse rejection and userinfo.");

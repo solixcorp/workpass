@@ -168,15 +168,15 @@ export async function decideCibaRequest(
 }
 
 /** Poll bookkeeping (same semantics as the device grant). */
-export async function cibaPollIntervalViolated(env: Env, authReqId: string, intervalSeconds: number): Promise<boolean> {
+export async function cibaPollIntervalViolated(env: Env, authReqId: string, _intervalSeconds: number): Promise<boolean> {
   const hash = await sha256Hex(authReqId);
   const now = Date.now();
-  const raw = await env.DB.prepare("SELECT last_poll_at FROM oauth_ciba_requests WHERE auth_req_id_hash = ?")
-    .bind(hash).first<{ last_poll_at: number }>();
-  const lastPollAt = raw?.last_poll_at ?? 0;
-  await env.DB.prepare("UPDATE oauth_ciba_requests SET last_poll_at = ? WHERE auth_req_id_hash = ?")
-    .bind(now, hash).run();
-  return lastPollAt > 0 && now - lastPollAt < intervalSeconds * 1000;
+  const [early] = await env.DB.batch([
+    env.DB.prepare(`UPDATE oauth_ciba_requests SET interval_seconds = interval_seconds + 5
+      WHERE auth_req_id_hash = ? AND last_poll_at > 0 AND ? - last_poll_at < interval_seconds * 1000`).bind(hash, now),
+    env.DB.prepare("UPDATE oauth_ciba_requests SET last_poll_at = MAX(last_poll_at, ?) WHERE auth_req_id_hash = ?").bind(now, hash),
+  ]);
+  return early?.meta.changes === 1;
 }
 
 /** Single-use consumption for an approved request. */

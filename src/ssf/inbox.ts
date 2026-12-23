@@ -1,9 +1,7 @@
 import type { Inbox } from "./push";
 import type { SetClaims } from "./set";
 
-/** Each row is both the replay record and durable pending processing job.
- * Processing is intentionally separate; receiving an event has no side effect
- * on an account until a trusted, event-specific handler is implemented. */
+/** Each row is both the replay record and durable pending processing job. */
 export async function ensureSsfInboxTable(db: D1Database): Promise<void> {
   await db.prepare(`CREATE TABLE IF NOT EXISTS ssf_inbox (
     stream_id TEXT NOT NULL, issuer TEXT NOT NULL, jti TEXT NOT NULL,
@@ -29,11 +27,27 @@ export function createSsfInbox(db: D1Database): Inbox {
         VALUES (?, ?, ?, ?, ?, 'pending', ?) ON CONFLICT DO NOTHING`)
         .bind(streamId, claims.iss, claims.jti, hash, token, Math.floor(Date.now() / 1000)).run();
       if (!result.success || typeof result.meta?.changes !== "number") throw new Error("Inbox storage failed");
-      if (result.meta.changes === 1) return "inserted";
-      const existing = await db.prepare("SELECT token_hash FROM ssf_inbox WHERE stream_id = ? AND issuer = ? AND jti = ?")
-        .bind(streamId, claims.iss, claims.jti).first<{ token_hash: string }>();
-      if (!existing || existing.token_hash !== hash) throw new Error("Event identifier conflict");
-      return "duplicate";
+      if (result.meta.changes !== 1) {
+        const existing = await db.prepare("SELECT token_hash, state FROM ssf_inbox WHERE stream_id = ? AND issuer = ? AND jti = ?")
+          .bind(streamId, claims.iss, claims.jti).first<{ token_hash: string; state: string }>();
+        if (!existing || existing.token_hash !== hash) throw new Error("Event identifier conflict");
+        if (existing.state !== "pending") return "duplicate";
+      }
+      const eventType = Object.keys(claims.events)[0];
+      if (eventType === "https://schemas.openid.net/secevent/caep/event-type/session-revoked" ||
+          eventType === "https://schemas.openid.net/secevent/caep/event-type/credential-change") {
+        const subject = claims.sub_id;
+        const nested = subject.user && typeof subject.user === "object" ? subject.user as Record<string, unknown> : subject;
+        const id = typeof nested.user_id === "string" ? nested.user_id : typeof nested.id === "string" ? nested.id : null;
+        const email = typeof nested.email === "string" ? nested.email : null;
+        if (id || email) {
+          await db.batch([
+            db.prepare('DELETE FROM "session" WHERE "userId" IN (SELECT id FROM "user" WHERE (? IS NOT NULL AND id = ?) OR (? IS NOT NULL AND lower(email) = lower(?))) AND EXISTS (SELECT 1 FROM ssf_inbox WHERE stream_id = ? AND issuer = ? AND jti = ? AND state = \'pending\')').bind(id, id, email, email, streamId, claims.iss, claims.jti),
+            db.prepare("UPDATE ssf_inbox SET state = 'processed' WHERE stream_id = ? AND issuer = ? AND jti = ? AND state = 'pending'").bind(streamId, claims.iss, claims.jti),
+          ]);
+        }
+      }
+      return result.meta.changes === 1 ? "inserted" : "duplicate";
     },
   };
 }

@@ -95,6 +95,28 @@ describe("merged OIDC release", () => {
     } } as D1Database;
     expect(await invoke({ ...env, DB: policyFailureDb }, "app-1")).toEqual({});
   });
+  test("releases active-account and account-attributes on userInfo when jwt carries sid", async () => {
+    const env = await seededEnv({ account: true, attributes: true });
+    await setObjectAttributes(env, "account", "acc-1", { tier: "enterprise" }, "u1");
+    const ext = claimReleaseExtension(env).claims!;
+    const withSid = await ext.userInfo!({
+      user: { id: "u1" },
+      client: { clientId: "app-1" },
+      scopes: ["openid"],
+      jwt: { sid: "sess-1" },
+    } as never);
+    expect(withSid).toMatchObject({
+      "https://auth.example.test/claims/active-account": { id: "acc-1", name: "platform", role: "admin" },
+      "https://auth.example.test/claims/account-attributes": { tier: "enterprise" },
+    });
+    const withoutSid = await ext.userInfo!({
+      user: { id: "u1" },
+      client: { clientId: "app-1" },
+      scopes: ["openid"],
+    } as never);
+    expect(withoutSid).not.toHaveProperty("https://auth.example.test/claims/active-account");
+    expect(withoutSid).not.toHaveProperty("https://auth.example.test/claims/account-attributes");
+  });
   test("combines both claims, keyed per surface", async () => {
     const env = await seededEnv({ account: true, attributes: true });
     const claims = await oidcClaimRelease(env, "sess-1", "u1");
@@ -121,6 +143,28 @@ describe("SAML attribute release", () => {
     expect(attributes.map((attribute) => attribute.name)).toEqual(
       attributes.map((attribute) => attribute.name),
     );
+  });
+
+  test("sanitizes invalid XML 1.0 characters and normalizes NEL/LS", async () => {
+    const env = await seededEnv({ account: false, attributes: true });
+    await setObjectAttributes(
+      env,
+      "user",
+      "u1",
+      {
+        clean: "a\tb\nc\rd\u0000\u0008\u000b\u000c\u000e\u001f\ufffe\uffff\ud800x\udc00end",
+        lines: "x\u0085y\u2028z",
+        emoji: "ok😀!",
+      },
+      "u1",
+    );
+    const attributes = await samlAttributeRelease(env, null, null, "u1");
+    const names = samlAttributeNames(env);
+    expect(attributes).toEqual([
+      { name: `${names.attributePrefix}/clean`, value: "a\tb\nc\rdxend" },
+      { name: `${names.attributePrefix}/emoji`, value: "ok😀!" },
+      { name: `${names.attributePrefix}/lines`, value: "x\ny\nz" },
+    ]);
   });
 });
 
@@ -178,29 +222,38 @@ describe("scope-gated claims", () => {
     expect(await scopeClaimsForSubject(env, "u1", undefined, ["phone"], { id: "u1" })).toEqual({});
   });
 
-  test("releases directory group names only through the group-attribute gate", async () => {
-    const env = await seededWithGroups({ attributes: true });
+  test("releases directory group names by default when ENABLE_ATTRIBUTE_CLAIMS is unset", async () => {
+    const env = await seededWithGroups({ attributes: false });
     expect(await scopeClaimsForSubject(env, "u1", undefined, ["groups"], null)).toEqual({
       groups: ["platform-dev"],
     });
-  });
-
-  test("fails closed without the attribute flag", async () => {
-    const env = await seededWithGroups({ attributes: false });
-    expect(await scopeClaimsForSubject(env, "u1", undefined, ["groups"], null)).toEqual({});
+    expect(await scopeClaimsForSubject(env, "u1", undefined, ["profile"], null)).toEqual({});
   });
 
   test("a per-application policy denying group attributes suppresses the groups claim", async () => {
-    const env = await seededWithGroups({ attributes: true });
+    const env = await seededWithGroups({ attributes: false });
     await upsertClaimReleasePolicy(
       env,
       { subject: "oidc:app-1", allowAccountClaims: false, allowUserAttributes: false, allowGroupAttributes: false },
       "admin-1",
     );
     expect(await scopeClaimsForSubject(env, "u1", "oidc:app-1", ["groups"], null)).toEqual({});
-    // Other subjects keep the flag-only default.
+    // Other subjects keep the default release for the consented groups scope.
     expect(await scopeClaimsForSubject(env, "u1", "oidc:app-2", ["groups"], null)).toEqual({
       groups: ["platform-dev"],
     });
+  });
+
+  test("fails closed for groups scope when policy lookup throws", async () => {
+    const env = await seededWithGroups({ attributes: false });
+    const db = env.DB;
+    const failingDb = {
+      ...db,
+      prepare(sql: string) {
+        if (sql.includes("FROM claim_release_policies")) throw new Error("policy unavailable");
+        return db.prepare(sql);
+      },
+    } as D1Database;
+    expect(await scopeClaimsForSubject({ ...env, DB: failingDb }, "u1", "oidc:app-1", ["groups"], null)).toEqual({});
   });
 });

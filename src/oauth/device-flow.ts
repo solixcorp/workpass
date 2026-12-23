@@ -171,18 +171,16 @@ export async function decideDeviceGrant(
   return result.meta.changes === 1;
 }
 
-/** Poll bookkeeping: returns "deny" when the poll is faster than the interval. */
-export async function deviceGrantPollIntervalViolated(env: Env, deviceCode: string, intervalSeconds: number): Promise<boolean> {
+/** Check the persisted interval and back off each early poll in the same transaction. */
+export async function deviceGrantPollIntervalViolated(env: Env, deviceCode: string, _intervalSeconds: number): Promise<boolean> {
+  const hash = await sha256Hex(deviceCode);
   const now = Date.now();
-  const raw = await env.DB.prepare("SELECT last_poll_at FROM oauth_device_grants WHERE device_code_hash = ?")
-    .bind(await sha256Hex(deviceCode)).first<{ last_poll_at: number }>();
-  const lastPollAt = raw?.last_poll_at ?? 0;
-  // RFC 8628 §3.5: must not poll before interval has elapsed; a client that
-  // polls early twice gets slow_down. The first early poll writes a raised
-  // interval so the violation compounds.
-  await env.DB.prepare("UPDATE oauth_device_grants SET last_poll_at = ? WHERE device_code_hash = ?")
-    .bind(now, await sha256Hex(deviceCode)).run();
-  return lastPollAt > 0 && now - lastPollAt < intervalSeconds * 1000;
+  const [early] = await env.DB.batch([
+    env.DB.prepare(`UPDATE oauth_device_grants SET interval_seconds = interval_seconds + 5
+      WHERE device_code_hash = ? AND last_poll_at > 0 AND ? - last_poll_at < interval_seconds * 1000`).bind(hash, now),
+    env.DB.prepare("UPDATE oauth_device_grants SET last_poll_at = MAX(last_poll_at, ?) WHERE device_code_hash = ?").bind(now, hash),
+  ]);
+  return early?.meta.changes === 1;
 }
 
 /** Single-use consumption: an approved grant issues tokens exactly once. */

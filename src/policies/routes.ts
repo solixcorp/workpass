@@ -12,7 +12,7 @@ import { implementedTypes, validatePolicyConfig } from "../policies/registry";
 import { loadAppAccessPolicy } from "../access/policies";
 
 const TARGET_PATTERN = /^(application|login|password_entry|user_write|notification_rule)$/;
-const SUBJECT_PATTERN = /^(saml|oidc|wsfed|swa):[A-Za-z0-9_.:\/-]{1,2000}$/;
+const SUBJECT_PATTERN = /^(saml|oidc|wsfed|swa|app):[A-Za-z0-9_.:\/-]{1,2000}$/;
 
 export const policyRoutes = new Hono<{ Bindings: Env }>();
 
@@ -178,9 +178,14 @@ policyRoutes.post("/policy-bindings", async (context) => {
   if (target === "application") {
     // Bindings resolve against the application access-policy namespace; the
     // subject must be an existing registered app or an existing policy subject.
-    targetRef = targetRef.toLowerCase();
+    targetRef = targetRef.replace(/^(saml|oidc|wsfed|swa|app):/i, (prefix) => prefix.toLowerCase());
     const subjectPattern = SUBJECT_PATTERN.test(targetRef);
     const policySubject = subjectPattern ? await loadAppAccessPolicy(context.env, targetRef) : null;
+    const registryApp = subjectPattern && (targetRef.startsWith("oidc:") || targetRef.startsWith("app:"))
+      ? await context.env.DB.prepare(targetRef.startsWith("oidc:")
+        ? "SELECT id FROM applications WHERE protocol = 'oidc' AND binding = ? LIMIT 1"
+        : "SELECT id FROM applications WHERE slug = ? LIMIT 1").bind(targetRef.slice(targetRef.indexOf(":") + 1)).first()
+      : null;
     const swaApp = targetRef.startsWith("swa:")
       ? await context.env.DB.prepare("SELECT id FROM swa_applications WHERE origin = ?").bind(targetRef.slice(4)).first()
       : null;
@@ -190,7 +195,7 @@ policyRoutes.post("/policy-bindings", async (context) => {
     const wsfedRp = targetRef.startsWith("wsfed:")
       ? await context.env.DB.prepare("SELECT id FROM wsfed_relying_parties WHERE realm = ?").bind(targetRef.slice(6)).first()
       : null;
-    if (!policySubject && !swaApp && !samlSp && !wsfedRp) {
+    if (!policySubject && !registryApp && !swaApp && !samlSp && !wsfedRp) {
       return context.json({ error: "targetRef must be a registered application subject or an existing policy subject" }, 400);
     }
   } else if (target === "login" || target === "password_entry") {
