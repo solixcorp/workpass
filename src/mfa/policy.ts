@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import { reportRequestFailure } from "../audit/request-context";
 import { loadAppAccessPolicy } from "../access/policies";
 import { workpassClientId } from "../auth/workpass";
-import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, type AdaptiveMfaContext } from "../security/pre-auth-network-gate";
+import { hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 
 export type MfaMethod = "totp" | "otp" | "hotp" | "duo";
 export type MfaRequirement = "off" | "admins" | "everyone";
@@ -153,15 +153,12 @@ export function heldSecondFactors(usable: string[]): string[] {
  * administrator's default; otherwise the password alone would still open the
  * account.
  */
-export async function loginRequiresSecondFactor(env: Env, userId: string, context?: Partial<AdaptiveMfaContext>): Promise<boolean> {
+export async function loginRequiresSecondFactor(env: Env, userId: string): Promise<boolean> {
   const row = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1')
     .bind(userId).first<{ role: string | null }>().catch(() => null);
   if (!row) return false;
   const { usableSecondFactors } = await import("../security/step-up");
   const usable = await usableSecondFactors(env, userId);
   if (usable.length === 0) return false;
-  const required = heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, row);
-  if (!required || !context?.request) return required;
-  const exemption = await evaluateAdaptiveMfaExemption(env, { ...context, userId, request: context.request });
-  return !exemption.exempt;
+  return heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, row);
 }

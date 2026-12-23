@@ -10,6 +10,7 @@ import { workpassClientId } from "../auth/workpass";
 import { externalOrganizationAllows } from "../accounts/external-access";
 import { loadRegisteredClient } from "../oauth/client-registry";
 import { locationGate } from "../security/location-gate";
+import { askForOwedFactor } from "../security/owed-factor";
 import { handleFingerprintRiskAuthorization } from "../security/risk-auth-middleware";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 
@@ -103,7 +104,10 @@ export async function enforceOidcPolicy(request: Request, env: Env, auth: AuthIn
         return Response.json({ error: "access_denied", reason: "location_denied" }, { status: 403 });
       }
     }
-    return await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip") });
+    const refused = await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip"), request });
+    if (refused?.status !== 403 || request.method !== "GET") return refused;
+    const { reason } = await refused.clone().json<{ reason?: unknown }>();
+    return (reason === "mfa_required" || reason === "step_up_required") && await askForOwedFactor(env, request, session) || refused;
   } catch (error) {
     reportRequestFailure(error, "oauth_policy_unavailable");
     return Response.json({ error: "Authorization policy unavailable" }, { status: 503 });
@@ -115,7 +119,8 @@ export async function checkOidcAccess(
   env: Env,
   clientId: string,
   session: { user: { id: string; role?: unknown }; session?: { token?: unknown } | null },
-  options: { clientIp?: string | null } = {},
+  /** `request`: the browser behind this; none where a device or a program redeems what was approved before. */
+  options: { clientIp?: string | null; request?: Request | null } = {},
 ): Promise<Response | null> {
   const sessionUser = session.user;
   const subject = `oidc:${clientId}`;
@@ -137,11 +142,11 @@ export async function checkOidcAccess(
     if (
       (holdsFactor || await workpassMfaRequired(env, sessionUser)) &&
       usable.length > 0 &&
-      !(await sessionSatisfiesBaselineMfa(env, session))
+      !(await sessionSatisfiesBaselineMfa(env, session, options.request ?? null))
     ) {
       return Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
     }
-  } else if ((holdsFactor || userMustUseMfa(env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(env, session))) {
+  } else if ((holdsFactor || userMustUseMfa(env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(env, session, options.request ?? null))) {
     return Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
   }
   const sessionToken = session.session?.token;
@@ -197,7 +202,7 @@ export async function enforceAppAuthorization(
 ): Promise<Response | null> {
   try {
     return await enforceAuthenticatedSessionGeoBinding(env, request, session)
-      ?? await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip") })
+      ?? await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip"), request })
       ?? await enforcePlaceAndDevice(request, env, auth);
   } catch (error) {
     reportRequestFailure(error, "oauth_policy_unavailable");

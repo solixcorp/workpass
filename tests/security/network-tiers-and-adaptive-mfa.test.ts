@@ -32,17 +32,24 @@ describe("network tiers at interactive authentication and issuance", () => {
   const h = harness({ OPAQUE_MASTER_KEY: btoa(String.fromCharCode(...new Uint8Array(32).fill(5))) });
   const { db } = h;
   let env: Env = h.env;
-  let employeeId: string, adminSecret: string;
+  let employeeId: string, employeeSecret: string, adminSecret: string;
   const originalFetch = globalThis.fetch;
   const events = new Map<string, unknown>();
 
-  function call(path: string, { body, cookie = "", network }: { body?: unknown; cookie?: string; network?: Network } = {}) {
+  function call(path: string, { body, cookie = "", network, headers }: { body?: unknown; cookie?: string; network?: Network; headers?: Record<string, string> } = {}) {
     const req = new Request(ORIGIN + path, { method: body === undefined ? "GET" : "POST",
       headers: { origin: ORIGIN, "Content-Type": "application/json", cookie,
-        ...(network && { "cf-connecting-ip": network.ip }) },
+        ...headers, ...(network && { "cf-connecting-ip": network.ip }) },
       body: body === undefined ? undefined : JSON.stringify(body) });
     if (network) Object.defineProperty(req, "cf", { value: { country: network.country ?? "KR", asn: network.asn ?? 4766 } });
     return mod.fetch(req, env, execution);
+  }
+
+  /** A request of the browser, as the checks behind an app see it. */
+  function at(network: Network) {
+    const request = new Request(ORIGIN, { headers: { "cf-connecting-ip": network.ip } });
+    Object.defineProperty(request, "cf", { value: { country: network.country ?? "KR", asn: network.asn ?? 4766 } });
+    return request;
   }
 
   function event(network: Network) {
@@ -97,11 +104,11 @@ describe("network tiers at interactive authentication and issuance", () => {
     return secret;
   }
 
-  async function authorize(clientId: string, cookie: string, network: Network) {
+  async function authorize(clientId: string, cookie: string, network: Network, headers?: Record<string, string>) {
     const pkce = await generatePKCEPair();
     return call("/api/auth/oauth2/authorize?" + new URLSearchParams({ client_id: clientId,
       redirect_uri: "https://rp.test/callback", response_type: "code", scope: "openid", state: crypto.randomUUID(),
-      code_challenge: pkce.challenge, code_challenge_method: "S256", fingerprint_event_id: event(network) }), { cookie, network });
+      code_challenge: pkce.challenge, code_challenge_method: "S256", fingerprint_event_id: event(network) }), { cookie, network, headers });
   }
 
   async function assertBaselineOnly(network: Network, reason: string) {
@@ -141,7 +148,7 @@ describe("network tiers at interactive authentication and issuance", () => {
     await register("/api/opaque/register", adminCookie);
     employeeId = await activate(employee);
     await activate(unenrolled);
-    await enrollTotp(cookieOf(await login(employee, { ip: isp })));
+    employeeSecret = await enrollTotp(cookieOf(await login(employee, { ip: isp })));
     adminSecret = await enrollTotp(adminCookie);
     const now = new Date().toISOString();
     await db.prepare(`INSERT INTO location_places (id, name, latitude, longitude, radius_m, allowed_cidrs, allowed_asns, created_by, created_at, updated_at)
@@ -214,15 +221,100 @@ describe("network tiers at interactive authentication and issuance", () => {
     expect((await device("device-A"))!.last_seen_at > priorSeen).toBeTrue();
   });
 
+  describe("an exemption is looked at again whenever it is used", () => {
+    beforeEach(() => { env.FINGERPRINT_BLOCK_SIGN_IN = "false"; });
+    const exempt = async (token: string) => await db.prepare("SELECT reason, source_id FROM session_adaptive_mfa_exemptions WHERE session_token = ?").bind(token).first();
+    async function signIn(network: Network) {
+      const signed = await login(employee, network);
+      const { token, stepUpChallenge } = await signed.json() as { token: string; stepUpChallenge?: unknown };
+      expect(stepUpChallenge).toBeUndefined();
+      return { token, cookie: cookieOf(signed) };
+    }
+    /** The app does not open, the person is still signed in, is asked, and with the code the app opens. */
+    async function isAsked(cookie: string, token: string, network: Network) {
+      const page = { accept: "text/html,*/*;q=0.8" };
+      const stopped = await authorize(standard, cookie, network, page);
+      const where = new URL(stopped.headers.get("location")!, ORIGIN);
+      expect([stopped.status, where.pathname, where.searchParams.get("challenge")]).toEqual([302, "/verify-device", "1"]);
+      expect(where.searchParams.get("next")).toStartWith("/api/auth/oauth2/authorize?client_id=standard-oidc");
+      expect((await authorize(standard, cookie, network)).status).toBe(403);
+      expect(await exempt(token)).toBeNull();
+      expect(await (await call("/api/auth/get-session", { cookie, network })).json()).toMatchObject({ user: { id: employeeId } });
+      expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toMatchObject({ required: true, reasons: ["mfa_required"] });
+      const verified = await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(employeeSecret) } });
+      expect(verified.status).toBe(200);
+      const opened = await authorize(standard, cookieOf(verified) || cookie, network, page);
+      expect(new URL(opened.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+    }
+    const opens = async (cookie: string, network: Network) =>
+      expect(new URL((await authorize(standard, cookie, network)).headers.get("location")!).searchParams.get("code")).toBeTruthy();
+
+    test("away from the company network it is over, also after coming back", async () => {
+      const { token, cookie } = await signIn({ ip: office });
+      expect(await exempt(token)).toEqual({ reason: "corporate_network", source_id: "office" });
+      await opens(cookie, { ip: "203.0.113.200" });
+      expect((await authorize(standard, cookie, { ip: isp })).status).toBe(403);
+      await isAsked(cookie, token, { ip: office });
+    });
+    test.each(["UPDATE location_places SET enabled = 0", "DELETE FROM location_places"])("without the place it is over: %s", async (change) => {
+      const { token, cookie } = await signIn({ ip: office });
+      await opens(cookie, { ip: office });
+      const place = await db.prepare("SELECT * FROM location_places").first<Record<string, unknown>>();
+      try {
+        await db.prepare(change).run();
+        await isAsked(cookie, token, { ip: office });
+      } finally {
+        await db.prepare("DELETE FROM location_places").run();
+        const names = Object.keys(place!);
+        await db.prepare(`INSERT INTO location_places (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).bind(...Object.values(place!) as string[]).run();
+      }
+    });
+    test.each([
+      ["revoked", "UPDATE trusted_devices SET revoked_at = '2026-01-01T00:00:00.000Z'"],
+      ["expired", "UPDATE trusted_devices SET expires_at = '2026-01-01T00:00:00.000Z'"],
+      ["deleted", "DELETE FROM trusted_devices"],
+    ])("with the trusted device %s it is over", async (_, change) => {
+      await trust("device-A");
+      const { token, cookie } = await signIn({ ip: isp });
+      expect(await exempt(token)).toEqual({ reason: "trusted_device", source_id: "device-A" });
+      await opens(cookie, { ip: "198.51.100.99" });
+      await db.prepare(change).run();
+      await isAsked(cookie, token, { ip: isp });
+    });
+    test("so it is once an administrator turns the exemption off", async () => {
+      const { token, cookie } = await signIn({ ip: office });
+      env.MFA_EXEMPT_CORPORATE_NETWORK = "off";
+      await isAsked(cookie, token, { ip: office });
+    });
+    test("where no browser is behind the use, the place itself has to be there", async () => {
+      const { token } = await signIn({ ip: office });
+      expect(await hasAdaptiveMfaExemption(env, token, employeeId, null)).toBeTrue();
+      await db.prepare("UPDATE location_places SET enabled = 0").run();
+      try { expect(await hasAdaptiveMfaExemption(env, token, employeeId, null)).toBeFalse(); }
+      finally { await db.prepare("UPDATE location_places SET enabled = 1").run(); }
+    });
+    test("a place that cannot be read refuses, but ends nothing", async () => {
+      const { token } = await signIn({ ip: office });
+      const broken = { ...env, DB: { prepare: (sql: string) => { if (sql.includes("location_places")) throw new Error("D1"); return db.prepare(sql); } } } as unknown as Env;
+      expect(await hasAdaptiveMfaExemption(broken, token, employeeId, at({ ip: office }))).toBeFalse();
+      expect(await hasAdaptiveMfaExemption(env, token, employeeId, at({ ip: office }))).toBeTrue();
+    });
+    test("nothing is written down for someone who owes no factor", async () => {
+      const signed = await login(unenrolled, { ip: office });
+      expect(signed.status).toBe(200);
+      expect(await db.prepare("SELECT 1 FROM session_adaptive_mfa_exemptions").first()).toBeNull();
+    });
+  });
+
   test("promotion to a delegated role invalidates an already-issued baseline exemption", async () => {
     const signed = await login(employee, { ip: office });
     const { token } = await signed.json() as { token: string };
-    expect(await hasAdaptiveMfaExemption(env, token, employeeId)).toBeTrue();
+    expect(await hasAdaptiveMfaExemption(env, token, employeeId, at({ ip: office }))).toBeTrue();
     const original = await db.prepare('SELECT role FROM "user" WHERE id = ?').bind(employeeId).first<{ role: string | null }>();
     try {
       for (const role of ["auditor", "user,helpdesk", "app_admin"]) {
         await db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind(role, employeeId).run();
-        expect(await hasAdaptiveMfaExemption(env, token, employeeId)).toBeFalse();
+        expect(await hasAdaptiveMfaExemption(env, token, employeeId, at({ ip: office }))).toBeFalse();
       }
     } finally {
       await db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind(original!.role, employeeId).run();

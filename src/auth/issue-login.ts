@@ -12,7 +12,7 @@ import { recordSessionFirstFactor, recordSessionMfaProof } from "../mfa/second-f
 import { policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
-import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "../security/pre-auth-network-gate";
+import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
 import { bindSessionNetwork } from "../security/session-geo-binding";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
@@ -70,7 +70,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
 
   const risky = gate.action === "step_up";
   let owed: { reasons: string[]; methods: string[] } | null = null;
-  let exempt: "corporate_network" | "trusted_device" | null = null;
+  let exempt: HeldExemption | null = null;
   if (login.method !== "password") {
     const second = await codeNeedsSecond(env, userId, risky).catch(() => null);
     if (!second) return login.unavailable();
@@ -87,9 +87,12 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     if (!risky) {
       const wanted = await loginRequiresSecondFactor(env, userId).catch(() => null);
       if (wanted === null) return login.unavailable();
-      exempt = (await evaluateAdaptiveMfaExemption(env, { userId, request: context.req.raw, trustedDeviceId: gate.trustedDeviceId,
-        riskAction: "allow", riskReasons: gate.reasons, networkTier: gate.networkTier })).reason;
-      required = wanted && !exempt;
+      if (wanted) {
+        const exemption = await evaluateAdaptiveMfaExemption(env, { userId, request: context.req.raw, trustedDeviceId: gate.trustedDeviceId,
+          riskAction: "allow", riskReasons: gate.reasons, networkTier: gate.networkTier });
+        if (exemption.exempt) exempt = exemption;
+        else required = true;
+      }
     }
     if (risky || required) {
       owed = { reasons: required ? ["mfa_required"] : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };

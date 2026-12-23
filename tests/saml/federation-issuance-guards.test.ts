@@ -130,6 +130,27 @@ describe("POST binding pages", () => {
 });
 
 describe("issuance withheld", () => {
+  test("a person who owes a second factor is taken to where it is asked and back, a program is refused", async () => {
+    const page = { accept: "text/html,*/*;q=0.8" };
+    await db.prepare("INSERT INTO mfa_hotp_tokens (id, user_id, label, secret_base32, verified, created_at) VALUES ('guard', ?, 'key', 'x', 1, 'x')").bind(userId).run();
+    try {
+      // The first visit finds no challenge yet, the second one an open one.
+      for (const path of [await ssoPath(), wsfedPath("ctx"), await ssoPath(), wsfedPath()]) {
+        const asked = await call(path, { headers: page });
+        const to = new URL(asked.headers.get("location")!, ORIGIN);
+        expect([asked.status, to.pathname, to.searchParams.get("redirect")]).toEqual([302, "/auth/login", path]);
+        expect((await call(path)).status).toBeGreaterThanOrEqual(400);
+      }
+      const authorize = await call((await call("/auth/login?redirect=%2F")).headers.get("location")!.slice(ORIGIN.length), { headers: page });
+      expect(new URL(authorize.headers.get("location")!).pathname).toBe("/verify-device");
+      expect((await call("/api/auth/get-session")).status).toBe(200);
+    } finally {
+      await db.prepare("DELETE FROM mfa_hotp_tokens WHERE id = 'guard'").run();
+      await db.prepare("DELETE FROM session_step_up_requirements").run();
+    }
+    expect((await call(wsfedPath())).status).toBe(200);
+  });
+
   test("an open step-up challenge blocks SAML, WS-Fed and SWA until it is satisfied", async () => {
     const token = await userSessionToken();
     const now = Date.now();

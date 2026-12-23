@@ -3,6 +3,7 @@ import type { AuthInstance } from "../auth/config";
 import { updateAuditEvent, insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
 import { getSessionMfaProof } from "../mfa/second-factor";
+import { loginRequiresSecondFactor } from "../mfa/policy";
 import { stepUpUiFor } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
 import { bindSessionNetwork } from "./session-geo-binding";
@@ -149,8 +150,8 @@ async function annotateStepUpChallenge(
 
 /**
  * Only a passkey assertion that was complete and did not verify says anything
- * about its sender. A lapsed challenge, a passkey that
- * was removed here or a body that is no assertion at all does not.
+ * about its sender. A lapsed challenge, a passkey that was removed here or a
+ * body that is no assertion at all does not.
  */
 async function passkeyProofFailed(body: unknown, response: Response): Promise<boolean> {
   try {
@@ -174,7 +175,7 @@ export function isFingerprintRiskLogin(path: string): boolean {
  * it to the page that collects one (and, when asked, a second factor) and
  * back, instead of showing it raw JSON. Only page navigations are redirected.
  */
-function deviceCheckRedirect(env: Env, request: Request, challenge = false): Response | null {
+export function deviceCheckRedirect(env: Env, request: Request, challenge = false): Response | null {
   const isPage = request.method === "GET" &&
     (request.headers.get("sec-fetch-mode") === "navigate" || (request.headers.get("accept") ?? "").includes("text/html"));
   if (!isPage) return null;
@@ -682,11 +683,11 @@ export async function handleFingerprintRiskLogin(
   if (sessionToken && userId) {
     const visitorDigest = evaluatedRisk?.visitorDigest;
     await bindSessionNetwork({ env, sessionToken, userId, request, ...(visitorDigest ? { visitorDigest } : {}) }).catch(() => false);
-    const exemption = await evaluateAdaptiveMfaExemption(env, { userId, request,
+    const exemption = await loginRequiresSecondFactor(env, userId).catch(() => false) && await evaluateAdaptiveMfaExemption(env, { userId, request,
       trustedDeviceId: evaluatedRisk?.trustedDeviceId, riskAction: evaluatedRisk?.action,
       riskReasons: signalError ? [...(evaluatedRisk?.reasons ?? []), signalError] : evaluatedRisk?.reasons,
       networkTier: evaluatedRisk?.networkTier });
-    if (exemption.exempt) await recordAdaptiveMfaExemption(env, sessionToken, userId, exemption.reason);
+    if (exemption && exemption.exempt) await recordAdaptiveMfaExemption(env, sessionToken, userId, exemption);
   }
   return authResponse;
 }

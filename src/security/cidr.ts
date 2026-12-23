@@ -240,7 +240,7 @@ function parseJsonNumberArray(raw: unknown): number[] {
 
 export async function matchCorporateNetwork(
   env: Env,
-  input: { ip?: string | null; asns?: ReadonlyArray<number | string | null | undefined>; request?: Request | null },
+  input: { ip?: string | null; asns?: ReadonlyArray<number | string | null | undefined>; request?: Request | null; /** Throw when the places cannot be read. */ strict?: boolean },
 ): Promise<CorporateNetworkMatch> {
   const ip = input.ip ?? input.request?.headers.get("cf-connecting-ip")?.trim() ?? null;
   const cfAsn = (input.request as unknown as { cf?: { asn?: unknown } } | null | undefined)?.cf?.asn;
@@ -260,7 +260,8 @@ export async function matchCorporateNetwork(
       allowedAsns: parseJsonNumberArray(row.allowedAsns),
     }));
     return matchCorporatePlaces(candidates, { ip, asns });
-  } catch {
+  } catch (error) {
+    if (input.strict) throw error;
     return { matched: false, placeId: null, placeName: null, matchedBy: null };
   }
 }
