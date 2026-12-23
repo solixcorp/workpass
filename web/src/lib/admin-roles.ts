@@ -65,7 +65,7 @@ export function canCallAdminApi(session: Session, method: string, path: string):
   }
   if (roles.includes('app_admin')) {
     if (read && under(path, ['overview', 'directory-groups', 'integrations/status'])) return true
-    if ([...READ, 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && under(path, ['applications', 'oidc-clients', 'oauth-client-security', 'saml', 'saml-service-providers', 'wsfed', 'wsfed-relying-parties', 'swa', 'swa-applications', 'swa-revocations', 'logout-approvals', 'claim-release-policies'])) return true
+    if ([...READ, 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && under(path, ['applications', 'oidc-clients', 'oauth-client-security', 'saml', 'saml-service-providers', 'wsfed', 'wsfed-relying-parties', 'swa', 'swa-applications', 'swa-revocations', 'oidc-logout-approvals', 'claim-release-policies'])) return true
   }
   return false
 }

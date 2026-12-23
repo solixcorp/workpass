@@ -29,7 +29,7 @@ export function canAccessAdminSurface(roles: readonly string[], method: string, 
   }
   if (roles.includes("app_admin")) {
     if (read && matches(path, ["overview", "directory-groups", "integrations/status"])) return true;
-    if (["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method) && matches(path, ["applications", "oidc-clients", "oauth-client-security", "saml", "saml-service-providers", "wsfed", "wsfed-relying-parties", "swa", "swa-applications", "swa-revocations", "logout-approvals", "claim-release-policies"])) return true;
+    if (["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method) && matches(path, ["applications", "oidc-clients", "oauth-client-security", "saml", "saml-service-providers", "wsfed", "wsfed-relying-parties", "swa", "swa-applications", "swa-revocations", "oidc-logout-approvals", "claim-release-policies"])) return true;
   }
   return false;
 }

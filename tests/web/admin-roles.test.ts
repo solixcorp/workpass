@@ -28,6 +28,13 @@ describe("what an administrator role may do", () => {
     }
   });
 
+  test("an app administrator handles the logout addresses, the other roles do not", () => {
+    for (const method of ["GET", "POST", "DELETE"]) {
+      expect(canCallAdminApi(session("user,app_admin"), method, "/api/admin/oidc-logout-approvals")).toBeTrue();
+      for (const role of ["user,auditor", "user,helpdesk", "user"]) expect(canCallAdminApi(session(role), method, "/api/admin/oidc-logout-approvals")).toBeFalse();
+    }
+  });
+
   test("a delegated administrator leaves other administrators alone", () => {
     for (const role of ["admin", "user,auditor", "helpdesk", "user, app_admin"]) {
       expect(canChangeUser(session("user,helpdesk"), { role })).toBeFalse();

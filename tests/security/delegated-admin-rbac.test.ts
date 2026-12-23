@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { Env } from "../../src/env";
 import { delegatedAdminRoutes, canAccessAdminSurface } from "../../src/security/delegated-rbac";
 import { requireAdministrator } from "../../src/security/authorization";
+import { logoutApprovalRoutes } from "../../src/oauth/logout-approvals-routes";
 import { ORIGIN, PASSWORD, startApp } from "../oidc/oidc-harness";
 
 test("delegated roles enforce scope, target protection, and super-admin role management", async () => {
@@ -10,6 +11,7 @@ test("delegated roles enforce scope, target protection, and super-admin role man
   const adminCookie = [...app.jar].map(([key, value]) => `${key}=${value}`).join("; ");
   const router = new Hono<{ Bindings: Env }>();
   router.route("/api/admin", delegatedAdminRoutes);
+  router.route("/api/admin", logoutApprovalRoutes);
   router.all("/api/admin/*", async (context) => {
     const actor = await requireAdministrator(context);
     return actor instanceof Response ? actor : context.json({ ok: true });
@@ -53,6 +55,15 @@ test("delegated roles enforce scope, target protection, and super-admin role man
   expect((await request('/api/admin/applications', appAdmin, 'POST', {})).status).toBe(200);
   expect((await request('/api/admin/applications', appAdmin)).status).toBe(200);
   for (const path of ['/api/admin/users', '/api/admin/settings', '/api/admin/admin-roles']) expect((await request(path, appAdmin)).status).toBe(403);
+  const approvals = '/api/admin/oidc-logout-approvals', uri = 'https://app.example.com/logout';
+  for (const other of [auditor, helpdesk]) {
+    expect((await request(approvals, other)).status).toBe(403);
+    expect((await request(approvals, other, 'POST', { uri })).status).toBe(403);
+    expect((await request(`${approvals}?uri=${encodeURIComponent(uri)}`, other, 'DELETE')).status).toBe(403);
+  }
+  expect((await request(approvals, appAdmin, 'POST', { uri })).status).toBe(200);
+  expect(await (await request(approvals, appAdmin)).json()).toEqual({ approvals: [{ uri, inUseBy: [] }] });
+  expect((await request(`${approvals}?uri=${encodeURIComponent(uri)}`, appAdmin, 'DELETE')).status).toBe(200);
   expect((await request(`/api/admin/admin-roles/${ids.helpdesk}`, adminCookie, 'DELETE')).status).toBe(200);
   expect((await request(`/api/admin/users/${ids.regular}`, helpdesk)).status).toBe(401);
 });

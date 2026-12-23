@@ -33,8 +33,7 @@ describe('the sections of the integrations page', () => {
   test('a role sees the sections whose list the server would answer, and no empty group', () => {
     expect(values('admin')).toHaveLength(16)
     expect(values('user,auditor')).toEqual([])
-    // The server's app_admin rule names `logout-approvals`; the route is `oidc-logout-approvals`, so it stays closed.
-    expect(values('user,app_admin')).toEqual(['claims'])
+    expect(values('user,app_admin')).toEqual(['claims', 'approvals'])
     expect(groupsFor('user,app_admin')).toHaveLength(1)
   })
 
@@ -42,6 +41,7 @@ describe('the sections of the integrations page', () => {
     expect(openTab('pam', groupsFor('admin'))).toBe('pam')
     expect(openTab('pam', groupsFor('user,app_admin'))).toBe('overview')
     expect(openTab('claims', groupsFor('user,app_admin'))).toBe('claims')
+    expect(openTab('approvals', groupsFor('user,app_admin'))).toBe('approvals')
     expect(openTab('claims', groupsFor('user,auditor'))).toBe('overview')
     expect(openTab(undefined, groupsFor('admin'))).toBe('overview')
   })
