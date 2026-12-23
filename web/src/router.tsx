@@ -20,6 +20,7 @@ import { CibaPage } from '@/features/approvals/ciba-page'
 import { ConsentPage } from '@/features/approvals/consent-page'
 import { DevicePage } from '@/features/approvals/device-page'
 import { IntegrationsPage } from '@/features/integrations/integrations-page'
+import { integrationSearch } from '@/features/integrations/sections'
 import { DeliveryPage } from '@/features/delivery/delivery-page'
 import { LocationPage } from '@/features/location/location-page'
 import { LocationsPage } from '@/features/location/locations-page'
@@ -308,6 +309,8 @@ const adminDeliveryRoute = createRoute({
 const adminIntegrationsRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: '/integrations',
+  // The open section. An unknown one is dropped, which shows the overview.
+  validateSearch: integrationSearch,
   component: IntegrationsPage,
 })
 
