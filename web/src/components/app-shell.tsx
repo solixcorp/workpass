@@ -59,6 +59,7 @@ import {
 import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
 import { ProgressiveProfileBannerOrDialog } from '@/features/me/progressive-profile-dialog'
 import { apiFetch } from '@/lib/api'
+import { pendingCertificationsQuery } from '@/lib/certifications'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
@@ -166,7 +167,10 @@ export function AppShell() {
     enabled: canViewAdminNavPath(session, '/admin'),
     staleTime: 30_000,
   })
-  const portalCounts: NavCounts = reviews.data?.length ? { '/requests': { count: reviews.data.length } } : {}
+  // Access reviews and staged approvals wait on the same page.
+  const inbox = useQuery({ ...pendingCertificationsQuery, enabled: Boolean(session) })
+  const waiting = (reviews.data?.length ?? 0) + (inbox.data ?? 0)
+  const portalCounts: NavCounts = waiting ? { '/requests': { count: waiting } } : {}
   const adminCounts: NavCounts = {}
   for (const task of overview.data?.tasks ?? []) {
     // Only what waits on a decision; a count beside 사용자 would read as the number of users.
