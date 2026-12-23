@@ -272,19 +272,3 @@ export const ruleDraft = (rule: PostureRule): RuleDraft => ({
   maxRiskScore: rule.max_risk_score,
   enforcementMode: rule.enforcement_mode,
 })
-
-/** Whether this rule lets the person in, judged as the server does it: by their latest report that still counts. */
-export function ruleLetsIn(rule: RuleDraft, email: string, reports: readonly DeviceReport[], now = Date.now()): boolean {
-  if (rule.enforcementMode === 'observe') return true
-  const latest = reports
-    .filter((report) => report.user_email.toLowerCase() === email.toLowerCase() && Date.parse(report.expires_at) > now)
-    .sort((a, b) => Date.parse(b.reported_at) - Date.parse(a.reported_at))[0]
-  if (!latest) return false
-  return (
-    (!rule.requireManaged || Boolean(latest.managed)) &&
-    (!rule.requireDiskEncrypted || Boolean(latest.disk_encrypted)) &&
-    (!rule.requireEdrHealthy || Boolean(latest.edr_healthy)) &&
-    (rule.allowedOsFamilies.length === 0 || (rule.allowedOsFamilies as string[]).includes(latest.os_family)) &&
-    latest.risk_score <= rule.maxRiskScore
-  )
-}

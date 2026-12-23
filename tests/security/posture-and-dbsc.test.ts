@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Env } from "../../src/env";
 import { ensureDevicePostureSchema } from "../../src/posture/schema";
-import { devicePostureIngestRoutes, evaluateDevicePostureGate } from "../../src/posture/routes";
+import { devicePostureAdminRoutes, devicePostureIngestRoutes, evaluateDevicePostureGate } from "../../src/posture/routes";
+import { WORKPASS_SLUG, workpassClientId } from "../../src/auth/workpass";
+import { checkOidcAccess } from "../../src/access/oidc-gate";
+import { listVisibleApplications } from "../../src/applications/store";
+import { harness } from "./hardening-harness";
 import { enforceHardwareBoundSession, ensureDbscSchema } from "../../src/security/dbsc";
 import { TestD1 } from "../helpers/test-d1";
 import { ensureApplicationTables } from "../../src/db/schema";
@@ -38,6 +42,43 @@ describe("EDR and MDM posture gate", () => {
     await db.prepare("UPDATE device_posture_reports SET expires_at='2000-01-01T00:00:00.000Z'").run();
     const expired = await evaluateDevicePostureGate(env, { userId: "u1", userEmail: "person@example.test", subject: "app:x" });
     expect(expired.reasons).toContain("missing_or_expired_report");
+  });
+});
+
+describe("device rules and WorkPass itself", () => {
+  test("no rule keeps anyone out of WorkPass, while other apps follow it", async () => {
+    const h = harness(); await h.setup(); await ensureDevicePostureSchema(h.env);
+    const workpass = await workpassClientId(h.env);
+    const now = new Date().toISOString();
+    await h.db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES ('other', 'other', 'Other', 'oidc', 'other-client', 1, 'admin', ?, ?)").bind(now, now).run();
+    const session = { user: { id: h.adminId(), role: "user,admin" }, session: { token: h.admin.token() } };
+    const rule = (subject: string) => h.db.prepare("INSERT INTO device_posture_policies (subject,enforcement_mode,updated_by,updated_at) VALUES (?,'enforce','admin',?)").bind(subject, now).run();
+    expect(await checkOidcAccess(h.env, "other-client", session)).toBeNull();
+    // By the rule for every app, then by one stored for WorkPass itself.
+    for (const subject of ["global", `oidc:${workpass}`]) {
+      await rule(subject);
+      expect(await checkOidcAccess(h.env, workpass, session)).toBeNull();
+      expect((await checkOidcAccess(h.env, "other-client", session))?.status).toBe(403);
+    }
+    // The portal's list and the entitlements ask by slug.
+    await rule(`app:${WORKPASS_SLUG}`);
+    const visible = (await listVisibleApplications(h.env, h.adminId())).map((app) => app.slug);
+    expect(visible).toContain(WORKPASS_SLUG);
+    expect(visible).not.toContain("other");
+  });
+  test("a rule for WorkPass cannot be saved", async () => {
+    const h = harness(); await h.setup(); await ensureDevicePostureSchema(h.env);
+    const cookie = [...h.admin.jar].map(([key, value]) => `${key}=${value}`).join("; ");
+    const put = (subject: string) => devicePostureAdminRoutes.request(`${h.env.AUTH_BASE_URL}/device-posture-policies/${encodeURIComponent(subject)}`, {
+      method: "PUT", headers: { cookie, origin: h.env.AUTH_BASE_URL, "content-type": "application/json" },
+      body: JSON.stringify({ enforcementMode: "observe", allowedOsFamilies: [], maxRiskScore: 50 }),
+    }, h.env);
+    for (const subject of [`oidc:${await workpassClientId(h.env)}`, `app:${WORKPASS_SLUG}`]) {
+      const refused = await put(subject);
+      expect(refused.status).toBe(400);
+      expect((await refused.json() as { error: string }).error).toContain("WorkPass");
+    }
+    for (const subject of ["global", "oidc:other-client"]) expect((await put(subject)).status).toBe(200);
   });
 });
 

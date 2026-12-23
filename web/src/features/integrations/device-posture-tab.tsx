@@ -21,12 +21,10 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
-import { sessionQuery } from '@/lib/queries'
 import {
   OS_LABELS,
   ruleConditions,
   ruleDraft,
-  ruleLetsIn,
   serverText,
   SLUG_HINT,
   slugProblem,
@@ -98,10 +96,10 @@ export function DevicePostureTab() {
 
 const DEFAULT_RULE = 'global'
 
-/** WorkPass signs people in to itself as an app too, so the rule for every app also decides who reaches this console. */
+/** WorkPass signs people in to itself as an app too, but takes no device rule: it could keep every administrator out. */
 const WORKPASS_SLUG = 'workpass-dashboard'
 
-/** The rule of one app (or of every app), or null when there is none. */
+/** The rule of one app (or of every app but WorkPass itself), or null when there is none. */
 const fetchRule = (subject: string) =>
   apiFetch<{ policy: PostureRule }>(rulePathOf(subject)).then(
     (result) => result.policy,
@@ -110,8 +108,6 @@ const fetchRule = (subject: string) =>
       throw error
     },
   )
-
-const fetchReports = async () => (await apiFetch<{ reports: Report[] }>(reportsPath)).reports
 
 /** The rule for every app, or the one a single app has instead of it. */
 function RuleSection({ ready }: { ready: boolean }) {
@@ -131,28 +127,16 @@ function RuleSection({ ready }: { ready: boolean }) {
     queryFn: () => apiFetch<{ policies: ClaimPolicy[]; applicationsWithoutPolicy: UnpolicedApp[] }>('/api/admin/claim-release-policies'),
     select: (data) =>
       [...data.policies, ...data.applicationsWithoutPolicy]
-        .flatMap((app) => (app.applicationName ? [{ subject: app.subject, name: app.applicationName, slug: app.applicationSlug }] : []))
+        .flatMap((app) => (app.applicationName && app.applicationSlug !== WORKPASS_SLUG ? [{ subject: app.subject, name: app.applicationName }] : []))
         .sort((a, b) => a.name.localeCompare(b.name, 'ko')),
   })
   const everyone = subject === DEFAULT_RULE
-  const workpass = apps.data?.find((app) => app.slug === WORKPASS_SLUG)
   const target = everyone ? '모든 앱' : (apps.data?.find((app) => app.subject === subject)?.name ?? '이 앱')
 
-  const session = useQuery(sessionQuery)
   const remove = useMutation({
-    mutationFn: async () => {
-      // Without its own rule WorkPass follows the one of every app, which may keep this administrator out.
-      const next = subject === workpass?.subject ? await fetchRule(DEFAULT_RULE) : null
-      if (next && !ruleLetsIn(ruleDraft(next), session.data?.user.email ?? '', await fetchReports())) return false
-      await apiFetch(rulePathOf(subject), { method: 'DELETE' })
-      return true
-    },
-    onSuccess: async (removed) => {
+    mutationFn: () => apiFetch(rulePathOf(subject), { method: 'DELETE' }),
+    onSuccess: async () => {
       setRemoving(false)
-      if (!removed) {
-        toast.error('지우면 모든 앱의 조건에 막혀 WorkPass에 다시 로그인할 수 없어요. 모든 앱의 조건을 먼저 바꾸세요.')
-        return
-      }
       toast.success('기기 조건을 지웠어요.')
       await client.invalidateQueries({ queryKey: ruleKey })
     },
@@ -167,15 +151,15 @@ function RuleSection({ ready }: { ready: boolean }) {
     <section className="flex flex-col gap-4">
       <SectionHeading
         title="앱을 열 수 있는 기기"
-        description="사용자의 가장 최근 기기 보고를 이 조건과 견줘요. 앱에 따로 정한 조건이 있으면 모든 앱의 조건 대신 그것만 써요."
+        description="사용자의 가장 최근 기기 보고를 이 조건과 견줘요. 앱에 따로 정한 조건이 있으면 모든 앱의 조건 대신 그것만 써요. WorkPass 로그인에는 적용하지 않아요."
         action={
           <Select value={subject} onValueChange={setSubject}>
-            <SelectTrigger size="sm" aria-label="조건을 적용할 앱" className="w-48">
+            <SelectTrigger size="sm" aria-label="조건을 적용할 앱" className="w-52">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                <SelectItem value={DEFAULT_RULE}>모든 앱</SelectItem>
+                <SelectItem value={DEFAULT_RULE}>모든 앱 (WorkPass 제외)</SelectItem>
               </SelectGroup>
               {apps.data?.length ? (
                 <SelectGroup>
@@ -229,7 +213,6 @@ function RuleSection({ ready }: { ready: boolean }) {
           target={target}
           rule={rule}
           subject={subject}
-          workpassSubject={workpass?.subject ?? null}
           onClose={() => setEditing(false)}
           onSaved={() => client.invalidateQueries({ queryKey: ruleKey })}
         />
@@ -257,14 +240,12 @@ function RuleDialog({
   target,
   rule,
   subject,
-  workpassSubject,
   onClose,
   onSaved,
 }: {
   target: string
   rule: PostureRule | null
   subject: string
-  workpassSubject: string | null
   onClose: () => void
   onSaved: () => Promise<unknown>
 }) {
@@ -279,30 +260,10 @@ function RuleDialog({
   // A rule that blocks also blocks everyone whose device has not reported yet, so a new one starts without blocking.
   const [mode, setMode] = useState<PostureRule['enforcement_mode']>(rule?.enforcement_mode ?? 'observe')
   const [failure, setFailure] = useState<string | null>(null)
-  const session = useQuery(sessionQuery)
-  const email = session.data?.user.email ?? ''
-
-  /** Whether saving would keep this very administrator from signing in to WorkPass again. */
-  async function locksMeOut(draft: RuleDraft) {
-    if (draft.enforcementMode === 'observe' || (subject !== DEFAULT_RULE && subject !== workpassSubject)) return false
-    // WorkPass's own rule stands in for the one of every app.
-    if (subject === DEFAULT_RULE && workpassSubject && (await fetchRule(workpassSubject))) return false
-    return !ruleLetsIn(draft, email, await fetchReports())
-  }
 
   const save = useMutation({
-    mutationFn: async (draft: RuleDraft) => {
-      if (await locksMeOut(draft)) return false
-      await apiFetch(rulePathOf(subject), { method: 'PUT', body: JSON.stringify(draft) })
-      return true
-    },
-    onSuccess: async (saved) => {
-      if (!saved) {
-        setFailure(
-          `${email}의 기기 보고가 없거나 조건에 맞지 않아요. 이대로 막으면 WorkPass에 다시 로그인할 수 없어 저장하지 않았어요. 이 기기의 보고를 먼저 받거나, ‘WorkPass Dashboard’에 막지 않는 조건을 따로 정하세요.`,
-        )
-        return
-      }
+    mutationFn: (draft: RuleDraft) => apiFetch(rulePathOf(subject), { method: 'PUT', body: JSON.stringify(draft) }),
+    onSuccess: async () => {
       toast.success('기기 조건을 저장했어요.')
       await onSaved()
       onClose()
@@ -322,7 +283,7 @@ function RuleDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{target}의 기기 조건</DialogTitle>
-          <DialogDescription>고른 조건을 모두 만족하는 기기에서만 앱을 열 수 있어요.</DialogDescription>
+          <DialogDescription>고른 조건을 모두 만족하는 기기에서만 앱을 열 수 있어요.{subject === DEFAULT_RULE ? ' WorkPass 로그인에는 적용하지 않아요.' : null}</DialogDescription>
         </DialogHeader>
         <form id="rule-form" noValidate onSubmit={submit}>
           <FieldGroup>
@@ -383,7 +344,7 @@ function RuleDialog({
         </form>
         {mode === 'enforce' && rule?.enforcement_mode !== 'enforce' ? (
           <Alert variant="warning">
-            <AlertDescription>저장하면 바로 적용돼요. {subject === DEFAULT_RULE ? 'WorkPass 로그인도 모든 앱에 들어가서, 기기 보고가 없는 사용자는 로그인하지 못해요.' : '기기 보고가 없는 사용자는 이 앱을 열지 못해요.'} 필요한 기기가 ‘최근 기기 보고’에 모두 있는지 먼저 확인하세요.</AlertDescription>
+            <AlertDescription>저장하면 바로 적용돼요. {subject === DEFAULT_RULE ? 'WorkPass 로그인은 되지만, 기기 보고가 없는 사용자는 앱을 열지 못해요.' : '기기 보고가 없는 사용자는 이 앱을 열지 못해요.'} 필요한 기기가 ‘최근 기기 보고’에 모두 있는지 먼저 확인하세요.</AlertDescription>
           </Alert>
         ) : null}
         <FormFailure message={failure} />

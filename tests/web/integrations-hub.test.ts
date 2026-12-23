@@ -7,13 +7,11 @@ import {
   prepareJob,
   prepareSiem,
   ruleConditions,
-  ruleLetsIn,
   siemErrorText,
   slugProblem,
   suggestSlug,
   type GatewayApp,
   type GatewayDraft,
-  type RuleDraft,
   type SiemDraft,
   type SiemStream,
 } from '../../web/src/features/integrations/forms'
@@ -129,20 +127,6 @@ describe('apps behind the gateway', () => {
 })
 
 describe('device rules', () => {
-  const rule: RuleDraft = { requireManaged: true, requireDiskEncrypted: false, requireEdrHealthy: false, allowedOsFamilies: ['macos'], maxRiskScore: 50, enforcementMode: 'enforce' }
-  const report = { user_email: 'Admin@example.com', os_family: 'macos', managed: 1, disk_encrypted: 0, edr_healthy: 0, risk_score: 50, reported_at: '2026-01-02T00:00:00Z', expires_at: '2026-01-03T00:00:00Z' }
-  const now = Date.parse('2026-01-02T12:00:00Z')
-
-  test('judges by the latest report that still counts', () => {
-    expect(ruleLetsIn(rule, 'admin@example.com', [report], now)).toBeTrue()
-    expect(ruleLetsIn(rule, 'admin@example.com', [], now)).toBeFalse()
-    expect(ruleLetsIn({ ...rule, enforcementMode: 'observe' }, 'admin@example.com', [], now)).toBeTrue()
-    expect(ruleLetsIn(rule, 'admin@example.com', [report], Date.parse(report.expires_at))).toBeFalse()
-    expect(ruleLetsIn(rule, 'admin@example.com', [report, { ...report, managed: 0, reported_at: '2026-01-02T01:00:00Z' }], now)).toBeFalse()
-    expect(ruleLetsIn({ ...rule, maxRiskScore: 49 }, 'admin@example.com', [report], now)).toBeFalse()
-    expect(ruleLetsIn({ ...rule, allowedOsFamilies: ['windows'] }, 'admin@example.com', [report], now)).toBeFalse()
-  })
-
   test('names the conditions that matter', () => {
     const stored = { require_managed: 1, require_disk_encrypted: 0, require_edr_healthy: 0, allowed_os_families: '["macos","ios"]', max_risk_score: 100, enforcement_mode: 'enforce' as const, updated_at: '' }
     expect(ruleConditions(stored)).toEqual(['회사가 관리하는 기기', 'macOS, iOS'])

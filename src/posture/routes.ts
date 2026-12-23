@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { auditStandaloneOperation, insertAuditEvent } from "../audit/store";
+import { WORKPASS_SLUG, workpassClientId } from "../auth/workpass";
 import { requireAdministrator } from "../security/authorization";
 import { ensureDevicePostureSchema } from "./schema";
 
@@ -15,7 +16,11 @@ async function sha256(value: string): Promise<string> {
 function object(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
 function boolInt(value: unknown): number | null { return typeof value === "boolean" ? Number(value) : null; }
 
+/** WorkPass itself, by client or by slug: a device rule on it could keep out every administrator who could change the rule. */
+const isWorkPass = async (env: Env, subject: string) => subject === `app:${WORKPASS_SLUG}` || subject === `oidc:${await workpassClientId(env)}`;
+
 export async function evaluateDevicePostureGate(env: Env, input: { userId: string; userEmail: string; subject: string; deviceSerial?: string | null }): Promise<{ allowed: boolean; mode: "off" | "observe" | "enforce"; reasons: string[] }> {
+  if (await isWorkPass(env, input.subject)) return { allowed: true, mode: "off", reasons: [] };
   let policy = await env.DB.prepare("SELECT * FROM device_posture_policies WHERE subject = ?").bind(input.subject).first<PolicyRow>();
   if (!policy && input.subject !== "global") policy = await env.DB.prepare("SELECT * FROM device_posture_policies WHERE subject = ?").bind("global").first<PolicyRow>();
   if (!policy) return { allowed: true, mode: "off", reasons: [] };
@@ -94,6 +99,7 @@ devicePostureAdminRoutes.put("/device-posture-policies/:subject", async (c) => {
   const admin = await requireAdministrator(c); if (admin instanceof Response) return admin;
   let body: unknown; try { body = await c.req.json(); } catch { return c.json({ error: "Invalid JSON body" }, 400); }
   if (!object(body) || (body.enforcementMode !== "observe" && body.enforcementMode !== "enforce") || !Array.isArray(body.allowedOsFamilies) || body.allowedOsFamilies.some((os) => !osFamilies.includes(os as typeof osFamilies[number])) || !Number.isInteger(body.maxRiskScore) || (body.maxRiskScore as number) < 0 || (body.maxRiskScore as number) > 100) return c.json({ error: "Invalid policy" }, 400);
+  if (await isWorkPass(c.env, c.req.param("subject"))) return c.json({ error: "WorkPass에는 기기 조건을 정할 수 없어요. 관리자까지 로그인하지 못하게 될 수 있어요." }, 400);
   return auditStandaloneOperation(c.env, "security.posture.policy.update", c.req.path, async () => {
     await c.env.DB.prepare(`INSERT INTO device_posture_policies (subject,require_managed,require_disk_encrypted,require_edr_healthy,allowed_os_families,max_risk_score,enforcement_mode,updated_by,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(subject) DO UPDATE SET require_managed=excluded.require_managed,require_disk_encrypted=excluded.require_disk_encrypted,require_edr_healthy=excluded.require_edr_healthy,allowed_os_families=excluded.allowed_os_families,max_risk_score=excluded.max_risk_score,enforcement_mode=excluded.enforcement_mode,updated_by=excluded.updated_by,updated_at=excluded.updated_at`)
       .bind(c.req.param("subject"), Number(body.requireManaged === true), Number(body.requireDiskEncrypted === true), Number(body.requireEdrHealthy === true), JSON.stringify(body.allowedOsFamilies), body.maxRiskScore, body.enforcementMode, admin.userId, new Date().toISOString()).run();
