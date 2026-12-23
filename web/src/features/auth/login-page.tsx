@@ -30,7 +30,7 @@ import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
 import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type Task } from '@/lib/attempt'
 import type { AuthSession } from '@/lib/auth-client'
 import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
-import { authorizeAddress, freshSignedRequest, signInAgain } from '@/lib/fresh-request'
+import { authorizeAddress, freshSignedRequest, onceMore, signInAgain } from '@/lib/fresh-request'
 import {
   idxChallenge,
   idxIdentify,
@@ -254,6 +254,12 @@ export function LoginPage() {
    * is ended first: with one, the new request would leave for the app or an error page instead.
    */
   async function startOver(attempt: Attempt, email: string): Promise<{ note: string }> {
+    // Opened by somebody who was already signed in: an old tab or a link from anywhere. That must not end
+    // their session; the application is simply asked for from the beginning, once.
+    if (signedIn.current && !proven.current) {
+      window.location.assign(onceMore() ? authorizeAddress(oq ?? '') : '/error?code=request_expired')
+      return attempt.hold()
+    }
     await signOut(attempt)
     const request = await attempt.request((signal) => freshSignedRequest(oq ?? '', signal))
     if (!request) {

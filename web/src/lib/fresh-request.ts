@@ -48,6 +48,20 @@ export function signInAgain(url: string): string | null {
   return target.origin === window.location.origin && target.pathname === '/sign-in' ? target.search.slice(1) || null : null
 }
 
+const RESTARTED = 'wp.sign-in.restarted'
+
+/** Whether this tab may start over by itself. Not twice within a minute: that would go round without end. */
+export function onceMore(now = Date.now()): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(RESTARTED))
+    if (last && now - last < 60_000) return false
+    sessionStorage.setItem(RESTARTED, String(now))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Where this sign-in starts from the beginning. */
 export function authorizeAddress(oq: string): string {
   const search = authorizeSearchFromSignedQuery(oq)

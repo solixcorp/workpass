@@ -88,8 +88,16 @@ export function TwoFactorForm({
   }
 
   function sendOtp() {
+    // Slow, not failed: the first code is most likely on its way. Asking again would send a second one that
+    // makes the first useless, so go on to the field, where a new code can be asked for on purpose.
+    const underway = state.key === sendName && state.stage === 'waiting'
     attempts.start(sendName, async (attempt) => {
-      await post(attempt, '/api/auth/two-factor/send-otp').catch((cause) => refuse(cause, 'box', ui.messages.invalid_code))
+      // Without the signal: leaving this attempt must not cut the delivery off.
+      if (!underway) {
+        await attempt
+          .request(() => apiFetch('/api/auth/two-factor/send-otp', { method: 'POST', body: '{}' }))
+          .catch((cause) => refuse(cause, 'box', ui.messages.invalid_code))
+      }
       await attempt.answered()
       setOtpSent(true)
     })
@@ -219,6 +227,21 @@ export function TwoFactorForm({
             </Field>
             <Field>
               <ActionButton state={state} attempts={attempts} name={name} label={ui.submit.label} type="submit" size="lg" className="w-full" empty={!ready} />
+              {method.send && method.input !== 'push' ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="w-full"
+                  disabled={busy}
+                  onClick={() => {
+                    attempts.abandon()
+                    setOtpSent(false)
+                    setCode('')
+                  }}
+                >
+                  코드 다시 받기
+                </Button>
+              ) : null}
             </Field>
           </>
         )}

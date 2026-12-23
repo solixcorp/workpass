@@ -4,8 +4,13 @@ import { auditContextForRequest, auditRequestContext, reportRequestFailure, requ
 import { insertAuditEvent } from "./store";
 
 const WINDOW_MS = 60_000;
+const HOUR_MS = 60 * WINDOW_MS;
 const FAILURES_PER_CLIENT = 5;
-const FAILURES_GLOBAL = 100;
+// Anyone can open a broken address, few can break the server: refused requests
+// have a budget of their own, so they can neither hide a server failure nor
+// fill the log.
+const SERVER_FAILURES_GLOBAL = 100;
+const REFUSALS_GLOBAL_PER_HOUR = 300;
 const OAUTH_REDIRECT_PATH = /^\/(?:api\/auth\/oauth2|oauth2\/v1)(?:\/|$)/;
 const PROTOCOL_PATH = /^\/(?:api\/auth\/(?:oauth2|jwks)|oauth2\/v1|\.well-known\/(?:openid-configuration|oauth-authorization-server|webfinger)|api\/oauth1\/(?:initiate|authorize|token)|scim\/v2|saml|wsfed|api\/ssf)(?:\/|$)/;
 const JSON_CONTENT_TYPE = /^application\/(?:[a-z0-9.+-]+\+)?json\s*(?:;|$)/i;
@@ -24,6 +29,8 @@ function oauthRedirectError(requestUrl: URL, path: string, response: Response): 
     const errorUrl = path === "/api/auth/error" ? requestUrl
       : OAUTH_REDIRECT_PATH.test(path) && response.status >= 300 && response.status < 400 && location ? new URL(location, requestUrl) : null;
     if (!errorUrl) return null;
+    // On the way to our own error page: that request is recorded, and its code is the one shown.
+    if (path !== "/api/auth/error" && errorUrl.origin === requestUrl.origin && errorUrl.pathname === "/api/auth/error") return null;
     const code = errorUrl.searchParams.get("error");
     if (code && routineOauthErrors.has(code)) return null;
     if (code && oauthErrors.has(code)) return code;
@@ -33,10 +40,35 @@ function oauthRedirectError(requestUrl: URL, path: string, response: Response): 
   }
 }
 
+/** The route's shape: an invitation token is a credential, and a breach prefix is part of a password's hash. */
+export function recordedPath(path: string): string {
+  return path.split("/").map((segment, index, all) => {
+    if (all[index - 1] === "invitations" && segment !== "by-id") return ":token";
+    if (all[index - 1] === "breach-range") return ":prefix";
+    // Any other long opaque value may be one too. Ids in UUID form name a record only.
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(segment);
+    return segment.length >= 24 && /\d/.test(segment) && !uuid ? ":value" : segment;
+  }).join("/").slice(0, 256);
+}
+
+/** One IPv6 customer has a whole /64 to choose addresses from: count it as one client. */
+export function clientNetwork(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  if (/^::ffff:[\d.]+$/i.test(ip)) return ip.slice(7);
+  const [head, tail] = ip.toLowerCase().split("%")[0]!.split("::");
+  const start = head ? head.split(":") : [];
+  const end = tail ? tail.split(":") : [];
+  const words = tail === undefined ? start : [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill("0"), ...end];
+  return `${words.slice(0, 4).map((word) => word.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
 async function recordFailure(env: Env, request: Request, path: string, details: Record<string, unknown>): Promise<void> {
-  const client = await consumeBudget(env, `request_failure:ip:${requestClientIp(request)}`, FAILURES_PER_CLIENT, WINDOW_MS);
+  const kind = Number(details.status) >= 500 || details.reason === "page_server_error" ? "server" : "refused";
+  const client = await consumeBudget(env, `request_failure:${kind}:${clientNetwork(requestClientIp(request))}`, FAILURES_PER_CLIENT, WINDOW_MS);
   if (!client?.allowed) return;
-  const global = await consumeBudget(env, "request_failure:global", FAILURES_GLOBAL, WINDOW_MS);
+  const global = kind === "server"
+    ? await consumeBudget(env, "request_failure:server", SERVER_FAILURES_GLOBAL, WINDOW_MS)
+    : await consumeBudget(env, "request_failure:refused", REFUSALS_GLOBAL_PER_HOUR, HOUR_MS);
   if (!global?.allowed) return;
   await insertAuditEvent(env, {
     id: crypto.randomUUID(),
@@ -101,8 +133,9 @@ export function traceRequest(
         ...((routePath === "/api/auth/error" && oauthError ? null : state.failure) ?? (oauthError ? { errorName: "OAuthError", reason: oauthError } : requestFailureDetails(undefined))),
         ...(cfRay ? { cfRay: cfRay.slice(0, 128) } : {}),
       };
-      console.error("Worker request failed", { ...details, path, ...(state.failureStack ? { stack: state.failureStack } : {}) });
-      const write = recordFailure(env, request, path, details).catch(() => undefined);
+      const shape = recordedPath(path);
+      console.error("Worker request failed", { ...details, path: shape, ...(state.failureStack ? { stack: state.failureStack } : {}) });
+      const write = recordFailure(env, request, shape, details).catch(() => undefined);
       try { execution?.waitUntil(write); } catch { /* the response does not depend on audit storage */ }
     }
     return withTraceId(response, state.traceId, serverError && !protocol);

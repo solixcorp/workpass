@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { auditContentHash, verifyAuditEventChain } from "../../src/audit/store";
 import { AUDIT_TRACE_SQL, generateTraceId } from "../../src/audit/trace-code";
+import { clientNetwork, recordedPath } from "../../src/audit/trace-response";
 import { ensureApplicationTables } from "../../src/db/schema";
 import type { Env } from "../../src/env";
 import worker from "../../src/index";
@@ -263,6 +264,8 @@ describe("Worker request tracing", () => {
     expect(await kind(person, json(403))).toBe("access_denied");
     expect(await kind(person, json(400))).toBe("invalid_request");
     expect(await kind(person, json(503))).toBe("server_error");
+    expect(await kind(person, json(401))).toBe("request_expired");
+    expect(await kind(new Request(person.url, { headers: { Accept: "application/json, text/html;q=0.1" } }), json(403))).toBeNull();
     expect(await kind(person, json(403, { error: "x", required: true, methods: ["totp"] }))).toBeNull();
     expect(await kind(person, Response.redirect(`${ORIGIN}/sign-in`, 302))).toBeNull();
     expect(await kind(new Request(person.url, { headers: { Accept: "application/json" } }), json(403))).toBeNull();
@@ -303,6 +306,73 @@ describe("Worker request tracing", () => {
     expect(JSON.stringify(events)).not.toContain(TOKEN);
   });
 
+  test("credentials in a path are recorded as the route's shape", async () => {
+    expect(recordedPath("/api/admin/accounts/3f0c8a52-7d0e-4b0e-9a55-0c9a6b1f2d3e/invitations/abc/deliver"))
+      .toBe("/api/admin/accounts/3f0c8a52-7d0e-4b0e-9a55-0c9a6b1f2d3e/invitations/:token/deliver");
+    expect(recordedPath("/api/password/breach-range/A1B2C")).toBe("/api/password/breach-range/:prefix");
+    expect(recordedPath("/api/x/Zk3JtqP0vX8mN2bL5cR7dW1s")).toBe("/api/x/:value");
+    expect(recordedPath("/api/auth/oauth2/authorize")).toBe("/api/auth/oauth2/authorize");
+    const jobs: Promise<unknown>[] = [];
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const broken = { ...env, DB: failingQuery(db, (sql) => !/fingerprint_lookup_limits|audit_/.test(sql)) };
+      const response = await send(broken, `/api/admin/accounts/a/invitations/${TOKEN}/deliver`, jsonRequest({}, "POST", { "cf-connecting-ip": "203.0.113.20" }), jobs);
+      expect(response.status).toBeGreaterThanOrEqual(500);
+      await Promise.all(jobs);
+      const { events } = await (await audit(`?trace=${traceId(response)}`)).json() as { events: Array<{ request_path: string }> };
+      expect(events.map((event) => event.request_path)).toContain("/api/admin/accounts/a/invitations/:token/deliver");
+      expect(JSON.stringify([events, log.mock.calls])).not.toContain(TOKEN);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("broken addresses opened from one network cannot hide a server failure", async () => {
+    expect(clientNetwork("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1:2::/64");
+    expect(clientNetwork("2001:0db8:1::9")).toBe("2001:db8:1:0::/64");
+    expect(clientNetwork("::1")).toBe("0:0:0:0::/64");
+    expect(clientNetwork("::ffff:192.0.2.7")).toBe("192.0.2.7");
+    expect(clientNetwork("192.0.2.7")).toBe("192.0.2.7");
+    const limitedDb = createTestD1().db;
+    const isolated = environment(limitedDb);
+    await ensureApplicationTables(isolated);
+    const clock = spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const jobs: Promise<unknown>[] = [];
+    const count = async (path: string) => (await limitedDb.prepare("SELECT COUNT(*) AS total FROM audit_events WHERE event_type = 'system.request.failed' AND request_path = ?")
+      .bind(path).first<{ total: number }>())?.total;
+    try {
+      const open = (ip: string) => send(isolated, "/sign-in?client_id=x", { headers: { Accept: "text/html", "cf-connecting-ip": ip } }, jobs);
+      for (let i = 1; i <= 20; i++) await open(`2001:db8:1:2::${i}`);
+      await Promise.all(jobs.splice(0));
+      expect(await count("/sign-in")).toBe(5);
+      for (let i = 0; i < 310; i++) await open(`2001:db8:2:${i.toString(16)}::1`);
+      await Promise.all(jobs.splice(0));
+      expect(await count("/sign-in")).toBeLessThanOrEqual(300);
+      const real = await send(isolated, "/api/mfa/duo/verify", jsonRequest({}, "POST", { "cf-connecting-ip": "2001:db8:1:2::1" }), jobs);
+      expect(real.status).toBe(503);
+      await Promise.all(jobs.splice(0));
+      expect(await count("/api/mfa/duo/verify")).toBe(1);
+    } finally {
+      clock.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  test("a bad authorize visit is recorded once, under the code the page shows", async () => {
+    const jobs: Promise<unknown>[] = [];
+    const headers = { Accept: "text/html", "cf-connecting-ip": "203.0.113.21" };
+    const first = await send(env, "/oauth2/v1/authorize?client_id=nobody&response_type=code&scope=openid&redirect_uri=https%3A%2F%2Fx.test%2Fcb", { headers }, jobs);
+    const next = new URL(first.headers.get("Location")!, ORIGIN);
+    expect(next.pathname).toBe("/api/auth/error");
+    const second = await send(env, `${next.pathname}${next.search}`, { headers }, jobs);
+    await Promise.all(jobs);
+    const total = async (code: string) => (await (await audit(`?trace=${code}&eventPrefix=system.`)).json() as { events: unknown[] }).events.length;
+    expect(await total(traceId(first))).toBe(0);
+    expect(new URL(second.headers.get("Location")!).searchParams.get("trace")).toBe(traceId(second));
+    expect(await total(traceId(second))).toBe(1);
+  });
+
   test("D1 errors during recording do not hold the response open", async () => {
     const jobs: Promise<unknown>[] = [];
     let rejectBudget!: (error: Error) => void;
@@ -326,7 +396,7 @@ describe("Worker request tracing", () => {
     }
   });
 
-  test("uses shared address and global minute budgets while logging every failure", async () => {
+  test("server failures have a client and a global budget, and every one is logged", async () => {
     const limitedDb = createTestD1().db;
     const isolated = environment(limitedDb);
     await ensureApplicationTables(isolated);

@@ -6,7 +6,7 @@ export const ERROR_KINDS = {
   },
   request_expired: {
     title: '로그인 요청이 만료됐어요',
-    text: '시간이 오래 지났거나 이미 사용한 요청이에요. 이용하려던 앱에서 다시 로그인해 주세요.',
+    text: '시간이 오래 지났거나 접속 환경이 바뀌었어요. 이용하려던 앱에서 다시 로그인해 주세요.',
   },
   // An unknown app and an unregistered address read the same, so the page does not tell which apps exist.
   app_misconfigured: {

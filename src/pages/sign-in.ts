@@ -44,7 +44,9 @@ export function errorKind(code: string | null): ErrorKind {
 
 /** A person opening an address in a browser, not a program calling it. */
 export function isBrowserNavigation(request: Request): boolean {
-  return (request.headers.get("Accept") ?? "").toLowerCase().includes("text/html");
+  const accept = (request.headers.get("Accept") ?? "").toLowerCase();
+  // Browsers never name JSON when they open an address; a program that does wants its answer as it was.
+  return accept.includes("text/html") && !accept.includes("application/json");
 }
 
 /**
@@ -74,7 +76,9 @@ export async function authorizeAnswerFor(request: Request, env: Env, response: R
   if (!/^application\/json\b/i.test(response.headers.get("Content-Type") ?? "")) return response;
   const body = await response.clone().json<{ required?: unknown; requiredMethods?: unknown } | null>().catch(() => null);
   if (body?.required || body?.requiredMethods) return response;
-  return errorPageRedirect(env, response.status >= 500 ? "server_error" : response.status === 403 ? "access_denied" : "invalid_request");
+  return errorPageRedirect(env, response.status >= 500 ? "server_error" : response.status === 403 ? "access_denied"
+    // The session ended on the way, e.g. after a change of network: signing in again is all it takes.
+    : response.status === 401 ? "request_expired" : "invalid_request");
 }
 
 oidcSignInRoutes.get("/sign-in", async (context) => {
