@@ -792,7 +792,7 @@ export function LoginPage() {
   ]
   const methods =
     import.meta.env.DEV && appPreview && offered.length > 0
-      ? [{ ...APP_METHOD, icon: <BrandMark className="h-auto w-5.5" />, onPress: () => { attempts.abandon(); show(() => setAppOpen(true)) } }, ...offered]
+      ? [{ ...APP_METHOD, icon: <BrandMark className="size-4.5" />, onPress: () => { attempts.abandon(); show(() => setAppOpen(true)) } }, ...offered]
       : offered
   const recommended = recommendedMethod<(typeof offered)[number] | (typeof methods)[number]>(methods, { passkeyWorked, passedOver })
   const outside = later ? [] : providers

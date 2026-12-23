@@ -33,7 +33,7 @@ import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { auditStandaloneOperation } from "../audit/store";
 import { evaluateOpaqueLoginGate } from "./opaque-login";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
-import { stepUpUi } from "../security/step-up-ui";
+import { stepUpUiFor } from "../security/step-up-ui";
 import { loginRequiresSecondFactor } from "../mfa/policy";
 import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import { recordReputationOutcome } from "../policies/reputation";
@@ -575,7 +575,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   for (const cookie of cookies.getSetCookie()) headers.append("Set-Cookie", cookie);
   const responseBody: Record<string, unknown> = { token: session.token };
   if (stepUpAnnotation) {
-    responseBody.stepUpChallenge = { required: true, ...stepUpAnnotation, ui: stepUpUi(stepUpAnnotation.methods, stepUpAnnotation.reasons) };
+    responseBody.stepUpChallenge = { required: true, ...stepUpAnnotation, ui: await stepUpUiFor(context.env, transcriptRow.user_id, stepUpAnnotation.methods, stepUpAnnotation.reasons) };
   }
   return new Response(JSON.stringify(responseBody), { status: 200, headers });
 });

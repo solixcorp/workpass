@@ -4,15 +4,25 @@
  * this as-is, so wording, offered methods and field shapes live server-side.
  */
 
+import type { Env } from "../env";
+import { otpChannels } from "../mfa/otp-destination";
+
 export interface StepUpMethodUi {
-  key: "totp" | "otp" | "backup_code" | "hotp" | "duo_push" | "passkey";
+  key: "totp" | "sms" | "email" | "backup_code" | "hotp" | "duo_push" | "passkey";
   label: string;
   fieldLabel: string;
   /** otp6: six one-time digits; text: free-form code; push: approve on a device. */
   input: "otp6" | "text" | "push" | "passkey";
   description?: string;
   /** Present when the code must be requested before it can be entered. */
-  send?: { label: string; hint: string };
+  send?: {
+    label: string;
+    hint: string;
+    /** Asked first; the server compares it before anything is sent (src/mfa/otp-destination.ts). */
+    confirm?: { kind: "last4" | "email"; label: string };
+    /** Shown over the code field once it is on its way. */
+    sent?: string;
+  };
 }
 
 export interface StepUpUi {
@@ -39,13 +49,31 @@ export interface StepUpUi {
 
 const METHOD_UI: Record<StepUpMethodUi["key"], StepUpMethodUi> = {
   totp: { key: "totp", label: "인증 앱", description: "인증 앱의 6자리 코드로 확인해요.", fieldLabel: "6자리 코드", input: "otp6" },
-  otp: {
-    key: "otp",
-    label: "일회용 코드",
-    description: "등록된 휴대폰이나 이메일로 받은 코드로 확인해요.",
-    fieldLabel: "6자리 코드",
+  sms: {
+    key: "sms",
+    label: "휴대폰으로 코드 받기",
+    description: "등록된 번호로 문자를 보내요.",
+    fieldLabel: "문자로 받은 6자리 코드",
     input: "otp6",
-    send: { label: "코드 보내기", hint: "등록된 휴대폰이나 이메일로 일회용 코드를 보내요." },
+    send: {
+      label: "문자로 코드 받기",
+      hint: "등록된 휴대폰 번호의 뒷자리 4자리를 입력하면 문자를 보내요.",
+      confirm: { kind: "last4", label: "휴대폰 번호 뒷자리 4자리" },
+      sent: "등록된 번호로 문자를 보냈어요. 3분 안에 입력하세요.",
+    },
+  },
+  email: {
+    key: "email",
+    label: "이메일로 코드 받기",
+    description: "이 계정의 이메일로 코드를 보내요.",
+    fieldLabel: "이메일로 받은 6자리 코드",
+    input: "otp6",
+    send: {
+      label: "이메일로 코드 받기",
+      hint: "이 계정의 이메일 주소를 입력하면 코드를 보내요.",
+      confirm: { kind: "email", label: "이메일" },
+      sent: "이메일로 코드를 보냈어요. 3분 안에 입력하세요.",
+    },
   },
   backup_code: { key: "backup_code", label: "백업 코드", description: "저장해 둔 백업 코드 하나로 확인해요.", fieldLabel: "백업 코드", input: "text" },
   hotp: { key: "hotp", label: "보안 토큰", description: "보안 토큰의 6자리 코드로 확인해요.", fieldLabel: "토큰의 6자리 코드", input: "otp6" },
@@ -62,6 +90,12 @@ const METHOD_UI: Record<StepUpMethodUi["key"], StepUpMethodUi> = {
 
 /** The sign-in was not risky; the administrator requires a second factor. */
 const POLICY_REASON = "mfa_required";
+
+/** The screen for one account: "otp" becomes the channels a code can really reach it by. */
+export async function stepUpUiFor(env: Env, userId: string, methods: string[], reasons: string[] = []): Promise<StepUpUi> {
+  const channels = methods.includes("otp") ? await otpChannels(env, userId) : [];
+  return stepUpUi(methods.flatMap((method) => (method === "otp" ? channels : [method])), reasons);
+}
 
 export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup = true): StepUpUi {
   const policy = reasons.includes(POLICY_REASON);

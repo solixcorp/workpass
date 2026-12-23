@@ -3,7 +3,7 @@ import type { AuthInstance } from "../auth/config";
 import { updateAuditEvent, insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
 import { getSessionMfaProof } from "../mfa/second-factor";
-import { stepUpUi } from "./step-up-ui";
+import { stepUpUiFor } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
 import { evaluateLoginSurface, loginRuntimeFromRequest, policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
@@ -111,7 +111,7 @@ async function stepUpChallengeResponseForSession(input: {
   return Response.json(
     {
       error: "Additional verification is required before continuing",
-      challenge: { required: true, methods, expiresAt: challenge.expiresAt, ui: stepUpUi(methods) },
+      challenge: { required: true, methods, expiresAt: challenge.expiresAt, ui: await stepUpUiFor(input.env, input.session.user.id, methods) },
     },
     { status: 403 },
   );
@@ -119,6 +119,8 @@ async function stepUpChallengeResponseForSession(input: {
 
 /** Attach `stepUpChallenge` to a JSON response; non-JSON bodies pass through. */
 async function annotateStepUpChallenge(
+  env: Env,
+  userId: string,
   response: Response,
   annotation: { methods: string[]; expiresAt: string | null },
 ): Promise<Response> {
@@ -130,7 +132,7 @@ async function annotateStepUpChallenge(
     return new Response(
       JSON.stringify({
         ...(body as Record<string, unknown>),
-        stepUpChallenge: { required: true, ...annotation, ui: stepUpUi(annotation.methods) },
+        stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods) },
       }),
       { status: response.status, statusText: response.statusText, headers },
     );
@@ -620,7 +622,7 @@ export async function handleFingerprintRiskLogin(
     await recordReputationOutcome(env, policyClientIp(request), userId, true).catch(() => undefined);
   }
   if (pendingStepUpAnnotation) {
-    return annotateStepUpChallenge(authResponse, pendingStepUpAnnotation);
+    return annotateStepUpChallenge(env, userId!, authResponse, pendingStepUpAnnotation);
   }
   return authResponse;
 }

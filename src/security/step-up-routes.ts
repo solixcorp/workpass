@@ -17,7 +17,7 @@ import {
   type StepUpChallenge,
 } from "./step-up";
 import { sessionTokenFromRequest } from "./session-geo-binding";
-import { stepUpUi } from "./step-up-ui";
+import { stepUpUiFor } from "./step-up-ui";
 import { generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
 import type { AuthenticationResponseJSON, AuthenticatorTransportFuture } from "@simplewebauthn/server";
 import { auditStandaloneOperation } from "../audit/store";
@@ -170,6 +170,6 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
     reasons: challenge.reasons,
     expiresAt: challenge.expiresAt,
     methods,
-    ui: stepUpUi(methods, challenge.reasons),
+    ui: await stepUpUiFor(context.env, session.user.id, methods, challenge.reasons),
   });
 });

@@ -177,17 +177,14 @@ export function EnrollmentDialogs({
 /** Adding a factor needs the password again and a second check: an existing method, or an emailed code when there is none. */
 export function VerificationDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
   const refresh = useRefresh()
-  const [selected, setSelected] = useState<string | null>(null)
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
   const [sent, setSent] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { ui, blockedReason, steps } = view.verification
-  const method = ui.methods.find((entry) => entry.key === selected) ?? null
 
   function close() {
-    setSelected(null)
     setPassword('')
     setCode('')
     setSent(false)
@@ -320,38 +317,8 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
               </DialogFooter>
             </div>
           )
-        ) : method ? (
-          <TwoFactorForm
-            key={method.key}
-            ui={{ ...ui, methods: [method], alternatives: [{ label: '다른 방법 선택', action: 'cancel' }] }}
-            onVerified={async () => {
-              setSelected(null)
-              await refresh()
-            }}
-            onCancel={() => setSelected(null)}
-          />
         ) : (
-          <div className="flex flex-col gap-2">
-            {ui.methods.map((item) => (
-              <Button
-                key={item.key}
-                type="button"
-                variant="outline"
-                className="h-auto justify-start rounded-md px-3.5 py-2.5 text-left whitespace-normal"
-                onClick={() => setSelected(item.key)}
-              >
-                <span className="flex flex-col items-start gap-0.5">
-                  <span className="text-sm font-medium">{item.label}</span>
-                  {item.description ? (
-                    <span className="text-[13px] leading-[1.45] font-normal text-ink-2">{item.description}</span>
-                  ) : null}
-                </span>
-              </Button>
-            ))}
-            <Button type="button" variant="ghost" className="text-ink-2" onClick={close}>
-              {ui.alternatives[0]?.label}
-            </Button>
-          </div>
+          <TwoFactorForm ui={ui} onVerified={refresh} onCancel={close} />
         )}
       </DialogContent>
     </Dialog>

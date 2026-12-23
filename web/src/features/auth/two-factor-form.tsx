@@ -1,15 +1,17 @@
 import { startAuthentication } from '@simplewebauthn/browser'
-import { useEffect, useState, type FormEvent } from 'react'
+import { BellRingIcon, KeyRoundIcon, LifeBuoyIcon, MailIcon, MessageSquareIcon, MicrochipIcon, SmartphoneIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ApiError, apiFetch } from '@/lib/api'
 import { Abandoned, isBusy, Refusal, type Attempt, type Attempts, type AttemptState, type Task } from '@/lib/attempt'
+import { recommendedSecond, rememberSecondWorked, secondWorkedHere } from '@/lib/recommend'
 import type { StepUpMethodUi, StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
-import { ActionButton, ALERT_ID, AttemptStatus } from './attempt-controls'
+import { ActionButton, ALERT_ID, AttemptStatus, MethodList, methodName } from './attempt-controls'
 
 /** The person closed the browser's passkey prompt, or it timed out. The library wraps the browser's error. */
 function isPasskeyDeclined(cause: unknown): boolean {
@@ -23,19 +25,37 @@ function isPasskeyDeclined(cause: unknown): boolean {
   )
 }
 
-const CODE_PATHS: Partial<Record<StepUpMethodUi['key'], string>> = {
+type Key = StepUpMethodUi['key']
+
+const CODE_PATHS: Partial<Record<Key, string>> = {
   totp: '/api/auth/two-factor/verify-totp',
-  otp: '/api/auth/two-factor/verify-otp',
+  sms: '/api/auth/two-factor/verify-otp',
+  email: '/api/auth/two-factor/verify-otp',
   backup_code: '/api/auth/two-factor/verify-backup-code',
   hotp: '/api/mfa/hotp/verify',
 }
+
+/** `proof` is how the last screen names what was checked, where the method's own label is an instruction. */
+const LOOK: Record<Key, { icon: ReactNode; proceed: string; proof?: string }> = {
+  passkey: { icon: <KeyRoundIcon />, proceed: '패스키로 계속' },
+  totp: { icon: <SmartphoneIcon />, proceed: '인증 앱으로 계속' },
+  sms: { icon: <MessageSquareIcon />, proceed: '휴대폰으로 계속', proof: '문자 코드' },
+  email: { icon: <MailIcon />, proceed: '이메일로 계속', proof: '이메일 코드' },
+  duo_push: { icon: <BellRingIcon />, proceed: '푸시 보내기' },
+  hotp: { icon: <MicrochipIcon />, proceed: '보안 토큰으로 계속' },
+  backup_code: { icon: <LifeBuoyIcon />, proceed: '백업 코드로 계속' },
+}
+
+/** Confirmed on the spot, by the browser or another device: nothing to type, so they run from the list. */
+const isDirect = (method: StepUpMethodUi) => method.input === 'passkey' || method.input === 'push'
 
 const post = <T,>(attempt: Attempt, path: string, body: unknown = {}) =>
   attempt.request((signal) => apiFetch<T>(path, { method: 'POST', body: JSON.stringify(body), signal }))
 
 /**
- * Second-factor form. Every label, hint and message comes from `ui`, the
- * definition the server sent; this component only runs the verification.
+ * Second factor: the recommended method and the others under it, then the one that was chosen. Every
+ * label, hint and message comes from `ui`, the definition the server sent. For a code by text message or
+ * email the person first types where it goes; the server compares that before anything is sent.
  *
  * `shared`: the sign-in card passes its own attempts and shows their status itself.
  * `alreadyDone`: asked before a retry. A code works once, so when the answer to a right one was lost,
@@ -57,19 +77,41 @@ export function TwoFactorForm({
 }) {
   const own = useAttempts()
   const [state, attempts] = shared ?? own
-  const [methodKey, setMethodKey] = useState(ui.methods[0]?.key ?? 'backup_code')
-  const method = ui.methods.find((entry) => entry.key === methodKey) ?? ui.methods[0]!
+  const only = ui.methods.length === 1 && !isDirect(ui.methods[0]!) ? ui.methods[0]! : null
+  const [chosen, setChosen] = useState<Key | null>(null)
+  const method = only ?? ui.methods.find((entry) => entry.key === chosen) ?? null
+  const [worked] = useState(secondWorkedHere)
+  const [passedOver, setPassedOver] = useState<ReadonlySet<Key>>(new Set())
   const [code, setCode] = useState('')
-  const [otpSent, setOtpSent] = useState(false)
+  const [destination, setDestination] = useState('')
+  /** `maybe`: the person went on before the server had answered. */
+  const [sent, setSent] = useState<'yes' | 'maybe' | null>(null)
   const busy = isBusy(state)
-  const name = `second-factor:${method.key}`
-  const sendName = `${name}:send`
   const wrong = state.refusal?.place === 'field' ? state.refusal : null
 
-  // A refused code is gone from the field; the cursor goes back there.
+  // What was refused is gone from the field; the cursor goes back there.
   useEffect(() => {
-    if (wrong) document.getElementById('two-factor-code')?.focus()
+    if (wrong) document.getElementById('two-factor-field')?.focus()
   }, [wrong])
+
+  // Back on the list the pressed link is gone; a keyboard goes on from the first method.
+  const list = useRef<HTMLDivElement>(null)
+  const left = useRef(false)
+  useEffect(() => {
+    if (!chosen && left.current) list.current?.querySelector('button')?.focus()
+    left.current = Boolean(chosen)
+  }, [chosen])
+
+  const passOver = (key: Key) => setPassedOver((current) => new Set(current).add(key))
+
+  function choose(next: Key | null) {
+    attempts.abandon()
+    if (method && !next) passOver(method.key)
+    setChosen(next)
+    setSent(null)
+    setCode('')
+    setDestination('')
+  }
 
   /** What a refusal means here. A failed request is not one, and goes on to the clock. */
   function refuse(cause: unknown, place: 'box' | 'field', message: string): never {
@@ -79,43 +121,30 @@ export function TwoFactorForm({
   }
 
   /** Runs one verification, then hands over to whatever follows it, under the same button. */
-  function verify(work: (attempt: Attempt) => Promise<void>) {
+  function verify(name: string, used: StepUpMethodUi, work: (attempt: Attempt) => Promise<void>) {
     attempts.start(name, async (attempt) => {
       const done = attempt.retried && alreadyDone ? await attempt.request(alreadyDone) : false
       if (!done) await work(attempt)
-      return attempt.next(async (next) => onVerified(next, method.label))
+      rememberSecondWorked(used.key)
+      return attempt.next(async (next) => onVerified(next, LOOK[used.key].proof ?? used.label))
     })
   }
 
-  function sendOtp() {
-    // Slow, not failed: the first code is most likely on its way. Asking again would send a second one that
-    // makes the first useless, so go on to the field, where a new code can be asked for on purpose.
-    const underway = state.key === sendName && state.stage === 'waiting'
-    attempts.start(sendName, async (attempt) => {
-      // Without the signal: leaving this attempt must not cut the delivery off.
-      if (!underway) {
-        await attempt
-          .request(() => apiFetch('/api/auth/two-factor/send-otp', { method: 'POST', body: '{}' }))
-          .catch((cause) => refuse(cause, 'box', ui.messages.invalid_code))
-      }
-      await attempt.answered()
-      setOtpSent(true)
-    })
-  }
-
-  function sendPush() {
-    verify(async (attempt) => {
+  function sendPush(push: StepUpMethodUi) {
+    verify(methodName(push.key), push, async (attempt) => {
       // The answer comes when the person has approved on the phone, so its time says nothing about the server.
       const { result } = await attempt
-        .untimed(() => apiFetch<{ result: string }>('/api/mfa/duo/verify', { method: 'POST', body: '{}', signal: attempt.signal }))
+        .untimed(() => apiFetch<{ result: string }>('/api/mfa/duo/verify', { method: 'POST', body: '{}', signal: attempt.signal }), push.send?.hint)
         .catch((cause) => refuse(cause, 'box', ui.messages.invalid_code))
-      if (result !== 'allow') throw new Refusal({ text: ui.messages.push_denied, place: 'box' })
+      if (result === 'allow') return
+      passOver(push.key)
+      throw new Refusal({ text: ui.messages.push_denied, place: 'box' })
     })
   }
 
   /** The browser asks for the passkey; only the signed assertion goes to the server. */
-  function checkPasskey() {
-    verify(async (attempt) => {
+  function checkPasskey(passkey: StepUpMethodUi) {
+    verify(methodName(passkey.key), passkey, async (attempt) => {
       const failed = '패스키를 확인하지 못했어요.'
       const said = (cause: unknown) => (cause instanceof ApiError && cause.status === 409 && /[가-힣]/.test(cause.message) ? cause.message : failed)
       const optionsJSON = await post<Parameters<typeof startAuthentication>[0]['optionsJSON']>(attempt, '/api/security/step-up/passkey/options').catch(
@@ -123,20 +152,93 @@ export function TwoFactorForm({
       )
       const assertion = await attempt.untimed(() => startAuthentication({ optionsJSON })).catch((cause: unknown) => {
         if (cause instanceof Abandoned) throw cause
+        passOver(passkey.key)
         throw new Refusal({ text: isPasskeyDeclined(cause) ? '패스키 확인이 취소됐거나 시간이 지났어요. 다시 시도하세요.' : failed, place: 'box' })
       })
       await post(attempt, '/api/security/step-up/passkey/verify', assertion).catch((cause) => refuse(cause, 'box', said(cause)))
     })
   }
 
+  if (ui.methods.length === 0) {
+    return (
+      <Alert>
+        <AlertDescription>지금 확인할 수 있는 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
+      </Alert>
+    )
+  }
+
+  const status = shared ? null : <AttemptStatus state={state} />
+  const cancel = onCancel ? (
+    <Button type="button" variant="ghost" className="w-full text-ink-2" onClick={onCancel} disabled={busy}>
+      {ui.alternatives[0]?.label}
+    </Button>
+  ) : null
+
+  if (!method) {
+    return (
+      <>
+        <div ref={list}>
+          <MethodList
+            state={state}
+            attempts={attempts}
+            recommended={recommendedSecond(ui.methods.map((entry) => entry.key), { worked, passedOver })!}
+            methods={ui.methods.map((entry) => ({
+              id: entry.key,
+              icon: LOOK[entry.key].icon,
+              label: entry.label,
+              description: entry.description,
+              proceed: LOOK[entry.key].proceed,
+              onPress: () => (entry.input === 'passkey' ? checkPasskey(entry) : entry.input === 'push' ? sendPush(entry) : choose(entry.key)),
+            }))}
+          />
+        </div>
+        {status}
+        {cancel}
+      </>
+    )
+  }
+
+  const confirm = method.send?.confirm
+  const asking = Boolean(method.send) && !sent
+  const digits = asking ? (confirm?.kind === 'last4' ? 4 : 0) : method.input === 'otp6' ? 6 : 0
+  const value = asking ? destination : code
+  const ready = digits ? value.length === digits : Boolean(value.trim())
+  const name = `second-factor:${method.key}${asking ? ':send' : ''}`
+
+  function sendCode({ key }: StepUpMethodUi) {
+    // Slow, not failed: the first code is most likely on its way. Asking again would send a second one that
+    // makes the first useless, so go on to the field, where a new code can be asked for on purpose.
+    const underway = state.key === name && state.stage === 'waiting'
+    attempts.start(name, async (attempt) => {
+      if (!underway) {
+        // Without the signal: leaving this attempt must not cut the delivery off.
+        await attempt
+          .request(() => apiFetch('/api/auth/two-factor/send-otp', { method: 'POST', body: JSON.stringify({ channel: key, confirm: destination.trim() }) }))
+          .catch((cause) => {
+            const about = cause instanceof ApiError ? (cause.body as { code?: unknown } | null)?.code : null
+            const mismatch = about === 'destination_mismatch'
+            if (mismatch) setDestination('')
+            if (about === 'delivery_unavailable') passOver(key)
+            return refuse(cause, mismatch ? 'field' : 'box', cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '코드를 보내지 못했어요.')
+          })
+      }
+      await attempt.answered()
+      setSent(underway ? 'maybe' : 'yes')
+    })
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!method) return
     // Enter in the field: the same as the button, so nothing to send means nothing happens.
     const again = state.key === name && (state.stage === 'waiting' || state.stage === 'failed')
-    if (method.input === 'passkey' || method.input === 'push' || needsSend || (!again && !ready)) return
+    if (!again && !ready) return
+    // Pressed again while the answer is late, a send does not repeat itself (see sendCode).
+    if (asking && again && state.stage === 'waiting') return sendCode(method)
     attempts.press(name, () => {
+      if (asking) return sendCode(method)
       const typed = code.trim()
-      verify(async (attempt) => {
+      verify(name, method, async (attempt) => {
         await post(attempt, CODE_PATHS[method.key]!, { code: typed }).catch((cause) => {
           if (cause instanceof ApiError && cause.status < 500) setCode('')
           return refuse(cause, 'field', ui.messages.invalid_code)
@@ -145,114 +247,78 @@ export function TwoFactorForm({
     })
   }
 
-  /** Another code or another method: whatever is still on its way no longer counts. */
-  function change(value: string) {
+  /** Something else is typed: whatever is still on its way no longer counts. */
+  function change(next: string) {
     if (busy) return
     attempts.abandon()
-    setCode(value)
+    if (asking) setDestination(next)
+    else setCode(next)
   }
 
-  const needsSend = Boolean(method.send) && !otpSent && method.input !== 'push'
-  const ready = method.input === 'otp6' ? code.length === 6 : Boolean(code.trim())
-  const direct =
-    method.input === 'passkey'
-      ? { name, hint: method.send?.hint ?? method.description ?? '', label: method.send?.label ?? method.label, press: checkPasskey }
-      : method.input === 'push' && method.send
-        ? { name, ...method.send, press: sendPush }
-        : needsSend && method.send
-          ? { name: sendName, ...method.send, press: sendOtp }
-          : null
+  const hint = asking ? method.send?.hint : sent === 'maybe' ? '코드가 오면 입력하세요. 오지 않으면 다시 받으세요.' : (method.send?.sent ?? method.description)
   const field = {
-    id: 'two-factor-code',
+    id: 'two-factor-field',
     autoFocus: true,
     readOnly: busy,
     'aria-invalid': wrong ? true : undefined,
-    'aria-describedby': wrong ? 'two-factor-error' : state.refusal ? ALERT_ID : undefined,
+    'aria-describedby': wrong ? 'two-factor-error' : state.refusal ? ALERT_ID : 'two-factor-hint',
   }
 
   return (
-    <form onSubmit={submit} noValidate>
+    <form key={name} onSubmit={submit} noValidate data-confirm={asking ? confirm?.kind : undefined}>
       <FieldGroup>
-        {ui.methods.length > 1 ? (
-          <Tabs
-            value={method.key}
-            onValueChange={(value) => {
-              if (busy) return
-              attempts.abandon()
-              setMethodKey(value as typeof methodKey)
-              setOtpSent(false)
-              setCode('')
-            }}
-          >
-            <TabsList full>
-              {ui.methods.map((item) => (
-                <TabsTrigger key={item.key} value={item.key} aria-disabled={busy || undefined}>
-                  {item.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        ) : null}
-        {direct ? (
-          <Field>
-            <FieldDescription>{direct.hint}</FieldDescription>
-            <ActionButton
-              key={direct.name}
-              state={state}
-              attempts={attempts}
-              name={direct.name}
-              label={direct.label}
-              type="button"
-              size="lg"
-              className="w-full"
-              onPress={direct.press}
+        <Field data-invalid={wrong ? true : undefined}>
+          <FieldLabel htmlFor={field.id}>{asking ? confirm?.label : method.fieldLabel}</FieldLabel>
+          {digits ? (
+            <InputOTP {...field} maxLength={digits} value={value} onChange={change} autoComplete={asking ? 'off' : 'one-time-code'} inputMode="numeric" pattern="^[0-9]*$">
+              <InputOTPGroup>
+                {Array.from({ length: digits }, (_, index) => (
+                  <InputOTPSlot key={index} index={index} aria-invalid={wrong ? true : undefined} />
+                ))}
+              </InputOTPGroup>
+            </InputOTP>
+          ) : (
+            <Input
+              {...field}
+              {...(asking ? { type: 'email', inputMode: 'email' as const, placeholder: 'name@example.com' } : {})}
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={value}
+              onChange={(event) => change(event.target.value)}
             />
-          </Field>
-        ) : (
-          <>
-            <Field data-invalid={wrong ? true : undefined}>
-              <FieldLabel htmlFor="two-factor-code">{method.fieldLabel}</FieldLabel>
-              {method.input === 'otp6' ? (
-                <InputOTP {...field} maxLength={6} value={code} onChange={change} autoComplete="one-time-code" inputMode="numeric" pattern="^[0-9]*$">
-                  <InputOTPGroup>
-                    {Array.from({ length: 6 }, (_, index) => (
-                      <InputOTPSlot key={index} index={index} aria-invalid={wrong ? true : undefined} />
-                    ))}
-                  </InputOTPGroup>
-                </InputOTP>
-              ) : (
-                <Input {...field} autoComplete="off" autoCapitalize="off" value={code} onChange={(event) => change(event.target.value)} />
-              )}
-              {wrong ? <FieldError id="two-factor-error">{wrong.text}</FieldError> : null}
-            </Field>
-            <Field>
-              <ActionButton state={state} attempts={attempts} name={name} label={ui.submit.label} type="submit" size="lg" className="w-full" empty={!ready} />
-              {method.send && method.input !== 'push' ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="w-full"
-                  disabled={busy}
-                  onClick={() => {
-                    attempts.abandon()
-                    setOtpSent(false)
-                    setCode('')
-                  }}
-                >
-                  코드 다시 받기
-                </Button>
-              ) : null}
-            </Field>
-          </>
-        )}
-        {shared ? null : <AttemptStatus state={state} />}
-        {onCancel ? (
-          <Field>
-            <Button type="button" variant="ghost" className="w-full" onClick={onCancel} disabled={busy}>
-              {ui.alternatives[0]?.label}
+          )}
+          {wrong ? <FieldError id="two-factor-error">{wrong.text}</FieldError> : hint ? <FieldDescription id="two-factor-hint">{hint}</FieldDescription> : null}
+        </Field>
+        <Field>
+          <ActionButton state={state} attempts={attempts} name={name} label={asking ? method.send!.label : ui.submit.label} type="submit" size="lg" className="w-full" empty={!ready} />
+        </Field>
+        <div className="flex flex-col items-center gap-0.5">
+          {sent ? (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-8 text-[13px] text-ink-2 hover:text-ink"
+              disabled={busy}
+              onClick={() => {
+                // What was typed stays: one more press sends the next code.
+                attempts.abandon()
+                setSent(null)
+                setCode('')
+              }}
+            >
+              코드 다시 받기
             </Button>
-          </Field>
-        ) : null}
+          ) : null}
+          {only ? null : (
+            <Button type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" disabled={busy} onClick={() => choose(null)}>
+              다른 방법으로 확인
+            </Button>
+          )}
+        </div>
+        {status}
+        {cancel}
       </FieldGroup>
     </form>
   )

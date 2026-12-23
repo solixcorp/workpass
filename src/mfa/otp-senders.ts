@@ -12,6 +12,7 @@
 import type { Env } from "../env";
 import { deliverMessage } from "../mail/send";
 import { sendSms, smsAvailable } from "../sms/provider";
+import type { OtpChannel } from "./otp-destination";
 import { organizationName } from "../settings/registry";
 
 export interface OtpDelivery {
@@ -45,11 +46,12 @@ export async function sendSmsCode(env: Env, delivery: { to: string; code: string
 
 /**
  * Route the two-factor OTP: to the user's verified phone number by SMS when
- * one exists, otherwise to the account email.
+ * one exists, otherwise to the account email. A channel that was chosen is the
+ * only one used.
  */
-export async function sendOtpWithFallback(env: Env, delivery: { userId: string; email: string; otp: string }): Promise<void> {
+export async function sendOtpWithFallback(env: Env, delivery: { userId: string; email: string; otp: string }, channel?: OtpChannel): Promise<void> {
   let phoneNumber: string | null = null;
-  try {
+  if (channel !== "email") try {
     const row = await env.DB.prepare(
       'SELECT "phoneNumber" AS phoneNumber FROM "user" WHERE id = ? AND "phoneNumberVerified" = 1 AND "phoneNumber" IS NOT NULL',
     ).bind(delivery.userId).first<{ phoneNumber: string }>();
@@ -62,6 +64,7 @@ export async function sendOtpWithFallback(env: Env, delivery: { userId: string; 
     await (await import("./otp-channel")).rememberOtpChannel(env, delivery.userId, delivery.otp, "sms");
     return;
   }
+  if (channel === "sms") throw new Error("The account has no verified phone number");
   await sendOtpEmail(env, { to: delivery.email, userId: delivery.userId, otp: delivery.otp });
   await (await import("./otp-channel")).rememberOtpChannel(env, delivery.userId, delivery.otp, "email");
 }

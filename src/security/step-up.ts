@@ -282,8 +282,8 @@ export async function appMfaChallenge(env: Env, userId: string, requiredMethods:
   if (legacy.includes("duo_push")) usable.add("duo");
   const user = await env.DB.prepare('SELECT email, "phoneNumber" AS phone, "phoneNumberVerified" AS verified FROM "user" WHERE id = ?')
     .bind(userId).first<{ email: string | null; phone: string | null; verified: number | boolean | null }>().catch(() => null);
-  // The current sender always chooses SMS when a verified phone is present.
-  if (user?.email && !(user.phone && user.verified)) usable.add("email");
+  // The person chooses the channel, and the proof records the one the code came by.
+  if (user?.email) usable.add("email");
   if (user?.phone && user.verified) usable.add("sms");
   if (requiredMethods.includes("passkey") && enabled.has("passkey")) {
     const passkey = await env.DB.prepare('SELECT id FROM "passkey" WHERE "userId" = ? LIMIT 1')
@@ -297,7 +297,7 @@ export async function appMfaChallenge(env: Env, userId: string, requiredMethods:
       : "이 앱에 필요한 인증 수단을 사용할 수 없습니다. 관리자에게 문의하세요.";
     return Response.json({ error, requiredMethods }, { status: 403 });
   }
-  const uiMethods = methods.map((method) => method === "duo" ? "duo_push" : method === "email" || method === "sms" ? "otp" : method);
+  const uiMethods = methods.map((method) => method === "duo" ? "duo_push" : method);
   const { stepUpUi } = await import("./step-up-ui");
   return Response.json({ error: "추가 인증이 필요합니다.", required: true, requiredMethods, methods, ui: stepUpUi(uiMethods, ["mfa_required"], false) }, { status: 403 });
 }

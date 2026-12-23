@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { AppWindowIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from 'cn'
+import { AuthBackdrop } from '@/components/auth-backdrop'
 import { BrandMark } from '@/components/brand-mark'
 import { OrganizationLogo } from '@/components/organization-logo'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -143,7 +144,8 @@ function AuthCard({
   }, [step])
 
   return (
-    <main className="auth-page flex min-h-svh flex-col items-center px-4 pt-[max(20px,5vh)] pb-8 sm:pt-[max(32px,8vh)]">
+    <main className="auth-page relative isolate flex min-h-svh flex-col items-center px-4 pt-[max(20px,5vh)] pb-8 sm:pt-[max(32px,8vh)]">
+      <AuthBackdrop arrives={arrives} />
       <div
         className={cn('auth-card flex w-full max-w-[400px] flex-col rounded-xl px-5 pt-9 sm:px-8', arrives && 'auth-enter', steady ? 'min-h-[592px] pb-3' : 'pb-7 sm:pb-8')}
         aria-busy={busy || undefined}
@@ -174,8 +176,8 @@ function AuthCard({
         </div>
         {status ? <div className={cn('mt-auto pt-3', shortStatus ? 'min-h-[68px]' : 'min-h-[112px]')}>{status}</div> : null}
       </div>
-      <p className="mt-5 flex items-center gap-1.5 text-xs text-ink-2">
-        <BrandMark className="h-auto w-[19px]" />
+      <p className="auth-foot mt-4 flex items-center gap-1.5 rounded-full px-3 py-1 text-xs text-ink-2">
+        <BrandMark className="size-3.5" />
         WorkPass
       </p>
     </main>

@@ -125,7 +125,7 @@ describe("second-factor enrollment", () => {
       expect((await call("/api/mfa/otp/start", { method: "POST" })).status).toBe(403);
       // Turning it off takes the same reverification: the session must prove the factor it removes.
       expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(403);
-      expect((await call("/api/auth/two-factor/send-otp", { method: "POST", body: {} })).status).toBe(200);
+      expect((await call("/api/auth/two-factor/send-otp", { method: "POST", body: { channel: "email", confirm: "admin@mfa.test" } })).status).toBe(200);
       expect((await call("/api/auth/two-factor/verify-otp", { method: "POST", body: { code: otp } })).status).toBe(200);
       // Enabling rotated the session, so the password re-proof is redone for this one.
       expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(403);

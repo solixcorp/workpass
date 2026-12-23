@@ -20,6 +20,7 @@ import { backchannelFailureEvent } from "../oidc/logout-logging";
 import { jwtPayloadRelease } from "../claims/protocol-claims";
 import { claimReleaseExtension } from "../claims/extension";
 import { STANDARD_SCOPES, WORKPASS_SCOPES } from "./workpass";
+import { OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
 import { auditRequestContext, reportRequestFailure } from "../audit/request-context";
 import { isPlaintextLogin, isSessionRotation, isShortSession, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, shortSessionExpiry } from "./login-session";
 
@@ -210,11 +211,12 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         allowPasswordless: true,
         otpOptions: {
           async sendOTP({ user, otp }, ctx) {
-            // Delivery routing: a verified phone number receives the passcode by
+            // The channel the person chose and confirmed. Without one, a verified phone number receives the passcode by
             // SMS (Duo-free alternative is not used for SMS; this is our own
             // gateway), otherwise the code goes to the account email.
             const { sendOtpWithFallback } = await import("../mfa/otp-senders");
-            await sendOtpWithFallback(env, { userId: user.id, email: user.email, otp });
+            const channel = ctx?.headers?.get(OTP_CHANNEL_HEADER);
+            await sendOtpWithFallback(env, { userId: user.id, email: user.email, otp }, channel === "sms" || channel === "email" ? channel : undefined);
           },
         },
       }),

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 // The browser agent is third-party code on the sign-in page: it must load only
 // from the pinned custom subdomain and only when an event id is actually needed.
@@ -17,7 +17,10 @@ mock.module("@fingerprint/agent", () => ({
 // Module mocks are process-wide in bun: keep every real export so other test
 // files that import these modules in the same run still find them.
 const realApi = await import("../../web/src/lib/api");
+const untouchedApi = { ...realApi };
 mock.module("@/lib/api", () => ({ ...realApi, apiFetch: async () => ({}) }));
+// A module mock outlives its file: later files need the real one.
+afterAll(() => { mock.module("@/lib/api", () => untouchedApi); });
 mock.module("@tanstack/react-query", () => ({ queryOptions: (options: unknown) => options }));
 
 const config = { publicKey: "public-key", region: "us" as const, endpoint: "https://risksecurity.workpass.solixllc.com" };

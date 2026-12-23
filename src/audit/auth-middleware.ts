@@ -17,6 +17,7 @@ import { notifySecurity } from "../users/notifications";
 import { mfaEnrolledNotice, mfaRemovedNotice } from "../users/security-notices";
 import { mayEnrollFactor, recordSessionMfaProof } from "../mfa/second-factor";
 import { findNewSessionFromResponse } from "../security/risk-auth-middleware";
+import { confirmOtpDestination, OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
 import { enforceMfaPolicy } from "../mfa/policy";
 import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
 import { revokeOAuth1UserTokens } from "../oauth1/store";
@@ -196,6 +197,15 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     const mfaRejection = await enforceMfaPolicy(request, env, actor);
     if (mfaRejection) return mfaRejection;
     if (request.method === "POST" && path === "/api/auth/two-factor/send-otp") {
+      const headers = new Headers(request.headers);
+      headers.delete(OTP_CHANNEL_HEADER);
+      if (actor) {
+        // Nothing is sent before the person has named where it goes.
+        const channel = await confirmOtpDestination(env, actor.user.id, await request.clone().json().catch(() => null));
+        if (channel instanceof Response) return channel;
+        headers.set(OTP_CHANNEL_HEADER, channel);
+      }
+      request = new Request(request, { headers });
       // Every code is a text or a mail someone pays for and a guess window;
       // without a session the sign-in continuation is keyed by address.
       const key = actor ? `two_factor_send:user:${actor.user.id}` : `two_factor_send:ip:${requestClientIp(request)}`;

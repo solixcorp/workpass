@@ -77,8 +77,10 @@ describe("second factor owed by a password-only session", () => {
 
   test("the challenge can still be answered, and send-otp is capped per account", async () => {
     // Sending and checking codes are exactly what a challenged session needs.
-    for (let i = 0; i < 10; i += 1) expect((await attacker.call("/api/auth/two-factor/send-otp", { method: "POST", body: {} })).status).not.toBe(429);
-    const capped = await attacker.call("/api/auth/two-factor/send-otp", { method: "POST", body: {} });
+    const email = (await h.db.prepare('SELECT email FROM "user" WHERE id = ?').bind(userId).first<{ email: string }>())!.email;
+    const send = () => attacker.call("/api/auth/two-factor/send-otp", { method: "POST", body: { channel: "email", confirm: email } });
+    for (let i = 0; i < 10; i += 1) expect((await send()).status).not.toBe(429);
+    const capped = await send();
     expect(capped.status).toBe(429);
     expect(capped.headers.get("Retry-After")).not.toBeNull();
   });

@@ -131,7 +131,25 @@
    and keeps the card pure; dark keeps the page pure and lifts the card, so the card is the lighter one in both. */
 .auth-page {
     --auth-card: light-dark(var(--bg), color-mix(in srgb, var(--text) 7%, var(--bg)));
-    background: light-dark(color-mix(in srgb, var(--text) 5%, var(--bg)), var(--bg));
+    --auth-page: light-dark(color-mix(in srgb, var(--text) 5%, var(--bg)), var(--bg));
+    background: var(--auth-page);
+}
+/* The mark in dots behind the card (src/components/auth-backdrop.tsx), its centre on the centre of the sign-in card:
+   the page's own top padding and half of the card's 592px. */
+.auth-backdrop {
+    position: absolute;
+    top: calc(max(32px, 8vh) + 296px);
+    left: 50%;
+    max-width: none;
+    translate: -50% -50%;
+    color: light-dark(color-mix(in srgb, var(--text) 9%, transparent), color-mix(in srgb, var(--text) 15%, transparent));
+}
+.auth-backdrop-in {
+    animation: auth-fade .8s var(--ease-out) both;
+}
+/* The name under the card keeps a clean ground over the dots. */
+.auth-foot {
+    background: var(--auth-page);
 }
 .auth-card {
     background: var(--auth-card);
@@ -160,7 +178,7 @@
     padding-inline: 20px;
     font-size: var(--fs-md);
 }
-.auth-form [data-slot='field-error'] {
+.auth-form :is([data-slot='field-error'], [data-slot='field-description']) {
     padding-left: 6px;
 }
 .auth-form [data-slot='field-group'] {
@@ -309,6 +327,9 @@
     70% { transform: translateX(-2px); }
 }
 
+/* The step asks for the address, so the one above it steps aside. */
+.auth-step:has([data-confirm='email']) > [data-slot='auth-account'] { display: none; }
+
 /* While a request runs, everything but the pressed control steps back. A control that only holds the pressed
    one (the account pill around "변경") stays. */
 .auth-step > *, .auth-step [data-slot='field-group'] > *, .auth-step [data-slot='item'], .auth-step [data-slot='button'] {
@@ -413,7 +434,7 @@
     animation: auth-rise var(--dur-mid) var(--ease-out) both;
 }
 @media (prefers-reduced-motion: reduce) {
-    .auth-enter, .auth-step > *, .auth-say, .auth-progress li, .auth-dots i:nth-child(2), .auth-form :is([data-slot='field-error'], [role='alert']),
+    .auth-enter, .auth-backdrop-in, .auth-step > *, .auth-say, .auth-progress li, .auth-dots i:nth-child(2), .auth-form :is([data-slot='field-error'], [role='alert']),
     .auth-turn, .auth-hero[data-stage='failed'], .auth-hero .auth-dots i {
         animation: none;
     }

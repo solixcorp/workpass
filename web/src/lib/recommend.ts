@@ -1,3 +1,5 @@
+import type { StepUpMethodUi } from '@/lib/step-up'
+
 /** The kinds of method the list can recommend, best first when nothing speaks against them. */
 export type MethodKind = 'app' | 'federation' | 'passkey' | 'password'
 
@@ -31,5 +33,41 @@ export function rememberPasskeyWorked(): void {
     window.localStorage.setItem(PASSKEY_WORKED, '1')
   } catch {
     /* storage unavailable: the list just keeps recommending the password */
+  }
+}
+
+type SecondKey = StepUpMethodUi['key']
+
+/** Phishing-resistant first, then what needs no delivery, then what is sent. A backup code is for when nothing else is left. */
+const SECOND_ORDER: SecondKey[] = ['passkey', 'totp', 'sms', 'email', 'duo_push', 'hotp', 'backup_code']
+
+/** Which second factor goes first: the one that last worked in this browser, unless it was given up in this sign-in. */
+export function recommendedSecond(
+  keys: readonly SecondKey[],
+  { worked, passedOver }: { worked: string | null; passedOver: ReadonlySet<SecondKey> },
+): SecondKey | undefined {
+  const rank = (key: SecondKey) => (key === worked ? -1 : SECOND_ORDER.indexOf(key))
+  const ranked = [...keys].sort((a, b) => rank(a) - rank(b))
+  return ranked.find((key) => !passedOver.has(key)) ?? ranked[0]
+}
+
+// The kind of method only: no account, no destination.
+const SECOND_WORKED = 'workpass:second-worked'
+
+export function secondWorkedHere(): string | null {
+  try {
+    return window.localStorage.getItem(SECOND_WORKED)
+  } catch {
+    return null
+  }
+}
+
+export function rememberSecondWorked(key: SecondKey): void {
+  // Each backup code works once, so having used one is no reason to suggest the next.
+  if (key === 'backup_code') return
+  try {
+    window.localStorage.setItem(SECOND_WORKED, key)
+  } catch {
+    /* storage unavailable: the usual order stays */
   }
 }

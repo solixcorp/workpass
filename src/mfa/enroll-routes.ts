@@ -19,7 +19,7 @@ import { isSmsOtpAvailable } from "./otp-senders";
 import { mfaPolicy, userMustUseMfa, workpassMfaRequired } from "./policy";
 import { getStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { enrollGateState, mayEnrollFactor, type EnrollGateState, type MfaCheckedSession } from "./second-factor";
-import { stepUpUi, type StepUpUi } from "../security/step-up-ui";
+import { stepUpUiFor, type StepUpUi } from "../security/step-up-ui";
 
 export const mfaEnrollRoutes = new Hono<{ Bindings: Env }>();
 
@@ -151,7 +151,7 @@ export async function buildEnrollmentView(
       blockedReason = "확인할 수 있는 기존 인증 수단이 없습니다. 관리자에게 인증 수단 복구를 요청하세요.";
     }
   }
-  const verificationUi = stepUpUi(verificationMethods);
+  const verificationUi = await stepUpUiFor(env, user.id, verificationMethods);
   verificationUi.title = "추가 인증이 필요합니다";
   verificationUi.description = "인증 수단을 바꾸기 전에 비밀번호와 추가 확인으로 본인임을 다시 확인합니다.";
   verificationUi.alternatives = [{ label: "취소", action: "cancel" }];

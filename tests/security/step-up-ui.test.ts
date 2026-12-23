@@ -10,16 +10,17 @@ describe("step-up screen definition", () => {
     expect(ui.alternatives[0]?.action).toBe("cancel");
   });
 
-  test("an emailed/SMS code must be requested before it can be entered", () => {
-    const otp = stepUpUi(["otp"]).methods.find((method) => method.key === "otp");
-    expect(otp?.send?.label).toBeTruthy();
-    expect(otp?.input).toBe("otp6");
+  test("a code by text or email asks where it goes before it is sent, and shows nothing of it", () => {
+    const [sms, email] = stepUpUi(["sms", "email"]).methods;
+    expect(sms).toMatchObject({ input: "otp6", send: { confirm: { kind: "last4" } } });
+    expect(email).toMatchObject({ input: "otp6", send: { confirm: { kind: "email" } } });
+    expect(JSON.stringify([sms, email])).not.toMatch(/\*{2,}|•|@/);
   });
 
   test("every enrolled method is offered, backup codes only with an authenticator app", () => {
     const ui = stepUpUi(["totp", "backup_code", "duo_push", "hotp", "mystery"]);
     expect(ui.methods.map((method) => method.key)).toEqual(["totp", "backup_code", "duo_push", "hotp"]);
-    expect(stepUpUi(["otp"]).methods.map((method) => method.key)).toEqual(["otp"]);
+    expect(stepUpUi(["email"]).methods.map((method) => method.key)).toEqual(["email"]);
     expect(stepUpUi(["duo_push"]).methods[0]?.input).toBe("push");
   });
 
