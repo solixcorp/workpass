@@ -630,14 +630,17 @@ idxRoutes.post("/api/v1/internal/device/nonce", async (context) => {
   });
 });
 
-const enforceEntryNetwork: MiddlewareHandler<{ Bindings: Env }> = async (context, next) => {
-  const pre = await evaluatePreAuthNetworkGate(context.env, context.req.raw, { enforceDefaultIpReputation: true });
+const enforceNetwork = (enforceDefaultIpReputation: boolean): MiddlewareHandler<{ Bindings: Env }> => async (context, next) => {
+  const pre = await evaluatePreAuthNetworkGate(context.env, context.req.raw, { enforceDefaultIpReputation });
   if (!pre.allowed) {
     const failure = errorBody("접속하신 네트워크에서는 로그인을 진행할 수 없습니다.", 403);
     return context.json(failure.body, failure.status);
   }
   await next();
 };
+const enforceEntryNetwork = enforceNetwork(true);
+/** For a proof under way, as with the password: its own limits count the wrong tries, not the address's record. */
+const enforceProofNetwork = enforceNetwork(false);
 
 idxRoutes.post("/idp/idx/introspect", enforceEntryNetwork, async (context) => {
   if (!(await withinRateLimit(context))) {
@@ -755,7 +758,7 @@ async function codeResponse(env: Env, identifier: string, code: NonNullable<Stat
 
 const sameOrigin = (context: Context<{ Bindings: Env }>) => context.req.header("origin") === new URL(context.env.AUTH_BASE_URL).origin;
 
-idxRoutes.post("/idp/idx/code/send", enforceEntryNetwork, async (context) => {
+idxRoutes.post("/idp/idx/code/send", enforceProofNetwork, async (context) => {
   const { env } = context;
   const refuse = (summary: string, status: 400 | 401 | 429) => {
     const failure = errorBody(summary, status);
@@ -795,7 +798,7 @@ idxRoutes.post("/idp/idx/code/send", enforceEntryNetwork, async (context) => {
   return context.json(await codeResponse(env, identifier, code));
 });
 
-idxRoutes.post("/idp/idx/code/verify", enforceEntryNetwork, async (context) => {
+idxRoutes.post("/idp/idx/code/verify", enforceProofNetwork, async (context) => {
   const { env } = context;
   const refuse = (summary: string, status: 400 | 401 | 429) => {
     const failure = errorBody(summary, status);
@@ -841,7 +844,7 @@ idxRoutes.post("/idp/idx/code/verify", enforceEntryNetwork, async (context) => {
   });
 });
 
-idxRoutes.post("/idp/idx/request-link", enforceEntryNetwork, async (context) => {
+idxRoutes.post("/idp/idx/request-link", enforceProofNetwork, async (context) => {
   if (!(await withinRateLimit(context))) {
     const failure = errorBody(OUTCOME_MESSAGES.rate_limited, 429);
     return context.json(failure.body, failure.status);

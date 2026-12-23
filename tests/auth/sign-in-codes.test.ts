@@ -18,6 +18,8 @@ import { usableSecondFactors } from "../../src/security/step-up";
 const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)));
 const h = harness({ MFA_OTP_EMAIL_WEBHOOK_URL: "https://otp.test/mail", MFA_SMS_WEBHOOK_URL: "https://otp.test/sms", OPAQUE_MASTER_KEY: key });
 const env = h.env as any;
+// Everyone here shares one address, and its record would close the door after three wrong codes.
+env.PRE_AUTH_IP_REPUTATION_THRESHOLD = "-1000";
 const ADMIN = "codeadmin@harden.test";
 const MEMBER = "member@harden.test";
 const PLAIN = "plain@harden.test";
@@ -288,6 +290,20 @@ describe("the password together with the authenticator app", () => {
     expect((await (await b.call("/api/security/step-up/challenge")).json() as any).required).toBe(false);
     expect(await login(h.browser(), MEMBER, PASSWORD)).toBe("second factor");
   }, 30_000);
+
+  test("the company network stands in for the second factor after a password, never after a code", async () => {
+    await h.db.prepare("INSERT INTO location_places (id, name, latitude, longitude, radius_m, enabled, allowed_cidrs, created_by, created_at, updated_at) VALUES ('hq', 'HQ', 37.5, 127, 200, 1, ?, 'a', ?, ?)")
+      .bind(JSON.stringify(["198.51.100.0/24", "203.0.113.0/24"]), new Date().toISOString(), new Date().toISOString()).run();
+    try {
+      expect(await login(h.browser(), MEMBER, PASSWORD)).toBe(200);
+      const b = h.browser();
+      const asked = await askCode(b, MEMBER);
+      const answer = await (await enter(b, asked, sent[0]!.otp!)).json() as any;
+      expect(answer.stepUpChallenge.required).toBe(true);
+    } finally {
+      await h.db.prepare("DELETE FROM location_places WHERE id = 'hq'").run();
+    }
+  });
 
   test("somebody else's sign-in does not clear the count", async () => {
     await tries(MEMBER, PASSWORD_TRY_LIMIT);

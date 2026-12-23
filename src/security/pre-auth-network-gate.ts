@@ -77,7 +77,7 @@ export async function loadUserHasPrivilegedMfaRole(env: Env, userId: string): Pr
 export interface AdaptiveMfaContext {
   request: Request;
   trustedDeviceId?: string | null;
-  riskAction?: "allow" | "step_up" | "deny" | "observe";
+  riskAction?: "allow" | "step_up" | "deny" | "observe" | "authenticator";
   riskReasons?: readonly string[];
   networkTier?: string | null;
 }
@@ -89,7 +89,7 @@ const benignReasons = new Set(["incognito_detected", "developer_tools_detected",
 export async function evaluateAdaptiveMfaExemption(env: Env, input: AdaptiveMfaContext & { userId: string }): Promise<Exemption> {
   const none = { exempt: false, reason: null } as const;
   if (await loadUserHasPrivilegedMfaRole(env, input.userId).catch(() => true)) return none;
-  if (input.riskAction === "step_up" || input.riskAction === "deny" || input.riskReasons?.some(r => !benignReasons.has(r))) return none;
+  if (["step_up", "deny", "authenticator"].includes(input.riskAction ?? "") || input.riskReasons?.some(r => !benignReasons.has(r))) return none;
   if ((input.request as unknown as { cf?: { country?: unknown } }).cf?.country === "T1") return none;
   if (env.MFA_EXEMPT_CORPORATE_NETWORK !== "off" &&
     (input.networkTier === "tier0_corporate" || (await matchCorporateNetwork(env, { request: input.request })).matched)) {
