@@ -1,30 +1,61 @@
-import { CheckIcon, CopyIcon, PlusIcon, XIcon } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { CheckIcon, ChevronDownIcon, CopyIcon, PlusIcon, XIcon } from 'lucide-react'
+import { useId, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
-import { GRANT_LABELS, type DirectoryGroup, type GrantKey } from '@/lib/integrations'
+import { GRANT_LABELS, type DirectoryGroup, type FieldProblem, type GrantKey } from '@/lib/integrations'
+import type { AssignChoice } from '@/lib/new-application'
+import { problemId, type Problems } from '@/lib/field-problems'
 
-/** A settings row: what it is on the left, the controls on the right. */
+/** A settings row: what it is on the left, the controls on the right, and under them what has to be fixed. */
 export function SettingRow({
   title,
   description,
+  field,
+  problems,
   children,
 }: {
   title: string
   description?: ReactNode
+  field?: string
+  problems?: Problems
   children: ReactNode
 }) {
+  const problem = field ? problems?.[field] : undefined
   return (
-    <div className="grid gap-3 py-5 md:grid-cols-[16rem_minmax(0,1fr)] md:gap-8">
+    <div data-field={field} className="grid gap-3 py-5 md:grid-cols-[16rem_minmax(0,1fr)] md:gap-8">
       <div className="flex flex-col gap-1">
         <h3 className="text-sm font-medium text-ink">{title}</h3>
         {description ? <p className="text-[13px] text-ink-2">{description}</p> : null}
       </div>
-      <div className="flex min-w-0 flex-col gap-3">{children}</div>
+      <div className="flex min-w-0 flex-col gap-3">
+        {children}
+        {problem ? <FieldError id={problemId(problem.field)}>{problem.message}</FieldError> : null}
+      </div>
+    </div>
+  )
+}
+
+/** Settings most apps leave alone, folded away. They open by themselves when one of them has to be fixed. */
+export function MoreSettings({ title, fields, problems, children }: { title: string; fields: readonly string[]; problems?: Problems; children: ReactNode }) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const needed = fields.some((field) => problems?.[field])
+  if (needed && !open) setOpen(true)
+  return (
+    <div>
+      <div className="py-3">
+        <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-ink-2" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          <ChevronDownIcon data-icon="inline-start" className={open ? 'rotate-180' : undefined} />
+          {title}
+        </Button>
+      </div>
+      <div id={id} hidden={!open} className="divide-y border-t">
+        {children}
+      </div>
     </div>
   )
 }
@@ -74,6 +105,7 @@ export function UriListField({
   max = 10,
   allowEmpty = false,
   addLabel = '주소 추가',
+  problem,
 }: {
   label: string
   values: string[]
@@ -82,6 +114,8 @@ export function UriListField({
   max?: number
   allowEmpty?: boolean
   addLabel?: string
+  /** What has to be fixed, and in which row. */
+  problem?: FieldProblem
 }) {
   const rows = values.length ? values : ['']
   return (
@@ -93,6 +127,7 @@ export function UriListField({
             autoComplete="off"
             spellCheck={false}
             placeholder={placeholder}
+            {...(problem && (problem.index ?? index) === index ? { 'aria-invalid': true, 'aria-describedby': problemId(problem.field) } : {})}
             value={value}
             onChange={(event) => onChange(rows.map((row, i) => (i === index ? event.target.value : row)))}
           />
@@ -153,8 +188,6 @@ export function GrantsField({
   )
 }
 
-export type AssignChoice = 'everyone' | 'groups' | 'later'
-
 /** Who gets the app: everyone, chosen groups, or nobody yet. */
 export function AssignmentChooser({
   choice,
@@ -199,7 +232,7 @@ export function AssignmentChooser({
         ) : failed ? (
           <p className="text-sm text-danger-text">그룹을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.</p>
         ) : groups && groups.length > 0 ? (
-          <FieldGroup className="gap-3 rounded-md border p-4">
+          <FieldGroup className="max-h-64 gap-3 overflow-y-auto rounded-md border p-4">
             {groups.map((group) => (
               <Field key={group.id} orientation="horizontal">
                 <Checkbox

@@ -32,7 +32,6 @@ import { ApplicationsBulkBar } from './applications-bulk-bar'
 import { AppPolicyDialog, type PolicyApp } from './app-policy-dialog'
 import { ApplicationEditDialog } from './application-edit-dialog'
 import { DeleteButton } from './integration/delete-button'
-import { NewIntegrationDialog } from './integration/new-integration-dialog'
 
 type AdminApplication = {
   slug: string
@@ -59,7 +58,6 @@ export function ApplicationsPage() {
   const { can } = useAdminAccess()
   const manages = can('POST', '/api/admin/applications')
   const policies = can('PUT', '/api/admin/app-access-policies')
-  const [createOpen, setCreateOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<AdminApplication | null>(null)
   const [policyApp, setPolicyApp] = useState<PolicyApp | null>(null)
   const [editing, setEditing] = useState<AdminApplication | null>(null)
@@ -119,8 +117,10 @@ export function ApplicationsPage() {
         description={manages ? '사용자 포털에 보이는 앱과 로그인 연동을 관리해요.' : '사용자 포털에 보이는 앱과 로그인 연동을 확인해요.'}
         actions={
           manages ? (
-            <Button onClick={() => setCreateOpen(true)}>
-              <PlusIcon data-icon="inline-start" />앱 연동 만들기
+            <Button asChild>
+              <Link to="/admin/applications/new">
+                <PlusIcon data-icon="inline-start" />앱 연동 만들기
+              </Link>
             </Button>
           ) : undefined
         }
@@ -174,7 +174,7 @@ export function ApplicationsPage() {
                 {manages ? <PickAllHead ids={ids} label="보이는 앱 모두 선택" /> : null}
                 <TableHead>앱</TableHead>
                 <TableHead>방식</TableHead>
-                <TableHead>그룹</TableHead>
+                <TableHead>분류</TableHead>
                 <TableHead>등록일</TableHead>
                 {manages ? <TableHead className="sticky right-0 w-px bg-background">사용</TableHead> : <TableHead>상태</TableHead>}
               </TableRow>
@@ -240,7 +240,7 @@ export function ApplicationsPage() {
                             variant="ghost"
                             size="icon-sm"
                             aria-label={`${application.name} 접근 정책`}
-                            onClick={() => setPolicyApp({ slug: application.slug, name: application.name })}
+                            onClick={() => setPolicyApp(application)}
                           >
                             <SlidersHorizontalIcon />
                           </Button>
@@ -268,7 +268,6 @@ export function ApplicationsPage() {
         )}
       </div>
 
-      <NewIntegrationDialog open={createOpen} onOpenChange={setCreateOpen} />
       <AppPolicyDialog app={policyApp} onClose={() => setPolicyApp(null)} />
       <ApplicationEditDialog app={editing} onClose={() => setEditing(null)} />
 

@@ -6,56 +6,50 @@ export type Method = 'oidc' | 'saml' | 'wsfed' | 'swa' | 'api' | 'bookmark'
 export type ClientType = 'web' | 'spa' | 'native' | 'service'
 export type GrantKey = 'authorization_code' | 'refresh_token' | 'client_credentials' | 'device_code' | 'ciba'
 
-export const METHODS: Array<{ value: Method; label: string; description: string }> = [
-  {
-    value: 'oidc',
-    label: 'OIDC - OpenID Connect',
-    description: 'OAuth 2.0 기반 토큰 로그인이에요. 직접 만드는 앱이나 새로 연동하는 앱에 권장해요.',
-  },
-  {
-    value: 'saml',
-    label: 'SAML 2.0',
-    description: 'XML 기반 표준 로그인이에요. 연동할 서비스가 SAML만 지원할 때 써요.',
-  },
-  {
-    value: 'wsfed',
-    label: 'WS-Federation',
-    description: 'Microsoft 계열 서비스가 쓰는 수동형 로그인이에요.',
-  },
-  {
-    value: 'swa',
-    label: 'SWA - 보안 웹 인증',
-    description: '로그인 화면에 계정을 대신 채워 넣는 방식이에요. OIDC나 SAML을 지원하지 않을 때 써요.',
-  },
-  {
-    value: 'api',
-    label: 'API 서비스',
-    description: '사용자 없이 서버끼리 범위가 정해진 OAuth 2.0 토큰으로 API를 호출해요.',
-  },
-  {
-    value: 'bookmark',
-    label: '북마크',
-    description: '로그인 연동 없이 포털에 링크만 보여 줘요.',
-  },
+/**
+ * What the sign-in gate of an app reads its access rules by; null for a bookmark. The portal reads `app:<slug>` instead,
+ * so a rule has to be stored under both.
+ */
+export function gateSubject(protocol: string, binding: string | null | undefined): string | null {
+  return binding && protocol !== 'bookmark' ? `${protocol}:${binding}` : null
+}
+
+/** The server keeps rules (groups included) only for identifiers of these characters (src/access/policies.ts). */
+export const canHoldRules = (subject: string | null) => subject === null || /^[a-z]+:[A-Za-z0-9_.:/-]{1,2000}$/.test(subject)
+
+/** A value the server would refuse: which field of the form, which row of a list, and what to do about it. */
+export type FieldProblem = { field: string; message: string; index?: number }
+
+/** The ways to connect an app, the common ones first: what it is for, then the name of the protocol. */
+export const METHODS: Array<{ value: Method; title: string; protocol: string; description: string; common: boolean }> = [
+  { value: 'oidc', title: '직접 만든 앱 연결', protocol: 'OIDC', description: '개발 중인 앱이나 OpenID Connect를 지원하는 서비스에 써요.', common: true },
+  { value: 'saml', title: 'SAML을 쓰는 서비스 연결', protocol: 'SAML 2.0', description: '업무용 서비스의 SSO 설정에서 SAML을 요구할 때 써요.', common: true },
+  { value: 'bookmark', title: '링크만 추가', protocol: '북마크', description: '로그인 연동 없이 포털에 바로 가기를 만들어요.', common: true },
+  { value: 'swa', title: '비밀번호를 대신 채우기', protocol: 'SWA', description: 'SSO를 지원하지 않는 사이트의 로그인 칸을 채워 줘요.', common: false },
+  { value: 'api', title: '서버끼리 API 호출', protocol: 'OAuth 2.0', description: '사용자 없이 프로그램이 자기 이름으로 토큰을 받아요.', common: false },
+  { value: 'wsfed', title: '오래된 Microsoft 서비스 연결', protocol: 'WS-Federation', description: 'SharePoint 서버처럼 WS-Fed만 쓰는 서비스에 써요.', common: false },
 ]
 
 export const CLIENT_TYPES: Array<{ value: Exclude<ClientType, 'service'>; label: string; description: string }> = [
-  {
-    value: 'web',
-    label: '웹 애플리케이션',
-    description: '서버에서 인증과 토큰을 처리하는 앱이에요. (예: Go, Java, ASP.NET, Node.js, PHP)',
-  },
-  {
-    value: 'spa',
-    label: '싱글 페이지 애플리케이션',
-    description: '브라우저에서 실행되고 클라이언트가 토큰을 받는 앱이에요. (예: JavaScript, Angular, React, Vue)',
-  },
-  {
-    value: 'native',
-    label: '네이티브 애플리케이션',
-    description: '기기에서 직접 실행되고 HTTP가 아닌 콜백으로 돌아오는 앱이에요. (예: iOS, Android, React Native)',
-  },
+  { value: 'web', label: '웹 애플리케이션', description: '서버가 비밀키를 보관해요. 예: Java, Node.js, PHP' },
+  { value: 'spa', label: '싱글 페이지 애플리케이션', description: '서버 없이 브라우저에서만 돌아요. 예: React, Vue' },
+  { value: 'native', label: '네이티브 애플리케이션', description: '휴대전화나 컴퓨터에 설치해요. 예: iOS, Android' },
 ]
+
+/**
+ * What can be set up for an app after it is made, by how it signs people in. The server sends entitlements over these
+ * protocols only (src/entitlements/store.ts) and tells an app about a sign-out over OIDC and SAML only. An API service
+ * has no people.
+ */
+export function appCapabilities(protocol: string, clientType?: ClientType) {
+  const people = clientType !== 'service'
+  return {
+    assignment: people,
+    entitlements: people && ['oidc', 'saml', 'wsfed'].includes(protocol),
+    provisioning: people,
+    logout: people && ['oidc', 'saml'].includes(protocol),
+  }
+}
 
 export const PROTOCOL_LABELS: Record<string, string> = {
   bookmark: '북마크',
@@ -92,6 +86,8 @@ export type OidcClient = {
   requirePkce: boolean
   dpop: boolean
   disabled: boolean
+  tokenEndpointAuthMethod?: string | null
+  resources?: string[]
   backchannelLogoutUri?: string | null
   backchannelLogoutSessionRequired?: boolean
 }
@@ -154,39 +150,48 @@ export function samlDraftFromMetadata(provider: SamlProvider, draft: SamlDraft):
   }
 }
 
-export class SamlDraftError extends Error {}
+export class SamlDraftError extends Error {
+  readonly field: string | null
+  constructor(message: string, field: string | null = null) {
+    super(message)
+    this.field = field
+  }
+}
 
-function validateSamlUrl(url: string, label: string) {
+function validateSamlUrl(url: string, label: string, field: string) {
   const authority = /^https:\/\/([^/?#]+)/.exec(url)?.[1]
   if (!authority || /[\s\\]/.test(url) || !URL.canParse(url)) {
-    throw new SamlDraftError(`${label}에 https://로 시작하는 올바른 주소를 입력해 주세요.`)
+    throw new SamlDraftError(`${label}에 https://로 시작하는 올바른 주소를 입력해 주세요.`, field)
   }
-  if (authority.includes('@')) throw new SamlDraftError(`${label}에 사용자 이름이나 비밀번호를 넣을 수 없어요.`)
-  if (url.includes('#')) throw new SamlDraftError(`${label}에서 #과 그 뒤의 내용을 지워 주세요.`)
+  if (authority.includes('@')) throw new SamlDraftError(`${label}에 사용자 이름이나 비밀번호를 넣을 수 없어요.`, field)
+  if (url.includes('#')) throw new SamlDraftError(`${label}에서 #과 그 뒤의 내용을 지워 주세요.`, field)
 }
 
 export function normalizeSamlUrls(primaryAcsUrl: string, extraAcsUrlsText: string, sloUrlText: string) {
   const acsUrl = primaryAcsUrl.trim()
-  validateSamlUrl(acsUrl, '기본 ACS 주소')
+  validateSamlUrl(acsUrl, '기본 ACS 주소', 'acsUrl')
   const extra = extraAcsUrlsText.split(/[\r\n,]/).map((url) => url.trim()).filter(Boolean)
   const acsUrls = [...new Set([acsUrl, ...extra])]
-  if (acsUrls.length > 10) throw new SamlDraftError('기본 주소를 포함해 ACS 주소를 최대 10개까지 등록할 수 있어요.')
-  for (const url of acsUrls.slice(1)) validateSamlUrl(url, '추가 ACS 주소')
+  if (acsUrls.length > 10) throw new SamlDraftError('기본 주소를 포함해 ACS 주소를 최대 10개까지 등록할 수 있어요.', 'extraAcsUrls')
+  for (const url of acsUrls.slice(1)) validateSamlUrl(url, '추가 ACS 주소', 'extraAcsUrls')
   const sloUrl = sloUrlText.trim() || null
-  if (sloUrl) validateSamlUrl(sloUrl, '로그아웃 주소')
+  if (sloUrl) validateSamlUrl(sloUrl, '로그아웃 주소', 'sloUrl')
   return { acsUrl, acsUrls, sloUrl }
 }
+
+const NEEDS_SIGNING = '로그인 요청 서명을 확인하려면 서명 인증서(PEM)를 입력해 주세요.'
+const NEEDS_ENCRYPTION = '로그인 응답을 암호화하려면 앱의 암호화 인증서(PEM)를 입력해 주세요.'
 
 /** Shared by create and edit. Only creation can set the provider's entity ID. */
 export function normalizeSamlDraft(draft: SamlDraft) {
   const urls = normalizeSamlUrls(draft.acsUrl, draft.extraAcsUrls, draft.sloUrl)
   const signingCertificate = draft.certificate.trim()
   if (draft.wantAuthnRequestsSigned && !signingCertificate) {
-    throw new SamlDraftError('로그인 요청 서명을 확인하려면 서명 인증서(PEM)를 입력해 주세요.')
+    throw new SamlDraftError(NEEDS_SIGNING, 'signingCertificate')
   }
   const encryptionCertificate = draft.encryptionCertificate?.trim() ?? ''
   if (draft.encryptAssertions && !encryptionCertificate) {
-    throw new SamlDraftError('로그인 응답을 암호화하려면 앱의 암호화 인증서(PEM)를 입력해 주세요.')
+    throw new SamlDraftError(NEEDS_ENCRYPTION, 'encryptionCertificate')
   }
   const encryption = draft.encryptAssertions !== undefined || draft.encryptionCertificate !== undefined
   return {
@@ -197,6 +202,43 @@ export function normalizeSamlDraft(draft: SamlDraft) {
     // Left out when nobody set them, so a server without encryption still takes the rest.
     ...(encryption ? { encryptAssertions: draft.encryptAssertions === true, encryptionCertificate } : {}),
   }
+}
+
+const PEM_CERTIFICATE = /^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----$/
+
+/** Everything to fix in a registration, new or existing, in the order the form shows it. */
+export function samlProblems(draft: SamlDraft): FieldProblem[] {
+  const problems: FieldProblem[] = []
+  const attempt = (check: () => unknown) => {
+    try {
+      check()
+      return true
+    } catch (error) {
+      if (!(error instanceof SamlDraftError)) throw error
+      problems.push({ field: error.field ?? 'acsUrl', message: error.message })
+      return false
+    }
+  }
+  const certificate = (field: string, text: string, needed: string | null) => {
+    if (needed && !text) problems.push({ field, message: needed })
+    else if (text && !PEM_CERTIFICATE.test(text)) problems.push({ field, message: '인증서 하나를 -----BEGIN CERTIFICATE----- 줄부터 끝 줄까지 그대로 붙여 넣으세요.' })
+  }
+  const entityId = draft.entityId.trim()
+  if (!entityId) problems.push({ field: 'entityId', message: '앱이 알려 준 엔티티 ID를 넣으세요.' })
+  else if (entityId.length > 2000 || /[\t\r\n"']/.test(entityId)) problems.push({ field: 'entityId', message: '엔티티 ID에 따옴표나 줄바꿈을 넣을 수 없어요. 앱이 알려 준 값을 그대로 넣으세요.' })
+  const primary = attempt(() => normalizeSamlUrls(draft.acsUrl, '', '')) ? draft.acsUrl : 'https://placeholder.invalid'
+  certificate('signingCertificate', draft.certificate.trim(), draft.wantAuthnRequestsSigned ? NEEDS_SIGNING : null)
+  attempt(() => normalizeSamlUrls(primary, draft.extraAcsUrls, ''))
+  attempt(() => normalizeSamlUrls(primary, '', draft.sloUrl))
+  certificate('encryptionCertificate', draft.encryptionCertificate?.trim() ?? '', draft.encryptAssertions ? NEEDS_ENCRYPTION : null)
+  return problems
+}
+
+/** The server's refusal of a registration, at the field it is about. */
+export function samlServerProblem(message: string): FieldProblem | null {
+  const encryption = samlEncryptionMessage(message)
+  if (encryption) return { field: 'encryptionCertificate', message: encryption }
+  return /서명 인증서를 쓸 수 없습니다/.test(message) ? { field: 'signingCertificate', message: '이 인증서를 쓸 수 없어요. 유효 기간이 남은 2048비트 이상의 RSA 인증서(PEM)인지 확인하세요.' } : null
 }
 
 /** The server's English answers about assertion encryption, in the administrator's words. */
@@ -213,7 +255,17 @@ export type DirectoryGroup = { id: string; name: string }
 
 export const groupsQuery = queryOptions({
   queryKey: ['admin', 'groups', 'all'],
-  queryFn: async () => (await apiFetch<{ groups: DirectoryGroup[] }>('/api/admin/directory-groups?limit=100')).groups,
+  // The server hands out at most 100 at a time, by id.
+  queryFn: async () => {
+    const groups: DirectoryGroup[] = []
+    let cursor: string | null = null
+    do {
+      const page: { groups: DirectoryGroup[]; nextCursor?: string | null } = await apiFetch(`/api/admin/directory-groups?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)
+      groups.push(...page.groups)
+      cursor = page.nextCursor ?? null
+    } while (cursor)
+    return groups.sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+  },
 })
 
 export const integrationKey = (slug: string) => ['admin', 'application', slug, 'integration'] as const

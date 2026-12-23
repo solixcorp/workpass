@@ -9,10 +9,11 @@ import { Badge } from '@/components/ui/badge'
 import { ApiError, apiFetch } from '@/lib/api'
 import { assignmentKey, assignmentQuery, groupsQuery } from '@/lib/integrations'
 import { useAdminAccess } from '@/lib/use-admin-access'
-import { AssignmentChooser, Section, SettingRow, type AssignChoice } from './parts'
+import { NO_GROUPS, type AssignChoice } from '@/lib/new-application'
+import { AssignmentChooser, Section, SettingRow } from './parts'
 
 /** Who may open the app. Saved as one change, for the dashboard card and the sign-in gate together. */
-export function AssignmentPanel({ slug }: { slug: string }) {
+export function AssignmentPanel({ slug, takesGroups }: { slug: string; takesGroups: boolean }) {
   const queryClient = useQueryClient()
   const stored = useQuery(assignmentQuery(slug))
   const { can } = useAdminAccess()
@@ -93,6 +94,7 @@ export function AssignmentPanel({ slug }: { slug: string }) {
             onSelected={setSelected}
             allowLater={false}
           />
+          {choice === 'groups' && !takesGroups ? <p className="text-[13px] text-ink-2">{NO_GROUPS}</p> : null}
         </SettingRow>
       </Section>
       {failure ? (
@@ -101,7 +103,7 @@ export function AssignmentPanel({ slug }: { slug: string }) {
         </Alert>
       ) : null}
       <div>
-        <Button disabled={!dirty || save.isPending || (choice === 'groups' && selected.length === 0)} onClick={() => save.mutate()}>
+        <Button disabled={!dirty || save.isPending || (choice === 'groups' && (selected.length === 0 || !takesGroups))} onClick={() => save.mutate()}>
           {save.isPending ? <Spinner data-icon="inline-start" /> : null}
           저장
         </Button>

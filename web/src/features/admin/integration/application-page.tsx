@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
 import { ChevronLeftIcon, PencilIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -13,7 +13,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ApiError, apiFetch } from '@/lib/api'
 import { deleteMessage, type DeleteResult } from '@/lib/application-delete'
-import { PROTOCOL_LABELS } from '@/lib/integrations'
+import { appCapabilities, canHoldRules, gateSubject, integrationQuery, PROTOCOL_LABELS } from '@/lib/integrations'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { AppPolicyDialog } from '../app-policy-dialog'
 import { ApplicationEditDialog, type EditableApplication } from '../application-edit-dialog'
@@ -29,12 +29,15 @@ type AdminApplication = EditableApplication & {
   categoryGroup: string | null
 }
 
-/** One app: its state, its sign-in connection, and who may open it. */
+const TABS = ['sign-on', 'assignments', 'entitlements', 'provisioning'] as const
+export type AppTab = (typeof TABS)[number]
 
+/** One app: its state, its sign-in connection, and who may open it. The open tab is in the address (`#provisioning`). */
 export function ApplicationPage() {
   const { slug } = useParams({ strict: false }) as { slug: string }
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const hash = useLocation({ select: (location) => location.hash })
   const { can } = useAdminAccess()
   const [editing, setEditing] = useState<EditableApplication | null>(null)
   const [policyOpen, setPolicyOpen] = useState(false)
@@ -51,6 +54,9 @@ export function ApplicationPage() {
     await queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] })
   }
 
+  // Only the client itself says whether an OIDC app is an API service, which nobody signs in to.
+  const integration = useQuery({ ...integrationQuery(slug), enabled: data?.protocol === 'oidc' })
+
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => apiFetch(`/api/admin/applications/${slug}/${enabled ? 'enable' : 'disable'}`, { method: 'POST' }),
     onSuccess: refresh,
@@ -62,8 +68,9 @@ export function ApplicationPage() {
     mutationFn: () => apiFetch<DeleteResult>(`/api/admin/applications/${slug}`, { method: 'DELETE' }),
     onSuccess: async (result) => {
       toast.success(deleteMessage(result))
+      // Away first: asking again for what this page shows would only find that it is gone.
+      await navigate({ to: '/admin/applications' })
       await queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] })
-      void navigate({ to: '/admin/applications' })
     },
     onError: (cause: unknown) => {
       setConfirmDelete(false)
@@ -97,8 +104,11 @@ export function ApplicationPage() {
   const app = data
   const icon = app.iconKey ? `/application/${app.slug}/icon` : app.iconUrl
   const protectedApp = app.protected === true
+  const capable = appCapabilities(app.protocol, integration.data?.oidc?.applicationType)
+  const shown: Record<AppTab, boolean> = { 'sign-on': true, assignments: capable.assignment, entitlements: capable.entitlements, provisioning: true }
+  const tab = TABS.find((entry) => entry === hash && shown[entry]) ?? 'sign-on'
   const editable = can('PATCH', `/api/admin/applications/${app.slug}`)
-  const policies = can('PUT', '/api/admin/app-access-policies')
+  const policies = capable.assignment && can('PUT', '/api/admin/app-access-policies')
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
@@ -162,18 +172,22 @@ export function ApplicationPage() {
         />
       </div>
 
-      <Tabs defaultValue="sign-on" className="gap-6">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => void navigate({ to: '/admin/applications/$slug', params: { slug }, hash: value === 'sign-on' ? '' : value, replace: true, resetScroll: false })}
+        className="gap-6"
+      >
         <TabsList>
           <TabsTrigger value="sign-on">로그인 방식</TabsTrigger>
-          <TabsTrigger value="assignments">할당</TabsTrigger>
-          {['oidc', 'saml', 'wsfed'].includes(app.protocol) ? <TabsTrigger value="entitlements">권한</TabsTrigger> : null}
+          {shown.assignments ? <TabsTrigger value="assignments">할당</TabsTrigger> : null}
+          {shown.entitlements ? <TabsTrigger value="entitlements">권한</TabsTrigger> : null}
           <TabsTrigger value="provisioning">프로비저닝</TabsTrigger>
         </TabsList>
         <TabsContent value="sign-on">
-          <SignOnPanel slug={app.slug} name={app.name} protocol={app.protocol} builtIn={protectedApp} />
+          <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />
         </TabsContent>
         <TabsContent value="assignments">
-          <AssignmentPanel slug={app.slug} />
+          <AssignmentPanel slug={app.slug} takesGroups={canHoldRules(gateSubject(app.protocol, app.binding))} />
         </TabsContent>
         <TabsContent value="entitlements">
           <EntitlementsPanel slug={app.slug} />
@@ -184,7 +198,7 @@ export function ApplicationPage() {
       </Tabs>
 
       <ApplicationEditDialog app={editing} onClose={() => { setEditing(null); void refresh() }} />
-      <AppPolicyDialog app={policyOpen ? { slug: app.slug, name: app.name } : null} onClose={() => setPolicyOpen(false)} />
+      <AppPolicyDialog app={policyOpen ? app : null} onClose={() => setPolicyOpen(false)} />
 
       <ConfirmDialog
         open={confirmDelete}

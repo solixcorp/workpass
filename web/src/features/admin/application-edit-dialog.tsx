@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ImageIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { toast } from 'sonner'
@@ -12,20 +12,23 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
+import { detailProblems, launchUrlProblem, nameProblem } from '@/lib/application-form'
 import { iconErrorMessage, uploadApplicationIcon } from '@/lib/application-icon'
+import { integrationQuery } from '@/lib/integrations'
 
 export type EditableApplication = {
   slug: string
   name: string
   description: string
   protocol: string
+  binding?: string | null
   launchUrl: string | null
   categoryGroup: string | null
   hideFromDashboard?: boolean
@@ -34,13 +37,28 @@ export type EditableApplication = {
   protected?: boolean
 }
 
+/** What the address does when the app is opened in the portal, by how the app signs people in. */
+const ADDRESS: Record<string, { label: string; description: string }> = {
+  oidc: { label: '로그인 시작 주소', description: '포털에서 누르면 열리는 주소예요. 앱이 여기서 바로 로그인을 시작해야 해요. 비워 두면 포털에서 눌러도 열리지 않아요.' },
+  saml: { label: '포털에서 열 주소', description: '비워 두면 WorkPass가 로그인을 시작해서 앱으로 바로 들어가요. 대부분 비워 두면 돼요.' },
+  wsfed: { label: '포털에서 열 주소', description: '앱의 첫 화면 주소예요. 비워 두면 포털에서 눌러도 열리지 않아요.' },
+  swa: { label: '로그인 화면 주소', description: '포털에서 누르면 이 화면이 열리고 계정을 채워요. 등록한 사이트 안의 주소여야 해요.' },
+  bookmark: { label: '링크 주소', description: '포털에서 누르면 열리는 주소예요.' },
+}
+
+/** Why the address cannot be saved: the server's rule, and that a bookmark or a password form is nothing without it. */
+function addressProblem(app: EditableApplication, value: string): string | null {
+  const url = value.trim()
+  if (!url) return app.protocol === 'bookmark' || (app.protocol === 'swa' && app.launchUrl) ? '주소를 넣으세요. 없으면 포털에서 이 앱을 열 수 없어요.' : null
+  const problem = launchUrlProblem(url)
+  if (problem) return problem
+  return app.protocol === 'swa' && app.binding && new URL(url).origin !== new URL(app.binding).origin
+    ? `등록한 사이트(${app.binding})의 주소만 넣을 수 있어요. 다른 사이트는 앱을 새로 만드세요.`
+    : null
+}
+
 const ICON_MAX_BYTES = 1024 * 1024
 const ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']
-
-function iconSource(app: EditableApplication, version: number): string | null {
-  if (app.iconKey) return `/application/${app.slug}/icon?v=${version}`
-  return app.iconUrl ?? null
-}
 
 export function ApplicationEditDialog({
   app,
@@ -51,7 +69,7 @@ export function ApplicationEditDialog({
 }) {
   return (
     <Dialog open={app !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="top-[5svh] flex max-h-[90svh] flex-col overflow-hidden sm:max-w-lg max-sm:top-auto">
         {app ? <EditForm key={app.slug} app={app} onClose={onClose} /> : null}
       </DialogContent>
     </Dialog>
@@ -69,8 +87,13 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
   const [hasUploadedIcon, setHasUploadedIcon] = useState(Boolean(app.iconKey))
   const [iconVersion, setIconVersion] = useState(() => Date.now())
   const [failure, setFailure] = useState<string | null>(null)
+  const [tried, setTried] = useState(false)
+  const [hasIconUrl, setHasIconUrl] = useState(Boolean(app.iconUrl))
   const [iconFailure, setIconFailure] = useState<string | null>(null)
   const locked = app.protected === true
+  // Asked for only where it matters: the list does not say which OIDC apps are API services.
+  const integration = useQuery({ ...integrationQuery(app.slug), enabled: app.protocol === 'oidc' && !locked })
+  const service = integration.data?.oidc?.applicationType === 'service'
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] })
 
@@ -98,9 +121,14 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
   })
 
   const removeIcon = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/applications/${app.slug}/icon`, { method: 'DELETE' }),
+    // An uploaded logo is a file of ours; one the app was registered with is only an address.
+    mutationFn: () =>
+      hasUploadedIcon
+        ? apiFetch(`/api/admin/applications/${app.slug}/icon`, { method: 'DELETE' })
+        : apiFetch(`/api/admin/applications/${app.slug}`, { method: 'PATCH', body: JSON.stringify({ iconUrl: null }) }),
     onSuccess: async () => {
-      setHasUploadedIcon(false)
+      if (hasUploadedIcon) setHasUploadedIcon(false)
+      else setHasIconUrl(false)
       setIconFailure(null)
       toast.success('아이콘을 지웠어요.')
       await refresh()
@@ -124,48 +152,35 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
     upload.mutate(file)
   }
 
+  const details = detailProblems({ description, categoryGroup })
+  const problems = {
+    name: locked ? null : nameProblem(name),
+    description: details.find((problem) => problem.field === 'description')?.message ?? null,
+    categoryGroup: details.find((problem) => problem.field === 'categoryGroup')?.message ?? null,
+    launchUrl: locked ? null : addressProblem(app, launchUrl),
+  }
+  const shown = tried ? problems : null
+  const address = ADDRESS[app.protocol] ?? ADDRESS.bookmark!
+
   function submit(event: FormEvent) {
     event.preventDefault()
     setFailure(null)
-    const trimmedName = name.trim()
-    if (!locked && (trimmedName.length === 0 || trimmedName.length > 128)) {
-      setFailure('이름은 1자에서 128자 사이여야 해요.')
-      return
-    }
-    if (description.length > 512) {
-      setFailure('설명은 512자를 넘을 수 없어요.')
-      return
-    }
-    if (categoryGroup.trim().length > 64) {
-      setFailure('그룹은 64자를 넘을 수 없어요.')
-      return
-    }
-    const url = launchUrl.trim()
-    if (!locked && url) {
-      let parsed: URL | null = null
-      try {
-        parsed = new URL(url)
-      } catch {
-        parsed = null
-      }
-      if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) {
-        setFailure('실행 주소는 https로 시작해야 하고 계정 정보나 #이 들어가면 안 돼요.')
-        return
-      }
-    }
+    setTried(true)
+    if (Object.values(problems).some(Boolean)) return
     const body: Record<string, unknown> = {
       description,
       categoryGroup: categoryGroup.trim() || null,
     }
     if (!locked) {
-      body.name = trimmedName
-      body.launchUrl = url || null
-      body.hideFromDashboard = hidden
+      body.name = name.trim()
+      // An API service has no page to open.
+      if (!service) body.launchUrl = launchUrl.trim() || null
+      if (!service) body.hideFromDashboard = hidden
     }
     save.mutate(body)
   }
 
-  const source = hasUploadedIcon ? `/application/${app.slug}/icon?v=${iconVersion}` : iconSource({ ...app, iconKey: null }, iconVersion)
+  const source = hasUploadedIcon ? `/application/${app.slug}/icon?v=${iconVersion}` : hasIconUrl ? app.iconUrl : null
   const busy = save.isPending || upload.isPending || removeIcon.isPending
 
   return (
@@ -176,7 +191,7 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
           식별자 <code className="font-mono text-xs">{app.slug}</code>와 방식은 바꿀 수 없어요.
         </DialogDescription>
       </DialogHeader>
-      <form id="application-edit" onSubmit={submit} noValidate>
+      <form id="application-edit" onSubmit={submit} noValidate className="-mx-1 min-h-0 overflow-y-auto px-1 py-1">
         <FieldGroup>
           {failure ? (
             <Alert variant="destructive">
@@ -185,36 +200,40 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
           ) : null}
           <Field>
             <FieldLabel htmlFor="edit-app-name">이름</FieldLabel>
-            <Input id="edit-app-name" value={name} maxLength={128} disabled={locked} onChange={(event) => setName(event.target.value)} />
+            <Input id="edit-app-name" value={name} maxLength={128} disabled={locked} aria-invalid={Boolean(shown?.name)} onChange={(event) => setName(event.target.value)} />
+            <FieldError>{shown?.name}</FieldError>
             {locked ? <FieldDescription>기본 앱의 이름과 주소는 바꿀 수 없어요.</FieldDescription> : null}
           </Field>
           <Field>
             <FieldLabel htmlFor="edit-app-description">설명</FieldLabel>
             <Textarea id="edit-app-description" rows={2} maxLength={512} value={description} onChange={(event) => setDescription(event.target.value)} />
-            <FieldDescription>포털 앱 카드에 보여요.</FieldDescription>
+            <FieldDescription>{service ? '무엇에 쓰는 앱인지 적어 두세요.' : '포털 앱 카드에 보여요.'}</FieldDescription>
+            <FieldError>{shown?.description}</FieldError>
           </Field>
           <Field>
-            <FieldLabel htmlFor="edit-app-group">그룹</FieldLabel>
+            <FieldLabel htmlFor="edit-app-group">분류</FieldLabel>
             <Input id="edit-app-group" maxLength={64} value={categoryGroup} onChange={(event) => setCategoryGroup(event.target.value)} />
+            <FieldDescription>{service ? '앱 목록에서 알아보기 쉽게 붙이는 이름이에요.' : '같은 분류의 앱끼리 포털에서 묶여 보여요.'}</FieldDescription>
+            <FieldError>{shown?.categoryGroup}</FieldError>
           </Field>
-          <Field>
-            <FieldLabel htmlFor="edit-app-url">{app.protocol === 'oidc' && !locked ? '로그인 시작 주소' : '실행 주소'}</FieldLabel>
-            <Input
-              id="edit-app-url"
-              type="url"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="https://"
-              disabled={locked}
-              value={launchUrl}
-              onChange={(event) => setLaunchUrl(event.target.value)}
-            />
-            {app.protocol === 'oidc' && !locked ? (
-              <FieldDescription>
-                포털에서 이 앱을 누르면 이 주소로 이동하고 발급자(iss) 값이 붙어요. 앱이 이 주소에서 로그인 요청을 시작해야 바로 들어갈 수 있어요. 비워 두면 타일이 눌리지 않아요.
-              </FieldDescription>
-            ) : null}
-          </Field>
+          {service ? null : (
+            <Field>
+              <FieldLabel htmlFor="edit-app-url">{address.label}</FieldLabel>
+              <Input
+                id="edit-app-url"
+                type="url"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="https://"
+                disabled={locked}
+                value={launchUrl}
+                aria-invalid={Boolean(shown?.launchUrl)}
+                onChange={(event) => setLaunchUrl(event.target.value)}
+              />
+              {locked ? null : <FieldDescription>{address.description}</FieldDescription>}
+              <FieldError>{shown?.launchUrl}</FieldError>
+            </Field>
+          )}
           <Item variant="outline" size="sm">
             <ItemMedia variant={source ? 'image' : 'icon'}>
               {source ? <img src={source} alt="" /> : <ImageIcon />}
@@ -231,22 +250,24 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
                 {upload.isPending ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
                 올리기
               </Button>
-              {hasUploadedIcon ? (
+              {source ? (
                 <Button type="button" variant="ghost" size="icon-sm" aria-label="아이콘 지우기" disabled={busy} onClick={() => removeIcon.mutate()}>
                   <Trash2Icon />
                 </Button>
               ) : null}
             </ItemActions>
           </Item>
-          <Item variant="outline" size="sm">
-            <ItemContent>
-              <ItemTitle>포털에서 숨기기</ItemTitle>
-              <ItemDescription>켜 두면 사용자 포털 목록에 나오지 않아요. 접근 권한은 그대로예요.</ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              <Switch aria-label="포털에서 숨기기" checked={hidden} disabled={locked} onCheckedChange={setHidden} />
-            </ItemActions>
-          </Item>
+          {service ? null : (
+            <Item variant="outline" size="sm">
+              <ItemContent>
+                <ItemTitle>포털에서 숨기기</ItemTitle>
+                <ItemDescription>켜 두면 사용자 포털 목록에 나오지 않아요. 접근 권한은 그대로예요.</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <Switch aria-label="포털에서 숨기기" checked={hidden} disabled={locked} onCheckedChange={setHidden} />
+              </ItemActions>
+            </Item>
+          )}
         </FieldGroup>
       </form>
       <DialogFooter>

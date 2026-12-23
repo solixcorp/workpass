@@ -13,7 +13,7 @@ import {
   type OidcSecurityProfile,
 } from "../../web/src/lib/oidc-security";
 import { provisioningBody, provisioningDraft, secretNeeded, type ProvisioningView } from "../../web/src/lib/provisioning";
-import { SWA_DEFAULT_SELECTORS, swaOrigin, swaVaultBody, swaVaultDraft, SwaVaultError, type SwaVault } from "../../web/src/lib/swa-vault";
+import { SWA_DEFAULT_SELECTORS, swaSignInPage, swaVaultBody, swaVaultDraft, SwaVaultError, type SwaVault } from "../../web/src/lib/swa-vault";
 
 const off: OidcSecurityProfile = {
   client_id: "c1",
@@ -127,9 +127,9 @@ describe("the shared account of a SWA app", () => {
     expect(() => swaVaultBody({ ...draft, usernameSelector: "##" }, stored, () => false)).toThrow(SwaVaultError);
   });
 
-  test("a site address becomes the browser's own origin", () => {
-    expect(swaOrigin(" https://Legacy.example.com/ ")).toBe("https://legacy.example.com");
-    for (const text of ["", "legacy.example.com", "http://legacy.example.com", "https://a:b@legacy.example.com", "https://legacy.example.com/login"]) expect(() => swaOrigin(text)).toThrow(SwaVaultError);
+  test("one address gives the site the server binds and the page the portal opens", () => {
+    expect(swaSignInPage(" https://Legacy.example.com/login?a=1 ")).toEqual({ origin: "https://legacy.example.com", address: "https://legacy.example.com/login?a=1" });
+    for (const text of ["", "legacy.example.com", "http://legacy.example.com", "https://a:b@legacy.example.com", "https://legacy.example.com/#x"]) expect(() => swaSignInPage(text)).toThrow(SwaVaultError);
   });
 });
 

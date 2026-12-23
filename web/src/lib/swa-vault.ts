@@ -67,15 +67,19 @@ export function swaVaultBody(draft: SwaVaultDraft, vault: SwaVault, isSelector: 
   }
 }
 
-/** A site address as browsers name it (no path, no slash at the end), which is what the server compares with. */
-export function swaOrigin(text: string): string {
+/**
+ * The page people sign in on. The server binds its site (the origin, as browsers name it: no path, no slash at the end)
+ * and the portal opens the page itself, so both come from the one address.
+ */
+export function swaSignInPage(text: string): { origin: string; address: string } {
   let url: URL | null = null
   try {
     url = new URL(text.trim())
   } catch {
     // Reported below.
   }
-  if (!url || url.protocol !== 'https:' || url.username || url.password) throw new SwaVaultError('https://로 시작하는 사이트 주소를 넣으세요.')
-  if (url.pathname !== '/' || url.search || url.hash) throw new SwaVaultError(`사이트 주소만 넣으세요. 경로를 뺀 ${url.origin} 이에요.`)
-  return url.origin
+  if (!url || url.protocol !== 'https:') throw new SwaVaultError('https://로 시작하는 주소를 넣으세요.')
+  if (url.username || url.password || url.hash) throw new SwaVaultError('주소에 #이나 계정 정보를 넣을 수 없어요.')
+  if (url.href.length > 2048) throw new SwaVaultError('주소가 너무 길어요.')
+  return { origin: url.origin, address: url.href }
 }
