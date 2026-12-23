@@ -652,6 +652,115 @@ paths:
       responses:
         "200": { description: The sign-in form; approval posts the signed query back to the authorization endpoint. }
         "400": { description: No signed continuation present. }
+  /api/config/login:
+    get:
+      operationId: getLoginConfiguration
+      security: []
+      summary: Public sign-in configuration
+      responses:
+        "200":
+          description: Configuration for the sign-in screen.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [app, organization, login, fingerprint]
+                properties:
+                  app:
+                    type: object
+                    required: [id, name, signInTitle, icon]
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+                      signInTitle: { type: string }
+                      icon: { type: string }
+                  organization:
+                    type: object
+                    required: [name, logo]
+                    properties:
+                      name: { type: string, default: Solix Corporation }
+                      logo:
+                        type: [string, "null"]
+                        description: Versioned same-origin path, or null when the logo is absent or its state cannot be read.
+                  login:
+                    type: object
+                    required: [passkey]
+                    properties:
+                      passkey: { type: boolean }
+                  fingerprint:
+                    type: [object, "null"]
+                    required: [publicKey, region, endpoint]
+                    properties:
+                      publicKey: { type: string }
+                      region: { type: string }
+                      endpoint: { type: [string, "null"] }
+  /api/config/organization/logo:
+    get:
+      operationId: getOrganizationLogo
+      security: []
+      summary: Serve the current organization logo
+      parameters:
+        - in: query
+          name: v
+          description: Version from the sign-in configuration.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Image with a type determined from the uploaded bytes, nosniff, and a restrictive CSP for SVG.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/svg+xml: { schema: { type: string, format: binary } }
+        "404": { description: The requested logo is absent. }
+  /api/admin/organization/logo:
+    put:
+      operationId: updateOrganizationLogo
+      summary: Upload or replace the organization logo
+      description: Requires an administrator session, the configured Origin, and the same step-up checks as editing settings.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PNG, JPEG, WebP or SVG image of at most 1 MiB. The bytes determine the format.
+      responses:
+        "200":
+          description: The logo was updated and audited.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [logo]
+                properties:
+                  logo: { type: string, description: Versioned same-origin path. }
+        "400": { description: Invalid file, type or size. The JSON error message is in Korean. }
+        "401": { description: Missing or invalid administrator session. }
+        "403": { description: Insufficient privileges, step-up required, or invalid Origin. }
+        "503": { description: The image bucket binding is unavailable. }
+    delete:
+      operationId: deleteOrganizationLogo
+      summary: Remove the organization logo
+      description: Requires an administrator session, the configured Origin, and the same step-up checks as editing settings. The operation is idempotent.
+      responses:
+        "200":
+          description: The logo is absent and the operation was audited.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [logo]
+                properties:
+                  logo: { type: "null" }
+        "401": { description: Missing or invalid administrator session. }
+        "403": { description: Insufficient privileges, step-up required, or invalid Origin. }
+        "503": { description: The image bucket binding is unavailable. }
   /consent:
     get:
       operationId: oidcConsentPage

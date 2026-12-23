@@ -80,11 +80,17 @@ async function requestImpersonator(env: Env): Promise<string | null> {
   return request.impersonatedBy;
 }
 
-export async function insertAuditEvent(
+type NewAuditEvent = Pick<AuditEvent, "id" | "actor_user_id" | "target_user_id" | "event_type" | "outcome" | "request_path"> &
+  Partial<Pick<AuditEvent, "client_ip" | "event_context">>;
+
+export function insertAuditEvent(env: Env, event: NewAuditEvent): Promise<void>;
+/** Commit a terminal audit event in the same transaction as the operation it records. */
+export function insertAuditEvent<T>(env: Env, event: NewAuditEvent, statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
+export async function insertAuditEvent<T>(
   env: Env,
-  event: Pick<AuditEvent, "id" | "actor_user_id" | "target_user_id" | "event_type" | "outcome" | "request_path"> &
-    Partial<Pick<AuditEvent, "client_ip" | "event_context">>,
-): Promise<void> {
+  event: NewAuditEvent,
+  statements?: D1PreparedStatement[],
+): Promise<D1Result<T>[] | void> {
   const occurredAt = new Date().toISOString();
   const request = auditRequestContext.getStore();
   const clientIp = event.client_ip === undefined ? request?.ip ?? null : event.client_ip;
@@ -104,7 +110,7 @@ export async function insertAuditEvent(
   const contentHash = await auditContentHash({ ...event, occurred_at: occurredAt, client_ip: clientIp, event_context: eventContext }, 2);
   // Single statement: the log position is assigned inside SQL so concurrent
   // inserts cannot claim the same position.
-  await env.DB.prepare(
+  const statement = env.DB.prepare(
     `INSERT INTO audit_events
       (id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path,
        client_ip, event_context, hash_version, log_pos, content_hash)
@@ -121,8 +127,9 @@ export async function insertAuditEvent(
       clientIp,
       eventContext === undefined ? null : JSON.stringify(eventContext),
       contentHash,
-    )
-    .run();
+    );
+  const results = statements ? await env.DB.batch<T>([...statements, statement]) : undefined;
+  if (!statements) await statement.run();
   // Notification rules evaluate best-effort: enqueue failures must never
   // break the audit write (the deferred import avoids a module cycle).
   try {
@@ -138,6 +145,7 @@ export async function insertAuditEvent(
     // Queue-less behavior is the documented failsafe.
   }
   if (event.outcome === "success") await notifySecurityEvent(env, event.event_type, event.target_user_id ?? event.actor_user_id);
+  return results;
 }
 
 export async function updateAuditEvent(

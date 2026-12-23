@@ -193,7 +193,7 @@ export function AppShell() {
             <SidebarMenuItem>
               <SidebarMenuButton asChild tooltip="WorkPass" className="h-10 gap-2.5">
                 <Link to="/">
-                  <BrandMark className="text-ink! size-[18px]" />
+                  <BrandMark className="text-ink! h-auto! w-[22px]! group-data-[collapsible=icon]:w-[18px]!" />
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="shrink-0 text-[15px] font-semibold tracking-[-0.01em]">WorkPass</span>
                     {config?.organization.name ? <span className="truncate text-[13px] text-ink-3">{config.organization.name}</span> : null}

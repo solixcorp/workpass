@@ -35,6 +35,7 @@ import { fingerprintMode } from "../security/fingerprint";
 import { WORKPASS_CLIENT_NAME, WORKPASS_SCOPES, WORKPASS_SLUG, workpassClientId } from "./workpass";
 import { passkeyAllowed } from "../mfa/policy";
 import { organizationName } from "../settings/registry";
+import { organizationLogo } from "../settings/organization-logo";
 import { getApplication } from "../applications/store";
 import { iconDisplayPath } from "../applications/icons";
 import { issueActivationLink, activationUrl, markActivationDelivered } from "../security/account-activation";
@@ -62,7 +63,7 @@ interface AuthenticatorDefinition {
 }
 
 const CATALOG: Record<AuthenticatorKey, AuthenticatorDefinition> = {
-  password: { key: "password", type: "password", displayName: "비밀번호", icon: "password", id: "autPasswordWorkPass0001", methodType: "password" },
+  password: { key: "password", type: "password", displayName: "비밀번호", description: "계정 비밀번호 입력", icon: "password", id: "autPasswordWorkPass0001", methodType: "password" },
   webauthn: { key: "webauthn", type: "security_key", displayName: "패스키", description: "기기 잠금 또는 보안 키 사용", icon: "passkey", id: "autWebauthnWorkPass0002", methodType: "webauthn" },
 };
 
@@ -407,7 +408,8 @@ function challengeRemediation(
       stateHandleField(handle),
     ],
     ui: ui({
-      title: "비밀번호로 확인",
+      title: "비밀번호 입력",
+      description: "계정 비밀번호로 본인을 확인하세요",
       badge: "password",
       action: "opaque-password",
       fields: [{ name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true }],
@@ -467,8 +469,8 @@ async function authenticatorResponse(
     ],
     accepts: ACCEPTS,
     ui: ui({
-      title: "본인 확인 방법 선택",
-      description: "다음 중 하나로 본인을 확인하세요.",
+      title: "본인 확인",
+      description: "확인 방법을 선택하세요",
       action: "select-authenticator",
       options: definitions.map((definition) => ({
         id: definition.id,
@@ -706,7 +708,10 @@ idxRoutes.get("/api/config/login", async (context) => {
   }
   const publicKey = context.env.FINGERPRINT_PUBLIC_API_KEY?.trim();
   context.header("Cache-Control", "no-store");
-  const row = await getApplication(context.env, WORKPASS_SLUG).catch(() => null);
+  const [row, logo] = await Promise.all([
+    getApplication(context.env, WORKPASS_SLUG).catch(() => null),
+    organizationLogo(context.env),
+  ]);
   return context.json({
     app: {
       id: await workpassClientId(context.env),
@@ -714,7 +719,7 @@ idxRoutes.get("/api/config/login", async (context) => {
       signInTitle: `${WORKPASS_CLIENT_NAME}에 로그인`,
       icon: (row ? iconDisplayPath(row) : null) ?? "/workpass.svg",
     },
-    organization: { name: organizationName(context.env) },
+    organization: { name: organizationName(context.env), logo },
     login: { passkey: passkeyAllowed(context.env) },
     fingerprint: mode !== "disabled" && publicKey
       ? { publicKey, region: context.env.FINGERPRINT_REGION ?? "us", endpoint: fingerprintEndpoint(context.env) }

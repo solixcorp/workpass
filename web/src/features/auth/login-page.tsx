@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
 import { ChevronRightIcon, EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
-import { AuthShell, AuthStepHeading, AuthWait, type AuthMotion } from '@/components/auth-shell'
+import { AuthShell, AuthWait, type AuthMotion } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
@@ -54,6 +54,9 @@ function appChallenge(body: unknown): StepUpUi | null {
   const ui = (body as { ui?: StepUpUi } | null)?.ui
   return ui && Array.isArray(ui.methods) && ui.methods.length > 0 ? ui : null
 }
+
+/** The first step's title; every later step is named by the server. */
+const FIRST_TITLE = '로그인'
 
 const CHECKING_DEVICE = '기기를 확인하는 중이에요…'
 
@@ -332,7 +335,7 @@ export function LoginPage() {
 
   if (fatal) {
     return (
-      <AuthShell>
+      <AuthShell title={FIRST_TITLE} showApp>
         <Alert variant="destructive">
           <AlertDescription>지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.</AlertDescription>
         </Alert>
@@ -347,21 +350,28 @@ export function LoginPage() {
       (method) => method.state === 'available' && (method.key === 'totp' || method.key === 'otp' || method.key === 'hotp'),
     )
     return (
-      <AuthShell pending={!view || finishing} identifier={identifier} step={screen.step} direction={screen.direction}>
+      <AuthShell
+        steady
+        pending={!view || finishing}
+        title={view?.signIn.title}
+        description={view?.signIn.description}
+        account={identifier ? { identifier } : undefined}
+        step={screen.step}
+        direction={screen.direction}
+      >
         {view ? (
           <>
-            <AuthStepHeading title={view.signIn.title} description={view.signIn.description} />
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5">
                 <h3 className="text-sm font-medium text-ink">{view.signIn.requiredHeading}</h3>
                 <p className="text-[13px] text-ink-2 break-keep">{view.signIn.hint}</p>
               </div>
-              <ItemGroup className="gap-2">
+              <ItemGroup className="grid auto-rows-fr gap-2">
                 {options.map((method) => (
                   <Item key={method.key} variant="outline">
                     <ItemContent>
                       <ItemTitle>{method.label}</ItemTitle>
-                      <ItemDescription>{method.description}</ItemDescription>
+                      <ItemDescription className="line-clamp-none">{method.description}</ItemDescription>
                     </ItemContent>
                     <ItemActions>
                       <Button variant="outline" size="sm" onClick={() => setEnrollKind(method.key as 'totp' | 'otp' | 'hotp')}>
@@ -397,20 +407,28 @@ export function LoginPage() {
   }
 
   if (stepUp) {
+    const leave = async () => {
+      await authClient.signOut()
+      await runAlternative({ label: '', action: 'cancel', placement: 'after', variant: 'link' })
+    }
+    const cancel = stepUp.alternatives.find((alternative) => alternative.action === 'cancel')
+    // A passkey sign-in never asked for an address: without the pill, the way back stays a link.
+    const links = identifier ? stepUp.alternatives.filter((alternative) => alternative !== cancel) : stepUp.alternatives
     return (
-      <AuthShell pending={finishing} identifier={identifier} step={screen.step} direction={screen.direction}>
-        <AuthStepHeading title={stepUp.title} description={stepUp.description} />
+      <AuthShell
+        steady
+        pending={finishing}
+        title={stepUp.title}
+        description={stepUp.description}
+        account={identifier ? { identifier, onChange: cancel ? () => void leave() : undefined } : undefined}
+        step={screen.step}
+        direction={screen.direction}
+      >
         <TwoFactorForm ui={stepUp} onVerified={finish} />
-        {stepUp.alternatives.length > 0 ? (
+        {links.length > 0 ? (
           <AuthLinks>
-            {stepUp.alternatives.map((alternative) => (
-              <AuthLink
-                key={alternative.action}
-                onClick={async () => {
-                  await authClient.signOut()
-                  await runAlternative({ label: '', action: 'cancel', placement: 'after', variant: 'link' })
-                }}
-              >
+            {links.map((alternative) => (
+              <AuthLink key={alternative.action} onClick={leave}>
                 {alternative.label}
               </AuthLink>
             ))}
@@ -421,22 +439,32 @@ export function LoginPage() {
   }
 
   const { ui } = idx
-  const before = ui.alternatives.filter((alternative) => alternative.placement === 'before')
-  const after = ui.alternatives.filter((alternative) => alternative.placement === 'after')
+  const account = idx.identifier
+  // Beside a known account the pill's "변경" is the way back; without one the server's own link stays.
+  const cancel = account ? ui.alternatives.find((alternative) => alternative.action === 'cancel') : undefined
+  const alternatives = ui.alternatives.filter((alternative) => alternative !== cancel)
+  const before = alternatives.filter((alternative) => alternative.placement === 'before')
+  const after = alternatives.filter((alternative) => alternative.placement === 'after')
   const afterButtons = after.filter((alternative) => alternative.variant !== 'link')
   const afterLinks = after.filter((alternative) => alternative.variant === 'link')
-  // The first step is what the header already says ("<App>에 로그인"); later steps name themselves.
+  // The first step says which application is being opened; later steps name themselves.
   const titled = ui.action !== 'identify'
 
   return (
     <AuthShell
+      steady
       pending={finishing}
-      identifier={idx.identifier ?? undefined}
+      title={titled ? ui.title : FIRST_TITLE}
+      description={titled ? ui.description : undefined}
+      showApp={!titled}
+      account={
+        account
+          ? { identifier: account, disabled: pending, onChange: cancel ? () => void runAlternative(cancel) : undefined }
+          : undefined
+      }
       step={screen.step}
       direction={screen.direction}
     >
-      {titled ? <AuthStepHeading title={ui.title} description={ui.description} /> : null}
-
       {before.map((alternative) => (
         <AlternativeButton
           key={alternative.action}
@@ -451,7 +479,7 @@ export function LoginPage() {
       {ui.separator ? <FieldSeparator>{ui.separator}</FieldSeparator> : null}
 
       {ui.options.length > 0 ? (
-        <ItemGroup className="gap-2">
+        <ItemGroup className="grid auto-rows-fr gap-2">
           {ui.options.map((option) => (
             <MethodItem
               key={option.id}
@@ -527,7 +555,7 @@ export function LoginPage() {
 
 /** The quiet ways out of a step, centred under it in one column. */
 function AuthLinks({ children }: { children: ReactNode }) {
-  return <div className="-mt-2 flex flex-col items-center gap-0.5">{children}</div>
+  return <div className="flex flex-col items-center gap-0.5">{children}</div>
 }
 
 function AuthLink({ children, ...props }: Omit<ComponentProps<typeof Button>, 'variant' | 'size'>) {
@@ -596,6 +624,7 @@ function ServerField({
             type={visible ? 'text' : 'password'}
             autoComplete={field.autocomplete}
             autoFocus
+            placeholder={quietLabel ? field.label : undefined}
             required={field.required}
             aria-invalid={invalid ? true : undefined}
             value={value}
@@ -631,6 +660,7 @@ function ServerField({
         autoComplete={field.autocomplete}
         autoCapitalize="off"
         spellCheck={false}
+        placeholder="name@example.com"
         autoFocus
         required={field.required}
         value={value}
@@ -656,10 +686,10 @@ function MethodItem({
 }) {
   return (
     <Item variant="outline" asChild>
-      <button type="button" className="group/method text-left" disabled={disabled} onClick={onSelect}>
-        <ItemMedia variant="icon">{icon}</ItemMedia>
-        <ItemContent>
-          <ItemTitle>{title}</ItemTitle>
+      <button type="button" className="group/method min-h-[66px] flex-nowrap text-left" disabled={disabled} onClick={onSelect}>
+        <ItemMedia variant="icon" className="translate-y-0! self-center! text-ink">{icon}</ItemMedia>
+        <ItemContent className="gap-0">
+          <ItemTitle className="text-md">{title}</ItemTitle>
           {description ? <ItemDescription>{description}</ItemDescription> : null}
         </ItemContent>
         <ItemActions>

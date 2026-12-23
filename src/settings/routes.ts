@@ -5,13 +5,22 @@
  */
 
 import { Hono } from "hono";
+import { iconImageResponse, iconsBucket, readIconBytes } from "../applications/icons";
 import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { SETTING_GROUPS, normalizeSettingValue, settingDefinition } from "./registry";
 import { clearSetting, resolveSettings, saveSetting } from "./store";
+import { ORGANIZATION_LOGO_PATH, organizationLogoImage, organizationLogoType, updateOrganizationLogo } from "./organization-logo";
 
 export const settingsRoutes = new Hono<{ Bindings: Env }>();
+export const organizationLogoRoutes = new Hono<{ Bindings: Env }>();
+
+organizationLogoRoutes.get(ORGANIZATION_LOGO_PATH, async (context) => {
+  context.header("Cache-Control", "no-store");
+  const image = await organizationLogoImage(context.env, context.req.query("v"));
+  return image ? iconImageResponse(image.body, image.contentType, "no-store") : context.json({ error: "Not found" }, 404);
+});
 
 settingsRoutes.use("/settings*", async (context, next) => {
   context.header("Cache-Control", "no-store");
@@ -80,4 +89,39 @@ settingsRoutes.delete("/settings/:key", async (context) => {
     await clearSetting(context.env, key);
     return { response: context.json({ key, reset: true }), actorUserId: actor.userId, targetUserId: key };
   });
+});
+
+settingsRoutes.use("/organization/logo", async (context, next) => {
+  context.header("Cache-Control", "no-store");
+  await next();
+});
+
+settingsRoutes.put("/organization/logo", async (context) => {
+  const actor = await requireAdministrator(context);
+  if (actor instanceof Response) return actor;
+  const bucket = iconsBucket(context.env);
+  if (!bucket) return context.json({ error: "조직 로고 저장소를 사용할 수 없습니다." }, 503);
+
+  const form = await context.req.formData().catch(() => null);
+  const file = form?.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return context.json({ error: "로고 이미지 파일을 선택하세요." }, 400);
+  }
+  const bytes = await readIconBytes(file);
+  if (!bytes) return context.json({ error: "로고 파일은 1 MiB 이하여야 합니다." }, 400);
+  const contentType = organizationLogoType(bytes);
+  if (!contentType) return context.json({ error: "PNG, JPEG, WebP 또는 SVG 이미지 파일을 선택하세요." }, 400);
+
+  const logo = await updateOrganizationLogo(context.env, bucket, actor.userId, { bytes, contentType });
+  return context.json({ logo });
+});
+
+settingsRoutes.delete("/organization/logo", async (context) => {
+  const actor = await requireAdministrator(context);
+  if (actor instanceof Response) return actor;
+  const bucket = iconsBucket(context.env);
+  if (!bucket) return context.json({ error: "조직 로고 저장소를 사용할 수 없습니다." }, 503);
+
+  await updateOrganizationLogo(context.env, bucket, actor.userId, null);
+  return context.json({ logo: null });
 });

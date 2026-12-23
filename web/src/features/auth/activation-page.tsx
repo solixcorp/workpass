@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2Icon, CheckIcon, CircleIcon, EyeIcon, EyeOffIcon, UserIcon } from 'lucide-react'
+import { CheckIcon, CircleIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
-import { BrandMark } from '@/components/brand-mark'
+import { AuthShell } from '@/components/auth-shell'
 import { LoadingScreen } from '@/components/loading-screen'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -12,7 +12,6 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from '@/components/ui/input-group'
-import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import {
   ACTIVATION_REFUSAL,
@@ -46,13 +45,13 @@ export function ActivationPage() {
   if (token.length > 0 && isPending) return <LoadingScreen />
   if (!data || error) {
     return (
-      <Shell>
+      <AuthShell title="링크를 열 수 없어요">
         <Alert variant="destructive">
           <AlertDescription>
             링크가 올바르지 않거나 만료됐어요. 관리자에게 새 링크를 요청하세요.
           </AlertDescription>
         </Alert>
-      </Shell>
+      </AuthShell>
     )
   }
   return <ActivationForm token={token} email={data.email} ui={data.ui} />
@@ -98,16 +97,11 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
 
   if (done) {
     return (
-      <Shell>
-        <div className="flex flex-col items-center gap-3 text-center">
-          <CheckCircle2Icon className="size-[22px] text-ok-text" />
-          <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.done.title}</h1>
-          <p className="text-sm text-ink-2">{ui.done.description}</p>
-        </div>
+      <AuthShell title={ui.done.title} description={ui.done.description} step={1}>
         <Button size="lg" className="w-full" asChild>
           <a href="/auth/login">{ui.done.action}</a>
         </Button>
-      </Shell>
+      </AuthShell>
     )
   }
 
@@ -118,11 +112,7 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
   const checks = passwordRequirementChecks(password, ui.rules)
 
   return (
-    <Shell identifier={email}>
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold tracking-[-0.01em]">{ui.title}</h1>
-        <p className="text-sm text-ink-2">{ui.description}</p>
-      </div>
+    <AuthShell title={ui.title} description={ui.description} account={{ identifier: email }}>
       <form onSubmit={submit} noValidate>
         <input type="hidden" name="username" autoComplete="username" value={email} readOnly />
         <FieldGroup>
@@ -186,32 +176,6 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
           </Field>
         </FieldGroup>
       </form>
-    </Shell>
-  )
-}
-
-function Shell({ identifier, children }: { identifier?: string; children: React.ReactNode }) {
-  return (
-    // The same frame as the sign-in card: the pure base, one hairline card, no shadow.
-    <main className="flex min-h-svh items-center justify-center bg-background p-0 sm:p-6">
-      <div className="w-full max-w-[440px] overflow-hidden bg-background sm:rounded-xl sm:border">
-        <div className="flex items-center justify-center gap-2 py-7">
-          <BrandMark className="size-[18px] text-ink" />
-          <span className="text-md font-semibold tracking-[-0.01em]">WorkPass</span>
-        </div>
-        <Separator />
-        <div className="flex flex-col gap-6 px-6 pt-6 pb-8 sm:px-10">
-          {identifier ? (
-            <div className="flex justify-center">
-              <div className="flex h-9 max-w-full items-center gap-2 rounded-full bg-surface-2 px-3.5 text-sm">
-                <UserIcon className="size-4 shrink-0 text-ink-3" />
-                <span className="truncate">{identifier}</span>
-              </div>
-            </div>
-          ) : null}
-          {children}
-        </div>
-      </div>
-    </main>
+    </AuthShell>
   )
 }

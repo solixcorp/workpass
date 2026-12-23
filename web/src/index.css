@@ -127,28 +127,60 @@
     }
 }
 
-/* The sign-in screens (src/components/auth-shell.tsx), Obelisk's auth language: touch-first 48px pill fields and
-   48px pill buttons for the main actions. Dialogs opened from there render outside .auth-form and keep 36px controls. */
+/* The sign-in screens (src/components/auth-shell.tsx): one card on a barely tinted page. Light tints the page
+   and keeps the card pure; dark keeps the page pure and lifts the card, so the card is the lighter one in both. */
+.auth-page {
+    --auth-card: light-dark(var(--bg), color-mix(in srgb, var(--text) 7%, var(--bg)));
+    background: light-dark(color-mix(in srgb, var(--text) 5%, var(--bg)), var(--bg));
+}
+.auth-card {
+    background: var(--auth-card);
+    box-shadow: var(--shadow-card);
+}
+/* Touch-first 44px pill fields and buttons for the main actions. Dialogs opened from there render outside
+   .auth-form and keep 36px controls. Fields stay at 16px type: iOS zooms the page into anything smaller. */
 .auth-form :is([data-slot='input'], [data-slot='input-group']) {
-    height: 48px;
+    height: 44px;
     border-radius: var(--radius-full);
     font-size: var(--fs-lg);
 }
 .auth-form [data-slot='input'] {
-    padding-inline: 20px;
+    padding-inline: 18px;
 }
 .auth-form [data-slot='input-group'] > [data-slot='input-group-control'] {
-    padding-left: 20px;
+    padding-left: 18px;
     font-size: inherit;
 }
 .auth-form [data-slot='field-label'] {
-    padding-left: 4px;
+    padding-left: 6px;
     color: var(--text-2);
 }
 .auth-form [data-slot='button'][data-size='lg'] {
-    height: 48px;
+    height: 44px;
     padding-inline: 20px;
-    font-size: var(--fs-lg);
+    font-size: var(--fs-md);
+}
+.auth-form [data-slot='field-error'] {
+    padding-left: 6px;
+}
+.auth-form [data-slot='field-group'] {
+    gap: 14px;
+}
+.auth-form [data-slot='field-separator'] {
+    margin-block: 4px 0;
+}
+.auth-form [data-slot='field-separator-content'] {
+    line-height: 20px;
+    background: var(--auth-card);
+}
+/* The six digits fill the column like the fields do. */
+.auth-form .cn-input-otp, .auth-form [data-slot='input-otp-group'] {
+    width: 100%;
+}
+.auth-form [data-slot='input-otp-slot'] {
+    flex: 1;
+    width: auto;
+    height: 44px;
 }
 
 /* Sign-in motion (src/components/auth-shell.tsx): short, once, and never in the way. Nothing animates out and
@@ -165,7 +197,7 @@
 @keyframes auth-fade {
     from { opacity: 0; }
 }
-/* The page arrives once: the mark, the heading, then the step row by row. */
+/* The page arrives once: the card, then the step row by row. */
 .auth-enter {
     animation: auth-rise var(--dur-slow) var(--ease-out) both;
 }
@@ -186,15 +218,12 @@
 }
 .auth-step[data-motion='forward'] > * { animation-name: auth-from-right; }
 .auth-step[data-motion='back'] > * { animation-name: auth-from-left; }
-/* The account line that replaces the organization, and errors or notices as they appear. */
-.auth-swap {
-    animation: auth-fade var(--dur-mid) var(--ease) both;
-}
+/* Errors and notices as they appear. */
 .auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
     animation: auth-rise var(--dur-mid) var(--ease-out) both;
 }
 @media (prefers-reduced-motion: reduce) {
-    .auth-enter, .auth-step > *, .auth-swap, .auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
+    .auth-enter, .auth-step > *, .auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
         animation: none;
     }
 }

@@ -52,7 +52,7 @@ export function VerifyDevicePage() {
 
   if (!target) {
     return (
-      <AuthShell heading="기기 확인">
+      <AuthShell title="기기 확인">
         <Alert variant="destructive">
           <AlertDescription>잘못된 요청이에요. 로그인하려던 앱에서 다시 시도하세요.</AlertDescription>
         </Alert>
@@ -63,8 +63,7 @@ export function VerifyDevicePage() {
   if (needsSecondFactor && stepUp.data?.required) {
     const ui = stepUp.data.ui
     return (
-      <AuthShell heading={ui.title}>
-        <p className="text-sm leading-relaxed text-ink-2 text-pretty break-keep">{ui.description}</p>
+      <AuthShell title={ui.title} description={ui.description}>
         <TwoFactorForm
           ui={ui}
           onVerified={async () => {
@@ -76,7 +75,7 @@ export function VerifyDevicePage() {
   }
 
   return (
-    <AuthShell heading="기기 확인">
+    <AuthShell title="기기 확인">
       {failed ? (
         <>
           <Alert variant="destructive">

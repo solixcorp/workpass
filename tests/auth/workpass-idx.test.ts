@@ -164,7 +164,8 @@ describe("WorkPass client and IDX identify", () => {
     expect(body.app.name).toBe("WorkPass Dashboard");
     expect(body.app.icon).toBe("/workpass.svg");
     expect((body.app as { signInTitle: string }).signInTitle).toBe("WorkPass Dashboard에 로그인");
-    expect((body as { organization: { name: string } }).organization.name).toBe("Solixcorp");
+    expect((body as { organization: { name: string; logo: string | null } }).organization)
+      .toEqual({ name: "Solix Corporation", logo: null });
     expect(body.fingerprint).toEqual({ publicKey: "public-key-for-tests", region: "eu", endpoint: null });
     expect(body.login).toEqual({ passkey: true });
     expect(JSON.stringify(body)).not.toContain("SERVER");
@@ -234,6 +235,13 @@ describe("WorkPass client and IDX identify", () => {
       expect(challenged.remediation.value[0].ui.action).toBe("opaque-password");
       expect(challenged.remediation.value[0].ui.alternatives.some((entry: any) => entry.action === "switch-method")).toBeTrue();
     }
+    const choice = await (await call("/idp/idx/challenge", {
+      method: "POST", cookies: false, body: { stateHandle: known.stateHandle },
+    })).json() as any;
+    expect(choice.remediation.value[0].ui).toMatchObject({ title: "본인 확인", description: "확인 방법을 선택하세요" });
+    expect(choice.remediation.value[0].ui.options).toContainEqual(expect.objectContaining({
+      label: "비밀번호", description: "계정 비밀번호 입력",
+    }));
     expect(JSON.stringify([introspect, known, unknown])).not.toMatch(/okta/i);
 
     // The screen is defined by the server: every remediation carries its own
@@ -250,6 +258,8 @@ describe("WorkPass client and IDX identify", () => {
       expect(ui.alternatives.some((entry: any) => entry.action === "cancel")).toBeTrue();
       if (view.remediation.value[0].name === "select-authenticator-authenticate") {
         expect(ui.options.length).toBe(view.authenticators.value.length);
+      } else if (ui.action === "opaque-password") {
+        expect(ui).toMatchObject({ title: "비밀번호 입력", description: "계정 비밀번호로 본인을 확인하세요" });
       }
     }
 

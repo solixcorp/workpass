@@ -1,97 +1,152 @@
 import { useQuery } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
 import { useState, type ReactNode } from 'react'
+import { cn } from 'cn'
 import { BrandMark } from '@/components/brand-mark'
+import { OrganizationLogo } from '@/components/organization-logo'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { appBrandQuery } from '@/lib/app-brand'
+import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
 import { loginConfigQuery } from '@/lib/fingerprint'
 
 /** How a step comes in: the page's first arrival, or a move forward or back through the sign-in. */
 export type AuthMotion = 'enter' | 'forward' | 'back'
 
+/** The account a step is about. Without `onChange` the pill only names it. */
+export type AuthAccount = { identifier: string; onChange?: () => void; disabled?: boolean }
+
 /**
- * The sign-in screens, in Obelisk's auth language: the pure page with no card, one narrow column, a
- * small mark, a 28px heading and one muted line under it.
+ * The sign-in screens: one card on a barely tinted page. The organization sits on top of the card and
+ * stays put; under its hairline each step has one centred title, one line about it, the account once it
+ * is known, and then its fields or choices.
  *
  * Motion is short and never in the way (index.css, "Sign-in motion"): the page rises in once, row by
  * row; a new step slides in from the side it came from; nothing animates out and nothing waits for an
- * animation, so a step can be used the moment it shows. The column is anchored to the top so the
- * header stays put while steps of different heights swap under it.
+ * animation, so a step can be used the moment it shows. The card is anchored to the top so the
+ * organization does not move while steps of different heights swap under it.
  */
 export function AuthShell({
   pending = false,
-  identifier,
-  heading,
+  title,
+  description,
+  showApp = false,
+  account,
+  steady = false,
   step = 0,
   direction = 'forward',
   children,
 }: {
-  /** Keep the header and show a spinner in place of the body (finishing, loading a step). */
+  /** Keep the title and the account, and show a spinner in place of the rest (finishing, loading a step). */
   pending?: boolean
-  /** The account being signed in; replaces the organization line once it is known. */
-  identifier?: string
-  /** A title for screens that are not a sign-in to one application. */
-  heading?: string
+  title?: string
+  description?: string
+  /** Name the application being opened under the title, in place of a description. */
+  showApp?: boolean
+  account?: AuthAccount
+  /** Hold a common height, for screens that swap steps in place. */
+  steady?: boolean
   /** Changes whenever a new step is shown; the step then comes in from `direction`. */
   step?: number
   direction?: Exclude<AuthMotion, 'enter'>
   children?: ReactNode
 }) {
-  const { data } = useQuery(loginConfigQuery)
+  const config = useQuery(loginConfigQuery)
   // The sign-in belongs to the application that asked for it, not always to WorkPass.
   const { oq } = useSearch({ strict: false }) as { oq?: string }
   const brandQuery = useQuery({ ...appBrandQuery(oq ?? ''), enabled: Boolean(oq) })
-  const app = brandQuery.data ?? data?.app
+  const app = brandQuery.data ?? config.data?.app
+  const organization = config.data?.organization
 
   // The motion belongs to the step, decided once when it changes: typing in a field must not replay it.
   const [shown, setShown] = useState<{ step: number; motion: AuthMotion }>({ step, motion: 'enter' })
   if (shown.step !== step) setShown({ step, motion: direction })
 
-  // The whole screen arrives at once, header and body together.
-  if (!data || !app || (Boolean(oq) && brandQuery.isPending)) return <AuthWait />
+  // The whole screen arrives at once. If the config cannot be read, the card still shows, without its top.
+  if (config.isPending || (Boolean(oq) && brandQuery.isPending)) return <AuthWait />
 
   return (
-    <main className="flex min-h-svh flex-col items-center bg-background px-4 pt-[max(40px,10vh)] pb-12 sm:pt-[max(72px,17vh)]">
-      {/* The heading may run wider than the 352px column so an app's name rarely has to wrap. */}
-      <div className="flex w-full max-w-[440px] flex-col items-center gap-8">
-        <header className="flex w-full flex-col items-center text-center">
-          <div className="auth-enter mb-5">
-            {app.icon ? (
-              <span className="relative block size-11 overflow-hidden rounded-[12px] after:absolute after:inset-0 after:rounded-[12px] after:shadow-[inset_0_0_0_1px_var(--border)]">
-                <img src={app.icon} alt="" className="size-full object-cover" />
-              </span>
-            ) : (
-              <BrandMark className="size-9 text-ink" />
-            )}
+    <main className="auth-page flex min-h-svh flex-col items-center px-4 pt-[max(24px,6vh)] pb-8 sm:pt-[max(44px,11vh)]">
+      <div className="auth-card auth-enter w-full max-w-[400px] rounded-xl">
+        {organization ? (
+          <div className="flex flex-col items-center gap-2.5 border-b px-6 pt-6 pb-5 text-center">
+            <OrganizationLogo src={organization.logo ?? null} />
+            <p className="max-w-full text-lg leading-tight font-semibold tracking-[-0.02em] text-balance wrap-anywhere text-ink">
+              {organization.name}
+            </p>
           </div>
-          <div className="auth-enter flex w-full flex-col items-center" style={{ animationDelay: '60ms' }}>
-            <h1 className="text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance break-keep sm:text-display">
-              {heading ?? app.signInTitle}
-            </h1>
-            {identifier ? (
-              <p key={identifier} className="auth-swap mt-2 max-w-full truncate text-md font-medium text-ink">
-                {identifier}
-              </p>
-            ) : (
-              <p className="mt-2 text-md text-ink-2 text-balance break-keep">{data.organization.name}</p>
-            )}
-          </div>
-        </header>
-        {pending ? (
-          <div className="flex justify-center py-6 text-ink-3">
-            <Spinner className="wait-in" />
-          </div>
-        ) : (
-          <div
-            key={shown.step}
-            className="auth-form auth-step flex w-full max-w-[352px] flex-col gap-6"
-            data-motion={shown.motion}
-          >
-            {children}
-          </div>
-        )}
+        ) : null}
+        <div
+          key={shown.step}
+          className={cn('auth-form auth-step flex flex-col gap-3.5 px-5 pt-7 pb-7 sm:px-8 sm:pb-8', steady && 'min-h-[382px]')}
+          data-motion={shown.motion}
+        >
+          {title ? (
+            <div className="mb-2.5 flex flex-col items-center gap-2 text-center">
+              <h1 className="text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance break-keep text-ink">{title}</h1>
+              {showApp && app ? (
+                <AppLine app={app} />
+              ) : description ? (
+                <p className="text-sm text-ink-2 text-balance break-keep">{description}</p>
+              ) : null}
+            </div>
+          ) : null}
+          {account ? <AccountPill {...account} onChange={pending ? undefined : account.onChange} /> : null}
+          {pending ? (
+            <div className="flex justify-center py-6 text-ink-3">
+              <Spinner className="wait-in" />
+            </div>
+          ) : (
+            children
+          )}
+        </div>
       </div>
+      <p className="mt-5 flex items-center gap-1.5 text-xs text-ink-2">
+        <BrandMark className="h-auto w-[19px]" />
+        WorkPass
+      </p>
     </main>
+  )
+}
+
+/** The application being opened: its small icon, when it has one, and its name. */
+function AppLine({ app }: { app: AppBrand }) {
+  const [failed, setFailed] = useState<string | null>(null)
+  return (
+    <p className="flex max-w-full items-center justify-center gap-2 text-sm text-ink-2">
+      {app.icon && app.icon !== failed ? (
+        <img src={app.icon} alt="" onError={() => setFailed(app.icon)} className="size-5 shrink-0 rounded-xs object-contain shadow-(--shadow-card)" />
+      ) : null}
+      <span className="min-w-0 wrap-anywhere">{app.name}</span>
+    </p>
+  )
+}
+
+/** Who is signing in, with the way back to choose another account. */
+function AccountPill({ identifier, onChange, disabled }: AuthAccount) {
+  return (
+    <div className="flex h-11 items-center gap-2.5 rounded-full bg-surface-2 pr-4 pl-1.5">
+      <Avatar aria-hidden="true">
+        <AvatarFallback className="bg-background uppercase dark:bg-surface-3">{Array.from(identifier)[0]}</AvatarFallback>
+      </Avatar>
+      <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={identifier}>
+        {identifier}
+      </span>
+      {onChange ? (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          // Always underlined here (Noon's link shows its line on hover), with a larger area to touch than its two letters.
+          className="relative shrink-0 text-[13px] text-ink-2 decoration-current! after:absolute after:-inset-2.5 hover:text-ink focus-visible:shadow-(--focus-ring)!"
+          aria-label="계정 변경"
+          disabled={disabled}
+          onClick={onChange}
+        >
+          변경
+        </Button>
+      ) : null}
+    </div>
   )
 }
 
@@ -101,16 +156,5 @@ export function AuthWait() {
     <main className="flex min-h-svh items-center justify-center bg-background text-ink-3">
       <Spinner className="wait-in" />
     </main>
-  )
-}
-
-/** A step's own title and one muted line under it, above its fields. */
-export function AuthStepHeading({ title, description }: { title: string; description?: string }) {
-  return (
-    // Sits a little closer to the fields it names than the 24px between the rest of a step.
-    <div className="-mb-2 flex flex-col gap-1">
-      <h2 className="text-md font-semibold text-ink">{title}</h2>
-      {description ? <p className="text-sm leading-relaxed text-ink-2 text-pretty break-keep">{description}</p> : null}
-    </div>
   )
 }

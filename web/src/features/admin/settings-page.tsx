@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { Trash2Icon, UploadIcon } from 'lucide-react'
+import { useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
+import { OrganizationLogo } from '@/components/organization-logo'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +12,7 @@ import {
   FieldContent,
   FieldDescription,
   FieldLabel,
+  FieldTitle,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
@@ -23,6 +26,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
+import { loginConfigQuery } from '@/lib/fingerprint'
 import { formatDateTime } from '@/lib/format'
 
 type SettingEntry = {
@@ -192,6 +196,7 @@ export function SettingsPage() {
                 {entries.map((entry) => (
                   <SettingField key={`${entry.key}:${entry.value}:${entry.source}`} entry={entry} />
                 ))}
+                {group.id === 'organization' ? <OrganizationLogoField /> : null}
               </div>
             </section>
           )
@@ -306,6 +311,107 @@ function SettingField({ entry }: { entry: SettingEntry }) {
           {entry.source === 'admin' ? (
             <Button variant="outline" disabled={busy} onClick={() => reset.mutate()}>
               되돌리기
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </Field>
+  )
+}
+
+const LOGO_MAX_BYTES = 1024 * 1024
+const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
+const LOGO_ENDPOINT = '/api/admin/organization/logo'
+
+/** `apiFetch` forces JSON, so the multipart upload has its own request. Only an answer with the logo's address counts as saved. */
+async function uploadLogo(file: File) {
+  const form = new FormData()
+  form.set('file', file)
+  const response = await fetch(LOGO_ENDPOINT, {
+    method: 'PUT',
+    body: form,
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  })
+  const body = (await response.json().catch(() => null)) as { logo?: unknown; error?: unknown } | null
+  if (response.ok && typeof body?.logo === 'string') return
+  throw new ApiError(response.status, typeof body?.error === 'string' ? body.error : '', body)
+}
+
+/** The logo on top of the sign-in card, beside the organization's name. */
+function OrganizationLogoField() {
+  const queryClient = useQueryClient()
+  const fileInput = useRef<HTMLInputElement>(null)
+  const { data } = useQuery(loginConfigQuery)
+  const [error, setError] = useState<string | null>(null)
+  const logo = data?.organization.logo ?? null
+
+  const refresh = () => queryClient.invalidateQueries({ queryKey: loginConfigQuery.queryKey })
+  const explain = (cause: unknown, fallback: string) =>
+    setError(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : fallback)
+
+  const upload = useMutation({
+    mutationFn: uploadLogo,
+    onSuccess: async () => {
+      setError(null)
+      toast.success('로고를 올렸어요.')
+      await refresh()
+    },
+    onError: (cause: unknown) => explain(cause, '로고를 올리지 못했어요.'),
+  })
+
+  const remove = useMutation({
+    mutationFn: () => apiFetch(LOGO_ENDPOINT, { method: 'DELETE' }),
+    onSuccess: async () => {
+      setError(null)
+      toast.success('로고를 지웠어요.')
+      await refresh()
+    },
+    onError: (cause: unknown) => explain(cause, '로고를 지우지 못했어요.'),
+  })
+
+  function pickFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!LOGO_TYPES.includes(file.type) && !/\.(png|jpe?g|webp|svg)$/i.test(file.name)) {
+      setError('PNG, JPEG, WebP, SVG 파일만 올릴 수 있어요.')
+      return
+    }
+    if (file.size > LOGO_MAX_BYTES) {
+      setError('로고는 1MB 이하여야 해요.')
+      return
+    }
+    setError(null)
+    upload.mutate(file)
+  }
+
+  const busy = upload.isPending || remove.isPending
+
+  return (
+    <Field data-invalid={error ? true : undefined} className="gap-3 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+        <FieldContent className="flex-[1_1_240px]">
+          <FieldTitle>조직 로고</FieldTitle>
+          <FieldDescription>로그인 카드 맨 위에 표시돼요. PNG, JPEG, WebP, SVG, 1MB 이하예요.</FieldDescription>
+        </FieldContent>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
+          <div className="mr-1 flex items-center">
+            <OrganizationLogo src={logo} size="sm" />
+          </div>
+          <input ref={fileInput} type="file" hidden accept={LOGO_TYPES.join(',')} onChange={pickFile} aria-label="로고 파일" />
+          <Button type="button" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>
+            {upload.isPending ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+            {logo ? '바꾸기' : '올리기'}
+          </Button>
+          {logo ? (
+            <Button type="button" variant="ghost" size="icon" aria-label="로고 지우기" disabled={busy} onClick={() => remove.mutate()}>
+              {remove.isPending ? <Spinner /> : <Trash2Icon />}
             </Button>
           ) : null}
         </div>

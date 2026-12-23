@@ -59,7 +59,7 @@ export const SETTING_GROUPS: Record<SettingGroup, { label: string; description: 
   },
 };
 
-export const DEFAULT_ORGANIZATION_NAME = "Solixcorp";
+export const DEFAULT_ORGANIZATION_NAME = "Solix Corporation";
 
 export const SETTINGS: SettingDefinition[] = [
   {

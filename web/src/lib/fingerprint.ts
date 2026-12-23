@@ -4,7 +4,8 @@ import { apiFetch } from '@/lib/api'
 
 export type LoginConfig = {
   app: { id: string; name: string; signInTitle: string; icon: string | null }
-  organization: { name: string }
+  /** `logo` is the image's address, or null when the organization has none. */
+  organization: { name: string; logo?: string | null }
   login: { passkey: boolean }
   fingerprint: { publicKey: string; region: 'us' | 'eu' | 'ap'; endpoint: string | null } | null
 }

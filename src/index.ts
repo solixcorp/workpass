@@ -58,6 +58,7 @@ import { finalizeAbandonedAuditEvents } from "./audit/store";
 import { hibpRoutes } from "./policies/hibp-routes";
 import { dispatchPendingEventNotifications } from "./policies/notifications";
 import { applySettings } from "./settings/store";
+import { organizationLogoRoutes } from "./settings/routes";
 
 import { meRoutes } from "./users/me-routes";
 import { appSessionsRoutes } from "./users/app-sessions-routes";
@@ -79,6 +80,8 @@ app.use("*", async (context, next) => {
   context.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   context.header("Referrer-Policy", context.res.headers.get("Referrer-Policy") ?? "no-referrer");
 });
+
+app.route("/", organizationLogoRoutes);
 
 // Admin-stored settings take the place of the matching deployment variables
 // for the rest of the request (cached for 30 seconds per isolate).

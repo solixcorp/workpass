@@ -360,8 +360,15 @@ The sign-in screen is defined by the server. Every response carries `stateHandle
 - `POST /idp/idx/challenge` `{stateHandle, authenticator?: {id}}` picks a method; omitting `authenticator` shows the choice again.
 - `POST /idp/idx/cancel` restarts. `POST /api/v1/internal/device/nonce` returns `{nonce, expiresAt}`.
 - Offered methods are the admin policy `oidc:<WorkPass client id>` (`allowed_methods`) intersected with the account's enrolled passkeys. Unknown identifiers receive a deterministic, plausible answer (password always offered), so account existence is not observable. The password step is OPAQUE (`/api/opaque/*`) and never travels through these endpoints.
-- `GET /api/config/login` is public configuration for the sign-in screen: `{app, fingerprint: {publicKey, region} | null}`. The Fingerprint server key is never exposed.
+- `GET /api/config/login` returns public sign-in configuration with `app`, `organization`, `login` and `fingerprint`. The `organization` object contains `name` and `logo`. The default name is `Solix Corporation`. The logo is a versioned same-origin path such as `/api/config/organization/logo?v=<content hash>`, or `null` if absent or its state cannot be read. The `fingerprint` object contains `publicKey`, `region` and `endpoint` when device assessment is available, or `null` otherwise.
 - Second-factor challenges (`stepUpChallenge` on login responses, 403 challenge bodies, `GET /api/security/step-up/challenge`) include a `ui` object with the screen copy, offered methods and messages.
+
+### Organization logo
+
+- `GET /api/config/organization/logo` serves the current image without a session. The optional `v` query parameter identifies the version returned by the sign-in configuration. The response uses the type detected from the uploaded bytes, `X-Content-Type-Options: nosniff`, and a restrictive CSP for SVG. Returns `404` when that logo is absent.
+- `PUT /api/admin/organization/logo` accepts the multipart form field `file` and returns `200` with `{logo}` containing the versioned path. Supported images are PNG, JPEG, WebP and SVG, up to 1 MiB. The server determines the format from the bytes and returns `400` with a Korean `error` message for invalid input.
+- `DELETE /api/admin/organization/logo` removes the current logo and returns `200` with `{ "logo": null }`. It returns the same result when no logo is set.
+- Both mutations use the same administrator session, exact `Origin`, and step-up checks as editing settings. They return `503` when the image bucket binding is missing. The audit events are `admin.organization.logo.updated` and `admin.organization.logo.deleted`.
 
 ### Usage snapshot
 

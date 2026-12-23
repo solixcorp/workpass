@@ -118,6 +118,8 @@ const EXACT: Record<string, string> = {
   'account.member.role.update': '계정 멤버 역할 변경',
   'account.update': '계정 수정',
   'admin.setting.reset': '설정 초기화',
+  'admin.organization.logo.updated': '조직 로고 변경',
+  'admin.organization.logo.deleted': '조직 로고 삭제',
   'app.entitlement.assign': '앱 권한에 그룹 지정',
   'app.entitlement.create': '앱 권한 생성',
   'app.entitlement.delete': '앱 권한 삭제',

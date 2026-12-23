@@ -7,6 +7,8 @@ import { applySettings, invalidateSettings, resolveSettings, saveSetting } from 
 import { ensureApplicationTables } from "../../src/db/schema";
 import { mfaPolicy, passkeyAllowed } from "../../src/mfa/policy";
 import { selfEditLocks } from "../../src/users/profile-lock";
+import { createAuth } from "../../src/auth/config";
+import { openStepUpChallenge } from "../../src/security/step-up";
 
 const ORIGIN = "http://127.0.0.1:8787";
 
@@ -28,6 +30,36 @@ function testEnv(db: D1Database): Env {
 
 const run = (request: Request, env: Env) =>
   mod.fetch(request, env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
+
+const ADMIN_LOGO = "/api/admin/organization/logo";
+const PUBLIC_LOGO = "/api/config/organization/logo";
+const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+const JPEG = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0);
+const WEBP = new TextEncoder().encode("RIFF\0\0\0\0WEBP");
+const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>');
+
+function logoForm(bytes: Uint8Array<ArrayBuffer> = PNG, declaredType = "image/png"): FormData {
+  const form = new FormData();
+  form.set("file", new File([bytes], "logo", { type: declaredType }));
+  return form;
+}
+
+function logoBucket() {
+  const objects = new Map<string, Uint8Array<ArrayBuffer>>();
+  return {
+    objects,
+    async put(key: string, bytes: Uint8Array<ArrayBuffer>) {
+      objects.set(key, bytes.slice());
+      return { key };
+    },
+    async head(key: string) { return objects.has(key) ? { key } : null; },
+    async get(key: string) {
+      const bytes = objects.get(key);
+      return bytes ? { body: new Blob([bytes]).stream() } : null;
+    },
+    async delete(key: string) { objects.delete(key); },
+  };
+}
 
 describe("normalizeSettingValue", () => {
   test("enforces the registry's types and ranges", () => {
@@ -128,20 +160,25 @@ describe("admin settings", () => {
   const env = testEnv(db);
   const jar = new Map<string, string>();
 
-  async function call(path: string, init?: { method?: string; body?: unknown; origin?: boolean; headers?: Record<string, string>; cookies?: boolean }) {
+  async function call(path: string, init?: {
+    method?: string; body?: unknown; origin?: boolean; headers?: Record<string, string>;
+    cookies?: boolean; session?: Map<string, string>;
+  }) {
+    const session = init?.session ?? jar;
     const headers: Record<string, string> = { ...(init?.headers ?? {}) };
-    if (init?.cookies !== false && jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    if (init?.cookies !== false && session.size) headers.Cookie = [...session].map(([k, v]) => `${k}=${v}`).join("; ");
     if (init?.origin !== false && init?.method && init.method !== "GET") headers.Origin = ORIGIN;
-    if (init?.body !== undefined) headers["Content-Type"] = "application/json";
+    const form = init?.body instanceof FormData ? init.body : undefined;
+    if (init?.body !== undefined && !form) headers["Content-Type"] = "application/json";
     const response = await run(new Request(`${ORIGIN}${path}`, {
       method: init?.method ?? "GET",
       headers,
-      body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+      body: form ?? (init?.body === undefined ? undefined : JSON.stringify(init.body)),
     }), env);
     for (const cookie of response.headers.getSetCookie()) {
       const pair = cookie.split(";")[0]!;
       const i = pair.indexOf("=");
-      if (i > 0) jar.set(pair.slice(0, i), pair.slice(i + 1));
+      if (i > 0) session.set(pair.slice(0, i), pair.slice(i + 1));
     }
     return response;
   }
@@ -223,6 +260,168 @@ describe("admin settings", () => {
     const config = await (await call("/api/config/login", { cookies: false })).json() as any;
     expect(config.organization.name).toBe("Acme Korea");
     expect((await call("/api/admin/settings/organization.name", { method: "DELETE" })).status).toBe(200);
+  });
+
+  describe("organization logo", () => {
+    const installBucket = () => {
+      const bucket = logoBucket();
+      env.APPLICATION_ICONS = bucket as unknown as R2Bucket;
+      return bucket;
+    };
+    const upload = (body: FormData = logoForm()) => call(ADMIN_LOGO, { method: "PUT", body });
+    const remove = () => call(ADMIN_LOGO, { method: "DELETE" });
+    const publicLogo = (path = PUBLIC_LOGO) => call(path, { cookies: false });
+    async function loginOrganization() {
+      const response = await call("/api/config/login", { cookies: false });
+      expect(response.status).toBe(200);
+      return (await response.json() as { organization: { name: string; logo: string | null } }).organization;
+    }
+    async function uploadedPath(form?: FormData) {
+      const response = await upload(form);
+      expect(response.status).toBe(200);
+      const { logo } = await response.json() as { logo: string };
+      expect(logo).toMatch(/^\/api\/config\/organization\/logo\?v=[0-9a-f]{24}$/);
+      return logo;
+    }
+
+    test("uploads, replaces and removes the public logo and returns its current URL in login config", async () => {
+      const bucket = installBucket();
+      expect(await loginOrganization()).toEqual({ name: "Solix Corporation", logo: null });
+      expect((await publicLogo()).status).toBe(404);
+      const first = await uploadedPath(logoForm(PNG, "text/plain"));
+      expect((await loginOrganization()).logo).toBe(first);
+      const png = await publicLogo(first);
+      expect(png.status).toBe(200);
+      expect(png.headers.get("content-type")).toBe("image/png");
+      expect(png.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(new Uint8Array(await png.arrayBuffer())).toEqual(PNG);
+
+      const second = await uploadedPath(logoForm(SVG, "image/png"));
+      expect(second).not.toBe(first);
+      expect((await loginOrganization()).logo).toBe(second);
+      expect((await publicLogo(first)).status).toBe(404);
+      expect(bucket.objects.size).toBe(1);
+      const svg = await publicLogo();
+      expect(svg.status).toBe(200);
+      expect(svg.headers.get("content-type")).toBe("image/svg+xml");
+      expect(svg.headers.get("content-security-policy")).toContain("default-src 'none'");
+      expect(svg.headers.get("content-security-policy")).toContain("sandbox");
+      expect(new Uint8Array(await svg.arrayBuffer())).toEqual(SVG);
+      expect(await uploadedPath(logoForm(SVG))).toBe(second);
+
+      const settings = await (await call("/api/admin/settings")).json() as { settings: Array<{ key: string }> };
+      expect(settings.settings.map(({ key }) => key)).not.toContain("organization.logo");
+      expect((await call("/api/admin/settings/organization.logo", { method: "PUT", body: { value: "arbitrary" } })).status).toBe(404);
+      expect((await call("/api/admin/settings/organization.logo", { method: "DELETE" })).status).toBe(404);
+
+      for (const [bytes, type] of [[JPEG, "image/jpeg"], [WEBP, "image/webp"]] as const) {
+        const path = await uploadedPath(logoForm(bytes));
+        expect((await publicLogo(path)).headers.get("content-type")).toBe(type);
+      }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await remove();
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ logo: null });
+      }
+      expect(bucket.objects.size).toBe(0);
+      expect((await publicLogo()).status).toBe(404);
+      expect((await loginOrganization()).logo).toBeNull();
+      const audit = await db.prepare(`SELECT DISTINCT event_type AS type, outcome FROM audit_events
+        WHERE request_path = ? ORDER BY type`).bind(ADMIN_LOGO).all<{ type: string; outcome: string }>();
+      expect(audit.results).toEqual([
+        { type: "admin.organization.logo.deleted", outcome: "success" },
+        { type: "admin.organization.logo.updated", outcome: "success" },
+      ]);
+    });
+
+    test("rejects disguised content, GIF and oversize images with Korean errors", async () => {
+      const bucket = installBucket();
+      const text = new TextEncoder();
+      for (const bytes of [text.encode("not an image"), text.encode("GIF89a"), new Uint8Array(1024 * 1024 + 1)]) {
+        const response = await upload(logoForm(bytes));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: expect.stringMatching(/[가-힣]/) });
+      }
+      expect(bucket.objects.size).toBe(0);
+    });
+
+    test("requires the settings editor's administrator session, origin and step-up", async () => {
+      installBucket();
+      const session = new Map<string, string>();
+      const credentials = { username: "logomember", password: "SettingsOnly-member-75HpF" };
+      await createAuth(env).api.createUser({ body: {
+        email: "logo-member@settings.test", name: "Logo Member", password: credentials.password,
+        role: "user", data: { username: credentials.username, emailVerified: true },
+      } });
+      expect((await call("/api/auth/sign-in/username", { method: "POST", body: credentials, session })).status).toBe(200);
+      for (const method of ["PUT", "DELETE"]) {
+        const body = method === "PUT" ? logoForm() : undefined;
+        expect((await call(ADMIN_LOGO, { method, body, cookies: false })).status).toBe(401);
+        expect((await call(ADMIN_LOGO, { method, body, session })).status).toBe(403);
+        const crossOrigin = await call(ADMIN_LOGO, { method, body, origin: false, headers: { Origin: "https://other.test" } });
+        expect(crossOrigin.status).toBe(403);
+        expect(await crossOrigin.json()).toEqual({ error: "Invalid origin" });
+      }
+      const admin = await db.prepare(`SELECT session.token, "user".id FROM session JOIN "user" ON "user".id = session.userId
+        WHERE "user".username = 'setadmin'`).first<{ token: string; id: string }>();
+      await openStepUpChallenge({ env, sessionToken: admin!.token, userId: admin!.id, reasons: ["risk"], requestPath: ADMIN_LOGO });
+      try {
+        for (const response of [await upload(), await remove()]) {
+          expect(response.status).toBe(403);
+          expect(await response.json()).toEqual({ error: "Additional verification is required" });
+        }
+      } finally {
+        await db.prepare("DELETE FROM session_step_up_requirements WHERE session_token = ?").bind(admin!.token).run();
+      }
+    });
+
+    test("binding and unreadable logo state return the documented fallbacks", async () => {
+      delete env.APPLICATION_ICONS;
+      expect((await upload()).status).toBe(503);
+      expect((await remove()).status).toBe(503);
+      expect((await publicLogo()).status).toBe(404);
+      expect((await loginOrganization()).logo).toBeNull();
+
+      const bucket = installBucket();
+      const path = await uploadedPath();
+      const read = spyOn(bucket, "head").mockRejectedValueOnce(new Error("R2 unavailable"));
+      try {
+        expect((await loginOrganization()).logo).toBeNull();
+        expect((await loginOrganization()).logo).toBe(path);
+      } finally {
+        read.mockRestore();
+      }
+      bucket.objects.clear();
+      expect((await loginOrganization()).logo).toBeNull();
+      expect((await publicLogo(path)).status).toBe(404);
+      expect((await remove()).status).toBe(200);
+    });
+
+    test("R2 and audit write failures leave the previous logo serving", async () => {
+      const bucket = installBucket();
+      const previous = await uploadedPath();
+      const write = spyOn(bucket, "put").mockRejectedValueOnce(new Error("R2 unavailable"));
+      try {
+        expect((await upload(logoForm(SVG))).status).toBe(500);
+      } finally {
+        write.mockRestore();
+      }
+      expect((await loginOrganization()).logo).toBe(previous);
+      await db.exec(`CREATE TRIGGER reject_logo_audit BEFORE INSERT ON audit_events
+        WHEN NEW.event_type = 'admin.organization.logo.updated' AND NEW.outcome = 'success'
+        BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;`);
+      try {
+        expect((await upload(logoForm(SVG))).status).toBe(500);
+        expect((await loginOrganization()).logo).toBe(previous);
+        const response = await publicLogo(previous);
+        expect(response.status).toBe(200);
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(PNG);
+      } finally {
+        await db.exec("DROP TRIGGER reject_logo_audit");
+        expect((await remove()).status).toBe(200);
+        delete env.APPLICATION_ICONS;
+      }
+    });
   });
 
   test("the login config offers device assessment once the server key exists, and break-glass turns it off", async () => {

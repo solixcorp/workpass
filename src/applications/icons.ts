@@ -70,9 +70,22 @@ export function iconsBucket(env: Env): R2Bucket | null {
   return env.APPLICATION_ICONS ?? null;
 }
 
-export async function readIconBytes(file: Blob): Promise<Uint8Array | null> {
+export async function readIconBytes(file: Blob): Promise<Uint8Array<ArrayBuffer> | null> {
   if (file.size > ICON_MAX_BYTES) return null;
   return new Uint8Array(await file.arrayBuffer());
+}
+
+/** Serve an uploaded image with the same security headers on every public path. */
+export function iconImageResponse(body: ReadableStream, contentType: string, cacheControl = "public, max-age=300"): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (contentType === SVG_CONTENT_TYPE) {
+    headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox img-only";
+  }
+  return new Response(body, { headers });
 }
 
 export async function putApplicationIcon(
