@@ -47,6 +47,14 @@ export const trustedDevicesQuery = queryOptions({
   queryFn: () => apiFetch<{ devices: TrustedDevice[] }>('/api/security/trusted-devices'),
 })
 
+/**
+ * What trusting a device does. The server's rules: src/security/pre-auth-network-gate.ts (who is let off the
+ * extra check), src/mfa/second-factor.ts (what still wants a real one), src/security/fingerprint.ts and
+ * src/security/session-geo-binding.ts (what asks again, what ends the trust).
+ */
+export const TRUST_NOTE =
+  '신뢰한 기기에서는 30일 동안 비밀번호로 로그인할 때 추가 인증을 건너뛰어요. 관리자 권한, 민감한 앱, 보안 설정 변경과 VPN 접속은 그래도 다시 확인해요. 위험한 IP나 기기 변조가 감지되거나 위치·네트워크가 바뀌어 세션이 종료되면 신뢰가 자동으로 풀려요.'
+
 export function isActiveDevice(device: TrustedDevice): boolean {
   return !device.revoked_at && new Date(device.expires_at) > new Date()
 }
