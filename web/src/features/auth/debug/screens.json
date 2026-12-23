@@ -1,0 +1,641 @@
+{
+  "messages": {
+    "invalid_credentials": "로그인 정보가 맞지 않아요. 이메일과 비밀번호를 다시 확인해 주세요.",
+    "invalid_pair": "비밀번호나 인증 앱 코드가 맞지 않아요. 비밀번호부터 다시 입력해 주세요.",
+    "authenticator_invalid": "코드가 맞지 않거나 시간이 지났어요. 다시 입력해 주세요.",
+    "code_sent_again": "새 코드를 요청했어요. 마지막에 받은 코드를 입력하세요.",
+    "code_invalid": "코드가 맞지 않거나 시간이 지났어요. 다시 입력하거나 새 코드를 받아 주세요.",
+    "passkey_failed": "패스키 확인이 취소됐거나 실패했어요.",
+    "rate_limited": "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
+    "denied": "이 계정으로는 로그인할 수 없어요. 관리자에게 문의하세요.",
+    "unavailable": "지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.",
+    "forbidden_app": "이 앱을 쓸 권한이 없어요. 관리자에게 문의하세요.",
+    "incomplete": "로그인을 끝내지 못했어요. 다시 시도하세요.",
+    "link_sent": "이 이메일로 등록된 계정이 있으면 비밀번호를 설정할 수 있는 링크를 보냈어요. 메일함을 확인하세요.",
+    "link_unavailable": "지금은 링크를 보낼 수 없어요. 잠시 후 다시 시도하세요.",
+    "location_denied": "허용된 장소 밖에서는 로그인할 수 없어요. 지정된 장소 근처에서 다시 시도하세요.",
+    "location_outside": "지금 위치를 확인하지 못했어요. 지정된 장소 근처에서 위치 서비스를 켜고 다시 시도하세요.",
+    "location_inaccurate": "지금 위치를 확인하지 못했어요. 지정된 장소 근처에서 위치 서비스를 켜고 다시 시도하세요.",
+    "location_blocked": "브라우저가 위치 공유를 막았어요. 주소창에서 위치 권한을 허용한 뒤 다시 시도하세요."
+  },
+  "screens": {
+    "first": {
+      "name": "identify",
+      "ui": {
+        "fields": [
+          {
+            "name": "identifier",
+            "kind": "email",
+            "label": "이메일",
+            "autocomplete": "username webauthn",
+            "required": true
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "패스키로 로그인",
+            "icon": "passkey",
+            "action": "passkey",
+            "placement": "before",
+            "variant": "outline"
+          }
+        ],
+        "title": "이메일을 입력하세요",
+        "action": "identify",
+        "submit": {
+          "label": "다음"
+        },
+        "separator": "또는"
+      }
+    },
+    "list": {
+      "name": "select-authenticator-authenticate",
+      "ui": {
+        "fields": [],
+        "options": [
+          {
+            "id": "autPasswordWorkPass0001",
+            "label": "비밀번호",
+            "description": "계정 비밀번호 입력",
+            "icon": "password"
+          },
+          {
+            "id": "autWebauthnWorkPass0002",
+            "label": "패스키",
+            "description": "기기 잠금 또는 보안 키 사용",
+            "icon": "passkey"
+          },
+          {
+            "id": "autSmsWorkPass0003",
+            "label": "문자로 코드 받기",
+            "description": "등록된 휴대폰으로 코드를 보내요",
+            "icon": "sms"
+          },
+          {
+            "id": "autEmailWorkPass0004",
+            "label": "이메일로 코드 받기",
+            "description": "이 이메일로 코드를 보내요",
+            "icon": "email"
+          }
+        ],
+        "alternatives": [
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "본인 확인",
+        "description": "확인 방법을 선택하세요",
+        "action": "select-authenticator"
+      }
+    },
+    "password": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [
+          {
+            "name": "passcode",
+            "kind": "password",
+            "label": "비밀번호",
+            "autocomplete": "current-password",
+            "required": true
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "비밀번호 설정·재설정 링크 받기",
+            "action": "request-link",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "비밀번호 입력",
+        "description": "계정 비밀번호를 입력하세요",
+        "badge": "password",
+        "action": "opaque-password",
+        "submit": {
+          "label": "확인"
+        }
+      }
+    },
+    "passkey": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "패스키로 확인",
+        "description": "등록한 패스키를 사용하세요",
+        "badge": "passkey",
+        "action": "passkey",
+        "submit": {
+          "label": "패스키 사용"
+        }
+      }
+    },
+    "sms": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [
+          {
+            "name": "last4",
+            "kind": "last4",
+            "label": "휴대폰 번호 뒷자리 4자리",
+            "autocomplete": "off",
+            "required": true
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "문자로 코드 받기",
+        "description": "등록된 휴대폰 번호의 뒷자리를 먼저 입력하세요",
+        "badge": "sms",
+        "action": "send-code",
+        "submit": {
+          "label": "코드 보내기"
+        }
+      }
+    },
+    "email": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "이메일로 코드 받기",
+        "description": "위의 이메일로 받은 6자리 코드가 필요해요",
+        "badge": "email",
+        "action": "send-code",
+        "submit": {
+          "label": "코드 보내기"
+        }
+      }
+    },
+    "otp": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [
+          {
+            "name": "authenticatorCode",
+            "kind": "code",
+            "label": "인증 앱의 6자리 코드",
+            "autocomplete": "one-time-code",
+            "required": true,
+            "hint": "인증 앱이 없으면 다른 방법을 쓰거나 15분 뒤에 다시 하세요."
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "추가 인증",
+        "description": "인증 앱의 6자리 코드를 입력하세요",
+        "action": "authenticator-code",
+        "submit": {
+          "label": "확인"
+        }
+      }
+    },
+    "smsCode": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [
+          {
+            "name": "code",
+            "kind": "code",
+            "label": "6자리 코드",
+            "autocomplete": "one-time-code",
+            "required": true,
+            "hint": "번호가 맞으면 문자가 가요. 3분 안에 입력하세요."
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "코드 다시 받기",
+            "action": "resend-code",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "코드 입력",
+        "description": "문자로 받은 6자리 코드를 입력하세요",
+        "badge": "sms",
+        "action": "verify-code",
+        "submit": {
+          "label": "확인"
+        }
+      }
+    },
+    "emailCode": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [
+          {
+            "name": "code",
+            "kind": "code",
+            "label": "6자리 코드",
+            "autocomplete": "one-time-code",
+            "required": true,
+            "hint": "등록된 이메일이면 코드가 가요. 3분 안에 입력하세요."
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "코드 다시 받기",
+            "action": "resend-code",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "다른 방법으로 확인",
+            "action": "switch-method",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "코드 입력",
+        "description": "이메일로 받은 6자리 코드를 입력하세요",
+        "badge": "email",
+        "action": "verify-code",
+        "submit": {
+          "label": "확인"
+        }
+      }
+    },
+    "passwordOnly": {
+      "name": "challenge-authenticator",
+      "ui": {
+        "fields": [
+          {
+            "name": "passcode",
+            "kind": "password",
+            "label": "비밀번호",
+            "autocomplete": "current-password",
+            "required": true
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "비밀번호 설정·재설정 링크 받기",
+            "action": "request-link",
+            "placement": "after",
+            "variant": "link"
+          },
+          {
+            "label": "로그인 화면으로 돌아가기",
+            "action": "cancel",
+            "placement": "after",
+            "variant": "link"
+          }
+        ],
+        "title": "비밀번호 입력",
+        "description": "계정 비밀번호를 입력하세요",
+        "badge": "password",
+        "action": "opaque-password",
+        "submit": {
+          "label": "확인"
+        }
+      }
+    },
+    "location": {
+      "name": "identify",
+      "ui": {
+        "fields": [
+          {
+            "name": "identifier",
+            "kind": "email",
+            "label": "이메일",
+            "autocomplete": "username webauthn",
+            "required": true
+          }
+        ],
+        "options": [],
+        "alternatives": [
+          {
+            "label": "패스키로 로그인",
+            "icon": "passkey",
+            "action": "passkey",
+            "placement": "before",
+            "variant": "outline"
+          }
+        ],
+        "title": "이메일을 입력하세요",
+        "action": "identify",
+        "submit": {
+          "label": "다음"
+        },
+        "separator": "또는"
+      }
+    }
+  },
+  "second": {
+    "title": "추가 인증",
+    "description": "관리자가 이 계정에 2차 인증을 필수로 정했어요. 인증을 마치면 계속할 수 있어요.",
+    "submit": {
+      "label": "확인"
+    },
+    "methods": [
+      {
+        "key": "passkey",
+        "label": "패스키",
+        "description": "등록한 패스키로 확인해요.",
+        "fieldLabel": "",
+        "input": "passkey"
+      },
+      {
+        "key": "totp",
+        "label": "인증 앱",
+        "description": "인증 앱의 6자리 코드로 확인해요.",
+        "fieldLabel": "6자리 코드",
+        "input": "otp6"
+      },
+      {
+        "key": "sms",
+        "label": "휴대폰으로 코드 받기",
+        "description": "등록된 번호로 문자를 보내요.",
+        "fieldLabel": "문자로 받은 6자리 코드",
+        "input": "otp6",
+        "send": {
+          "label": "문자로 코드 받기",
+          "hint": "등록된 휴대폰 번호의 뒷자리 4자리를 입력하면 문자를 보내요.",
+          "confirm": {
+            "kind": "last4",
+            "label": "휴대폰 번호 뒷자리 4자리"
+          },
+          "sent": "등록된 번호로 문자를 보냈어요. 3분 안에 입력하세요."
+        }
+      },
+      {
+        "key": "email",
+        "label": "이메일로 코드 받기",
+        "description": "이 계정의 이메일로 코드를 보내요.",
+        "fieldLabel": "이메일로 받은 6자리 코드",
+        "input": "otp6",
+        "send": {
+          "label": "이메일로 코드 받기",
+          "hint": "이 계정의 이메일 주소를 입력하면 코드를 보내요.",
+          "confirm": {
+            "kind": "email",
+            "label": "이메일"
+          },
+          "sent": "이메일로 코드를 보냈어요. 3분 안에 입력하세요."
+        }
+      },
+      {
+        "key": "duo_push",
+        "label": "Duo 푸시",
+        "description": "휴대폰의 Duo 앱에서 승인해요.",
+        "fieldLabel": "",
+        "input": "push",
+        "send": {
+          "label": "푸시 보내기",
+          "hint": "휴대폰의 Duo 앱에서 승인하세요."
+        }
+      },
+      {
+        "key": "hotp",
+        "label": "보안 토큰",
+        "description": "보안 토큰의 6자리 코드로 확인해요.",
+        "fieldLabel": "토큰의 6자리 코드",
+        "input": "otp6"
+      },
+      {
+        "key": "backup_code",
+        "label": "백업 코드",
+        "description": "저장해 둔 백업 코드 하나로 확인해요.",
+        "fieldLabel": "백업 코드",
+        "input": "text"
+      }
+    ],
+    "alternatives": [
+      {
+        "label": "로그인 화면으로 돌아가기",
+        "action": "cancel"
+      }
+    ],
+    "banner": {
+      "title": "추가 인증이 필요해요",
+      "description": "관리자가 2차 인증을 필수로 정했어요. 앱을 열기 전에 인증을 마치세요.",
+      "expiredDescription": "추가 인증 기한이 지났어요. 다시 로그인하세요.",
+      "action": "인증하기",
+      "dialogTitle": "추가 인증",
+      "dialogDescription": "등록한 인증 수단으로 본인을 확인하세요."
+    },
+    "messages": {
+      "push_denied": "승인이 거절됐거나 시간이 지났어요.",
+      "invalid_code": "코드가 맞지 않거나 만료됐어요.",
+      "rate_limited": "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
+      "record_failed": "인증 결과를 기록하지 못했어요. 다시 시도하세요."
+    }
+  },
+  "enrollment": {
+    "title": "2차 인증",
+    "description": "비밀번호가 알려져도 계정을 지킵니다. 쓸 수 있는 방식을 하나 이상 등록하세요.",
+    "required": true,
+    "mustEnroll": true,
+    "enabled": false,
+    "passwordRequired": false,
+    "passwordLabel": "계정 비밀번호",
+    "verification": {
+      "required": false,
+      "ui": {
+        "title": "추가 인증이 필요합니다",
+        "description": "인증 수단을 바꾸기 전에 비밀번호와 추가 확인으로 본인임을 다시 확인합니다.",
+        "submit": {
+          "label": "확인"
+        },
+        "methods": [],
+        "alternatives": [
+          {
+            "label": "취소",
+            "action": "cancel"
+          }
+        ],
+        "banner": {
+          "title": "추가 인증이 필요해요",
+          "description": "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 2차 인증을 마치세요.",
+          "expiredDescription": "추가 인증 기한이 지났어요. 다시 로그인하세요.",
+          "action": "인증하기",
+          "dialogTitle": "추가 인증",
+          "dialogDescription": "등록한 인증 수단으로 본인을 확인하세요."
+        },
+        "messages": {
+          "push_denied": "승인이 거절됐거나 시간이 지났어요.",
+          "invalid_code": "코드가 맞지 않거나 만료됐어요.",
+          "rate_limited": "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
+          "record_failed": "인증 결과를 기록하지 못했어요. 다시 시도하세요."
+        }
+      },
+      "blockedReason": null,
+      "steps": {
+        "passwordOk": false,
+        "secondOk": false,
+        "secondMode": "email"
+      }
+    },
+    "requiredNotice": "관리자가 이 계정에 2차 인증을 필수로 정했습니다. 등록을 마쳐야 앱을 열 수 있습니다.",
+    "methods": [
+      {
+        "key": "totp",
+        "label": "인증 앱",
+        "description": "Google Authenticator, Microsoft Authenticator 같은 앱에서 6자리 코드를 만듭니다.",
+        "state": "available",
+        "stateLabel": "등록 가능",
+        "actions": [
+          "enroll"
+        ]
+      },
+      {
+        "key": "otp",
+        "label": "일회용 코드",
+        "description": "등록된 휴대폰 번호로 문자 메시지를 보냅니다.",
+        "state": "available",
+        "stateLabel": "등록 가능",
+        "actions": [
+          "enroll"
+        ]
+      },
+      {
+        "key": "hotp",
+        "label": "보안 토큰",
+        "description": "버튼을 누르면 6자리 코드를 보여주는 하드웨어 토큰입니다. 등록 후 토큰을 눌러 나온 코드를 입력합니다.",
+        "state": "available",
+        "stateLabel": "등록 가능",
+        "actions": [
+          "add"
+        ]
+      },
+      {
+        "key": "duo",
+        "label": "Duo 푸시",
+        "description": "휴대폰의 Duo 앱으로 승인 요청을 받습니다. Duo 앱에 같은 이메일로 등록돼 있어야 합니다.",
+        "state": "unconfigured",
+        "stateLabel": "준비되지 않음",
+        "actions": []
+      }
+    ],
+    "signIn": {
+      "title": "보안 방법 설정",
+      "description": "보안 방법은 사용자 본인만 접근할 수 있도록 계정을 보호합니다.",
+      "requiredHeading": "지금 요구됨",
+      "hint": "아래 방법 중 하나를 설정하면 로그인을 계속할 수 있습니다.",
+      "setup": "설정",
+      "back": "로그인으로 돌아가기"
+    },
+    "hotpTokens": [],
+    "backupCodes": {
+      "available": false,
+      "label": "백업 코드 다시 받기",
+      "description": "휴대폰을 잃어버렸을 때 한 번씩 쓸 수 있는 코드입니다. 새로 받으면 이전 코드는 쓸 수 없습니다."
+    },
+    "disable": {
+      "available": false,
+      "label": "인증 앱과 일회용 코드 끄기",
+      "description": "인증 앱, 일회용 코드, 백업 코드를 모두 끕니다. 보안 토큰은 따로 삭제합니다."
+    },
+    "labels": {
+      "enroll": "등록",
+      "add": "추가",
+      "remove": "삭제",
+      "verify": "확인",
+      "copy": "복사",
+      "done": "완료",
+      "totpScan": "인증 앱으로 QR 코드를 스캔하세요",
+      "totpManual": "스캔할 수 없다면 이 키를 직접 입력하세요",
+      "totpVerify": "앱에 표시된 6자리 코드를 입력하세요",
+      "backupTitle": "백업 코드를 저장하세요",
+      "backupBody": "각 코드는 한 번만 쓸 수 있고, 이 화면을 닫으면 다시 볼 수 없습니다.",
+      "hotpName": "토큰 이름",
+      "hotpSecret": "토큰 키 (Base32)",
+      "hotpVerify": "토큰을 눌러 나온 6자리 코드",
+      "otpEnabled": "일회용 코드를 켰습니다."
+    }
+  }
+}

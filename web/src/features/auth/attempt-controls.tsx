@@ -76,6 +76,7 @@ export function ActionButton({
   return (
     <Button
       {...props}
+      data-control={name}
       disabled={empty && !mode.hot && !mode.again}
       aria-disabled={mode.locked || undefined}
       data-hot={mode.hot || undefined}
@@ -174,6 +175,7 @@ function CompactMethod({ state, attempts, method }: Omit<ControlProps, 'name'> &
     <button
       type="button"
       data-slot="auth-method"
+      data-control={name}
       data-failed={trouble ? true : undefined}
       data-hot={mode.hot || undefined}
       aria-disabled={mode.locked || undefined}

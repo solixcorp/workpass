@@ -56,11 +56,21 @@ import type { StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
 import { ActionButton, ALERT_ID, AttemptStatus, MethodList, methodName, SignedInList } from './attempt-controls'
 import { APP_METHOD, appPreviewOn } from './app-preview/app-method'
+import { debugLink, debugOn, type DebugStep } from './debug/link'
 import { TwoFactorForm } from './two-factor-form'
 
 /** Screens for a WorkPass app that does not exist yet; never part of a production build (app-preview/app-method.ts). */
 const appPreview = import.meta.env.DEV && appPreviewOn()
 const AppPreview = import.meta.env.DEV ? lazy(() => import('./app-preview/app-preview')) : null
+
+/** The panel that opens every step and gives every answer; never part of a production build (debug/link.ts). */
+const debug = import.meta.env.DEV && debugOn() ? debugLink : null
+
+/** On to another address. */
+function go(address: string): void {
+  if (import.meta.env.DEV && debug?.server?.holds(address)) return
+  window.location.assign(address)
+}
 
 const ICONS: Record<IdxIcon, ReactNode> = {
   password: <RectangleEllipsisIcon />,
@@ -302,13 +312,13 @@ export function LoginPage() {
     // Opened by somebody who was already signed in: an old tab or a link from anywhere. That must not end
     // their session; the application is simply asked for from the beginning, once.
     if (signedIn.current && !proven.current) {
-      window.location.assign(onceMore() ? authorizeAddress(oq ?? '') : '/error?code=request_expired')
+      go(onceMore() ? authorizeAddress(oq ?? '') : '/error?code=request_expired')
       return attempt.hold()
     }
     await signOut(attempt)
     const request = await attempt.request((signal) => freshSignedRequest(oq ?? '', signal))
     if (!request) {
-      window.location.assign(authorizeAddress(oq ?? ''))
+      go(authorizeAddress(oq ?? ''))
       return attempt.hold()
     }
     const next = await attempt
@@ -376,7 +386,7 @@ export function LoginPage() {
     const to = url
     return attempt.leaving(
       () => show(() => setDestination(to)),
-      () => window.location.assign(to),
+      () => go(to),
       // Already signed in when the page opened: one application handing over to the next, nothing to confirm.
       { atOnce: !proven.current },
     )
@@ -461,7 +471,7 @@ export function LoginPage() {
         throw new Refusal({ text: cause.status === 404 ? FEDERATION_GONE : FEDERATION_DOWN, place: 'box' })
       })
     rememberReturn(returnTo)
-    window.location.assign(address)
+    go(address)
     return attempt.hold()
   }
 
@@ -493,6 +503,9 @@ export function LoginPage() {
   async function tryPassword(attempt: Attempt, password: () => string, authenticatorCode?: string): Promise<OpaqueSignInResult> {
     password()
     const eventId = await deviceEvent(attempt, 'login.password', identifier)
+    if (import.meta.env.DEV && (debug?.server?.answers(authenticatorCode === undefined ? 'password' : 'otp'))) {
+      return debug.server.signIn((request) => attempt.request(request), authenticatorCode !== undefined)
+    }
     return opaqueSignIn(identifier, password(), { send: (request) => attempt.request(request), fingerprintEventId: eventId, rememberMe, authenticatorCode })
   }
 
@@ -685,6 +698,43 @@ export function LoginPage() {
     forget()
   }
 
+  /** The debug panel puts a step on the screen, as if everything before it had happened. */
+  function openStep({ screen: step, second, enroll, proof: checked = [], passwordRight, provider, then }: DebugStep) {
+    attempts.dispose()
+    forget()
+    setLate(true)
+    setDestination(null)
+    setIdentifier(step.identifier ?? '')
+    setProof(checked)
+    signedIn.current = proven.current = checked.length > 0
+    showIdx(step)
+    if (second) setStepUp(second)
+    if (enroll) {
+      queryClient.removeQueries({ queryKey: enrollmentQuery.queryKey })
+      setEnrolling(true)
+    }
+    if (provider !== undefined) {
+      setMatch(provider)
+      queryClient.setQueryData(federationProvidersQuery.queryKey, provider ? [provider] : [])
+    }
+    if (step.ui.action === 'authenticator-code') hold('debug', passwordRight === true)
+    if (then === 'load') setIdx(null)
+    if (then) attempts.start('load', then === 'load' ? load : finish)
+  }
+  useEffect(() => {
+    if (!import.meta.env.DEV || !debug) return
+    debug.publish({
+      step: destination ? 'done' : !idx || (state.key === 'load' && state.stage !== 'idle') ? 'load' : enrolling ? 'enroll' : stepUp ? 'second' : 'idx',
+      action: idx?.ui.action ?? null,
+      account: identifier,
+      state,
+      open: openStep,
+    })
+  })
+  useEffect(() => () => {
+    if (import.meta.env.DEV) debug?.publish(null)
+  }, [])
+
   // The wrong details are gone from the field; the cursor goes back there.
   const { refusal } = state
   useEffect(() => {
@@ -735,7 +785,7 @@ export function LoginPage() {
             {state.stage === 'stuck' ? (
               <span className="auth-say inline-block">
                 화면이 넘어가지 않나요?{' '}
-                <Button type="button" variant="link" size="sm" className="relative h-auto px-0 text-[13px] text-ink decoration-current! after:absolute after:-inset-2.5" onClick={() => window.location.assign(destination)}>
+                <Button type="button" variant="link" size="sm" className="relative h-auto px-0 text-[13px] text-ink decoration-current! after:absolute after:-inset-2.5" onClick={() => go(destination)}>
                   직접 열기
                 </Button>
               </span>

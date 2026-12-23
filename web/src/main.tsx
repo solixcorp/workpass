@@ -1,14 +1,18 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { debugOn } from '@/features/auth/debug/link'
 import { queryClient, router } from './router'
 import { initTheme } from '@/lib/theme'
 import './index.css'
 
 initTheme()
+
+/** Development builds only, with ?debug=1 (features/auth/debug/link.ts). */
+const DebugPanel = import.meta.env.DEV && debugOn() ? lazy(() => import('@/features/auth/debug/debug-panel')) : null
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -16,6 +20,11 @@ createRoot(document.getElementById('root')!).render(
       <TooltipProvider>
         <RouterProvider router={router} />
         <Toaster />
+        {import.meta.env.DEV && DebugPanel ? (
+          <Suspense>
+            <DebugPanel />
+          </Suspense>
+        ) : null}
       </TooltipProvider>
     </QueryClientProvider>
   </StrictMode>,

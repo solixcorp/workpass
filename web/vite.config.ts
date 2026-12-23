@@ -79,9 +79,13 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: Object.fromEntries(
-      // A bare prefix would also match longer paths (`/dev` would catch `/device`), so match whole segments.
-      BACKEND_PATHS.map((prefix) => [`^${prefix.replaceAll('.', '\\.')}(?:[/?]|$)`, { target: BACKEND_TARGET }]),
-    ),
+    proxy: {
+      ...Object.fromEntries(
+        // A bare prefix would also match longer paths (`/dev` would catch `/device`), so match whole segments.
+        BACKEND_PATHS.map((prefix) => [`^${prefix.replaceAll('.', '\\.')}(?:[/?]|$)`, { target: BACKEND_TARGET }]),
+      ),
+      // Test accounts and the codes sent to them, for the debug panel (src/features/auth/debug/accounts.ts).
+      ...(process.env.DEBUG_HELPER_URL ? { '^/__debug/': { target: process.env.DEBUG_HELPER_URL } } : {}),
+    },
   },
 })
