@@ -60,7 +60,6 @@ import { apiFetch } from '@/lib/api'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
-import { loginConfigQuery } from '@/lib/fingerprint'
 import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
 import { ListGestures } from '@/components/list-gestures'
@@ -142,7 +141,6 @@ function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; c
 
 export function AppShell() {
   const { data: session } = useQuery(sessionQuery)
-  const { data: config } = useQuery(loginConfigQuery)
   const { data: profile } = useQuery(myProfileQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -194,10 +192,7 @@ export function AppShell() {
               <SidebarMenuButton asChild tooltip="WorkPass" className="h-10 gap-2.5">
                 <Link to="/">
                   <BrandMark className="text-ink! size-[17px]! group-data-[collapsible=icon]:size-4!" />
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 text-[15px] font-semibold tracking-[-0.01em]">WorkPass</span>
-                    {config?.organization.name ? <span className="truncate text-[13px] text-ink-3">{config.organization.name}</span> : null}
-                  </span>
+                  <span className="text-[15px] font-semibold tracking-[-0.01em]">WorkPass</span>
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>
