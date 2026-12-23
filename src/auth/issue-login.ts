@@ -7,12 +7,12 @@
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
-import { heldSecondFactors, isAdministrator, loginRequiresSecondFactor, workpassMfaRequired } from "../mfa/policy";
+import { heldSecondFactors, loginRequiresSecondFactor, workpassMfaRequired } from "../mfa/policy";
 import { recordSessionFirstFactor, recordSessionMfaProof } from "../mfa/second-factor";
 import { policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
-import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from "../security/pre-auth-network-gate";
+import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "../security/pre-auth-network-gate";
 import { bindSessionNetwork } from "../security/session-geo-binding";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
@@ -41,15 +41,15 @@ const ipOf = (context: Context<{ Bindings: Env }>) =>
 /**
  * A code sent to a mailbox or a phone, and nothing else, does not open every
  * account. Whoever owes a second factor must be able to show one that is not a
- * code of the same kind, and an administrator always owes one. Someone without
- * it still has the password.
+ * code of the same kind, and an administrator, a delegated one too, always owes
+ * one. Someone without it still has the password.
  */
 async function codeNeedsSecond(env: Env, userId: string, risky: boolean): Promise<{ owed: boolean; methods: string[] }> {
   const user = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1').bind(userId).first<{ role: string | null }>();
   if (!user) throw new Error("The account could not be read");
   const usable = await usableSecondFactors(env, userId);
   const methods = usable.filter((method) => method !== "otp");
-  const owed = risky || isAdministrator(user) || heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, user);
+  const owed = risky || hasPrivilegedMfaRole(user.role) || heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, user);
   return { owed, methods: heldSecondFactors(methods).length > 0 ? methods : [] };
 }
 

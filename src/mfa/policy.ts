@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import { reportRequestFailure } from "../audit/request-context";
 import { loadAppAccessPolicy } from "../access/policies";
 import { workpassClientId } from "../auth/workpass";
-import { evaluateAdaptiveMfaExemption, type AdaptiveMfaContext } from "../security/pre-auth-network-gate";
+import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, type AdaptiveMfaContext } from "../security/pre-auth-network-gate";
 
 export type MfaMethod = "totp" | "otp" | "hotp" | "duo";
 export type MfaRequirement = "off" | "admins" | "everyone";
@@ -38,17 +38,11 @@ export function passkeyAllowed(env: Env): boolean {
   return on(env.LOGIN_ALLOW_PASSKEY);
 }
 
-function isAdminRole(role: unknown): boolean {
-  return typeof role === "string" && role.split(",").includes("admin");
-}
-
-export const isAdministrator = (user: { role?: unknown }): boolean => isAdminRole(user.role);
-
-/** Must this account use a second factor under the current policy? */
+/** Must this account use a second factor under the current policy? Delegated administrators are administrators here. */
 export function userMustUseMfa(env: Env, user: { role?: unknown }): boolean {
   const { require } = mfaPolicy(env);
   if (require === "everyone") return true;
-  return require === "admins" && isAdminRole(user.role);
+  return require === "admins" && hasPrivilegedMfaRole(user.role);
 }
 
 export async function userMustUseMfaById(env: Env, userId: string): Promise<boolean> {
