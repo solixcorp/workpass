@@ -223,7 +223,7 @@ describe("evaluateGeoIpHistory core comparisons", () => {
 });
 
 describe("login-time GeoIP detection in the risk pipeline", () => {
-  test("different device crossing an ocean within an hour is flagged as step_up, not deny", async () => {
+  test("different device crossing an ocean within an hour is denied", async () => {
     const db = await setup();
     const env = envWith(db);
     const digests = await seedVisitors(env, "u1", ["visitor-old"]);
@@ -239,7 +239,7 @@ describe("login-time GeoIP detection in the risk pipeline", () => {
       event: event({ visitorId: "visitor-b", countryCode: "US" }),
     });
     expect(risk.reasons).toContain("impossible_travel");
-    expect(risk.action).toBe("step_up");
+    expect(risk).toMatchObject({ action: "deny", networkTier: "tier3_hostile" });
   });
 
   test("region movement is compared regardless of device (authentik-faithful)", async () => {
@@ -258,7 +258,7 @@ describe("login-time GeoIP detection in the risk pipeline", () => {
       event: event({ countryCode: "US" }),
     });
     expect(risk.reasons).toContain("impossible_travel");
-    expect(risk.action).toBe("step_up");
+    expect(risk).toMatchObject({ action: "deny", networkTier: "tier3_hostile" });
   });
 
   test("checks can be disabled with GEOIP_CHECK_IMPOSSIBLE_TRAVEL=false", async () => {

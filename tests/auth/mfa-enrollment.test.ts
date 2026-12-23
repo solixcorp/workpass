@@ -373,12 +373,13 @@ describe("second-factor enrollment", () => {
   });
 
   test("an administrator can attach a hardware token seed for a user", async () => {
-    const me = await (await call("/api/auth/get-session")).json() as any;
-    const bad = await call(`/api/admin/users/${me.user.id}/mfa/hotp`, { method: "POST", body: { label: "x", secretBase32: "short" } });
+    const created = await (await call("/api/admin/users", { method: "POST", body: { email: "hotp@mfa.test", name: "Hotp", sendEmail: false } })).json() as any;
+    const targetId = created.user.id as string;
+    const bad = await call(`/api/admin/users/${targetId}/mfa/hotp`, { method: "POST", body: { label: "x", secretBase32: "short" } });
     expect(bad.status).toBe(400);
-    const ok = await call(`/api/admin/users/${me.user.id}/mfa/hotp`, { method: "POST", body: { label: "YubiKey", secretBase32: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" } });
+    const ok = await call(`/api/admin/users/${targetId}/mfa/hotp`, { method: "POST", body: { label: "YubiKey", secretBase32: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" } });
     expect(ok.status).toBe(201);
-    const status = await (await call(`/api/admin/users/${me.user.id}/mfa`)).json() as any;
+    const status = await (await call(`/api/admin/users/${targetId}/mfa`)).json() as any;
     expect(status.hotpTokens).toHaveLength(1);
   });
 });

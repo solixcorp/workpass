@@ -4,6 +4,9 @@ import { updateAuditEvent, insertAuditEvent } from "../audit/store";
 import { getSessionMfaProof } from "../mfa/second-factor";
 import { stepUpUi } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
+import { bindSessionNetwork } from "./session-geo-binding";
+import { alertRiskyLogin, isBlockingRisk } from "./risky-login-alert";
+import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, loadUserHasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "./pre-auth-network-gate";
 import { evaluateLoginSurface, loginRuntimeFromRequest, policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import {
@@ -18,6 +21,7 @@ import {
   evaluateFingerprintRisk,
   fingerprintBlocksSignIn,
   fingerprintMode,
+  type FingerprintRisk,
   isNewDeviceOnly,
   recordFingerprintObservation,
   verifyFingerprintEvent,
@@ -255,6 +259,8 @@ async function handleFingerprintRiskAuthorizationEnabled(
     env: input.env,
     userId: session.user.id,
     event: verification.event,
+    request: input.request,
+    isPrivilegedUser: await loadUserHasPrivilegedMfaRole(input.env, session.user.id),
   });
   const effectiveAction = risk.action;
   const recorded = await writeRiskDecision(
@@ -320,6 +326,11 @@ export async function handleFingerprintRiskLogin(
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
+  const pre = await evaluatePreAuthNetworkGate(env, request, { enforceDefaultIpReputation: false });
+  if (!pre.allowed) {
+    await finalizeAudit(env, auditId, null, null, "failure");
+    return Response.json({ error: "Authentication could not be completed" }, { status: 403 });
+  }
   let eventId: string | null = null;
   try {
     const body = (await request.clone().json()) as {
@@ -517,9 +528,12 @@ export async function handleFingerprintRiskLogin(
     return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
   }
 
+  let evaluatedRisk: FingerprintRisk | null = null;
   if (verifiedEvent && eventClaimed && userId) {
     try {
-      const risk = await evaluateFingerprintRisk({ env, userId, event: verifiedEvent });
+      const risk = await evaluateFingerprintRisk({ env, userId, event: verifiedEvent, request,
+        isPrivilegedUser: await loadUserHasPrivilegedMfaRole(env, userId) });
+      evaluatedRisk = risk;
       onVisitorDigest?.(risk.visitorDigest);
       const effectiveAction = risk.action;
       let decisionRecorded = true;
@@ -538,6 +552,9 @@ export async function handleFingerprintRiskLogin(
         return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
       }
 
+      if (effectiveAction === "deny" && isBlockingRisk(risk.reasons)) {
+        await alertRiskyLogin(env, { userId, request, reasons: risk.reasons, blocked: enforcing }).catch(() => {});
+      }
       if (enforcing && effectiveAction === "deny") {
         if (sessionToken) await revokeNewSession(env, sessionToken);
         await finalizeAudit(env, auditId, userId, null, "failure");
@@ -572,6 +589,7 @@ export async function handleFingerprintRiskLogin(
       await recordFingerprintObservation({ env, userId, event: verifiedEvent, risk });
       await bindFingerprintEventUser(env, verifiedEvent.eventId, userId);
     } catch {
+      signalError = "risk_evaluation_unavailable";
       if (enforcing) {
         if (sessionToken) await revokeNewSession(env, sessionToken);
         await finalizeAudit(env, auditId, userId, null, "failure");
@@ -609,6 +627,15 @@ export async function handleFingerprintRiskLogin(
   }
   if (pendingStepUpAnnotation) {
     return annotateStepUpChallenge(authResponse, pendingStepUpAnnotation);
+  }
+  if (sessionToken && userId) {
+    const visitorDigest = evaluatedRisk?.visitorDigest;
+    await bindSessionNetwork({ env, sessionToken, userId, request, ...(visitorDigest ? { visitorDigest } : {}) }).catch(() => false);
+    const exemption = await evaluateAdaptiveMfaExemption(env, { userId, request,
+      trustedDeviceId: evaluatedRisk?.trustedDeviceId, riskAction: evaluatedRisk?.action,
+      riskReasons: signalError ? [...(evaluatedRisk?.reasons ?? []), signalError] : evaluatedRisk?.reasons,
+      networkTier: evaluatedRisk?.networkTier });
+    if (exemption.exempt) await recordAdaptiveMfaExemption(env, sessionToken, userId, exemption.reason);
   }
   return authResponse;
 }

@@ -2,7 +2,7 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import type { AuthInstance } from "../auth/config";
 import { evaluateAppAccess, hasEnabledOidcApplication, loadAppAccessPolicy, type AppAccessPolicy } from "./policies";
-import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
 import { heldSecondFactors, userMustUseMfa, workpassMfaRequired } from "../mfa/policy";
 import { appMfaChallenge, sessionChallengeBlocks, usableSecondFactors } from "../security/step-up";
 import { workpassClientId } from "../auth/workpass";
@@ -134,11 +134,11 @@ export async function checkOidcAccess(
     if (
       (holdsFactor || await workpassMfaRequired(env, sessionUser)) &&
       usable.length > 0 &&
-      !(await sessionSatisfiesRequireMfa(env, session))
+      !(await sessionSatisfiesBaselineMfa(env, session))
     ) {
       return Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
     }
-  } else if ((holdsFactor || userMustUseMfa(env, sessionUser)) && !(await sessionSatisfiesRequireMfa(env, session))) {
+  } else if ((holdsFactor || userMustUseMfa(env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(env, session))) {
     return Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
   }
   const sessionToken = session.session?.token;

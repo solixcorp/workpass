@@ -33,6 +33,8 @@ import { evaluateOpaqueLoginGate } from "./opaque-login";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUi } from "../security/step-up-ui";
 import { loginRequiresSecondFactor } from "../mfa/policy";
+import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, recordAdaptiveMfaExemption } from "../security/pre-auth-network-gate";
+import { bindSessionNetwork } from "../security/session-geo-binding";
 import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import { recordReputationOutcome } from "../policies/reputation";
 import { policyClientIp } from "../policies/password-entry";
@@ -390,6 +392,8 @@ opaqueRoutes.post("/api/opaque/register/finish", async (context) => {
 
 opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   context.header("Cache-Control", "no-store");
+  const pre = await evaluatePreAuthNetworkGate(context.env, context.req.raw, { enforceDefaultIpReputation: false });
+  if (!pre.allowed) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   try {
   let body: unknown;
   try { body = await context.req.json(); } catch { return opaqueBadRequest(context, "The OPAQUE authentication could not be processed"); }
@@ -547,6 +551,12 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     return context.json({ error: "Sign-in is not allowed from this location", code: "location_denied" }, 403);
   }
 
+  const mfaContext = { request: context.req.raw, trustedDeviceId: gate.trustedDeviceId,
+    riskAction: gate.action, riskReasons: gate.reasons, networkTier: gate.networkTier };
+  const exemption = gate.action !== "step_up"
+    ? await evaluateAdaptiveMfaExemption(context.env, { userId: transcriptRow.user_id, ...mfaContext })
+    : { exempt: false, reason: null };
+  const mfaRequiredNow = gate.action !== "step_up" && await loginRequiresSecondFactor(context.env, transcriptRow.user_id, mfaContext);
   const auth = await authContext(context.env);
   const userAgent = context.req.header("user-agent");
   const session = await auth.createSession(transcriptRow.user_id, {
@@ -559,8 +569,6 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   // because the account has an enrollable second factor; SSO issuance stays
   // withheld until it is verified. Opening the row failing is fail-closed.
   let stepUpAnnotation: { methods: string[]; expiresAt: string | null; reasons: string[] } | null = null;
-  // A required second factor the account already has is asked for right here.
-  const mfaRequiredNow = gate.action !== "step_up" && await loginRequiresSecondFactor(context.env, transcriptRow.user_id).catch(() => false);
   if (gate.action === "step_up" || mfaRequiredNow) {
     const methods = await usableSecondFactors(context.env, transcriptRow.user_id).catch(() => [] as string[]);
     const opened = methods.length > 0 &&
@@ -588,6 +596,11 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     stepUpAnnotation = { methods, expiresAt: challenge.expiresAt, reasons: challenge.reasons };
   }
 
+  await bindSessionNetwork({ env: context.env, sessionToken: session.token, userId: transcriptRow.user_id,
+    request: context.req.raw, ...(gate.visitorDigest ? { visitorDigest: gate.visitorDigest } : {}) }).catch(() => false);
+  if (!stepUpAnnotation && exemption.exempt && exemption.reason) {
+    await recordAdaptiveMfaExemption(context.env, session.token, transcriptRow.user_id, exemption.reason);
+  }
   const cookie = await sessionCookieHeader(context, auth, session.token);
   await insertAuditEvent(context.env, {
     id: crypto.randomUUID(),

@@ -23,6 +23,7 @@
  */
 
 import type { Env } from "../env";
+import { loadUserHasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 import { alertRiskyLogin, isBlockingRisk } from "../security/risky-login-alert";
 import {
   claimAndConsumeFingerprintEvent,
@@ -54,6 +55,8 @@ export type OpaqueLoginDecision = {
   action: "allow" | "step_up" | "deny";
   reasons: string[];
   visitorDigest?: string | null;
+  trustedDeviceId?: string | null;
+  networkTier?: string | null;
 };
 
 async function recordDecision(
@@ -96,8 +99,7 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   if (fingerprintMode(env) === "disabled") return { allowed: true, action: "allow", reasons };
   // Without blocking the device is still read and recorded, and sign-in goes on.
   const blocks = fingerprintBlocksSignIn(env);
-  const pass = (list: string[], visitorDigest?: string | null): OpaqueLoginDecision =>
-    ({ allowed: true, action: "allow", reasons: list, ...(visitorDigest !== undefined ? { visitorDigest } : {}) });
+  const pass = (list: string[]): OpaqueLoginDecision => ({ allowed: true, action: "allow", reasons: list });
 
   // 3. Device risk: the shared login pipeline.
   let withinBudget = false;
@@ -138,7 +140,8 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
 
   let risk: FingerprintRisk | null = null;
   try {
-    risk = await evaluateFingerprintRisk({ env, userId: input.userId ?? "", event });
+    risk = await evaluateFingerprintRisk({ env, userId: input.userId ?? "", event, request: input.request,
+      isPrivilegedUser: input.userId ? await loadUserHasPrivilegedMfaRole(env, input.userId) : false });
   } catch {
     risk = null;
   }
@@ -161,22 +164,24 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
     await alertRiskyLogin(env, { userId: input.userId, request: input.request, reasons: risk.reasons, blocked: blocks });
   }
 
-  if (!blocks) return pass([...risk.reasons, ...reasons], risk.visitorDigest);
+  const device = { visitorDigest: risk.visitorDigest, trustedDeviceId: risk.trustedDeviceId,
+    networkTier: risk.networkTier };
+  if (!blocks) return { ...pass([...risk.reasons, ...reasons]), ...device };
 
   if (risk.action !== "allow" || reasons.includes("observation_unavailable")) {
     if (risk.action === "deny" || !input.userId) {
-      return { allowed: false, action: "deny", reasons: [...risk.reasons, ...reasons] };
+      return { allowed: false, action: "deny", reasons: [...risk.reasons, ...reasons], ...device };
     }
     // Step-up with the challenge flow: the session issues and SSO issuance
     // stays withheld until a second factor is verified, when the account can
     // complete one. Without any factor this stays fail closed (denied).
-    return await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons]);
+    return { ...await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons]), ...device };
   }
   return {
     allowed: true,
     action: risk.action,
     reasons: [...risk.reasons, ...reasons],
-    visitorDigest: risk.visitorDigest,
+    ...device,
   };
 }
 

@@ -10,9 +10,9 @@
 import type { Context } from "hono";
 import { createAuth } from "../auth/config";
 import type { Env } from "../env";
-import { getStepUpChallenge } from "./step-up";
+import { getStepUpChallenge, usableSecondFactors } from "./step-up";
 import { getSessionMfaProof, type MfaCheckedSession } from "../mfa/second-factor";
-import { userMustUseMfa } from "../mfa/policy";
+import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
 import { LEGACY_WORKPASS_CLIENT_ID } from "../auth/workpass";
 import { userIsActive } from "./issuance-guard";
 import { enforceAuthenticatedSessionGeoBinding } from "./session-geo-binding";
@@ -33,6 +33,7 @@ export async function administratorMfaAllowed(env: Env, session: MfaCheckedSessi
     if (challenge.state === "pending" || challenge.state === "expired") return false;
     const proof = await getSessionMfaProof(env, token, true);
     if (proof?.userId === session.user.id && proof.methods.some((method) => method !== "passkey")) return true;
+    if (heldSecondFactors(await usableSecondFactors(env, session.user.id)).length > 0) return false;
     const id = await env.DB.prepare("SELECT value FROM app_settings WHERE key = ?")
       .bind("workpass.client_id").first<{ value: string }>();
     const policy = await env.DB.prepare("SELECT require_mfa FROM app_access_policies WHERE subject = ?")

@@ -19,6 +19,7 @@
 
 import type { Env } from "../env";
 import { userHasHotpToken } from "./hotp";
+import { hasAdaptiveMfaExemption, hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 
 /** Minimal structural view of a Better Auth getSession result. */
 export interface MfaCheckedSession {
@@ -90,6 +91,11 @@ export async function sessionSatisfiesRequireMfa(env: Env, session: MfaCheckedSe
     (requiredMethods.length === 0 || requiredMethods.some((method) => proof.methods.includes(method)));
 }
 
+export async function sessionSatisfiesBaselineMfa(env: Env, session: MfaCheckedSession & { user: { id: string; role?: unknown } }): Promise<boolean> {
+  if (await sessionSatisfiesRequireMfa(env, session)) return true;
+  return !hasPrivilegedMfaRole(session.user.role) && await hasAdaptiveMfaExemption(env, proofSessionToken(session), session.user.id);
+}
+
 /** How long a password or second-factor reverification stays valid for adding a factor. */
 export const ENROLL_GATE_TTL_MS = 10 * 60 * 1000;
 
@@ -156,6 +162,16 @@ export async function mayEnrollFactor(env: Env, session: MfaCheckedSession): Pro
 
 /** Remove proofs whose backing session can no longer be active. */
 export async function cleanupSessionMfaProofs(env: Env, now = new Date()): Promise<void> {
+  try {
+    const exemptionsTable = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_adaptive_mfa_exemptions'",
+    ).first<{ name: string }>();
+    if (exemptionsTable) {
+      await env.DB.prepare(`DELETE FROM session_adaptive_mfa_exemptions WHERE expires_at <= ? OR NOT EXISTS
+        (SELECT 1 FROM "session" s WHERE s.token = session_adaptive_mfa_exemptions.session_token
+         AND s."userId" = session_adaptive_mfa_exemptions.user_id)`).bind(now.toISOString()).run();
+    }
+  } catch { /* Older databases may not have the exemption table yet. */ }
   const table = await env.DB.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_mfa_proofs'",
   ).first<{ name: string }>();

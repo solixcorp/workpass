@@ -5,7 +5,14 @@ import { describeDevice } from "../users/device";
 import { notifyUser } from "../users/notifications";
 
 /** Verdicts that block a sign-in outright; the account owner is told about these. */
-const BLOCKING_REASONS = ["bot_detected", "tampering_detected", "tor_network_detected", "ip_blocklisted"] as const;
+const BLOCKING_REASONS = [
+  "bot_detected",
+  "tampering_detected",
+  "tor_network_detected",
+  "ip_blocklisted",
+  "datacenter_ip_detected",
+  "impossible_travel",
+] as const;
 const NOTICE_KIND = "risky_login_blocked";
 const ALERT_WINDOW_MS = 60 * 60 * 1000;
 const ALERTS_PER_DAY = 5;
