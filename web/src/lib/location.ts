@@ -1,6 +1,16 @@
 import { ApiError, apiFetch } from '@/lib/api'
+import { fingerprintEventId, type LoginConfig } from '@/lib/fingerprint'
+import { sealPosition, type LocationChallenge } from '@/lib/location-envelope'
 
-export type ShareOutcome = 'ok' | 'outside' | 'inaccurate' | 'blocked' | 'unavailable' | 'rate_limited'
+export type ShareOutcome = 'ok' | 'outside' | 'inaccurate' | 'blocked' | 'unavailable' | 'rate_limited' | 'clock'
+
+/** What `clock` means to the person: the server refuses a position whose time is over a minute off. */
+export const CLOCK_WRONG = '기기의 시계가 맞지 않아 위치를 확인하지 못했어요. 날짜와 시간을 자동으로 맞춘 뒤 다시 시도하세요.'
+const CHALLENGE_LASTS = 60_000
+const CLOCK_TOLERANCE = 60_000
+
+/** The device check may take nine seconds on its own; a position is sent without it after this long. */
+const EVENT_LIMIT = 3_000
 
 function request(options: PositionOptions): Promise<GeolocationPosition> {
   return new Promise((resolve, reject) => {
@@ -36,27 +46,63 @@ export function positionFailureMessage(error: unknown): string {
   return '현재 위치를 가져오지 못했어요.'
 }
 
-/**
- * Report a position to the server, which keeps only whether it is inside an
- * allowed place (as a short-lived cookie). A failed request is thrown.
- */
-export async function sendPosition({ coords }: GeolocationPosition, signal?: AbortSignal): Promise<Exclude<ShareOutcome, 'blocked'>> {
-  let body: { ok?: boolean; reason?: string } | null
+/** The device's event id to go with a position, or null when there is none in time. Never fails. */
+export async function positionEventId(config: LoginConfig['fingerprint']): Promise<string | null> {
+  if (!config) return null
+  let limit: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => {
+    limit = setTimeout(() => resolve(null), EVENT_LIMIT)
+  })
   try {
+    return await Promise.race([fingerprintEventId(config, 'location.proof'), late])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(limit)
+  }
+}
+
+/**
+ * Report a position to the server, encrypted for this one request; it keeps only whether the position is
+ * inside an allowed place (as a short-lived cookie). The challenge works once, for a minute, from this
+ * address and session, so every try asks for its own. A failed request is thrown.
+ */
+export async function sendPosition(position: GeolocationPosition, eventId: string | null, signal?: AbortSignal): Promise<Exclude<ShareOutcome, 'blocked'>> {
+  let body: { ok?: boolean; reason?: string } | null
+  let clockOff = false
+  try {
+    const challenge = await apiFetch<LocationChallenge & { expiresAt: string }>('/api/location/challenge', { method: 'POST', signal })
+    const now = Date.now()
+    clockOff = Math.abs(now - (Date.parse(challenge.expiresAt) - CHALLENGE_LASTS)) > CLOCK_TOLERANCE
+    const packet = await sealPosition({
+      position,
+      fingerprintEventId: eventId,
+      origin: window.location.origin,
+      challenge,
+      now,
+      source: {
+        webdriver: navigator.webdriver === true,
+        // What the browser hands out is always of its own type; an extension that makes one up hands out a plain object.
+        synthetic: typeof GeolocationPosition === 'function' && !(position instanceof GeolocationPosition),
+      },
+    })
     body = await apiFetch('/api/location/proof', {
       method: 'POST',
       signal,
-      body: JSON.stringify({ latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy }),
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: packet,
     })
   } catch (error) {
     if (!(error instanceof ApiError) || error.status >= 500) throw error
+    if (error.status === 429) return 'rate_limited'
     body = error.body as typeof body
   }
   if (body?.ok) return 'ok'
   // The server answers every refused position the same way (outside, too
   // imprecise, or not matching the network), so it cannot be used to map
-  // where the places are. It reads as "not inside an allowed place".
-  if (body?.reason === 'not_verified') return 'outside'
+  // where the places are. It reads as "not inside an allowed place", except
+  // for a wrong clock, which this side can see.
+  if (body?.reason === 'not_verified') return clockOff ? 'clock' : 'outside'
   if (body?.reason === 'rate_limited') return body.reason
   return 'unavailable'
 }
@@ -67,12 +113,12 @@ export function positionOutcome(error: unknown): 'blocked' | 'unavailable' {
 }
 
 /** Ask the browser where it is and report that to the server, in one go. */
-export async function shareLocation(): Promise<ShareOutcome> {
+export async function shareLocation(fingerprint: LoginConfig['fingerprint']): Promise<ShareOutcome> {
   let position: GeolocationPosition
   try {
     position = await currentPosition()
   } catch (error) {
     return positionOutcome(error)
   }
-  return sendPosition(position).catch(() => 'unavailable')
+  return sendPosition(position, await positionEventId(fingerprint)).catch(() => 'unavailable')
 }

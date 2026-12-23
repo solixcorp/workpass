@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, apiFetch } from '@/lib/api'
+import { ApiError, apiFetch, noticeRefusal } from '@/lib/api'
 import { canOpenPicture, cropToSquareJpeg, PICTURE_PICK_MAX_BYTES, readPictureAsDataUrl, type CropArea } from '@/lib/crop-image'
 import { isFieldLocked } from '@/lib/me'
 
@@ -45,6 +45,7 @@ async function uploadPicture(endpoint: string, form: FormData) {
   } catch {
     throw new PictureError('서버에 연결하지 못했어요. 연결을 확인하고 다시 시도하세요.')
   }
+  noticeRefusal(status, body)
   const message = (body as { error?: unknown } | null)?.error
   throw new ApiError(status, typeof message === 'string' ? message : `Request failed (${status})`, body)
 }

@@ -65,7 +65,7 @@ export async function checkFederationStart(address: string, signal: AbortSignal)
 /** Where the sign-in with a smart card begins. */
 export const smartCardStart = (returnTo: string) => `/auth/x509/start?redirect=${encodeURIComponent(returnTo)}`
 
-// ── Coming back without having been let in ─────────────────────────────────────────────────────────
+// ── Back at the sign-in without having been let in, or put out ─────────────────────────────────────
 // The server only says "denied" or "oauth" and forgets where the person was going, so this tab remembers it.
 
 const LEFT_FOR = 'wp.federation.return'
@@ -98,16 +98,19 @@ export const rememberReturn = (returnTo: string, store = tab, now = Date.now()) 
 /** What the server says in the address: `denied` is about the account, `oauth` about the request itself. */
 export type LoginRedirectError = 'denied' | 'oauth'
 
+/** Those, and `moved`: the server ended the session because the network or the place changed (lib/api.ts). */
+export type SignInRefusal = LoginRedirectError | 'moved'
+
 /** The person was not let in: where to start the sign-in again. The next screen says why. */
-export function signInRefused(why: LoginRedirectError, store = tab, now = Date.now()): string | null {
+export function signInRefused(why: SignInRefusal, store = tab, now = Date.now()): string | null {
   keep(store, REFUSED, why, now)
   return take(store, LEFT_FOR, now)
 }
 
 /** Why the last sign-in was refused, if this one follows such a one. Says so once. */
-export function takeRefused(store = tab, now = Date.now()): LoginRedirectError | null {
+export function takeRefused(store = tab, now = Date.now()): SignInRefusal | null {
   const why = take(store, REFUSED, now)
-  return why === 'denied' || why === 'oauth' ? why : null
+  return why === 'denied' || why === 'oauth' || why === 'moved' ? why : null
 }
 
 /** A name as a button can hold it. */

@@ -31,7 +31,7 @@ import { PushRequests } from './push-requests'
 import { DbscSection } from './dbsc-section'
 import { PamAccessSection } from './pam-access-section'
 import { TrustedDevicesSection } from './devices-section'
-import { endSession, placeOf, sessionPick, sessionsQuery, type DeviceSession } from './lists'
+import { endSession, placeOf, sessionPick, sessionsQuery, TRUST_NOTE, type DeviceSession } from './lists'
 import { LockdownSection } from './lockdown-section'
 import { MfaSection, VerificationDialog } from './mfa-section'
 import { SecurityBulkBar } from './security-bulk-bar'
@@ -195,8 +195,8 @@ function SessionsSection() {
         title="이 기기를 신뢰할까요?"
         description={
           trustTarget && (trustTarget.trust.level === 'risky' || trustTarget.trust.level === 'review')
-            ? '이 기기는 로그인할 때 위험 신호가 있었어요. 본인이 쓰는 기기가 확실할 때만 신뢰하세요. 신뢰하면 30일 동안 이 기기에서 등록하지 않은 기기 신호로 추가 확인을 받지 않아요. 봇, 변조, Tor, 차단된 IP로 확인된 기기는 신뢰할 수 없어요.'
-            : '신뢰하면 30일 동안 이 기기에서 등록하지 않은 기기 신호로 추가 확인을 받지 않아요.'
+            ? `이 기기는 로그인할 때 위험 신호가 있었어요. 본인이 쓰는 기기가 확실할 때만 신뢰하세요. 봇, 변조, Tor, 차단된 IP로 확인된 기기는 신뢰할 수 없어요. ${TRUST_NOTE}`
+            : TRUST_NOTE
         }
         details={
           trustTarget
