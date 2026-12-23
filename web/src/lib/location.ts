@@ -1,3 +1,5 @@
+import { ApiError, apiFetch } from '@/lib/api'
+
 export type ShareOutcome = 'ok' | 'outside' | 'inaccurate' | 'blocked' | 'unavailable' | 'rate_limited'
 
 function request(options: PositionOptions): Promise<GeolocationPosition> {
@@ -35,32 +37,42 @@ export function positionFailureMessage(error: unknown): string {
 }
 
 /**
- * Ask the browser where it is and report that to the server, which keeps only
- * whether it is inside an allowed place (as a short-lived cookie).
+ * Report a position to the server, which keeps only whether it is inside an
+ * allowed place (as a short-lived cookie). A failed request is thrown.
  */
+export async function sendPosition({ coords }: GeolocationPosition, signal?: AbortSignal): Promise<Exclude<ShareOutcome, 'blocked'>> {
+  let body: { ok?: boolean; reason?: string } | null
+  try {
+    body = await apiFetch('/api/location/proof', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy }),
+    })
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500) throw error
+    body = error.body as typeof body
+  }
+  if (body?.ok) return 'ok'
+  // The server answers every refused position the same way (outside, too
+  // imprecise, or not matching the network), so it cannot be used to map
+  // where the places are. It reads as "not inside an allowed place".
+  if (body?.reason === 'not_verified') return 'outside'
+  if (body?.reason === 'rate_limited') return body.reason
+  return 'unavailable'
+}
+
+/** Why the browser gave no position. */
+export function positionOutcome(error: unknown): 'blocked' | 'unavailable' {
+  return (error as GeolocationPositionError)?.code === 1 ? 'blocked' : 'unavailable'
+}
+
+/** Ask the browser where it is and report that to the server, in one go. */
 export async function shareLocation(): Promise<ShareOutcome> {
   let position: GeolocationPosition
   try {
     position = await currentPosition()
   } catch (error) {
-    return (error as GeolocationPositionError)?.code === 1 ? 'blocked' : 'unavailable'
+    return positionOutcome(error)
   }
-  try {
-    const response = await fetch('/api/location/proof', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy }),
-    })
-    const body = (await response.json().catch(() => ({}))) as { ok?: boolean; reason?: string }
-    if (body.ok) return 'ok'
-    // The server answers every refused position the same way (outside, too
-    // imprecise, or not matching the network), so it cannot be used to map
-    // where the places are. It reads as "not inside an allowed place".
-    if (body.reason === 'not_verified') return 'outside'
-    if (body.reason === 'rate_limited') return body.reason
-    return 'unavailable'
-  } catch {
-    return 'unavailable'
-  }
+  return sendPosition(position).catch(() => 'unavailable')
 }

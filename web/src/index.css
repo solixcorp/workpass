@@ -173,6 +173,10 @@
     line-height: 20px;
     background: var(--auth-card);
 }
+/* A field waiting for its answer is read-only, not greyed: the dimming below says it. */
+.auth-form [data-slot='input']:read-only {
+    background: transparent;
+}
 /* The six digits fill the column like the fields do. */
 .auth-form .cn-input-otp, .auth-form [data-slot='input-otp-group'] {
     width: 100%;
@@ -218,13 +222,205 @@
 }
 .auth-step[data-motion='forward'] > * { animation-name: auth-from-right; }
 .auth-step[data-motion='back'] > * { animation-name: auth-from-left; }
-/* Errors and notices as they appear. */
-.auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
+
+/* The hero (SignInShell): organization, three dots, application. The dots are the progress of the request,
+   one look per stage of lib/attempt.ts. The colours are ink and danger only. */
+.auth-hero {
+    display: flex;
+    max-width: 100%;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+}
+.auth-hero > :first-child {
+    min-width: 56px;
+    flex-shrink: 1;
+}
+.auth-dots {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+}
+.auth-dots i {
+    --dot: color-mix(in srgb, var(--text) 20%, transparent);
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--dot);
+    transition: background-color .2s, width .2s, height .2s;
+}
+@keyframes auth-hop {
+    0%, 60%, 100% { background: var(--dot); transform: none; }
+    25% { background: var(--text); transform: scale(1.5); }
+}
+[data-stage='running'] .auth-dots i { animation: auth-hop 1.05s infinite; }
+[data-stage='running'] .auth-dots i:nth-child(2) { animation-delay: .16s; }
+[data-stage='running'] .auth-dots i:nth-child(3) { animation-delay: .32s; }
+:is([data-stage='slow'], [data-stage='waiting']) .auth-dots i { animation: auth-hop 1.9s infinite; }
+:is([data-stage='slow'], [data-stage='waiting']) .auth-dots i:nth-child(2) { animation-delay: .3s; }
+:is([data-stage='slow'], [data-stage='waiting']) .auth-dots i:nth-child(3) { animation-delay: .6s; }
+[data-stage='answered'] .auth-dots i { background: var(--text); }
+[data-stage='answered'] .auth-dots i:nth-child(2) { transition-delay: .09s; }
+[data-stage='answered'] .auth-dots i:nth-child(3) { transition-delay: .18s; }
+[data-stage='failed'] .auth-dots i { background: color-mix(in srgb, var(--danger) 40%, transparent); }
+/* The middle dot breaks into a badge with an exclamation mark. */
+[data-stage='failed'] .auth-dots i:nth-child(2) {
+    margin-inline: -2px;
+    animation: auth-pop .32s cubic-bezier(.16, 1, .3, 1);
+}
+[data-stage='failed'] .auth-dots i:nth-child(2), .auth-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background:
+        linear-gradient(#fff, #fff) 50% 6.5px / 2px 7px no-repeat,
+        radial-gradient(#fff 1.2px, transparent 1.6px) 50% 15px / 4px 4px no-repeat,
+        var(--danger-solid);
+}
+/* Its counterpart: everything is confirmed. */
+:is([data-stage='done'], [data-stage='stuck']) .auth-dots i { background: color-mix(in srgb, var(--ok) 45%, transparent); }
+:is([data-stage='done'], [data-stage='stuck']) .auth-dots i:nth-child(2) {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    margin-inline: -2px;
+    background: var(--ok-text);
+    animation: auth-pop .36s cubic-bezier(.16, 1, .3, 1);
+}
+:is([data-stage='done'], [data-stage='stuck']) .auth-dots i:nth-child(2)::after {
+    content: '';
+    position: absolute;
+    left: 7px;
+    top: 7.5px;
+    width: 10px;
+    height: 5.5px;
+    border: solid var(--bg);
+    border-width: 0 0 2px 2px;
+    transform: rotate(-45deg);
+}
+.auth-hero[data-stage='failed'] { animation: auth-shake .36s; }
+@keyframes auth-pop {
+    from { opacity: 0; transform: scale(.3); }
+}
+@keyframes auth-shake {
+    20% { transform: translateX(-5px); }
+    45% { transform: translateX(4px); }
+    70% { transform: translateX(-2px); }
+}
+
+/* While a request runs, everything but the pressed control steps back. A control that only holds the pressed
+   one (the account pill around "변경") stays. */
+.auth-step > *, .auth-step [data-slot='field-group'] > *, .auth-step [data-slot='item'], .auth-step [data-slot='button'] {
+    transition: opacity .18s;
+}
+[data-busy] .auth-step > :not(form, :has([data-hot]), [data-hot]),
+[data-busy] .auth-step > form:not(:has([data-hot])),
+[data-busy] .auth-step form [data-slot='field-group']:has([data-hot]) > :not(:has([data-hot])),
+[data-busy] .auth-step > :not(form) :is([data-slot='item'], [data-slot='button']):not([data-hot]),
+[data-busy] [data-slot='auth-methods']:has([data-hot]) > :not(ul, :has([data-hot])),
+[data-busy] [data-slot='auth-methods']:has([data-hot]) > ul:has([data-hot]) [data-slot='auth-method']:not([data-hot]) > *,
+[data-busy] [data-slot='auth-methods']:has([data-hot]) > ul:not(:has([data-hot])) {
+    opacity: .45;
+}
+[data-slot='button'][data-hot][aria-disabled='true'] {
+    opacity: 1;
+}
+/* Noon fades a locked button already; inside a faded row that would count twice. */
+[data-busy] .auth-step > :not(form, :has([data-hot]), [data-slot='button']) [data-slot='button'][aria-disabled='true'] {
+    opacity: 1;
+}
+
+/* The retry that is still waiting for the first answer. */
+.auth-turn {
+    animation: auth-turn 2.4s linear infinite;
+}
+@keyframes auth-turn {
+    to { transform: rotate(1turn); }
+}
+/* A method whose request failed is the error itself. */
+.auth-recommended[data-failed] {
+    border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+    background: var(--danger-soft);
+}
+[data-slot='auth-method'][data-failed] {
+    background: var(--danger-soft);
+}
+/* The list of what was confirmed. */
+.auth-progress {
+    padding: 6px 18px;
+    border-radius: 18px;
+    background: var(--tint);
+    font-size: var(--fs-base);
+    line-height: 1.4;
+}
+.auth-progress li {
+    position: relative;
+    display: flex;
+    min-height: 58px;
+    align-items: center;
+    gap: 13px;
+    animation: auth-rise .3s var(--ease-out) both;
+}
+.auth-progress li:nth-child(2) { animation-delay: .12s; }
+.auth-progress li:nth-child(3) { animation-delay: .24s; }
+.auth-progress li:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    top: 43px;
+    left: 10.5px;
+    width: 1.5px;
+    height: 30px;
+    background: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+.auth-mark {
+    display: grid;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    place-items: center;
+    border-radius: 50%;
+}
+[data-done] > .auth-mark { background: var(--ok-text); color: var(--bg); }
+.auth-mark svg { width: 13px; height: 13px; stroke-width: 3; }
+.auth-mark [data-slot='spinner'], .auth-mark [role='status'] { width: 16px; height: 16px; stroke-width: 2; }
+/* The danger box under the button. */
+.auth-box {
+    column-gap: 10px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    line-height: 1.45;
+}
+.auth-box > svg { width: 18px; height: 18px; margin-top: 1px; }
+.auth-box [data-slot='alert-title'] { font-weight: 600; }
+.auth-box [data-slot='alert-description'] { color: var(--danger-text); }
+.auth-trace {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in srgb, var(--danger) 18%, transparent);
+    font-size: 12px;
+    color: var(--danger-text);
+}
+.auth-trace code { font-weight: 600; letter-spacing: .02em; }
+
+/* Sentences and errors as they appear. */
+.auth-say, .auth-form :is([data-slot='field-error'], [role='alert']) {
     animation: auth-rise var(--dur-mid) var(--ease-out) both;
 }
 @media (prefers-reduced-motion: reduce) {
-    .auth-enter, .auth-step > *, .auth-form :is([data-slot='field-error'], [role='alert'], p[role='status']) {
+    .auth-enter, .auth-step > *, .auth-say, .auth-progress li, .auth-dots i:nth-child(2), .auth-form :is([data-slot='field-error'], [role='alert']),
+    .auth-turn, .auth-hero[data-stage='failed'], .auth-hero .auth-dots i {
         animation: none;
+    }
+    /* No travelling pulse: the dots change colour and stay. */
+    :is([data-stage='running'], [data-stage='slow'], [data-stage='waiting']) .auth-dots i {
+        animation: none;
+        background: color-mix(in srgb, var(--text) 55%, transparent);
     }
 }
 

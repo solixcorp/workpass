@@ -1,105 +1,178 @@
 import { useQuery } from '@tanstack/react-query'
-import { useSearch } from '@tanstack/react-router'
-import { useState, type ReactNode } from 'react'
+import { AppWindowIcon } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from 'cn'
 import { BrandMark } from '@/components/brand-mark'
 import { OrganizationLogo } from '@/components/organization-logo'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
+import { isBusy, type AttemptState } from '@/lib/attempt'
 import { loginConfigQuery } from '@/lib/fingerprint'
 
 /** How a step comes in: the page's first arrival, or a move forward or back through the sign-in. */
 export type AuthMotion = 'enter' | 'forward' | 'back'
 
-/** The account a step is about. Without `onChange` the pill only names it. */
-export type AuthAccount = { identifier: string; onChange?: () => void; disabled?: boolean }
+type Organization = { name: string; logo?: string | null }
 
-/**
- * The sign-in screens: one card on a barely tinted page. The organization sits on top of the card and
- * stays put; under its hairline each step has one centred title, one line about it, the account once it
- * is known, and then its fields or choices.
- *
- * Motion is short and never in the way (index.css, "Sign-in motion"): the page rises in once, row by
- * row; a new step slides in from the side it came from; nothing animates out and nothing waits for an
- * animation, so a step can be used the moment it shows. The card is anchored to the top so the
- * organization does not move while steps of different heights swap under it.
- */
-export function AuthShell({
-  pending = false,
-  title,
-  description,
-  showApp = false,
-  account,
-  steady = false,
-  step = 0,
-  direction = 'forward',
-  children,
-}: {
-  /** Keep the title and the account, and show a spinner in place of the rest (finishing, loading a step). */
-  pending?: boolean
+type CardProps = {
   title?: string
+  /** Kept above the description on every later step: where the person is going ("…에 로그인하려면"). */
+  destination?: string
   description?: string
-  /** Name the application being opened under the title, in place of a description. */
-  showApp?: boolean
-  account?: AuthAccount
-  /** Hold a common height, for screens that swap steps in place. */
-  steady?: boolean
+  /** The account the step is about, with whatever changes it on its right. */
+  account?: { identifier: string; action?: ReactNode }
   /** Changes whenever a new step is shown; the step then comes in from `direction`. */
   step?: number
   direction?: Exclude<AuthMotion, 'enter'>
+  /** The card was on the page already (another part of it draws this step), so it does not arrive again. */
+  entered?: boolean
+  /** Under the step, in a space that is always kept, so nothing moves when it fills. */
+  status?: ReactNode
+  /** The step's own controls say most of it, so less space is kept. */
+  shortStatus?: boolean
   children?: ReactNode
-}) {
-  const config = useQuery(loginConfigQuery)
-  // The sign-in belongs to the application that asked for it, not always to WorkPass.
-  const { oq } = useSearch({ strict: false }) as { oq?: string }
-  const brandQuery = useQuery({ ...appBrandQuery(oq ?? ''), enabled: Boolean(oq) })
-  const app = brandQuery.data ?? config.data?.app
-  const organization = config.data?.organization
+}
 
+/**
+ * The screens around signing in that open no application (logout, activation, device check, errors): the
+ * card with the organization's tile and name on top.
+ */
+export function AuthShell({ badge, ...props }: CardProps & { /** On the tile, instead of the name under it: an error is about no organization. */ badge?: ReactNode }) {
+  const config = useQuery(loginConfigQuery)
+  // The whole screen arrives at once. If the config cannot be read, the card still shows, without the name.
+  // An error waits for nothing: whatever broke may have broken the config too.
+  if (config.isPending && !badge) return <AuthWait />
+  const organization = config.data?.organization
+  return (
+    <AuthCard
+      {...props}
+      hero={
+        <div className="flex flex-col items-center gap-2.5 text-center">
+          <span className="relative inline-flex">
+            <OrganizationLogo src={organization?.logo ?? null} />
+            {badge}
+          </span>
+          {organization && !badge ? (
+            <p className="max-w-full text-sm font-medium text-balance wrap-anywhere text-ink-2">{organization.name}</p>
+          ) : null}
+        </div>
+      }
+    />
+  )
+}
+
+/**
+ * The sign-in to an application: the organization's tile, three dots and the application's icon, in the
+ * same place on every step. The dots are the progress of the running request.
+ */
+export function SignInShell({
+  organization,
+  app,
+  state,
+  busy = isBusy(state),
+  ...props
+}: CardProps & {
+  organization?: Organization
+  /** Null: the server does not know the application, so none is shown. Undefined: not read yet. */
+  app?: { name: string; icon: string | null } | null
+  state: AttemptState
+  /** Fades what cannot be used. Off for a wait the person can leave or repeat at any time. */
+  busy?: boolean
+}) {
+  return (
+    <AuthCard
+      {...props}
+      steady
+      busy={busy}
+      hero={
+        <div className="auth-hero" data-stage={state.stage}>
+          <OrganizationLogo src={organization?.logo ?? null} />
+          {app === null ? null : (
+            <>
+              <span className="auth-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <AppIcon src={app?.icon ?? null} />
+            </>
+          )}
+        </div>
+      }
+    />
+  )
+}
+
+/**
+ * One card on a barely tinted page. The hero stays put; under it each step has one centred title, a line
+ * or two about it, the account once it is known, and then its fields or choices.
+ *
+ * Motion is short and never in the way (index.css, "Sign-in motion"): the page rises in once, row by
+ * row; a new step slides in from the side it came from; nothing animates out. The card is anchored to
+ * the top so the hero does not move while steps of different heights swap under it.
+ */
+function AuthCard({
+  title,
+  destination,
+  description,
+  account,
+  steady = false,
+  busy = false,
+  step = 0,
+  direction = 'forward',
+  entered = false,
+  hero,
+  status,
+  shortStatus = false,
+  children,
+}: CardProps & { hero: ReactNode; steady?: boolean; busy?: boolean }) {
   // The motion belongs to the step, decided once when it changes: typing in a field must not replay it.
-  const [shown, setShown] = useState<{ step: number; motion: AuthMotion }>({ step, motion: 'enter' })
+  const [shown, setShown] = useState<{ step: number; motion: AuthMotion }>({ step, motion: entered ? direction : 'enter' })
   if (shown.step !== step) setShown({ step, motion: direction })
 
-  // The whole screen arrives at once. If the config cannot be read, the card still shows, without its top.
-  if (config.isPending || (Boolean(oq) && brandQuery.isPending)) return <AuthWait />
+  // The pressed control leaves with its step. A field that takes the focus itself has it by now;
+  // otherwise the new title gets it, so a keyboard or screen reader goes on from there.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const told = useId()
+  const [arrives] = useState(!entered)
+  const seen = useRef(entered ? NaN : step)
+  useEffect(() => {
+    if (seen.current === step) return
+    seen.current = step
+    if (!document.activeElement || document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [step])
 
   return (
-    <main className="auth-page flex min-h-svh flex-col items-center px-4 pt-[max(24px,6vh)] pb-8 sm:pt-[max(44px,11vh)]">
-      <div className="auth-card auth-enter w-full max-w-[400px] rounded-xl">
-        {organization ? (
-          <div className="flex flex-col items-center gap-2.5 border-b px-6 pt-6 pb-5 text-center">
-            <OrganizationLogo src={organization.logo ?? null} />
-            <p className="max-w-full text-lg leading-tight font-semibold tracking-[-0.02em] text-balance wrap-anywhere text-ink">
-              {organization.name}
-            </p>
-          </div>
-        ) : null}
-        <div
-          key={shown.step}
-          className={cn('auth-form auth-step flex flex-col gap-3.5 px-5 pt-7 pb-7 sm:px-8 sm:pb-8', steady && 'min-h-[382px]')}
-          data-motion={shown.motion}
-        >
+    <main className="auth-page flex min-h-svh flex-col items-center px-4 pt-[max(20px,5vh)] pb-8 sm:pt-[max(32px,8vh)]">
+      <div
+        className={cn('auth-card flex w-full max-w-[400px] flex-col rounded-xl px-5 pt-9 sm:px-8', arrives && 'auth-enter', steady ? 'min-h-[592px] pb-3' : 'pb-7 sm:pb-8')}
+        aria-busy={busy || undefined}
+        data-busy={busy || undefined}
+      >
+        <div className="mb-5 flex justify-center">{hero}</div>
+        <div key={shown.step} className="auth-form auth-step flex flex-col gap-3.5" data-motion={shown.motion}>
           {title ? (
-            <div className="mb-2.5 flex flex-col items-center gap-2 text-center">
-              <h1 className="text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance break-keep text-ink">{title}</h1>
-              {showApp && app ? (
-                <AppLine app={app} />
-              ) : description ? (
-                <p className="text-sm text-ink-2 text-balance break-keep">{description}</p>
+            <div className="mb-2 flex flex-col items-center gap-2 text-center">
+              <h1
+                ref={heading}
+                tabIndex={-1}
+                aria-describedby={destination || description ? told : undefined}
+                className="max-w-full text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance break-keep wrap-anywhere text-ink outline-none"
+              >
+                {title}
+              </h1>
+              {destination || description ? (
+                <p id={told} className="max-w-full text-sm leading-[1.5] text-balance break-keep wrap-anywhere text-ink-2">
+                  {destination ? <span className="block">{destination} </span> : null}
+                  {description}
+                </p>
               ) : null}
             </div>
           ) : null}
-          {account ? <AccountPill {...account} onChange={pending ? undefined : account.onChange} /> : null}
-          {pending ? (
-            <div className="flex justify-center py-6 text-ink-3">
-              <Spinner className="wait-in" />
-            </div>
-          ) : (
-            children
-          )}
+          {account ? <AccountPill {...account} /> : null}
+          {children}
         </div>
+        {status ? <div className={cn('mt-auto pt-3', shortStatus ? 'min-h-[68px]' : 'min-h-[112px]')}>{status}</div> : null}
       </div>
       <p className="mt-5 flex items-center gap-1.5 text-xs text-ink-2">
         <BrandMark className="h-auto w-[19px]" />
@@ -109,43 +182,30 @@ export function AuthShell({
   )
 }
 
-/** The application being opened: its small icon, when it has one, and its name. */
-function AppLine({ app }: { app: AppBrand }) {
+/** The application being opened. Without an icon: the same neutral window the portal shows. */
+function AppIcon({ src }: { src: string | null }) {
   const [failed, setFailed] = useState<string | null>(null)
+  if (src && src !== failed) {
+    return <img src={src} alt="" onError={() => setFailed(src)} className="size-14 shrink-0 rounded-[14px] object-contain dark:outline dark:-outline-offset-1 dark:outline-border-strong" />
+  }
   return (
-    <p className="flex max-w-full items-center justify-center gap-2 text-sm text-ink-2">
-      {app.icon && app.icon !== failed ? (
-        <img src={app.icon} alt="" onError={() => setFailed(app.icon)} className="size-5 shrink-0 rounded-xs object-contain shadow-(--shadow-card)" />
-      ) : null}
-      <span className="min-w-0 wrap-anywhere">{app.name}</span>
-    </p>
+    <span aria-hidden="true" className="grid size-14 shrink-0 place-items-center rounded-[14px] bg-surface-2 text-ink">
+      <AppWindowIcon className="size-6.5" strokeWidth={1.7} />
+    </span>
   )
 }
 
 /** Who is signing in, with the way back to choose another account. */
-function AccountPill({ identifier, onChange, disabled }: AuthAccount) {
+function AccountPill({ identifier, action }: { identifier: string; action?: ReactNode }) {
   return (
-    <div className="flex h-11 items-center gap-2.5 rounded-full bg-surface-2 pr-4 pl-1.5">
+    <div data-slot="auth-account" className="flex h-11 items-center gap-2.5 rounded-full bg-surface-2 pr-4 pl-1.5">
       <Avatar aria-hidden="true">
         <AvatarFallback className="bg-background uppercase dark:bg-surface-3">{Array.from(identifier)[0]}</AvatarFallback>
       </Avatar>
       <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={identifier}>
         {identifier}
       </span>
-      {onChange ? (
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          // Always underlined here (Noon's link shows its line on hover), with a larger area to touch than its two letters.
-          className="relative shrink-0 text-[13px] text-ink-2 decoration-current! after:absolute after:-inset-2.5 hover:text-ink focus-visible:shadow-(--focus-ring)!"
-          aria-label="계정 변경"
-          disabled={disabled}
-          onClick={onChange}
-        >
-          변경
-        </Button>
-      ) : null}
+      {action}
     </div>
   )
 }

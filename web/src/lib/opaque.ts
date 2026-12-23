@@ -1,3 +1,4 @@
+import { ApiError, apiFetch } from '@/lib/api'
 import type { StepUpUi } from '@/lib/step-up'
 import {
   getOpaqueConfig,
@@ -37,10 +38,12 @@ export type OpaqueSignInResult =
   // Wrong password, unknown account and unenrolled account are deliberately
   // one outcome: the server answers all three identically.
   | { status: 'invalid_credentials' }
-  | { status: 'rate_limited' }
-  | { status: 'denied' }
-  | { status: 'location_denied' }
+  | { status: 'rate_limited'; retryAfter: number | null }
+  | { status: 'denied' | 'location_denied'; trace: string | null }
   | { status: 'unavailable' }
+
+/** How a request is sent: the sign-in screen puts each one on its clock (lib/attempt.ts). */
+export type Send = <T>(request: (signal: AbortSignal) => Promise<T>) => Promise<T>
 
 async function postJson(path: string, body: unknown): Promise<Response> {
   return await fetch(path, {
@@ -56,56 +59,68 @@ async function postJson(path: string, body: unknown): Promise<Response> {
  * local OPAQUE client; the requests carry KE1/KE3 protocol messages, never the
  * password or anything derived from it. The session arrives as an HttpOnly
  * cookie on the finish response; the response token is ignored on purpose.
+ *
+ * Each call is a whole new exchange, so it is also what a retry repeats. A
+ * request that failed (no connection, a server error) is thrown, not returned.
  */
 export async function opaqueSignIn(
   identifier: string,
   password: string,
-  fingerprintEventId?: string | null,
+  { send, fingerprintEventId, rememberMe }: { send: Send; fingerprintEventId?: string | null; rememberMe?: boolean },
 ): Promise<OpaqueSignInResult> {
   const username = normalizeIdentifier(identifier)
   const client = new OpaqueClient(config, ScryptMemHardFn)
   const ke1 = await client.authInit(password)
   if (ke1 instanceof Error) return { status: 'unavailable' }
 
-  const startResponse = await postJson('/api/opaque/auth/start', {
-    username,
-    ke1: toWire(ke1.serialize()),
-    ...(fingerprintEventId ? { fingerprint: { event_id: fingerprintEventId } } : {}),
-  }).catch(() => null)
-  if (!startResponse) return { status: 'unavailable' }
-  if (startResponse.status === 429) return { status: 'rate_limited' }
-  if (!startResponse.ok) return { status: 'unavailable' }
-  const start = (await startResponse.json()) as {
-    ke2: string
-    serverIdentity: string
-    transcriptId: string
+  let start: { ke2: string; serverIdentity: string; transcriptId: string }
+  try {
+    start = await send((signal) =>
+      apiFetch('/api/opaque/auth/start', {
+        method: 'POST',
+        signal,
+        body: JSON.stringify({
+          username,
+          ke1: toWire(ke1.serialize()),
+          ...(fingerprintEventId ? { fingerprint: { event_id: fingerprintEventId } } : {}),
+        }),
+      }),
+    )
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500) throw error
+    return error.status === 429 ? { status: 'rate_limited', retryAfter: error.retryAfter } : { status: 'unavailable' }
   }
 
+  const ke2 = KE2.deserialize(config, fromWire(start.ke2))
   // Bind the identity the user typed, never one supplied by the server.
   const finished = await client
-    .authFinish(KE2.deserialize(config, fromWire(start.ke2)), start.serverIdentity, username)
+    .authFinish(ke2, start.serverIdentity, username)
     .catch((error: unknown) => (error instanceof Error ? error : new Error('OPAQUE finish failed')))
   if (finished instanceof Error) return { status: 'invalid_credentials' }
 
-  const finishResponse = await postJson('/api/opaque/auth/finish', {
-    username,
-    ke3: toWire(finished.ke3.serialize()),
-    transcriptId: start.transcriptId,
-  }).catch(() => null)
-  if (!finishResponse) return { status: 'unavailable' }
-  if (finishResponse.status === 401) return { status: 'invalid_credentials' }
-  if (finishResponse.status === 429) return { status: 'rate_limited' }
-  if (finishResponse.status === 403) {
+  try {
+    const body = await send((signal) =>
+      apiFetch<{ stepUpChallenge?: StepUpRequirement } | null>('/api/opaque/auth/finish', {
+        method: 'POST',
+        signal,
+        body: JSON.stringify({
+          username,
+          ke3: toWire(finished.ke3.serialize()),
+          transcriptId: start.transcriptId,
+          ...(rememberMe === undefined ? {} : { rememberMe }),
+        }),
+      }),
+    )
+    return { status: 'ok', stepUp: body?.stepUpChallenge?.required ? body.stepUpChallenge : null }
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500) throw error
+    if (error.status === 401) return { status: 'invalid_credentials' }
+    if (error.status === 429) return { status: 'rate_limited', retryAfter: error.retryAfter }
+    if (error.status !== 403) return { status: 'unavailable' }
     // The place is only named once the password proved right.
-    const refusal = (await finishResponse.json().catch(() => ({}))) as { code?: string }
-    return { status: refusal.code === 'location_denied' ? 'location_denied' : 'denied' }
+    const { code } = (error.body ?? {}) as { code?: string }
+    return { status: code === 'location_denied' ? 'location_denied' : 'denied', trace: error.trace }
   }
-  if (!finishResponse.ok) return { status: 'unavailable' }
-
-  const body = (await finishResponse.json().catch(() => ({}))) as {
-    stepUpChallenge?: StepUpRequirement
-  }
-  return { status: 'ok', stepUp: body.stepUpChallenge?.required ? body.stepUpChallenge : null }
 }
 
 export type PasswordConfirmResult = 'ok' | 'invalid' | 'rate_limited' | 'no_password' | 'unavailable'

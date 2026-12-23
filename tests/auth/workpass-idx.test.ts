@@ -259,7 +259,7 @@ describe("WorkPass client and IDX identify", () => {
       if (view.remediation.value[0].name === "select-authenticator-authenticate") {
         expect(ui.options.length).toBe(view.authenticators.value.length);
       } else if (ui.action === "opaque-password") {
-        expect(ui).toMatchObject({ title: "비밀번호 입력", description: "계정 비밀번호로 본인을 확인하세요" });
+        expect(ui).toMatchObject({ title: "비밀번호 입력", description: "계정 비밀번호를 입력하세요" });
       }
     }
 

@@ -36,6 +36,8 @@ import { AdminOverviewPage } from '@/features/admin/overview-page'
 import { UsersPage } from '@/features/admin/users-page'
 import { ActivationPage } from '@/features/auth/activation-page'
 import { LoggedOutPage, LogoutConfirmPage } from '@/features/auth/logout-pages'
+import { ErrorPage } from '@/features/auth/error-page'
+import { errorKind, type ErrorKind } from '@/lib/error-kind'
 import { LoginPage } from '@/features/auth/login-page'
 import { VerifyDevicePage } from '@/features/auth/verify-device-page'
 import { PortalHomePage } from '@/features/portal/home-page'
@@ -49,6 +51,7 @@ import {
   rememberSignedQuery,
 } from '@/lib/authorize-url'
 import { sessionQuery } from '@/lib/queries'
+import { traceFrom } from '@/lib/trace'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -127,6 +130,18 @@ const loggedOutRoute = createRoute({
     ...(search.redirect === 'invalid' ? { redirect: 'invalid' } : {}),
   }),
   component: LoggedOutPage,
+})
+
+const errorRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/error',
+  // Nothing from the address reaches the page as it is: the code picks one of four texts and the trace
+  // code has to have its exact form. Everything else is dropped.
+  validateSearch: (search: Record<string, unknown>): { code: ErrorKind; trace?: string } => {
+    const trace = traceFrom(search.trace)
+    return { code: errorKind(search.code), ...(trace ? { trace } : {}) }
+  },
+  component: ErrorPage,
 })
 
 const verifyDeviceRoute = createRoute({
@@ -356,6 +371,7 @@ const routeTree = rootRoute.addChildren([
   verifyDeviceRoute,
   logoutRoute,
   loggedOutRoute,
+  errorRoute,
   authenticatedRoute.addChildren([
     homeRoute,
     securityRoute,

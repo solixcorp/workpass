@@ -9,6 +9,7 @@ import { auditAuthRequest } from "../audit/auth-middleware";
 import { logoutScreenRedirect } from "./logout-pages";
 import { userMayUseOidcClient } from "../access/policies";
 import { insertAuditEvent } from "../audit/store";
+import { errorKind, errorPageRedirect, isBrowserNavigation } from "../pages/sign-in";
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -148,6 +149,13 @@ export function rejectNonGetAuthorize(request: Request): Response | null {
     { status: 405, headers: { Allow: "GET", "Cache-Control": "no-store" } },
   );
 }
+
+// The provider ends a request it cannot answer on its own English error page.
+// A person gets ours instead; a program keeps the provider's answer.
+authRoutes.get("/api/auth/error", async (context, next) => {
+  if (!isBrowserNavigation(context.req.raw)) return next();
+  return errorPageRedirect(context.env, errorKind(new URL(context.req.url).searchParams.get("error")));
+});
 
 authRoutes.all("/api/auth/*", async (context) => {
   const notGet = rejectNonGetAuthorize(context.req.raw);
