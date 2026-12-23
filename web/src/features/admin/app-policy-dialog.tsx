@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -19,6 +20,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { ApiError, apiFetch } from '@/lib/api'
+import { canHoldRules, gateSubject, groupsQuery } from '@/lib/integrations'
 
 type Policy = {
   subject: string
@@ -33,9 +35,7 @@ type Policy = {
   requiredAccount: string | null
 }
 
-type Group = { id: string; name: string }
-
-export type PolicyApp = { slug: string; name: string }
+export type PolicyApp = { slug: string; name: string; protocol: string; binding?: string | null; protected?: boolean }
 
 const METHODS = [
   { key: 'password', label: '비밀번호' },
@@ -66,58 +66,85 @@ const DEFAULT_POLICY = (subject: string): Policy => ({
   requiredAccount: null,
 })
 
+/** What the two stored copies of an app's rules are compared by. */
+const rulesOf = ({ allowedMethods, sessionTtlSeconds, enforcementMode, requireMfa, mfaMethods, groups, requiredAccount }: Policy) =>
+  JSON.stringify([allowedMethods.split(',').sort(), sessionTtlSeconds, enforcementMode, requireMfa, [...(mfaMethods ?? [])].sort(), [...groups].sort(), requiredAccount])
+
 /** Who can open an app and how they must have signed in: groups, methods, second factor, session length. */
 export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClose: () => void }) {
   const queryClient = useQueryClient()
   const subject = app ? `app:${app.slug}` : ''
+  // The portal reads the rules of the app, its sign-in gate those of its connection: both are kept the same, as the
+  // assignment does. WorkPass's own gate lets people into WorkPass itself, so it is not touched from here.
+  const connection = app && !app.protected ? gateSubject(app.protocol, app.binding) : null
+  const gate = canHoldRules(connection) ? connection : null
   const [draft, setDraft] = useState<Policy | null>(null)
   const [ttlMinutes, setTtlMinutes] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
+  const [clearing, setClearing] = useState(false)
 
   const stored = useQuery({
     queryKey: ['admin', 'app-policy', subject],
     enabled: app !== null,
     queryFn: async () => {
       const { policies, availableMfaMethods } = await apiFetch<{ policies: Policy[]; availableMfaMethods?: MfaMethod[] }>('/api/admin/app-access-policies')
-      return { policy: policies.find((policy) => policy.subject === subject) ?? null, methods: availableMfaMethods ?? FALLBACK_MFA_METHODS }
+      return {
+        policy: policies.find((policy) => policy.subject === subject) ?? null,
+        atGate: policies.find((policy) => policy.subject === gate) ?? null,
+        methods: availableMfaMethods ?? FALLBACK_MFA_METHODS,
+      }
     },
   })
 
-  const groups = useQuery({
-    queryKey: ['admin', 'groups'],
-    enabled: app !== null,
-    queryFn: () => apiFetch<{ groups: Group[] }>('/api/admin/directory-groups?limit=100'),
-  })
+  const groups = useQuery({ ...groupsQuery, enabled: app !== null })
 
   useEffect(() => {
-    if (!app || stored.isPending) return
-    const base = stored.data?.policy ?? DEFAULT_POLICY(subject)
+    // Without the stored policy the form would start from the defaults and save them over it.
+    if (!app || !stored.data) {
+      setDraft(null)
+      return
+    }
+    // Only one of the two may be there; what is enforced today must not vanish from the form.
+    const base = { ...(stored.data.policy ?? stored.data.atGate ?? DEFAULT_POLICY(subject)), subject }
     setDraft(base)
     setTtlMinutes(base.sessionTtlSeconds ? String(Math.round(base.sessionTtlSeconds / 60)) : '')
     setFailure(null)
-  }, [app, subject, stored.data, stored.isPending])
+  }, [app, subject, stored.data])
 
   const mfaMethods = stored.data?.methods ?? FALLBACK_MFA_METHODS
 
   const save = useMutation({
-    mutationFn: (policy: Policy) =>
-      apiFetch('/api/admin/app-access-policies', { method: 'PUT', body: JSON.stringify(policy) }),
+    // The gate first: a failure in between leaves the app shown to someone who cannot enter, not the other way round.
+    mutationFn: async (policy: Policy) => {
+      for (const target of gate ? [gate, subject] : [subject]) {
+        await apiFetch('/api/admin/app-access-policies', { method: 'PUT', body: JSON.stringify({ ...policy, subject: target }) })
+      }
+    },
     onSuccess: async () => {
       toast.success('접근 정책을 저장했어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
+    onError: (cause: unknown) => setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요.'),
   })
 
   const clear = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/app-access-policies/${encodeURIComponent(subject)}`, { method: 'DELETE' }),
+    mutationFn: async () => {
+      const { policy, atGate } = stored.data!
+      for (const target of [policy, atGate]) {
+        if (target) await apiFetch(`/api/admin/app-access-policies/${encodeURIComponent(target.subject)}`, { method: 'DELETE' })
+      }
+    },
     onSuccess: async () => {
+      setClearing(false)
       toast.success('접근 정책을 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
       onClose()
     },
-    onError: () => setFailure('정책을 지우지 못했어요.'),
+    onError: () => {
+      setClearing(false)
+      setFailure('정책을 지우지 못했어요.')
+    },
   })
 
   function update(patch: Partial<Policy>) {
@@ -160,18 +187,23 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
 
   const methods = new Set(draft?.allowedMethods.split(',').filter(Boolean))
   const busy = save.isPending || clear.isPending
-  const protocolNote =
-    app && draft && stored.data !== undefined
-      ? 'SAML, WS-Fed, OIDC 앱의 실제 로그인은 각 프로토콜의 접근 정책으로 따로 막아요.'
-      : null
-  const groupList = groups.data?.groups ?? []
+  const { policy: inPortal = null, atGate = null } = stored.data ?? {}
+  const apart = gate !== null && (inPortal || atGate) && (!inPortal || !atGate || rulesOf(inPortal) !== rulesOf(atGate))
+  const note = app?.protected
+    ? '여기서 정한 조건은 앱 목록에 보이는지만 정해요. WorkPass 로그인 자체의 조건은 정책 메뉴에서 정하세요.'
+    : connection && !gate
+      ? '이 앱의 식별 값에 특수 문자가 있어서 로그인 조건은 저장할 수 없어요. 여기서 정한 조건은 앱 목록에 보이는지만 정해요.'
+      : apart
+        ? '지금은 앱 목록에 보이는 조건과 실제로 로그인할 때의 조건이 서로 달라요. 저장하면 둘 다 아래 내용으로 맞춰요.'
+        : null
+  const groupList = groups.data ?? []
 
   return (
     <Dialog open={app !== null} onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="top-[5svh] flex max-h-[90svh] flex-col overflow-hidden sm:max-w-lg max-sm:top-auto">
         <DialogHeader>
           <DialogTitle>{app?.name} 접근 정책</DialogTitle>
-          <DialogDescription>사용자의 앱 목록에 이 앱이 보이는 조건이에요. 정책이 없으면 로그인한 모든 사용자에게 보여요.</DialogDescription>
+          <DialogDescription>이 앱이 목록에 보이고 로그인할 수 있는 조건이에요. 정책이 없으면 로그인한 모든 사용자가 쓸 수 있어요.</DialogDescription>
         </DialogHeader>
 
         {stored.error ? (
@@ -181,11 +213,11 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         ) : !draft ? (
           <Skeleton className="h-48 rounded-lg" />
         ) : (
-          <form id="app-policy" onSubmit={submit} noValidate className="max-h-[60vh] overflow-y-auto pr-1">
+          <form id="app-policy" onSubmit={submit} noValidate className="relative -mx-1 min-h-0 overflow-y-auto px-1 py-1">
             <FieldGroup>
-              {protocolNote ? (
+              {note ? (
                 <Alert>
-                  <AlertDescription>{protocolNote}</AlertDescription>
+                  <AlertDescription>{note}</AlertDescription>
                 </Alert>
               ) : null}
               <FieldSet>
@@ -311,8 +343,8 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
           <Button
             type="button"
             variant="destructive-ghost"
-            disabled={busy || !stored.data}
-            onClick={() => clear.mutate()}
+            disabled={busy || !(inPortal || atGate)}
+            onClick={() => setClearing(true)}
           >
             정책 지우기
           </Button>
@@ -326,6 +358,15 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
             </Button>
           </div>
         </DialogFooter>
+        <ConfirmDialog
+          open={clearing}
+          title={`${app?.name ?? ''} 접근 정책을 지울까요?`}
+          description="그룹, 로그인 방식, 2차 인증 조건이 모두 사라지고 로그인한 모든 사용자가 쓸 수 있어요."
+          confirmLabel="지우기"
+          pending={clear.isPending}
+          onConfirm={() => clear.mutate()}
+          onCancel={() => setClearing(false)}
+        />
       </DialogContent>
     </Dialog>
   )

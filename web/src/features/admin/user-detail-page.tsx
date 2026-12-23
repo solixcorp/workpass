@@ -10,8 +10,12 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatDateTime } from '@/lib/format'
+import { clearPicks } from '@/lib/selection'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
+import { useAdminAccess } from '@/lib/use-admin-access'
+import { useUrlValue, type PersonDetail } from './people-data'
+import { RoleBadges, StateBadge } from './user-badges'
 import { AttributesDialog } from './attributes-dialog'
 import { ActivationLinkDialog } from './activation-link-dialog'
 import { UserActions } from './user-actions'
@@ -21,25 +25,6 @@ import { AuthenticatorsTab, DevicesTab } from './user-detail/devices-auth'
 import { ProfileTab } from './user-detail/profile-tab'
 import { LogsTab, RolesTab } from './user-detail/roles-logs'
 import { useUserData } from './user-detail/shared'
-
-type Detail = {
-  user: {
-    id: string
-    name: string
-    email: string
-    username: string | null
-    roles: string[]
-    active: boolean
-    lockedDown: boolean
-    emailVerified: boolean
-    phoneNumber: string | null
-    picture?: string | null
-    twoFactorEnabled: boolean
-    createdAt: string
-    lastLoginAt: string | null
-    openReports: number
-  }
-}
 
 const TABS = [
   { value: 'apps', label: '앱' },
@@ -55,16 +40,19 @@ const TABS = [
 export function UserDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string }
   const session = useQuery(sessionQuery)
-  const detail = useUserData<Detail>(id, 'detail')
-  const [tab, setTab] = useState<(typeof TABS)[number]['value']>('apps')
+  const detail = useUserData<PersonDetail>(id, 'detail')
+  const { superAdmin, can, canChange } = useAdminAccess()
+  const [urlTab, setTab] = useUrlValue('tab')
+  /** The group this person was found in, so going back returns to it. */
+  const [fromGroup] = useUrlValue('group')
   const [attributes, setAttributes] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
 
   const back = (
     <Button asChild variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2">
-      <Link to="/admin/users">
+      <Link to="/admin/users" search={(fromGroup ? { group: fromGroup } : {}) as never}>
         <ChevronLeftIcon data-icon="inline-start" />
-        사용자 목록
+        {superAdmin ? '사용자 목록' : '사용자 찾기'}
       </Link>
     </Button>
   )
@@ -95,7 +83,14 @@ export function UserDetailPage() {
   }
 
   const user = detail.data.user
-  const isAdmin = user.roles.includes('admin')
+  const role = user.roles.join(',')
+  const changeable = canChange({ role })
+  const canReadLogs = can('GET', '/api/admin/audit-events')
+  const canSendLink = changeable && can('POST', `/api/admin/users/${id}/activation-link`)
+  const tabs = TABS.filter((entry) => entry.value !== 'logs' || canReadLogs)
+  const tab = tabs.find((entry) => entry.value === urlTab)?.value ?? 'apps'
+  // A role that helps users says why this one is out of its hands; a read-only role has nothing to explain.
+  const helps = !superAdmin && can('POST', `/api/admin/users/${id}/activation-link`)
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
@@ -114,32 +109,38 @@ export function UserDetailPage() {
           }
           description={user.email}
           actions={
-            <>
-              <Button variant="outline" onClick={() => setTab('logs')}>
-                <ScrollTextIcon data-icon="inline-start" />
-                로그 보기
-              </Button>
-              <Button variant="outline" onClick={() => setAttributes(true)}>
-                <TagsIcon data-icon="inline-start" />
-                속성
-              </Button>
-              <Button variant="outline" onClick={() => setLinkOpen(true)}>
-                <LinkIcon data-icon="inline-start" />
-                비밀번호 설정 링크
-              </Button>
+            <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
+              {canReadLogs ? (
+                <Button variant="outline" onClick={() => setTab('logs')}>
+                  <ScrollTextIcon data-icon="inline-start" />
+                  로그 보기
+                </Button>
+              ) : null}
+              {can('GET', `/api/admin/attributes/user/${id}`) ? (
+                <Button variant="outline" onClick={() => setAttributes(true)}>
+                  <TagsIcon data-icon="inline-start" />
+                  속성
+                </Button>
+              ) : null}
+              {canSendLink ? (
+                <Button variant="outline" onClick={() => setLinkOpen(true)}>
+                  <LinkIcon data-icon="inline-start" />
+                  비밀번호 설정 링크
+                </Button>
+              ) : null}
               <UserActions
-                user={{ id: user.id, name: user.name, email: user.email, role: user.roles.join(','), banned: !user.active }}
+                user={{ id: user.id, name: user.name, email: user.email, role, banned: !user.active }}
                 currentUserId={session.data?.user.id}
                 onUnlocked={() => setLinkOpen(true)}
                 triggerSize="icon"
               />
-            </>
+            </div>
           }
         >
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
             <span className="flex flex-wrap items-center gap-1.5">
-              {isAdmin ? <Badge>관리자</Badge> : <Badge variant="outline">사용자</Badge>}
-              {user.lockedDown ? <Badge variant="destructive">잠김</Badge> : user.active ? <Badge variant="secondary">활성</Badge> : <Badge variant="destructive">비활성</Badge>}
+              <RoleBadges role={role} />
+              <StateBadge active={user.active} locked={user.lockedDown} />
               {user.openReports > 0 ? <Badge variant="destructive">신고 {user.openReports}건</Badge> : null}
             </span>
             <span className="text-xs text-ink-3 tabular-nums">
@@ -148,11 +149,27 @@ export function UserDetailPage() {
             </span>
           </div>
         </PageHeader>
+        {helps && !changeable ? (
+          <Alert role="note" className="mt-3">
+            <AlertDescription>관리자 역할이 있는 계정이라 볼 수만 있어요. 도움이 필요하면 최고 관리자에게 요청하세요.</AlertDescription>
+          </Alert>
+        ) : helps && (user.lockedDown || !user.active) ? (
+          <Alert role="note" className="mt-3">
+            <AlertDescription>{user.lockedDown ? '잠긴 계정은' : '비활성 계정은'} 최고 관리자만 다시 쓸 수 있게 할 수 있어요.</AlertDescription>
+          </Alert>
+        ) : null}
       </div>
 
-      <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)} className="gap-6">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => {
+          clearPicks()
+          setTab(value === 'apps' ? undefined : value)
+        }}
+        className="gap-6"
+      >
         <TabsList>
-          {TABS.map((entry) => (
+          {tabs.map((entry) => (
             <TabsTrigger key={entry.value} value={entry.value}>
               {entry.label}
             </TabsTrigger>
@@ -161,15 +178,15 @@ export function UserDetailPage() {
         <TabsContent value="apps">
           <div className="flex flex-col gap-8">
             <ApplicationsTab id={id} name={user.name} email={user.email} />
-            <AppSessions id={id} />
+            <AppSessions id={id} canEnd={changeable && can('POST', `/api/admin/users/${id}/app-sessions/revoke`)} />
           </div>
         </TabsContent>
-        <TabsContent value="groups"><GroupsTab id={id} /></TabsContent>
-        <TabsContent value="profile"><ProfileTab id={id} /></TabsContent>
-        <TabsContent value="devices"><DevicesTab id={id} /></TabsContent>
-        <TabsContent value="roles"><RolesTab roles={user.roles} /></TabsContent>
-        <TabsContent value="authenticators"><AuthenticatorsTab id={id} name={user.name} email={user.email} /></TabsContent>
-        <TabsContent value="logs"><LogsTab id={id} /></TabsContent>
+        <TabsContent value="groups"><GroupsTab id={id} canEdit={can('POST', '/api/admin/directory-groups/id/members')} /></TabsContent>
+        <TabsContent value="profile"><ProfileTab id={id} canEdit={can('PUT', `/api/admin/users/${id}/profile`)} /></TabsContent>
+        <TabsContent value="devices"><DevicesTab id={id} canEnd={changeable && can('DELETE', `/api/admin/users/${id}/sessions/id`)} /></TabsContent>
+        <TabsContent value="roles"><RolesTab user={{ id: user.id, name: user.name, email: user.email, role }} canEdit={superAdmin} /></TabsContent>
+        <TabsContent value="authenticators"><AuthenticatorsTab id={id} name={user.name} email={user.email} canManage={changeable && can('POST', `/api/admin/users/${id}/mfa/reset`)} /></TabsContent>
+        {canReadLogs ? <TabsContent value="logs"><LogsTab id={id} /></TabsContent> : null}
       </Tabs>
 
       <AttributesDialog target={attributes ? { type: 'user', id: user.id, label: user.email } : null} onClose={() => setAttributes(false)} />

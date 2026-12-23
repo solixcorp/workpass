@@ -7,11 +7,29 @@ export type FederationProvider = { slug: string; name: string; kind: string; log
 const LOOKUP_LIMIT = 2000
 
 const usable = (provider: FederationProvider | null | undefined): provider is FederationProvider =>
-  typeof provider?.name === 'string' && typeof provider.loginUrl === 'string' && provider.loginUrl.startsWith('/auth/federation/')
+  typeof provider?.name === 'string' && typeof provider.loginUrl === 'string' && /^\/auth\/federation\/(?:saml\/)?[A-Za-z0-9_-]{1,64}\/start$/.test(provider.loginUrl)
+
+/** The two kinds of outside service have their own addresses on the server; a person sees one list. */
+const KINDS = ['/api/federation', '/api/federation/saml']
 
 export const federationProvidersQuery = queryOptions({
   queryKey: ['federation', 'providers'],
-  queryFn: async () => ((await apiFetch<{ providers?: FederationProvider[] }>('/api/federation/providers')).providers ?? []).filter(usable),
+  queryFn: async () => {
+    const lists = await Promise.allSettled(KINDS.map((base) => apiFetch<{ providers?: FederationProvider[] }>(`${base}/providers`)))
+    // One kind that cannot be read does not take the other away.
+    return lists.flatMap((list) => (list.status === 'fulfilled' ? (list.value?.providers ?? []) : [])).filter(usable)
+  },
+  staleTime: 60_000,
+})
+
+/** The other ways in that an administrator can turn on. Not being able to tell is the same as off. */
+export const signInExtrasQuery = queryOptions({
+  queryKey: ['federation', 'extras'],
+  queryFn: async () => {
+    const on = (path: string) => apiFetch<{ enabled?: boolean }>(path).then((body) => body?.enabled === true, () => false)
+    const [smartCard, registration] = await Promise.all([on('/api/x509/status'), on('/api/registration/config')])
+    return { smartCard, registration }
+  },
   staleTime: 60_000,
 })
 
@@ -20,12 +38,11 @@ export const federationProvidersQuery = queryOptions({
  * Only a recommendation hangs on it, so not being able to tell, or not in time, is the same as none.
  */
 export async function federationFor(email: string): Promise<FederationProvider | null> {
-  try {
-    const answer = await apiFetch<{ provider?: FederationProvider | null }>(`/api/federation/lookup?email=${encodeURIComponent(email)}`, { signal: AbortSignal.timeout(LOOKUP_LIMIT) })
-    return usable(answer?.provider) ? answer.provider : null
-  } catch {
-    return null
-  }
+  const signal = AbortSignal.timeout(LOOKUP_LIMIT)
+  const answers = await Promise.allSettled(
+    KINDS.map((base) => apiFetch<{ provider?: FederationProvider | null }>(`${base}/lookup?email=${encodeURIComponent(email)}`, { signal })),
+  )
+  return answers.map((answer) => (answer.status === 'fulfilled' ? answer.value?.provider : null)).find(usable) ?? null
 }
 
 /** Where the sign-in with a service begins; it ends at `returnTo`, a path of this site. */
@@ -45,11 +62,14 @@ export async function checkFederationStart(address: string, signal: AbortSignal)
   if (response.type !== 'opaqueredirect') throw new ApiError(response.status, `Request failed (${response.status})`, null, response.headers)
 }
 
+/** Where the sign-in with a smart card begins. */
+export const smartCardStart = (returnTo: string) => `/auth/x509/start?redirect=${encodeURIComponent(returnTo)}`
+
 // ── Coming back without having been let in ─────────────────────────────────────────────────────────
-// The server only says "denied" and forgets where the person was going, so this tab remembers it.
+// The server only says "denied" or "oauth" and forgets where the person was going, so this tab remembers it.
 
 const LEFT_FOR = 'wp.federation.return'
-const DENIED = 'wp.federation.denied'
+const REFUSED = 'wp.federation.denied'
 const KEPT_MS = 10 * 60_000
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -75,14 +95,20 @@ function keep(store: () => Store, key: string, value: string, now: number): void
 
 export const rememberReturn = (returnTo: string, store = tab, now = Date.now()) => keep(store, LEFT_FOR, returnTo, now)
 
-/** The service's account was refused: where to start the sign-in again. The next screen says why. */
-export function federationDenied(store = tab, now = Date.now()): string | null {
-  keep(store, DENIED, '1', now)
+/** What the server says in the address: `denied` is about the account, `oauth` about the request itself. */
+export type LoginRedirectError = 'denied' | 'oauth'
+
+/** The person was not let in: where to start the sign-in again. The next screen says why. */
+export function signInRefused(why: LoginRedirectError, store = tab, now = Date.now()): string | null {
+  keep(store, REFUSED, why, now)
   return take(store, LEFT_FOR, now)
 }
 
-/** Whether this sign-in follows a refused one. True once. */
-export const takeDenied = (store = tab, now = Date.now()): boolean => take(store, DENIED, now) !== null
+/** Why the last sign-in was refused, if this one follows such a one. Says so once. */
+export function takeRefused(store = tab, now = Date.now()): LoginRedirectError | null {
+  const why = take(store, REFUSED, now)
+  return why === 'denied' || why === 'oauth' ? why : null
+}
 
 /** A name as a button can hold it. */
 export const shortName = (name: string) => (name.length > 20 ? `${name.slice(0, 19).trimEnd()}…` : name)

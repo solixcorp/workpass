@@ -9,7 +9,7 @@ import { Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldSe
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { apiFetch } from '@/lib/api'
+import { ApiError, apiFetch } from '@/lib/api'
 import { PROTOCOL_LABELS } from '@/lib/integrations'
 
 type Application = { id: string; name: string; slug: string; protocol: string; enabled: boolean; protected: boolean }
@@ -79,7 +79,8 @@ export function OrganizationApplications({ accountId, applicationIds }: { accoun
         queryClient.invalidateQueries({ queryKey: ['applications'] }),
       ])
     },
-    onError: () => toast.error('허용 앱을 저장하지 못했어요. 다시 시도하세요.'),
+    onError: (cause: unknown) =>
+      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '허용 앱을 저장하지 못했어요. 다시 시도하세요.'),
   })
   return (
     <section className="flex flex-col gap-3">

@@ -41,15 +41,53 @@ const GROUPS: Array<{ key: Profile['schema'][number]['group']; title: string }> 
   { key: 'locale', title: '언어와 시간대' },
 ]
 
-export function ProfileTab({ id }: { id: string }) {
+export function ProfileTab({ id, canEdit }: { id: string; canEdit: boolean }) {
   const query = useUserData<Profile>(id, 'profile')
   if (query.isPending) return <Loading />
   if (query.error) return <Failed what="프로필" />
+  if (!canEdit) return <ProfileFacts profile={query.data} />
   // The picture changes through its own requests, so it stays out of the key: a new picture must not reset unsaved edits below.
   return (
     <div className="flex flex-col gap-8">
       <PicturePanel id={id} profile={query.data} />
       <ProfileForm key={JSON.stringify({ ...query.data, picture: null })} id={id} profile={query.data} />
+    </div>
+  )
+}
+
+/** The profile for someone who may only read it: what is filled in, without fields that look editable. */
+function ProfileFacts({ profile }: { profile: Profile }) {
+  const basics = [
+    { label: '로그인 이름', value: profile.login },
+    { label: '이메일', value: profile.email },
+    { label: '이름', value: profile.name },
+    { label: '휴대전화', value: profile.phoneNumber },
+    { label: '텔레그램 사용자 이름', value: profile.telegramUsername },
+  ]
+  // Only what is filled in: a list of empty headings says nothing to someone who cannot fill them.
+  const parts = [
+    { title: '기본 정보', facts: basics },
+    ...GROUPS.map((group) => ({
+      title: group.title,
+      facts: profile.schema.filter((field) => field.group === group.key).map((field) => ({ label: field.label, value: profile.fields[field.key] })),
+    })),
+  ]
+    .map((part) => ({ ...part, facts: part.facts.filter((fact) => fact.value) }))
+    .filter((part) => part.facts.length)
+  return (
+    <div className="flex flex-col gap-8">
+      {parts.map((part) => (
+        <Panel key={part.title} title={part.title}>
+          <dl className="divide-y border-y">
+            {part.facts.map((fact) => (
+              <div key={fact.label} className="grid gap-0.5 py-2.5 text-sm sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-6">
+                <dt className="text-ink-2">{fact.label}</dt>
+                <dd className="min-w-0 break-words text-ink">{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Panel>
+      ))}
     </div>
   )
 }

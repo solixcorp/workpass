@@ -16,6 +16,11 @@ import { reportRequestFailure } from "../audit/request-context";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { verifyOAuth1Request } from "./verify";
 import { externalOrganizationAllows } from "../accounts/external-access";
+import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
+import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { issuanceAllowed, userIsActive } from "../security/issuance-guard";
+import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
+import { sessionChallengeBlocks, usableSecondFactors } from "../security/step-up";
 import {
   approveTemporaryToken, consumeTemporaryToken, createConsumer, ensureOAuth1Tables, issueAccessToken,
   issueTemporaryToken, loadTemporaryToken, rejectTemporaryToken, resolveOAuth1AccessToken,
@@ -135,20 +140,11 @@ oauth1Routes.post("/api/oauth1/initiate", async (context) => {
     return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
   const callback = new Map(verified.parameters).get("oauth_callback");
-  if (callback !== undefined) {
-    if (callback !== "oob") {
-      try {
-        const url = new URL(callback);
-        if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("scheme");
-        if (callback.length > 2048) throw new Error("length");
-      } catch {
-        return context.json({ error: "oauth_callback must be an http(s) URI or oob" }, 400);
-      }
-    }
-  } else {
-    return context.json({ error: "oauth_callback is required" }, 400);
+  if (callback === undefined) return context.json({ error: "oauth_callback is required" }, 400);
+  if (!validCallback(callback)) {
+    return context.json({ error: "oauth_callback must be HTTPS, loopback HTTP, or oob" }, 400);
   }
-  const issued = await issueTemporaryToken(context.env, verified.consumerKey, callback ?? "oob");
+  const issued = await issueTemporaryToken(context.env, verified.consumerKey, callback);
   await audit(context.env, { actor_user_id: null, target_user_id: null,
     event_type: "oauth1.temporary.issue", outcome: "success", request_path: "/api/oauth1/initiate" });
   return form({ oauth_token: issued.token, oauth_token_secret: issued.secret, oauth_callback_confirmed: "true" });
@@ -161,7 +157,7 @@ oauth1Routes.get("/api/oauth1/authorize", async (context) => {
   const oauthToken = context.req.query("oauth_token") ?? "";
   if (!oauthToken || oauthToken.length > 512) return context.json({ error: "oauth_token is required" }, 400);
   const pending = await loadTemporaryToken(context.env, oauthToken);
-  if (!pending || pending.expired || pending.approved) {
+  if (!pending || pending.expired || pending.approved || !validCallback(pending.callback)) {
     return context.json({ error: "This authorization request is no longer valid" }, 400);
   }
   const consumer = await resolveOAuth1Consumer(context.env, pending.consumerKey);
@@ -172,6 +168,8 @@ oauth1Routes.get("/api/oauth1/authorize", async (context) => {
   if (!session) {
     return redirectToSignIn(context);
   }
+  const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (binding) return binding;
 
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   context.header("Cache-Control", "no-store");
@@ -194,12 +192,21 @@ oauth1Routes.get("/api/oauth1/authorize", async (context) => {
 /** Never throws: a failed lookup denies. */
 async function userMayApproveConsumer(env: Env, userId: string, consumerKey: string): Promise<boolean> {
   try {
-    const account = await env.DB.prepare('SELECT banned FROM "user" WHERE id = ? LIMIT 1')
-      .bind(userId).first<{ banned: number | null }>();
-    if (!account || (account.banned !== 0 && account.banned !== null)) return false;
-    return await externalOrganizationAllows(env, userId, `oauth1:${consumerKey}`);
+    return (await userIsActive(env, userId)) && await externalOrganizationAllows(env, userId, `oauth1:${consumerKey}`);
   } catch (error) {
     reportRequestFailure(error, "oauth_policy_unavailable");
+    return false;
+  }
+}
+
+function validCallback(callback: string): boolean {
+  if (callback === "oob") return true;
+  if (callback.length > 2048) return false;
+  try {
+    const url = new URL(callback);
+    return !url.username && !url.password && (url.protocol === "https:" ||
+      (url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")));
+  } catch {
     return false;
   }
 }
@@ -230,10 +237,15 @@ function verifierPage(title: string, message: string, verifier: string | null): 
 
 oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
   if (!enabled(context.env)) return context.notFound();
+  if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
+    return context.json({ error: "Forbidden" }, 403);
+  }
   await ensureOAuth1Tables(context.env.DB);
   const auth = (await import("../auth/config")).createAuth(context.env);
   const session = await auth.api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: "Unauthorized" }, 401);
+  const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (binding) return binding;
   const formData = await context.req.parseBody();
   const decision = formData["decision"];
   const oauthToken = formData["oauth_token"];
@@ -241,7 +253,7 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
     return context.json({ error: "Invalid approval request" }, 400);
   }
   const pending = await loadTemporaryToken(context.env, oauthToken);
-  if (!pending || pending.expired || pending.approved) {
+  if (!pending || pending.expired || pending.approved || !validCallback(pending.callback)) {
     return context.json({ error: "This authorization request is no longer valid" }, 400);
   }
   if (decision === "deny") {
@@ -259,10 +271,16 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
   // for them. What does apply: a banned account approves nothing, and an
   // external organization member, limited to the applications assigned to
   // their organization, cannot approve an unassigned consumer.
-  if (!(await userMayApproveConsumer(context.env, session.user.id, pending.consumerKey))) {
+  if (await sessionChallengeBlocks(context.env, session.session.token) ||
+      !(await issuanceAllowed(context.env, session)) ||
+      !(await userMayApproveConsumer(context.env, session.user.id, pending.consumerKey))) {
     await audit(context.env, { actor_user_id: session.user.id, target_user_id: session.user.id,
       event_type: "oauth1.authorize.approved", outcome: "failure", request_path: "/api/oauth1/authorize/approve" });
     return context.json({ error: "You cannot give this application access" }, 403);
+  }
+  const holdsFactor = heldSecondFactors(await usableSecondFactors(context.env, session.user.id)).length > 0;
+  if ((holdsFactor || userMustUseMfa(context.env, session.user)) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
+    return context.json({ error: "Additional verification is required" }, 403);
   }
   const approved = await approveTemporaryToken(context.env, pending.token, session.user.id);
   if (!approved) {
@@ -308,7 +326,7 @@ oauth1Routes.post("/api/oauth1/token", async (context) => {
     return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
   const temporary = await loadTemporaryToken(context.env, verified.token ?? "");
-  if (!temporary || temporary.secret === null || temporary.expired) {
+  if (!temporary || temporary.secret === null || temporary.expired || !validCallback(temporary.callback)) {
     return context.json({ error: "The temporary token is no longer valid" }, 401);
   }
   const providedVerifier = oauthVerifier || new Map(verified.parameters).get("oauth_verifier") || "";

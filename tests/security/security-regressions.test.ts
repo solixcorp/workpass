@@ -132,25 +132,38 @@ describe("security regressions", () => {
     const auth = { api: { getSession: async () => ({ user: { id: "user" }, session: { token: "tok" } }) } } as unknown as AuthInstance;
     let requireMfa = 0;
     let member = 0;
+    let pendingStepUp = false;
     let proof: { userId: string; verifiedAt: string } | null = null;
     const env = { DB: { prepare: (sql: string) => ({ bind: () => ({
-      first: async () => sql.includes("FROM app_access_policies")
-        ? { subject: "oidc:client", allowedMethods: "password,passkey", sessionTtlSeconds: null, bypassWindowSeconds: 0, enforcementMode: "enforce", requireMfa }
-        : sql.includes("FROM session_mfa_proofs")
-          ? proof
-          : sql.includes("FROM app_temporal_grants")
-            ? null
-            // The account holds no hardware token of its own (that would ask for a proof regardless of policy).
-            : sql.includes("FROM mfa_hotp_tokens")
-              ? { count: 0 }
-              : { count: member },
-      all: async () => ({ results: [{ group_id: "group" }] }),
+      first: async () => {
+        if (sql.includes("FROM applications")) return { ok: 1 };
+        if (sql.includes("FROM app_access_policies")) {
+          return { subject: "oidc:client", allowedMethods: "password,passkey", sessionTtlSeconds: null, bypassWindowSeconds: 0, enforcementMode: "enforce", requireMfa };
+        }
+        if (sql.includes("FROM directory_group_members")) return { count: member };
+        if (sql.includes("FROM session_mfa_proofs")) return proof;
+        if (sql.includes("FROM session_step_up_requirements") && pendingStepUp) {
+          const now = Date.now();
+          return {
+            reasons: '["untrusted_device"]', request_path: "/api/opaque/auth/finish",
+            created_at: new Date(now).toISOString(), challenge_expires_at: new Date(now + 60_000).toISOString(),
+            satisfied_at: null, satisfied_method: null,
+          };
+        }
+        return null;
+      },
+      all: async () => ({ results: sql.includes("FROM app_policy_groups") ? [{ group_id: "group" }] : [] }),
     }) }) } } as unknown as Env;
     const request = new Request("https://idp.test/api/auth/oauth2/authorize?client_id=client");
     // Group gate denies first.
-    expect((await enforceOidcPolicy(request, env, auth))?.status).toBe(403);
+    const denied = await enforceOidcPolicy(request, env, auth);
+    expect(denied?.status).toBe(403);
+    expect(await denied?.json()).toEqual({ error: "access_denied" });
     member = 1;
     expect(await enforceOidcPolicy(request, env, auth)).toBeNull();
+    pendingStepUp = true;
+    expect(await (await enforceOidcPolicy(request, env, auth))?.json()).toEqual({ error: "access_denied", reason: "step_up_required" });
+    pendingStepUp = false;
     // With requireMfa, only a verified session proof passes.
     requireMfa = 1;
     expect((await enforceOidcPolicy(request, env, auth))?.status).toBe(403);

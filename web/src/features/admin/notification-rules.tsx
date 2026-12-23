@@ -22,6 +22,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
+import { koreanText, nameProblem } from '@/lib/governance'
 import type { NotificationRule, Transport } from '@/lib/policies'
 
 const rulesKey = ['admin', 'notification-rules'] as const
@@ -136,7 +137,7 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
     },
     onError: (cause: unknown) => {
       if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 규칙이 이미 있어요.')
-      else setFailure(cause instanceof ApiError ? cause.message : '만들지 못했어요.')
+      else setFailure(koreanText(cause, '만들지 못했어요. 이름과 주소를 확인해 주세요.'))
     },
   })
 
@@ -146,7 +147,9 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    setFailure(null)
+    const wrongName = nameProblem(name)
+    setFailure(wrongName)
+    if (wrongName) return
     const transports: Transport[] = []
     for (const row of rows) {
       const value = row.value.trim()

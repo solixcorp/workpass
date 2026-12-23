@@ -1,8 +1,10 @@
 /**
- * SAML SSO protocol route: verify, claim, authenticate, issue a signed
- * Response. No stage is skippable; a provider that is not enabled or an IdP
- * that has no signing key configured can never produce an assertion, so no
- * partially verified login path exists.
+ * SAML SSO protocol routes:
+ * - GET /saml/sso (HTTP-Redirect binding; signed required unless SP explicitly opts out)
+ * - POST /saml/sso (HTTP-POST binding; allowed only when SP explicitly opts out of signed requests)
+ * - GET /saml/login/:slug (IdP-Initiated SSO for an enabled SAML application)
+ * - GET /saml/metadata (Public IdP metadata)
+ * - GET /saml/slo and POST /saml/slo (SP-initiated logout)
  */
 
 import { Hono } from "hono";
@@ -11,203 +13,567 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { externalOrganizationAllows } from "../accounts/external-access";
 import { createAuth } from "../auth/config";
+import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
 import { auditStandaloneOperation } from "../audit/store";
+import { executeInlineHooks } from "../hooks/inline-hooks";
 import { verifySamlRedirectSignature } from "./redirect-signature";
-import { inflateSamlMessage, parseSamlAuthnRequest } from "./request-binding";
+import {
+  decodePostSamlMessage,
+  escapeSamlXml,
+  inflateSamlMessage,
+  parseSamlAuthnRequest,
+  type ParsedSamlAuthnRequest,
+} from "./request-binding";
 import { claimVerifiedSamlRequest } from "./request-claims";
 import {
   evaluateAppAccess,
-  hasRecentAppIssuance,
   loadAppAccessPolicy,
   recordAppIssuance,
   policyTtlSeconds,
+  type AppAccessPolicy,
 } from "../access/policies";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
-import { userMustUseMfa } from "../mfa/policy";
-import { getEnabledSamlServiceProviderByEntityId } from "./service-providers";
+import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
+import { usableSecondFactors } from "../security/step-up";
+import { requestClientIp } from "../security/rate-budget";
+import { getEnabledSamlServiceProviderByEntityId, NAME_ID_FORMATS, type SamlServiceProvider } from "./service-providers";
 import { importSamlIdpPrivateKey, importSamlServiceProviderTrustedKey } from "./certificates";
-import { buildSignedSamlResponse, type SamlSigningMaterial } from "./assertion";
+import { buildSignedLogoutResponse, buildSignedSamlResponse, type IssuedSamlResponse, type SamlResponseParams, type SamlSigningMaterial } from "./assertion";
+import { buildEncryptedSamlResponseXml } from "./encryption";
+import { recordSamlSpSession } from "./idp-slo";
+import { loadSamlEncryptionSettings } from "./routes";
+import { issueSamlSessionIndex, matchesSamlSession, parseSamlLogoutRequest } from "./slo";
 import { buildSamlIdpMetadata } from "./metadata";
 import { samlAttributeRelease } from "../claims/protocol-claims";
-import { mappedSamlAttributes } from "./attribute-mapping";
+import { mappedSamlAttributes, nameFormatFor } from "./attribute-mapping";
 import { cachedProtocolDocument, storeProtocolDocument } from "../web/protocol-cache";
 import { redirectToSignIn } from "../pages/sso-login";
 import { issuanceAllowed } from "../security/issuance-guard";
-import { postPageCsp } from "./post-page";
+import { enforceAuthenticatedSessionGeoBinding, revokeBoundSession } from "../security/session-geo-binding";
+import { autoSubmitScript, postPageCsp, postPageNonce } from "./post-page";
 
 export const SAML_SSO_PATH = "/saml/sso";
+const SAML_SLO_PATH = "/saml/slo";
+export const SAML_LOGIN_PATH = "/saml/login/:slug";
 
 /** Maximum age of an AuthnRequest IssueInstant once clock skew is allowed. */
 const ISSUE_INSTANT_MAX_AGE_MS = 5 * 60_000;
 /** Allowed clock skew between us and the SP. */
 const ISSUE_INSTANT_SKEW_MS = 2 * 60_000;
+const MAX_POST_BODY_LENGTH = 96_000;
+const MAX_RELAY_STATE_BYTES = 80;
 
 const GENERIC_REJECTION = "The authentication request cannot be processed";
 const UNAVAILABLE = "SAML single sign-on is not available";
 
 export const samlProtocolRoutes = new Hono<{ Bindings: Env }>();
 
+function defaultEmptyPolicy(subject: string): AppAccessPolicy {
+  return {
+    subject,
+    allowedMethods: "password,passkey",
+    sessionTtlSeconds: null,
+    bypassWindowSeconds: 28800,
+    enforcementMode: "enforce",
+    requireMfa: false,
+    mfaMethods: [],
+    groups: [],
+    requiredAccount: null,
+  };
+}
+
+/**
+ * Extract raw HTTP-Redirect query parameters strictly (rejecting duplicate or
+ * percent-encoded SAML parameter names and SAMLResponse).
+ */
+function parseStrictRedirectParams(requestUrl: string): Map<string, string> | null {
+  const url = new URL(requestUrl);
+  const pieces = url.search.slice(1).split("&");
+  const entries = new Map<string, string>();
+  for (const piece of pieces) {
+    if (!piece) continue;
+    const separator = piece.indexOf("=");
+    if (separator < 0) return null;
+    const rawName = piece.slice(0, separator);
+    const rawValue = piece.slice(separator + 1);
+    let name: string;
+    let value: string;
+    try {
+      name = decodeURIComponent(rawName.replace(/\+/g, " "));
+      value = decodeURIComponent(rawValue.replace(/\+/g, " "));
+    } catch {
+      return null;
+    }
+    if (["SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature"].includes(name)) {
+      if (rawName !== name || entries.has(name)) return null;
+      entries.set(name, value);
+    }
+  }
+  if (entries.has("SAMLResponse")) return null;
+  const relay = entries.get("RelayState");
+  if (relay !== undefined && new TextEncoder().encode(relay).length > MAX_RELAY_STATE_BYTES) {
+    return null;
+  }
+  return entries;
+}
+
+function isFreshIssueInstant(issueInstant: Date, now: Date): boolean {
+  return (
+    now.getTime() - issueInstant.getTime() <= ISSUE_INSTANT_MAX_AGE_MS + ISSUE_INSTANT_SKEW_MS &&
+    issueInstant.getTime() - now.getTime() <= ISSUE_INSTANT_SKEW_MS
+  );
+}
+
+async function postParams(context: Context<{ Bindings: Env }>) {
+  const type = context.req.header("content-type")?.split(";")[0].trim().toLowerCase();
+  if (type !== "application/x-www-form-urlencoded") return null;
+  const raw = await context.req.text();
+  if (!raw || raw.length > MAX_POST_BODY_LENGTH) return null;
+  const params = new URLSearchParams(raw);
+  if (params.getAll("SAMLRequest").length !== 1 || params.has("SAMLResponse") ||
+      params.getAll("RelayState").length > 1 || params.has("Signature") || params.has("SigAlg") ||
+      new TextEncoder().encode(params.get("RelayState") ?? "").length > MAX_RELAY_STATE_BYTES) return null;
+  return params;
+}
+
+function claimRequest(env: Env, providerId: string, request: { id: string; issueInstant: Date }) {
+  return claimVerifiedSamlRequest({
+    env, providerId, requestId: request.id,
+    expiresAt: new Date(request.issueInstant.getTime() + ISSUE_INSTANT_MAX_AGE_MS + ISSUE_INSTANT_SKEW_MS + 1000),
+  });
+}
+
+function postResponse(issued: IssuedSamlResponse, destination: string) {
+  return new Response(issued.postPage, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy": postPageCsp(issued.scriptNonce, new URL(destination).origin),
+    },
+  });
+}
+
+async function buildEncryptedSamlPost(params: SamlResponseParams, certificate: string): Promise<IssuedSamlResponse> {
+  const xml = await buildEncryptedSamlResponseXml(params, certificate);
+  let binary = "";
+  for (const byte of new TextEncoder().encode(xml)) binary += String.fromCharCode(byte);
+  const samlResponse = btoa(binary);
+  const scriptNonce = postPageNonce();
+  const relay = params.relayState === null ? ""
+    : `<input type="hidden" name="RelayState" value="${escapeSamlXml(params.relayState)}"/>`;
+  const postPage = [
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><title>Continue to your application</title></head><body>',
+    `<form method="post" action="${escapeSamlXml(params.acsUrl)}">`,
+    `<input type="hidden" name="SAMLResponse" value="${samlResponse}"/>`,
+    relay,
+    '<noscript><button type="submit">Continue</button></noscript></form>',
+    autoSubmitScript(scriptNonce),
+    "</body></html>",
+  ].join("");
+  return { samlResponse, postPage, scriptNonce };
+}
+
+async function authorizeAndIssueSamlResponse(options: {
+  context: Context<{ Bindings: Env }>;
+  provider: SamlServiceProvider;
+  signing: SamlSigningMaterial;
+  now: Date;
+  auditPath: string;
+  request: ParsedSamlAuthnRequest | null;
+  relayState: string | null;
+}): Promise<Response> {
+  const { context, provider, signing, now, auditPath, request, relayState } = options;
+  const allowedAcsUrls = provider.acsUrls?.length ? provider.acsUrls : [provider.acsUrl];
+  const targetAcsUrl = request?.acsUrl ?? provider.acsUrl;
+  if (!allowedAcsUrls.includes(targetAcsUrl)) return reject(context, "acs-mismatch");
+
+  const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
+  if (!session) {
+    if (request?.isPassive) return reject(context, "passive-session-unavailable");
+    return redirectToSignIn(context);
+  }
+
+  if (!(await issuanceAllowed(context.env, session))) return reject(context, "step-up-or-inactive");
+  const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (geoViolation) return geoViolation;
+
+  const sessionUser = session.user as { id: string; role?: unknown };
+  const usable = await usableSecondFactors(context.env, sessionUser.id);
+  const holdsFactor = heldSecondFactors(usable).length > 0;
+  if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
+    return reject(context, "mfa-required");
+  }
+
+  const policySubject = `saml:${provider.entityId}`;
+  if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) {
+    return reject(context, "external-organization-restricted");
+  }
+  const location = await locationGate(context.env, {
+    request: context.req.raw,
+    userId: session.user.id,
+    path: context.req.path,
+    subject: policySubject,
+  });
+  if (!location.allowed) {
+    return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
+  }
+
+  const policy = await loadAppAccessPolicy(context.env, policySubject);
+  if (policy?.requireMfa) {
+    const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
+    if (!satisfied) {
+      if (policy.mfaMethods?.length) {
+        return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
+      }
+      return reject(context, "mfa-required");
+    }
+  }
+  const evaluation = await evaluateAppAccess(
+    context.env,
+    policy ?? defaultEmptyPolicy(policySubject),
+    session.user.id,
+    { clientIp: requestClientIp(context.req.raw) },
+  );
+  if (!evaluation.allowed) {
+    return reject(context, "app-policy-denied");
+  }
+
+  const nameIdFormat = provider.nameIdFormat ?? "emailAddress";
+  const nameId = nameIdFormat === "persistent" ? session.user.id
+    : nameIdFormat === "transient" ? `tr_${crypto.randomUUID().replace(/-/g, "")}` : session.user.email;
+  if (!nameId || nameId.length > 256) return reject(context, "no-nameid");
+  const authenticatedAt = new Date(session.session.createdAt);
+  if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt.getTime() > now.getTime() + ISSUE_INSTANT_SKEW_MS) {
+    return reject(context, "invalid-session-time");
+  }
+
+  return auditStandaloneOperation(context.env, "saml.assertion.issue", auditPath, async () => {
+    if (request) {
+      const claimed = await claimRequest(context.env, provider.id, request);
+      if (!claimed) {
+        console.error("SAML SSO rejected", { stage: "replayed-request" });
+        return {
+          response: Response.json({ error: GENERIC_REJECTION }, { status: 400 }),
+          actorUserId: session.user.id,
+          targetUserId: provider.id,
+        };
+      }
+    }
+
+    const sessionId = sessionUserId(session);
+    const sessionToken = protocolSessionToken(session);
+    const hook = await executeInlineHooks(context.env, "saml.pre_issue", {
+      userId: session.user.id, sessionId, entityId: provider.entityId, subject: policySubject,
+    }).catch((error: unknown) => {
+      if (error instanceof Error && /no such table: inline_hooks\b/i.test(error.message)) return null;
+      throw error;
+    });
+    if (hook && !hook.allowed) {
+      return { response: reject(context, "inline-hook-denied", 403), actorUserId: session.user.id, targetUserId: provider.id };
+    }
+    const released = await samlAttributeRelease(
+      context.env,
+      sessionToken,
+      sessionId,
+      session.user.id,
+      policySubject,
+    );
+    const attributes = await mappedSamlAttributes(context.env, provider.id, session.user.id, released);
+    for (const { name, value } of hook?.addedSamlAttributes ?? []) {
+      attributes.push({ name, value, nameFormat: nameFormatFor(name) });
+    }
+    const sessionIndex = await issueSamlSessionIndex(context.env, provider, sessionId, nameId, new Date(session.session.expiresAt))
+      ?? `id${crypto.randomUUID().replaceAll("-", "")}`;
+    const params: SamlResponseParams = {
+      requestId: request ? request.id : null,
+      acsUrl: targetAcsUrl,
+      serviceProviderEntityId: provider.entityId,
+      relayState,
+      subject: { nameId, nameIdFormat, sessionId, sessionIndex, authenticatedAt },
+      signing,
+      lifetimeSeconds: policy ? policyTtlSeconds(policy, 5 * 60) : undefined,
+      attributes: attributes.length > 0 ? attributes : undefined,
+    };
+    const encryption = await loadSamlEncryptionSettings(context.env, provider.id);
+    if (encryption?.encryptAssertions && !encryption.encryptionCertificate.trim()) {
+      throw new Error("SAML assertion encryption is enabled without a certificate");
+    }
+    const issued = encryption?.encryptAssertions
+      ? await buildEncryptedSamlPost(params, encryption.encryptionCertificate)
+      : await buildSignedSamlResponse(params);
+    await recordAppIssuance(
+      context.env,
+      policySubject,
+      session.user.id,
+      "saml",
+      policy?.enforcementMode ?? "enforce",
+    );
+    if (sessionToken) {
+      await recordSamlSpSession(context.env, {
+        userId: session.user.id, sessionToken, spId: provider.id, entityId: provider.entityId,
+        nameId, nameIdFormat: NAME_ID_FORMATS[nameIdFormat], sessionIndex, sloUrl: provider.sloUrl ?? null,
+      }).catch((error: unknown) => {
+        if (!(error instanceof Error) || !/no such table: saml_active_sessions\b/i.test(error.message)) {
+          console.error("SAML SP session recording failed", { error: error instanceof Error ? error.name : "UnknownError" });
+        }
+      });
+    }
+    return {
+      response: postResponse(issued, targetAcsUrl),
+      actorUserId: session.user.id,
+      targetUserId: provider.id,
+    };
+  });
+}
+
 samlProtocolRoutes.get(SAML_SSO_PATH, async (context) => {
   const now = new Date();
   try {
-    // Stage 0: the IdP must be able to sign at all before anything else.
     const signing = await loadSamlIdpSigningMaterial(context.env);
     if (!signing) {
       console.error("SAML SSO rejected: signing material is not configured");
       return context.json({ error: UNAVAILABLE }, 503);
     }
 
-    // Stage 1: decode and parse untrusted bytes to find a candidate issuer.
-    const query = new URL(context.req.url).searchParams;
-    const encodedRequest = query.get("SAMLRequest");
+    const strictParams = parseStrictRedirectParams(context.req.url);
+    if (!strictParams) return reject(context, "invalid-query");
+    const encodedRequest = strictParams.get("SAMLRequest");
     if (!encodedRequest) return reject(context, "missing-message");
-    let provisional;
+
+    let provisional: ParsedSamlAuthnRequest;
     try {
       provisional = parseSamlAuthnRequest(await inflateSamlMessage(encodedRequest));
     } catch {
       return reject(context, "invalid-message");
     }
 
-    // Stage 2: select the trusted key of the registered, enabled SP.
     const provider = await getEnabledSamlServiceProviderByEntityId(context.env, provisional.issuer);
     if (!provider) {
       console.error("SAML SSO rejected: issuer is not an enabled registration", { stage: "unregistered-issuer" });
       return context.json({ error: GENERIC_REJECTION }, 401);
     }
-    const trustedKey = await importSamlServiceProviderTrustedKey(provider.signingCertificate);
 
-    // Stage 3: verify the redirect binding signature over the received bytes.
-    const verified = await verifySamlRedirectSignature(context.req.url, trustedKey);
-    if (!verified || verified.samlRequest !== encodedRequest) {
-      return reject(context, "binding-signature");
+    const expectedDestination = expectedSsoDestination(context.env);
+    const hasSignatureParam = strictParams.has("Signature") || strictParams.has("SigAlg");
+    const mustVerifySignature = provider.wantAuthnRequestsSigned !== false || hasSignatureParam;
+
+    let request: ParsedSamlAuthnRequest;
+    let relayState: string | null;
+
+    if (mustVerifySignature) {
+      let trustedKey: CryptoKey;
+      try {
+        trustedKey = await importSamlServiceProviderTrustedKey(provider.signingCertificate);
+      } catch {
+        return reject(context, "invalid-sp-certificate");
+      }
+      const verified = await verifySamlRedirectSignature(context.req.url, trustedKey);
+      if (!verified || verified.samlRequest !== encodedRequest) {
+        return reject(context, "binding-signature");
+      }
+      request = parseSamlAuthnRequest(await inflateSamlMessage(verified.samlRequest));
+      relayState = verified.relayState;
+      // SAML 2.0 Bindings §3.4.5.2: Destination is REQUIRED on signed Redirect AuthnRequests.
+      if (request.destination !== expectedDestination) {
+        return reject(context, "destination");
+      }
+    } else {
+      request = provisional;
+      relayState = strictParams.get("RelayState") ?? null;
+      if (request.destination !== null && request.destination !== expectedDestination) {
+        return reject(context, "destination");
+      }
     }
 
-    // Stage 4: revalidate the verified bytes fully.
-    const request = parseSamlAuthnRequest(await inflateSamlMessage(verified.samlRequest));
     if (request.id.length === 0 || request.issuer !== provider.entityId) {
       return reject(context, "verified-mismatch");
     }
-    if (
-      now.getTime() - request.issueInstant.getTime() > ISSUE_INSTANT_MAX_AGE_MS + ISSUE_INSTANT_SKEW_MS ||
-      request.issueInstant.getTime() - now.getTime() > ISSUE_INSTANT_SKEW_MS
-    ) {
+    if (!isFreshIssueInstant(request.issueInstant, now)) {
+      return reject(context, "stale-request");
+    }
+    if (request.forceAuthn) return reject(context, "force-authn-unsupported");
+
+    return await authorizeAndIssueSamlResponse({
+      context,
+      provider,
+      signing,
+      now,
+      auditPath: SAML_SSO_PATH,
+      request,
+      relayState,
+    });
+  } catch (error) {
+    console.error("SAML SSO rejected: unexpected failure", {
+      stage: "unexpected",
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return context.json({ error: GENERIC_REJECTION }, 500);
+  }
+});
+
+samlProtocolRoutes.post(SAML_SSO_PATH, async (context) => {
+  const now = new Date();
+  try {
+    const signing = await loadSamlIdpSigningMaterial(context.env);
+    if (!signing) {
+      console.error("SAML POST SSO rejected: signing material is not configured");
+      return context.json({ error: UNAVAILABLE }, 503);
+    }
+
+    const params = await postParams(context);
+    if (!params) return reject(context, "invalid-post-params");
+    const encodedRequest = params.get("SAMLRequest")!;
+    const relayState = params.get("RelayState");
+
+    let request: ParsedSamlAuthnRequest;
+    try {
+      request = parseSamlAuthnRequest(decodePostSamlMessage(encodedRequest));
+    } catch {
+      return reject(context, "invalid-message");
+    }
+
+    const provider = await getEnabledSamlServiceProviderByEntityId(context.env, request.issuer);
+    if (!provider) {
+      console.error("SAML POST SSO rejected: issuer is not an enabled registration", { stage: "unregistered-issuer" });
+      return context.json({ error: GENERIC_REJECTION }, 401);
+    }
+    // POST binding carries no transport signature; allowed only for SPs configured with wantAuthnRequestsSigned === false.
+    if (provider.wantAuthnRequestsSigned !== false) {
+      return reject(context, "unsigned-post-disallowed", 400);
+    }
+
+    if (request.id.length === 0 || request.issuer !== provider.entityId) {
+      return reject(context, "verified-mismatch");
+    }
+    if (!isFreshIssueInstant(request.issueInstant, now)) {
       return reject(context, "stale-request");
     }
     const expectedDestination = expectedSsoDestination(context.env);
     if (request.destination !== null && request.destination !== expectedDestination) {
       return reject(context, "destination");
     }
-    if (request.acsUrl !== null && request.acsUrl !== provider.acsUrl) {
-      return reject(context, "acs-mismatch");
-    }
-    // We cannot assert fresh authentication until a reauthentication flow exists.
     if (request.forceAuthn) return reject(context, "force-authn-unsupported");
 
-    // Stage 5: an Issuer-visible user session is mandatory before claiming.
-    // With no session the login page is rendered for this verified request;
-    // after sign-in the same URL reloads and the full chain runs again.
-    const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
-    if (!session) {
-      if (request.isPassive) return reject(context, "passive-session-unavailable");
-      // Prior-success bypass: a session is still required, but a signed-in
-      // skip never applies here; the login page always gates unauthenticated users.
-      return redirectToSignIn(context);
-    }
-    // A deactivated account or a session with an open step-up challenge gets
-    // no assertion, exactly like an unmet MFA requirement.
-    if (!(await issuanceAllowed(context.env, session))) return reject(context, "step-up-or-inactive");
-    // The per-application access policy: group gating plus per-app MFA
-    // requirement, evaluated against the signed-in user.
-    if (userMustUseMfa(context.env, session.user as { role?: unknown }) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
-      return reject(context, "mfa-required");
-    }
-    const policySubject = `saml:${provider.entityId}`;
-    if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return reject(context, "external-organization-restricted");
-    const location = await locationGate(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject });
-    if (!location.allowed) return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
-    const policy = await loadAppAccessPolicy(context.env, policySubject);
-    if (policy) {
-      if (policy.requireMfa) {
-        const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
-        if (!satisfied) {
-          if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
-          return reject(context, "mfa-required");
-        }
-      }
-      const evaluation = await evaluateAppAccess(context.env, policy, session.user.id);
-      if (!evaluation.allowed) {
-        return reject(context, "app-policy-denied");
-      }
-    }
-    const email = session.user.email;
-    if (!email || email.length > 256) return reject(context, "no-nameid");
-    const authenticatedAt = new Date(session.session.createdAt);
-    if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt.getTime() > now.getTime() + ISSUE_INSTANT_SKEW_MS) {
-      return reject(context, "invalid-session-time");
-    }
-
-    // Stages 6 and 7 are one audited unit: the claim, the signing and the
-    // delivered POST page either all happen behind one audit event or none of
-    // them run.
-    return auditStandaloneOperation(context.env, "saml.assertion.issue", SAML_SSO_PATH, async () => {
-      const claimed = await claimVerifiedSamlRequest({
-        env: context.env,
-        providerId: provider.id,
-        requestId: request.id,
-        // Keep the claim for the entire period in which this request is accepted.
-        expiresAt: new Date(request.issueInstant.getTime() + ISSUE_INSTANT_MAX_AGE_MS + ISSUE_INSTANT_SKEW_MS + 1000),
-      });
-      if (!claimed) {
-        console.error("SAML SSO rejected", { stage: "replayed-request" });
-        return { response: Response.json({ error: GENERIC_REJECTION }, { status: 400 }), actorUserId: session.user.id, targetUserId: provider.id };
-      }
-      // Attribute release fails closed on the operator flags; disabled flags
-      // yield an empty list and an assertion without an AttributeStatement.
-      const released = await samlAttributeRelease(
-        context.env,
-        protocolSessionToken(session),
-        sessionUserId(session),
-        session.user.id,
-        `saml:${provider.entityId}`,
-      );
-      // The administrator's mapping for this registration only adds to the
-      // release; it ignores the operator flags and the release policy, and a
-      // registration without rows gets `released` back unchanged.
-      const attributes = await mappedSamlAttributes(context.env, provider.id, session.user.id, released);
-      const issued = await buildSignedSamlResponse({
-        requestId: request.id,
-        acsUrl: provider.acsUrl,
-        serviceProviderEntityId: provider.entityId,
-        relayState: verified.relayState,
-        subject: { nameId: email, sessionId: sessionUserId(session), authenticatedAt },
-        signing,
-        lifetimeSeconds: policy ? policyTtlSeconds(policy, 5 * 60) : undefined,
-        attributes: attributes.length > 0 ? attributes : undefined,
-      });
-      await recordAppIssuance(
-        context.env,
-        policySubject,
-        session.user.id,
-        "saml",
-        policy?.enforcementMode ?? "enforce",
-      );
-      const acsOrigin = new URL(provider.acsUrl).origin;
-      return {
-        response: new Response(issued.postPage, {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": postPageCsp(issued.scriptNonce, acsOrigin),
-          },
-        }),
-        actorUserId: session.user.id,
-        targetUserId: provider.id,
-      };
+    return await authorizeAndIssueSamlResponse({
+      context,
+      provider,
+      signing,
+      now,
+      auditPath: SAML_SSO_PATH,
+      request,
+      relayState,
     });
   } catch (error) {
-    console.error("SAML SSO rejected: unexpected failure", {
+    console.error("SAML POST SSO rejected: unexpected failure", {
+      stage: "unexpected",
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return context.json({ error: GENERIC_REJECTION }, 500);
+  }
+});
+
+async function singleLogout(context: Context<{ Bindings: Env }>) {
+  const redirect = context.req.method === "GET";
+  const params = redirect ? parseStrictRedirectParams(context.req.url) : await postParams(context);
+  const encoded = params?.get("SAMLRequest");
+  if (!params || !encoded) return reject(context, "invalid-logout-binding");
+  let request;
+  try {
+    request = parseSamlLogoutRequest(redirect ? await inflateSamlMessage(encoded) : decodePostSamlMessage(encoded));
+  } catch {
+    return reject(context, "invalid-logout-request");
+  }
+  const now = new Date();
+  if (!isFreshIssueInstant(request.issueInstant, now) || (request.notOnOrAfter && request.notOnOrAfter <= now)) {
+    return reject(context, "stale-logout-request");
+  }
+  const provider = await getEnabledSamlServiceProviderByEntityId(context.env, request.issuer);
+  if (!provider) return reject(context, "unregistered-issuer", 401);
+  const destination = provider.sloUrl;
+  if (!destination) return reject(context, "missing-slo-url");
+  const signed = provider.wantAuthnRequestsSigned !== false || params.has("Signature") || params.has("SigAlg");
+  const expected = `${new URL(context.env.AUTH_BASE_URL).origin}${SAML_SLO_PATH}`;
+  if ((signed || request.destination !== null) && request.destination !== expected) return reject(context, "destination");
+  let relayState = params.get("RelayState") ?? null;
+  if (signed) {
+    if (!redirect) return reject(context, "unsigned-post-disallowed");
+    const key = await importSamlServiceProviderTrustedKey(provider.signingCertificate).catch(() => null);
+    const verified = key && await verifySamlRedirectSignature(context.req.url, key);
+    if (!verified || verified.samlRequest !== encoded) return reject(context, "binding-signature");
+    relayState = verified.relayState;
+  }
+  const signing = await loadSamlIdpSigningMaterial(context.env);
+  if (!signing) return context.json({ error: UNAVAILABLE }, 503);
+  const auth = createAuth(context.env);
+  const session = await auth.api.getSession({ headers: context.req.raw.headers });
+  if (session && !await matchesSamlSession(context.env, provider, request, session)) {
+    return reject(context, "logout-subject-mismatch");
+  }
+  if (!await claimRequest(context.env, provider.id, request)) return reject(context, "replayed-logout");
+  return auditStandaloneOperation(context.env, "saml.slo.completed", SAML_SLO_PATH, async () => {
+    const issued = await buildSignedLogoutResponse({ destination, requestId: request.id, signing, relayState });
+    const response = postResponse(issued, destination);
+    if (session) {
+      // A missing optional OAuth table must not prevent local session revocation.
+      const snapshot = await appSessionSnapshot(context.env, session.user.id).catch(() => undefined);
+      await revokeBoundSession(context.env, session.session.token, session.user.id);
+      await logoutUserFromApps(context.env, session.user.id, { reason: "saml.slo", snapshot });
+      const cookie = (await auth.$context).authCookies.sessionToken;
+      response.headers.append("Set-Cookie", `${cookie.name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookie.attributes.secure ? "; Secure" : ""}`);
+    }
+    return { response, actorUserId: session?.user.id, targetUserId: provider.id };
+  });
+}
+
+samlProtocolRoutes.get(SAML_SLO_PATH, singleLogout);
+samlProtocolRoutes.post(SAML_SLO_PATH, singleLogout);
+
+/** IdP-Initiated SSO for an enabled SAML application. */
+samlProtocolRoutes.get(SAML_LOGIN_PATH, async (context) => {
+  const now = new Date();
+  try {
+    const signing = await loadSamlIdpSigningMaterial(context.env);
+    if (!signing) {
+      console.error("SAML IdP-initiated SSO rejected: signing material is not configured");
+      return context.json({ error: UNAVAILABLE }, 503);
+    }
+
+    const slug = context.req.param("slug");
+    if (!slug || slug.length > 128) {
+      return context.json({ error: GENERIC_REJECTION }, 404);
+    }
+    const query = new URL(context.req.url).searchParams;
+    if (query.getAll("RelayState").length > 1) return reject(context, "duplicate-relay-state");
+    const relayState = query.get("RelayState");
+    if (relayState !== null && new TextEncoder().encode(relayState).length > MAX_RELAY_STATE_BYTES) {
+      return reject(context, "oversized-relay-state");
+    }
+
+    const app = await context.env.DB.prepare(
+      `SELECT slug, binding FROM applications
+       WHERE slug = ? AND protocol = 'saml' AND enabled = 1 LIMIT 1`,
+    ).bind(slug).first<{ slug: string; binding: string | null }>();
+    if (!app || !app.binding) {
+      return context.json({ error: GENERIC_REJECTION }, 404);
+    }
+
+    const provider = await getEnabledSamlServiceProviderByEntityId(context.env, app.binding);
+    if (!provider) {
+      return context.json({ error: GENERIC_REJECTION }, 404);
+    }
+
+    return await authorizeAndIssueSamlResponse({
+      context,
+      provider,
+      signing,
+      now,
+      auditPath: context.req.path,
+      request: null,
+      relayState,
+    });
+  } catch (error) {
+    console.error("SAML IdP-initiated SSO rejected: unexpected failure", {
       stage: "unexpected",
       name: error instanceof Error ? error.name : "UnknownError",
     });
@@ -242,7 +608,7 @@ samlProtocolRoutes.get("/saml/metadata", async (context) => {
 function reject(
   context: Context<{ Bindings: Env }>,
   stage: string,
-  status: 400 | 401 = 400,
+  status: 400 | 401 | 403 = 400,
 ) {
   console.error("SAML SSO rejected", { stage });
   return context.json({ error: GENERIC_REJECTION }, status);
@@ -288,11 +654,11 @@ export async function loadSamlIdpSigningMaterial(env: Env): Promise<SamlSigningM
   return { entityId, certificate: active.certificate, privateKey: active.privateKey };
 }
 
-async function loadKeyPair(env: Env, certificate: string | undefined, privateKeyPem: string | undefined): Promise<SamlSigningMaterial | null> {
+async function loadKeyPair(_env: Env, certificate: string | undefined, privateKeyPem: string | undefined): Promise<SamlSigningMaterial | null> {
   if (!certificate || !privateKeyPem) return null;
   try {
     const privateKey = await importSamlIdpPrivateKey(privateKeyPem);
-    const publicKey = await importSamlServiceProviderTrustedKey(certificate);
+    const publicKey = await importSamlServiceProviderTrustedKey(certificate, { now: null });
     const probe = new TextEncoder().encode("SAML IdP signing key check");
     const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, probe);
     if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", publicKey, signature, probe)) {

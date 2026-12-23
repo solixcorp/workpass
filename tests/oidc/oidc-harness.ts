@@ -58,6 +58,7 @@ export async function startApp(extra: Record<string, string> = {}) {
     const created = await response.json() as { client: { clientId: string }; clientSecret: string | null };
     sqlite.query('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').run(created.client.clientId);
     expect((await call("/api/admin/applications", { slug, name, protocol: "oidc", binding: created.client.clientId })).status).toBeLessThan(300);
+    sqlite.query("UPDATE applications SET enabled = 1 WHERE protocol = 'oidc' AND binding = ?").run(created.client.clientId);
     return { clientId: created.client.clientId, clientSecret: created.clientSecret ?? undefined };
   }
 

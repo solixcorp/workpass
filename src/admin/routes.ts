@@ -28,8 +28,42 @@ import { passwordRulesRoutes } from "../policies/password-rules-routes";
 import { integrationsAdminRoutes } from "../integrations/admin-routes";
 import { provisioningRoutes } from "../provisioning/routes";
 import { entitlementRoutes } from "../entitlements/routes";
+import { federationAdminRoutes } from "../federation/admin-routes";
+import { x509AdminRoutes } from "../x509/routes";
+import { oidcSecurityProfileAdminRoutes } from "../oauth/par";
+import { jwtBearerAdminRoutes } from "../token/jwt-bearer-jag";
+import { customAuthServerAdminRoutes } from "../cas/server";
+import { swaVaultAdminRoutes } from "../swa/vault";
+import { inboundSamlAdminRoutes } from "../federation/saml-inbound";
+import { directoryConnectorAdminRoutes } from "../connectors/ldap-bridge";
+import { radiusAdminRoutes } from "../connectors/radius-gateway";
+import { oppAdminRoutes } from "../opp/routes";
+import { groupRulesAdminRoutes } from "../groups/rules-routes";
+import { igaAdminRoutes } from "../iga/routes";
+import { devicePostureAdminRoutes } from "../posture/routes";
+import { registrationAdminRoutes } from "../registration/routes";
+import { delegatedAdminRoutes } from "../security/delegated-rbac";
+import { inlineHooksAdminRoutes } from "../hooks/inline-hooks";
+import { workflowsAdminRoutes } from "../hooks/workflows";
+import { siemAdminRoutes } from "../siem/streaming";
+import { accessGatewayAdminRoutes } from "../gateway/proxy";
+import { pamAdminRoutes } from "../pam/routes";
 
 export const adminRoutes = new Hono<{ Bindings: Env }>();
+
+// Hono merges sub-router middleware into the parent. Limit wildcard handlers
+// to the paths owned by their original sub-router.
+function scopeAdminMiddleware(router: Hono<{ Bindings: Env }>, ...prefixes: string[]) {
+  const scoped = new Hono<{ Bindings: Env }>();
+  for (const route of router.routes) {
+    if (route.path === "/*") {
+      for (const prefix of prefixes) scoped.all(`${prefix}/*`, route.handler);
+    } else {
+      scoped.on(route.method, route.path, route.handler);
+    }
+  }
+  return scoped;
+}
 
 adminRoutes.route("/", integrationsAdminRoutes);
 adminRoutes.route("/", provisioningRoutes);
@@ -59,3 +93,23 @@ adminRoutes.route("/", deliveryRoutes);
 adminRoutes.route("/", settingsRoutes);
 adminRoutes.route("/", passwordRulesRoutes);
 adminRoutes.route("/", mfaAdminRoutes);
+adminRoutes.route("/", federationAdminRoutes);
+adminRoutes.route("/", x509AdminRoutes);
+adminRoutes.route("/", oidcSecurityProfileAdminRoutes);
+adminRoutes.route("/", jwtBearerAdminRoutes);
+adminRoutes.route("/", customAuthServerAdminRoutes);
+adminRoutes.route("/", swaVaultAdminRoutes);
+adminRoutes.route("/", inboundSamlAdminRoutes);
+adminRoutes.route("/", directoryConnectorAdminRoutes);
+adminRoutes.route("/", radiusAdminRoutes);
+adminRoutes.route("/", scopeAdminMiddleware(oppAdminRoutes, "/opp-agents"));
+adminRoutes.route("/", groupRulesAdminRoutes);
+adminRoutes.route("/", igaAdminRoutes);
+adminRoutes.route("/", devicePostureAdminRoutes);
+adminRoutes.route("/", scopeAdminMiddleware(registrationAdminRoutes, "/registration", "/progressive-profiling"));
+adminRoutes.route("/", delegatedAdminRoutes);
+adminRoutes.route("/", inlineHooksAdminRoutes);
+adminRoutes.route("/", workflowsAdminRoutes);
+adminRoutes.route("/", siemAdminRoutes);
+adminRoutes.route("/", scopeAdminMiddleware(accessGatewayAdminRoutes, "/access-gateway-apps"));
+adminRoutes.route("/", pamAdminRoutes);

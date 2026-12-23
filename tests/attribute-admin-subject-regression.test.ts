@@ -43,6 +43,6 @@ test("administrator PUT and DELETE name the changed user and group, not the admi
       expect((await call(path, "DELETE")).status).toBe(200);
     }
     const subjects = tokens.map((token) => JSON.parse(atob(token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))).sub_id);
-    expect(subjects).toEqual([{ user: { user_id: id } }, { user: { user_id: id } }, { group: { group_id: "group-target" } }, { group: { group_id: "group-target" } }]);
+    expect(subjects).toEqual([{ format: "opaque", user: { user_id: id } }, { format: "opaque", user: { user_id: id } }, { format: "opaque", group: { group_id: "group-target" } }, { format: "opaque", group: { group_id: "group-target" } }]);
   } finally { globalThis.fetch = original; }
 });

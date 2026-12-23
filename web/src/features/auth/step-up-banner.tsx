@@ -11,6 +11,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { stepUpQuery } from '@/lib/queries'
+import type { StepUpUi } from '@/lib/step-up'
+import { useWithPush } from './use-with-push'
 import { TwoFactorForm } from './two-factor-form'
 
 /**
@@ -19,14 +21,14 @@ import { TwoFactorForm } from './two-factor-form'
  * banner only lets the user complete it without leaving the portal.
  */
 export function StepUpBanner() {
-  const queryClient = useQueryClient()
   const { data } = useQuery(stepUpQuery)
+  return data?.required ? <OpenChallenge sent={data.ui} expired={data.state === 'expired'} /> : null
+}
+
+function OpenChallenge({ sent, expired }: { sent: StepUpUi; expired: boolean }) {
+  const queryClient = useQueryClient()
+  const ui = useWithPush(sent)
   const [open, setOpen] = useState(false)
-
-  if (!data?.required) return null
-
-  const { ui } = data
-  const expired = data.state === 'expired'
   const canVerify = ui.methods.length > 0
 
   return (

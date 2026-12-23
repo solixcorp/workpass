@@ -1,8 +1,8 @@
 /**
- * Certificate and key material parsing for SAML. Only bounded DER structure
- * walking is performed here; certificate chain, expiry and revocation are NOT
- * validated. Callers must present a certificate whose PEM was stored by an
- * authorized administrator of a registered service provider.
+ * Certificate and key material parsing for SAML. Bounded DER structure walking
+ * and X.509 Validity (notBefore / notAfter) verification are performed here;
+ * CA chain and CRL/OCSP revocation are NOT validated because SAML trust is
+ * pinned directly to the administrator-registered certificate.
  */
 
 const PEM_CERTIFICATE_HEADER = "-----BEGIN CERTIFICATE-----";
@@ -23,6 +23,11 @@ interface DerNode {
   contentEnd: number;
 }
 
+export interface CertificateValidity {
+  notBefore: Date;
+  notAfter: Date;
+}
+
 function decodeBase64Strict(value: string, maxBytes: number): Uint8Array | null {
   if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
   let decoded: string;
@@ -41,7 +46,6 @@ function readDerNode(bytes: Uint8Array, pos: number): DerNode | null {
   const lengthByte = bytes[pos + 1]!;
   let length: number;
   let contentStart: number;
-  // RSA exponent 65537 is 3 bytes; reject anything longer or malformed.
   if (lengthByte < 0x80) {
     length = lengthByte;
     contentStart = pos + 2;
@@ -106,11 +110,65 @@ function toArrayBufferStrict(bytes: Uint8Array): ArrayBuffer {
   return buffer;
 }
 
-/**
- * Extract the SubjectPublicKeyInfo bytes of an RSA subject key from a PEM
- * encoded X.509 certificate. Anything unexpected about the structure rejects.
- */
-export function extractRsaSubjectPublicKeyInfo(certificatePem: string): Uint8Array {
+function parseAsn1Time(bytes: Uint8Array, node: DerNode): Date | null {
+  if (node.tag !== 0x17 && node.tag !== 0x18) return null;
+  const raw = bytes.subarray(node.contentStart, node.contentEnd);
+  if (raw.length === 0 || raw.length > 32) return null;
+  let text = "";
+  for (const byte of raw) {
+    if (byte < 0x20 || byte > 0x7e) return null;
+    text += String.fromCharCode(byte);
+  }
+  let year: number;
+  let month: number;
+  let day: number;
+  let hour: number;
+  let minute: number;
+  let second: number;
+  if (node.tag === 0x17) {
+    // RFC 5280 UTCTime (YYMMDDHHMMSSZ), plus pre-fix saml:keygen legacy shape (YYMMDDTHHMMSS[Z]).
+    const match = /^(\d{2})(\d{2})(\d{2})T?(\d{2})(\d{2})(\d{2})Z?$/.exec(text);
+    if (!match) return null;
+    if (!text.includes("T") && !text.endsWith("Z")) return null;
+    const yy = Number(match[1]);
+    year = yy >= 50 ? 1900 + yy : 2000 + yy;
+    month = Number(match[2]);
+    day = Number(match[3]);
+    hour = Number(match[4]);
+    minute = Number(match[5]);
+    second = Number(match[6]);
+  } else {
+    // RFC 5280 GeneralizedTime (YYYYMMDDHHMMSSZ).
+    const match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.\d{1,3})?Z$/.exec(text);
+    if (!match) return null;
+    year = Number(match[1]);
+    month = Number(match[2]);
+    day = Number(match[3]);
+    hour = Number(match[4]);
+    minute = Number(match[5]);
+    second = Number(match[6]);
+  }
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour > 23 || minute > 59 || second > 59
+  ) {
+    return null;
+  }
+  const timestamp = Date.UTC(year, month - 1, day, hour, minute, second);
+  const parsed = new Date(timestamp);
+  if (
+    Number.isNaN(timestamp) ||
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function readTbsCertificate(certificatePem: string): { certificateBytes: Uint8Array; tbsChildren: DerNode[] } {
   if (certificatePem.length > MAX_PEM_LENGTH) {
     throw new Error("SAML signing certificate is too large");
   }
@@ -134,10 +192,42 @@ export function extractRsaSubjectPublicKeyInfo(certificatePem: string): Uint8Arr
   if (!tbs || (outer?.length ?? 0) !== 3 || outer![1]!.tag !== 0x30 || outer![2]!.tag !== 0x03) {
     throw new Error("SAML signing certificate structure is unexpected");
   }
-  // Locate the SubjectPublicKeyInfo: a SEQUENCE whose AlgorithmIdentifier is
-  // rsaEncryption and whose second child is the BIT STRING with the key.
   const tbsChildren = collectDerChildren(certificateBytes, tbs);
   if (!tbsChildren) throw new Error("SAML signing certificate body is malformed");
+  return { certificateBytes, tbsChildren };
+}
+
+function extractValidityFromTbs(certificateBytes: Uint8Array, tbsChildren: DerNode[]): CertificateValidity {
+  for (const field of tbsChildren) {
+    if (field.tag !== 0x30) continue;
+    const times = collectDerChildren(certificateBytes, field);
+    if (!times || times.length !== 2 || !times.every((time) => time.tag === 0x17 || time.tag === 0x18)) {
+      continue;
+    }
+    const notBefore = parseAsn1Time(certificateBytes, times[0]!);
+    const notAfter = parseAsn1Time(certificateBytes, times[1]!);
+    if (!notBefore || !notAfter || notBefore.getTime() > notAfter.getTime()) {
+      throw new Error("SAML signing certificate validity window is malformed");
+    }
+    return { notBefore, notAfter };
+  }
+  throw new Error("SAML signing certificate does not contain a validity window");
+}
+
+/** Extract the parsed X.509 Validity (notBefore / notAfter) window of a PEM certificate. */
+export function extractCertificateValidity(certificatePem: string): CertificateValidity {
+  const { certificateBytes, tbsChildren } = readTbsCertificate(certificatePem);
+  return extractValidityFromTbs(certificateBytes, tbsChildren);
+}
+
+/**
+ * Extract the SubjectPublicKeyInfo bytes of an RSA subject key from a PEM
+ * encoded X.509 certificate. Anything unexpected about the structure rejects.
+ */
+export function extractRsaSubjectPublicKeyInfo(certificatePem: string): Uint8Array {
+  const { certificateBytes, tbsChildren } = readTbsCertificate(certificatePem);
+  // Ensure the X.509 Validity structure is well-formed.
+  extractValidityFromTbs(certificateBytes, tbsChildren);
   for (const node of tbsChildren) {
     if (node.tag !== 0x30) continue;
     const inner = collectDerChildren(certificateBytes, node);
@@ -157,9 +247,27 @@ export function extractRsaSubjectPublicKeyInfo(certificatePem: string): Uint8Arr
   throw new Error("SAML signing certificate does not contain an RSA public key");
 }
 
-/** Import the trusted RSA public key of a registered SP certificate for verify use. */
-export async function importSamlServiceProviderTrustedKey(certificatePem: string): Promise<CryptoKey> {
-  // The extract step already returns the RSAPublicKey SEQUENCE (modulus, exponent).
+/**
+ * Import the trusted RSA public key of a registered SP certificate for verify
+ * use, enforcing X.509 Validity (notBefore <= now <= notAfter) unless the
+ * caller explicitly passes `{ now: null }` (used only by internal keypair
+ * pairing during expired certificate reissuance).
+ */
+export async function importSamlServiceProviderTrustedKey(
+  certificatePem: string,
+  options?: { now?: Date | null },
+): Promise<CryptoKey> {
+  const { certificateBytes, tbsChildren } = readTbsCertificate(certificatePem);
+  const validity = extractValidityFromTbs(certificateBytes, tbsChildren);
+  if (options?.now !== null) {
+    const now = options?.now ?? new Date();
+    if (now.getTime() < validity.notBefore.getTime()) {
+      throw new Error("SAML signing certificate is not yet valid");
+    }
+    if (now.getTime() > validity.notAfter.getTime()) {
+      throw new Error("SAML signing certificate has expired");
+    }
+  }
   const keyBytes = extractRsaSubjectPublicKeyInfo(certificatePem);
   const rsaKey = readDerNode(keyBytes, 0);
   let modulus: Uint8Array | null = null;

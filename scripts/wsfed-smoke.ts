@@ -106,13 +106,20 @@ const signinUrl = `${base}/wsfed/signin?wa=wsignin1.0&wtrealm=${encodeURICompone
 const signin = await fetch(signinUrl, { headers: { Cookie: cookiePair() } });
 const signinPage = await signin.text();
 expect("sign-in delivers a post-binding page", signin.status === 200 && signinPage.includes(`action="${replyUrl}"`), signin.status + " " + signinPage.slice(0, 140));
+expect("page carries wa=wsignin1.0", signinPage.includes('<input type="hidden" name="wa" value="wsignin1.0"/>'), signinPage.slice(0, 200));
 const wresultField = (signinPage.split('name="wresult" value="')[1] ?? "").split('"')[0] ?? "";
 expect("page carries wresult", wresultField.length > 0, signinPage.slice(0, 160));
 const wctxEchoed = (signinPage.split('name="wctx" value="')[1] ?? "").split('"')[0] ?? "";
 expect("wctx echoed", wctxEchoed === "smoke-ctx=1", wctxEchoed);
 
-// Decode the result and verify like a legacy relying party.
-const resultXml = decodeURIComponent(escape(atob(wresultField)));
+// Decode HTML-attribute-escaped raw XML wresult per WS-Fed 1.2 §13.2.2 and verify like a relying party.
+const resultXml = wresultField
+  .replace(/&lt;/g, "<")
+  .replace(/&gt;/g, ">")
+  .replace(/&quot;/g, '"')
+  .replace(/&apos;/g, "'")
+  .replace(/&#xD;/g, "\r")
+  .replace(/&amp;/g, "&");
 expect("result is a WS-Trust response", resultXml.includes("RequestSecurityTokenResponse") && resultXml.includes("<saml:Assertion"));
 const assertionStart = resultXml.indexOf("<saml:Assertion");
 const assertionEnd = resultXml.indexOf("</saml:Assertion>") + "</saml:Assertion>".length;

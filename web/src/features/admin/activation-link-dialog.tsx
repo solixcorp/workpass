@@ -11,6 +11,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { serverText } from './people-data'
 
 export type ActivationOutcome = {
   expiresAt: string
@@ -150,7 +151,7 @@ export function ActivationLinkDialog({ user, onClose }: { user: { id: string; em
           <ActivationLinkResult state={{ email: user.email, outcome: issue.data }} />
         ) : (
           <>
-            {issue.error ? <Alert variant="destructive"><AlertDescription>링크를 만들지 못했어요. 다시 시도해 주세요.</AlertDescription></Alert> : null}
+            {issue.error ? <Alert variant="destructive"><AlertDescription>{serverText(issue.error, '링크를 만들지 못했어요. 다시 시도해 주세요.')}</AlertDescription></Alert> : null}
             <ActivationDeliveryOptions value={delivery} onChange={setDelivery} disabled={issue.isPending} />
             <p className="text-xs text-ink-3">새 링크를 발급하면 이전에 발급한 미사용 링크는 만료돼요.</p>
           </>

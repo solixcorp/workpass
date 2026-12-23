@@ -1,4 +1,5 @@
 import { SetError, verifySet, type SetClaims, type StreamTrust } from './set';
+import { assertOutboundHttpsUrl } from '../delivery/outbound';
 
 // persist must atomically insert the received SET and its processing job, keyed
 // by (streamId, issuer, jti), and leave an existing record unchanged.
@@ -43,7 +44,7 @@ export type DeliveryResult = { kind: 'delivered' | 'retry' | 'failed'; status?: 
 // endpoint must be an administratively approved public HTTPS URL; deployments
 // must enforce egress/DNS restrictions to prevent SSRF and DNS rebinding.
 export async function deliverPush(endpoint: string, token: string, authorization: string | undefined, send: typeof fetch = fetch): Promise<DeliveryResult> {
-  const url = new URL(endpoint);
+  const url = assertOutboundHttpsUrl(endpoint, 'Delivery endpoint');
   if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('Invalid delivery endpoint');
   const headers = new Headers({ 'Content-Type': 'application/secevent+jwt', Accept: 'application/json' });
   if (authorization) headers.set('Authorization', authorization);

@@ -71,10 +71,29 @@ const enforcedPaths = new Set([
   "/api/auth/get-session",
   "/api/auth/oauth2/authorize",
   "/api/auth/oauth2/consent",
+  "/api/auth/oauth2/continue",
+  "/api/auth/oauth2/device/authorize",
+  "/api/device/flow/verify",
+  "/api/device/flow/approve",
+  "/api/device/flow/deny",
+  "/api/ciba/pending",
+  "/api/ciba/decide",
+  "/api/oauth1/authorize",
+  "/api/oauth1/authorize/approve",
+  "/api/swa/grants",
+  "/api/swa/exchange",
+  "/api/pam/targets",
+  "/api/pam/ssh/certificates",
+  "/api/pam/rdp/tickets",
 ]);
 
 export function isSessionBindingEnforcedPath(path: string): boolean {
-  return enforcedPaths.has(path);
+  return enforcedPaths.has(path) || path === "/saml/sso" || path.startsWith("/saml/login/") ||
+    path === "/wsfed/signin" || path.startsWith("/api/admin/") ||
+    path.startsWith("/api/me/") || path.startsWith("/api/security/") ||
+    path.startsWith("/api/mfa/push/") || path.startsWith("/api/swa/vault/") ||
+    (path.startsWith("/api/iga/") && path !== "/api/iga/chatops/callback") ||
+    path.startsWith("/api/gateway/");
 }
 
 interface BindingObservation {
@@ -339,14 +358,38 @@ export function sessionTokenFromRequest(request: Request): string | null {
   return null;
 }
 
-/**
- * Resolve the acting session once and evaluate its network/location envelope.
- * Called from auditAuthRequest; unauthenticated visitors remain allowed.
- * Evaluation failures fail closed in enforce mode.
- * Binding data is only checked on interactive identity surfaces (session
- * validation and OAuth authorization/consent), matching the codebase policy
- * of evaluating risk at identity boundaries rather than on every request.
- */
+// The auth audit wrapper and the protocol handler can both reach the same request.
+const bindingChecks = new WeakMap<Request, {
+  env: Env;
+  token: string;
+  userId: string;
+  response: Promise<Response | null>;
+}>();
+
+function bindingUnavailable(mode: SessionBindingMode): Response | null {
+  return mode === "enforce" ? Response.json({ error: "Session binding verification is unavailable" }, { status: 503 }) : null;
+}
+
+/** Check an already authenticated session at an interactive protocol boundary. */
+export async function enforceAuthenticatedSessionGeoBinding(
+  env: Env,
+  request: Request,
+  session: { user: { id: string }; session?: { token?: unknown } | null },
+): Promise<Response | null> {
+  const path = new URL(request.url).pathname.replace(/\/+$/, "");
+  const mode = sessionBindingMode(env);
+  if (mode === "disabled" || !isSessionBindingEnforcedPath(path)) return null;
+  const token = session.session?.token;
+  if (typeof token !== "string" || !token) return bindingUnavailable(mode);
+  const userId = session.user.id;
+  const existing = bindingChecks.get(request);
+  if (existing?.env === env && existing.token === token && existing.userId === userId) return existing.response;
+  const response = enforceSessionNetworkBinding({ request, env, sessionToken: token, userId, path }).catch(() => bindingUnavailable(mode));
+  bindingChecks.set(request, { env, token, userId, response });
+  return response;
+}
+
+/** Resolve the acting session for auth middleware and check its network/location envelope. */
 export async function enforceSessionGeoBinding(input: {
   request: Request;
   env: Env;
@@ -354,7 +397,7 @@ export async function enforceSessionGeoBinding(input: {
 }): Promise<Response | null> {
   let path: string;
   try {
-    path = new URL(input.request.url).pathname;
+    path = new URL(input.request.url).pathname.replace(/\/+$/, "");
   } catch {
     return null;
   }
@@ -368,15 +411,8 @@ export async function enforceSessionGeoBinding(input: {
   try {
     const session = await input.auth.api.getSession({ headers: input.request.headers });
     if (!session) return null;
-    if (!session.session?.token) throw new Error("Session token unavailable");
-    return await enforceSessionNetworkBinding({
-      request: input.request,
-      env: input.env,
-      sessionToken: session.session.token,
-      userId: session.user.id,
-      path,
-    });
+    return await enforceAuthenticatedSessionGeoBinding(input.env, input.request, session);
   } catch {
-    return mode === "enforce" ? Response.json({ error: "Session binding verification is unavailable" }, { status: 503 }) : null;
+    return bindingUnavailable(mode);
   }
 }

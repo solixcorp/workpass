@@ -39,7 +39,7 @@ export function rememberPasskeyWorked(): void {
 type SecondKey = StepUpMethodUi['key']
 
 /** Phishing-resistant first, then what needs no delivery, then what is sent. A backup code is for when nothing else is left. */
-const SECOND_ORDER: SecondKey[] = ['passkey', 'totp', 'sms', 'email', 'duo_push', 'hotp', 'backup_code']
+const SECOND_ORDER: SecondKey[] = ['passkey', 'totp', 'workpass_push', 'sms', 'email', 'duo_push', 'hotp', 'backup_code']
 
 /** Which second factor goes first: the one that last worked in this browser, unless it was given up in this sign-in. */
 export function recommendedSecond(

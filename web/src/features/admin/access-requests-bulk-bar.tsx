@@ -5,10 +5,9 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
-import { subjectLabel } from '@/lib/access-requests'
-import { formatDateTime } from '@/lib/format'
 import { clearPicks, usePicked } from '@/lib/selection'
-import type { AdminRequest, Binding, Rule } from './access-requests-page'
+import { removeBinding, removeRule, type Binding, type Rule } from './governance-data'
+import type { AdminRequest } from './access-requests-page'
 
 /** What the confirmation asks about, kept as it was asked while the dialog closes. */
 type Job =
@@ -21,16 +20,20 @@ type Job =
  * to is left alone, as the server refuses it), unbind apps, or revoke approved requests.
  */
 export function AccessRequestsBulkBar({
-  rules,
-  bindings,
-  requests,
+  rules = [],
+  bindings = [],
+  requests = [],
+  appName,
+  personName = () => '',
   refresh,
 }: {
-  rules: readonly Rule[]
-  bindings: readonly Binding[]
+  rules?: readonly Rule[]
+  bindings?: readonly Binding[]
   /** The approved requests: the ones that can be revoked. */
-  requests: readonly AdminRequest[]
-  refresh: { rules: () => Promise<unknown>; bindings: () => Promise<unknown>; requests: () => Promise<unknown> }
+  requests?: readonly AdminRequest[]
+  appName: (subject: string) => string
+  personName?: (userId: string) => string
+  refresh: { rules?: () => Promise<unknown>; bindings?: () => Promise<unknown>; requests?: () => Promise<unknown> }
 }) {
   const picked = usePicked()
   const [job, setJob] = useState<Job | null>(null)
@@ -55,19 +58,19 @@ export function AccessRequestsBulkBar({
     await bulk.mutateAsync(async () => {
       const result =
         job.kind === 'rules'
-          ? await runBulk(job.items, (rule) => apiFetch(`/api/admin/access-request-rules/${rule.id}`, { method: 'DELETE' }), {
+          ? await runBulk(job.items, (rule) => removeRule(rule.id), {
               done: (n) => `규칙 ${n}개를 삭제했어요.`,
               partial: (done, failed) => `${done}개는 삭제했지만 ${failed}개는 삭제하지 못했어요. 앱에 연결된 규칙은 삭제할 수 없어요.`,
               failed: '규칙을 삭제하지 못했어요. 앱에 연결된 규칙은 삭제할 수 없어요.',
             }).finally(refresh.rules)
           : job.kind === 'bindings'
-            ? await runBulk(job.items, (binding) => apiFetch(`/api/admin/access-request-bindings/${binding.id}`, { method: 'DELETE' }), {
+            ? await runBulk(job.items, (binding) => removeBinding(binding.id), {
                 done: (n) => `앱 연결 ${n}개를 해제했어요.`,
                 partial: (done, failed) => `${done}개는 해제했지만 ${failed}개는 해제하지 못했어요.`,
                 failed: '해제하지 못했어요.',
               }).finally(refresh.bindings)
             : await runBulk(job.items, (request) => apiFetch(`/api/admin/access-requests/${request.id}/revoke`, { method: 'POST', body: '{}' }), {
-                done: (n) => `${n}건의 허용을 회수했어요.`,
+                done: (n) => `${n}건의 접근을 회수했어요.`,
                 partial: (done, failed) => `${done}건은 회수했지만 ${failed}건은 회수하지 못했어요.`,
                 failed: '회수하지 못했어요.',
               }).finally(refresh.requests)
@@ -106,12 +109,12 @@ export function AccessRequestsBulkBar({
     count = pickedRequests.length
     bar = (
       <SelectionBar count={count} unit="건" label="고른 요청" onClear={clearPicks}>
-        <BarButton icon={ShieldOffIcon} label="회수" name="허용 회수" hotkey={DELETE_KEY} danger disabled={bulk.isPending} onClick={() => ask({ kind: 'requests', items: pickedRequests })} />
+        <BarButton icon={ShieldOffIcon} label="회수" name="접근 회수" hotkey={DELETE_KEY} danger disabled={bulk.isPending} onClick={() => ask({ kind: 'requests', items: pickedRequests })} />
       </SelectionBar>
     )
   }
 
-  const dialog = job ? describe(job, ruleName) : null
+  const dialog = job ? describe(job, { ruleName, appName, personName }) : null
 
   return (
     <>
@@ -133,7 +136,7 @@ export function AccessRequestsBulkBar({
 }
 
 /** The confirmation's words and targets for one job. */
-function describe(job: Job, ruleName: (id: string) => string) {
+function describe(job: Job, { ruleName, appName, personName }: Record<'ruleName' | 'appName' | 'personName', (id: string) => string>) {
   switch (job.kind) {
     case 'rules':
       return {
@@ -145,13 +148,13 @@ function describe(job: Job, ruleName: (id: string) => string) {
     case 'bindings':
       return {
         title: `앱 연결 ${job.items.length}개를 해제할까요?`,
-        description: '이 앱들은 더 이상 접근 요청을 받지 않아요.',
+        description: '이 앱들이 받은 요청 기록이 모두 지워지고, 승인받아 쓰던 사람도 바로 앱을 열 수 없게 돼요. 되돌릴 수 없어요.',
         details: [
           {
             label: '앱',
             value: (
               <TargetList
-                items={job.items.map((binding) => ({ key: binding.id, label: <span className="font-mono text-xs">{binding.subject}</span>, hint: ruleName(binding.ruleId) }))}
+                items={job.items.map((binding) => ({ key: binding.id, label: appName(binding.subject), hint: ruleName(binding.ruleId) }))}
               />
             ),
           },
@@ -161,14 +164,14 @@ function describe(job: Job, ruleName: (id: string) => string) {
     case 'requests':
       return {
         title: `승인한 접근 ${job.items.length}건을 회수할까요?`,
-        description: '이 사용자들은 바로 해당 앱 접근을 잃어요. 이미 앱에서 열어 둔 세션은 앱이 확인할 때까지 남을 수 있어요.',
+        description: '이 사용자들은 바로 앱을 열 수 없게 돼요. 이미 앱에서 열어 둔 세션은 앱이 확인할 때까지 남을 수 있어요.',
         details: [
           {
             label: '요청',
             value: (
               <TargetList
                 unit="건"
-                items={job.items.map((request) => ({ key: request.id, label: subjectLabel(request.subject, null), hint: formatDateTime(request.createdAt) }))}
+                items={job.items.map((request) => ({ key: request.id, label: personName(request.userId), hint: appName(request.subject) }))}
               />
             ),
           },

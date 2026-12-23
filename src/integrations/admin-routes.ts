@@ -152,10 +152,20 @@ integrationsAdminRoutes.get("/claim-release-policies", async (context) => {
   ]);
   const policies = policyRows.results.map((row) => {
     let attributeAllowlist: string[] | null = null;
-    try {
-      const value: unknown = row.attribute_allowlist ? JSON.parse(row.attribute_allowlist) : null;
-      if (Array.isArray(value) && value.length <= 32 && value.every((key) => typeof key === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(key))) attributeAllowlist = [...new Set(value as string[])];
-    } catch { /* Match the existing policy reader's handling of corrupt rows. */ }
+    if (row.attribute_allowlist !== null) {
+      try {
+        const value: unknown = JSON.parse(row.attribute_allowlist);
+        if (Array.isArray(value) && value.length <= 32 && value.every((key) => typeof key === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(key))) {
+          attributeAllowlist = [...new Set(value as string[])];
+        } else {
+          // Only SQL NULL is unrestricted; invalid/corrupt rows deny all attribute keys.
+          attributeAllowlist = [];
+        }
+      } catch {
+        // Only SQL NULL is unrestricted; corrupt JSON denies all attribute keys.
+        attributeAllowlist = [];
+      }
+    }
     return { subject: row.subject, allowAccountClaims: row.allow_account_claims === 1, allowUserAttributes: row.allow_user_attributes === 1, attributeAllowlist, allowAccountAttributes: row.allow_account_attributes == null || row.allow_account_attributes === 1, allowGroupAttributes: row.allow_group_attributes == null || row.allow_group_attributes === 1 };
   });
   const subjectFor = (app: typeof apps.results[number]) => app.binding && ["oidc", "saml", "wsfed"].includes(app.protocol) && /^[A-Za-z0-9_.:\/-]{1,2000}$/.test(app.binding) ? `${app.protocol}:${app.binding}` : null;

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLinkIcon, PencilIcon, RefreshCwIcon } from 'lucide-react'
-import { useState } from 'react'
+import { PencilIcon, RefreshCwIcon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
@@ -23,32 +23,39 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
+import { replyUrlProblem } from '@/lib/application-form'
+import { byField, focusField } from '@/lib/field-problems'
 import {
   CLIENT_TYPE_LABELS,
-  discoveryQuery,
   GRANT_LABELS,
   integrationKey,
   integrationQuery,
+  normalizeSamlDraft,
+  SAML_NAME_ID_LABELS,
+  samlDraftFromProvider,
+  samlProblems,
+  samlServerProblem,
+  type FieldProblem,
   type Integration,
   type OidcClient,
+  type SamlProvider,
 } from '@/lib/integrations'
-import { NAME_ID_LABELS, samlBody, samlDraftFrom, samlDraftProblem, type SamlDraft, type SamlSettings } from '@/lib/saml-draft'
-import {
-  draftFromClient,
-  OidcFields,
-  oidcBody,
-  oidcDraftProblem,
-  type OidcDraft,
-} from './oidc-fields'
-import { SecretDialog } from './new-integration-page'
+import { useAdminAccess } from '@/lib/use-admin-access'
+import { draftFromClient, oidcBody, oidcProblems, oidcServerProblem, type OidcDraft } from '@/lib/oidc-client'
+import { WorkpassAddresses } from './addresses'
+import { OidcFields } from './oidc-fields'
 import { CopyField, Section, SettingRow } from './parts'
+import { OidcSecuritySection } from './oidc-security-section'
 import { SamlAttributesPanel } from './saml-attributes-panel'
 import { SamlFields } from './saml-fields'
+import { SecretDialog } from './secret-dialog'
+import { SwaVaultSection } from './swa-vault-section'
 
 function explain(error: unknown, fallback: string) {
   return error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : fallback
@@ -61,6 +68,12 @@ const SCOPE_LABELS: Record<string, string> = {
   phone: '전화번호',
   groups: '그룹',
   offline_access: '오래 유지되는 접근(리프레시 토큰)',
+}
+
+const AUTH_METHOD_LABELS: Record<string, string> = {
+  client_secret_basic: '비밀키를 인증 헤더로',
+  client_secret_post: '비밀키를 요청 본문으로',
+  private_key_jwt: '개인 키 서명 (private_key_jwt)',
 }
 
 function ValueList({ values, empty = '없음' }: { values: string[]; empty?: string }) {
@@ -77,7 +90,8 @@ function ValueList({ values, empty = '없음' }: { values: string[]; empty?: str
 }
 
 /** The protocol settings of one app: what the app needs to connect, and what this system gives it. */
-export function SignOnPanel({ slug, name, protocol }: { slug: string; name: string; protocol: string }) {
+export function SignOnPanel({ slug, protocol, launchUrl, builtIn }: { slug: string; protocol: string; launchUrl: string | null; builtIn: boolean }) {
+  const { can } = useAdminAccess()
   const { data, isPending, error } = useQuery(integrationQuery(slug))
   if (error) {
     return (
@@ -87,30 +101,35 @@ export function SignOnPanel({ slug, name, protocol }: { slug: string; name: stri
     )
   }
   if (isPending) return <Skeleton className="h-64 rounded-lg" />
-  if (protocol === 'oidc' && data.oidc) return <OidcPanel slug={slug} client={data.oidc} />
+  if (protocol === 'oidc' && data.oidc) return <OidcPanel slug={slug} client={data.oidc} builtIn={builtIn} />
   if (protocol === 'saml') return <SamlPanel slug={slug} data={data} />
   if (protocol === 'wsfed') return <WsfedPanel slug={slug} data={data} />
-  if (protocol === 'swa' && data.swa) {
+  if (protocol === 'swa') {
     return (
-      <Section title="SWA 설정">
-        <SettingRow title="사이트 주소" description="이 사이트에서만 자동 로그인이 동작해요.">
-          <CopyField label="사이트 주소" value={data.swa.origin} />
-        </SettingRow>
-      </Section>
+      <div className="flex flex-col gap-6">
+        <Section title="SWA 설정">
+          <SettingRow title="사이트 주소" description="이 사이트에서만 자동 로그인이 동작해요.">
+            {data.swa ? <CopyField label="사이트 주소" value={data.swa.origin} /> : <span className="text-sm text-ink-2">등록 정보를 찾을 수 없어요.</span>}
+          </SettingRow>
+        </Section>
+        {data.swa && can('GET', '/api/admin/swa-applications') ? <SwaVaultSection slug={slug} origin={data.swa.origin} /> : null}
+      </div>
     )
   }
   return (
-    <Section title="로그인 방식">
-      <SettingRow title={name} description="이 앱은 로그인 연동 없이 링크만 보여 줘요.">
-        <span className="text-sm text-ink-2">연동 설정이 없어요.</span>
+    <Section title="링크">
+      <SettingRow title="링크 주소" description="포털에서 누르면 이 주소가 열려요. 로그인은 연동하지 않아요. ‘정보 편집’에서 바꿀 수 있어요.">
+        <CopyField label="링크 주소" value={launchUrl ?? ''} />
       </SettingRow>
     </Section>
   )
 }
 
-function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
+function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient; builtIn: boolean }) {
   const queryClient = useQueryClient()
-  const discovery = useQuery(discoveryQuery)
+  const { can } = useAdminAccess()
+  // WorkPass signs its own users in with the built-in client: the server refuses changes to it.
+  const editable = !builtIn && can('PATCH', `/api/admin/oidc-clients/${client.clientId}`)
   const [editing, setEditing] = useState(false)
   const [confirmRotate, setConfirmRotate] = useState(false)
   const [rotated, setRotated] = useState<string | null>(null)
@@ -121,19 +140,8 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
       setConfirmRotate(false)
       setRotated(result.clientSecret)
     },
-    onError: () => toast.error('비밀키를 새로 발급하지 못했어요.'),
+    onError: (cause: unknown) => toast.error(explain(cause, '비밀키를 새로 발급하지 못했어요.')),
   })
-
-  const d = discovery.data
-  const oidcIss = d?.issuer ?? `${window.location.origin}/api/auth`
-  const endpoints: Array<[string, string | undefined]> = [
-    ['발급자(Issuer)', oidcIss],
-    ['인증 엔드포인트', d?.authorization_endpoint],
-    ['토큰 엔드포인트', d?.token_endpoint],
-    ['사용자 정보 엔드포인트', d?.userinfo_endpoint],
-    ['공개 키(JWKS)', d?.jwks_uri],
-    ['로그아웃 엔드포인트', d?.end_session_endpoint],
-  ]
 
   return (
     <div className="flex flex-col gap-6">
@@ -146,12 +154,16 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
           description={client.confidential ? '서버가 토큰을 받을 때 쓰는 키예요. 저장된 값은 다시 볼 수 없어요.' : undefined}
         >
           {client.confidential ? (
-            <div>
-              <Button variant="outline" size="sm" onClick={() => setConfirmRotate(true)}>
-                <RefreshCwIcon data-icon="inline-start" />
-                새로 발급
-              </Button>
-            </div>
+            editable ? (
+              <div>
+                <Button variant="outline" size="sm" onClick={() => setConfirmRotate(true)}>
+                  <RefreshCwIcon data-icon="inline-start" />
+                  새로 발급
+                </Button>
+              </div>
+            ) : (
+              <span className="text-sm text-ink-2">저장되어 있어요.</span>
+            )
           ) : (
             <span className="text-sm text-ink-2">공개 클라이언트라서 비밀키가 없어요. PKCE로 보호해요.</span>
           )}
@@ -162,10 +174,12 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
         <SettingRow title="앱 유형">
           <div className="flex items-center gap-2">
             <Badge variant="outline">{CLIENT_TYPE_LABELS[client.applicationType]}</Badge>
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-              <PencilIcon data-icon="inline-start" />
-              편집
-            </Button>
+            {editable ? (
+              <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                <PencilIcon data-icon="inline-start" />
+                편집
+              </Button>
+            ) : null}
           </div>
         </SettingRow>
         <SettingRow title="부여 방식">
@@ -183,6 +197,16 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
             <Badge variant="secondary">DPoP {client.dpop ? '필수' : '사용 안 함'}</Badge>
           </div>
         </SettingRow>
+        {client.confidential ? (
+          <SettingRow title="클라이언트 인증 방식">
+            <Badge variant="secondary">{AUTH_METHOD_LABELS[client.tokenEndpointAuthMethod ?? ''] ?? client.tokenEndpointAuthMethod ?? '알 수 없음'}</Badge>
+          </SettingRow>
+        ) : null}
+        {client.resources?.length ? (
+          <SettingRow title="리소스 주소">
+            <ValueList values={client.resources} />
+          </SettingRow>
+        ) : null}
         {client.applicationType === 'service' ? (
           <SettingRow title="범위">
             <ValueList values={client.scopes} />
@@ -194,6 +218,10 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
             </SettingRow>
             <SettingRow title="로그아웃 리다이렉트 주소">
               <ValueList values={client.postLogoutRedirectUris} />
+            </SettingRow>
+            <SettingRow title="백채널 로그아웃 주소">
+              <ValueList values={client.backchannelLogoutUri ? [client.backchannelLogoutUri] : []} />
+              {client.backchannelLogoutUri && client.backchannelLogoutSessionRequired ? <p className="text-[13px] text-ink-2">로그아웃 토큰에 세션 ID를 넣어요.</p> : null}
             </SettingRow>
             <SettingRow title="받을 수 있는 정보">
               <div className="flex flex-wrap gap-1.5">
@@ -208,24 +236,11 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
         )}
       </Section>
 
-      <Section title="앱에 알려 줄 주소">
-        {discovery.isPending ? (
-          <div className="py-5">
-            <Skeleton className="h-24 rounded-md" />
-          </div>
-        ) : (
-          endpoints
-            .filter(([, value]) => value)
-            .map(([label, value]) => (
-              <SettingRow key={label} title={label}>
-                <CopyField label={label} value={value!} />
-              </SettingRow>
-            ))
-        )}
-        <SettingRow title="디스커버리 문서" description="대부분의 라이브러리는 이 주소 하나로 위 값을 자동으로 읽어요.">
-          <CopyField label="디스커버리 문서" value={`${oidcIss}/.well-known/openid-configuration`} />
-        </SettingRow>
-      </Section>
+      {!builtIn && can('GET', `/api/admin/oauth-client-security/${client.clientId}`) ? (
+        <OidcSecuritySection client={client} editable={can('PUT', `/api/admin/oauth-client-security/${client.clientId}`)} />
+      ) : null}
+
+      <WorkpassAddresses slug={slug} protocol="oidc" service={client.applicationType === 'service'} />
 
       <OidcEditDialog
         open={editing}
@@ -256,9 +271,24 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <SecretDialog created={rotated ? { clientId: client.clientId, secret: rotated } : null} onClose={() => setRotated(null)} />
+      <SecretDialog clientId={client.clientId} secret={rotated} onClose={() => setRotated(null)} />
     </div>
   )
+}
+
+/** A long form in a dialog: the title and the buttons stay, the fields between them scroll. */
+const EDIT_DIALOG = 'top-[5svh] flex max-h-[90svh] flex-col overflow-hidden sm:max-w-3xl max-sm:top-auto'
+
+/** Moves to the first field that has to be fixed whenever there is a new one. */
+function useFirstProblem(found: FieldProblem[]) {
+  const root = useRef<HTMLDivElement>(null)
+  const count = useRef(0)
+  useEffect(() => {
+    // Fixing one of several does not move the person on to the next while they type.
+    if (found[0] && count.current === 0) focusField(root.current, found[0])
+    count.current = found.length
+  }, [found])
+  return root
 }
 
 function OidcEditDialog({
@@ -276,7 +306,7 @@ function OidcEditDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className={EDIT_DIALOG}>
         {open ? <OidcEditForm key={client.clientId} slug={slug} client={client} onClose={() => onOpenChange(false)} onSaved={onSaved} /> : null}
       </DialogContent>
     </Dialog>
@@ -295,6 +325,8 @@ function OidcEditForm({
 }) {
   const [draft, setDraft] = useState<OidcDraft>(() => draftFromClient(client))
   const [failure, setFailure] = useState<string | null>(null)
+  const [found, setFound] = useState<FieldProblem[]>([])
+  const fields = useFirstProblem(found)
   const save = useMutation({
     mutationFn: () =>
       apiFetch(`/api/admin/oidc-clients/${client.clientId}`, {
@@ -306,7 +338,11 @@ function OidcEditForm({
       await onSaved()
       onClose()
     },
-    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했어요.')),
+    onError: (cause: unknown) => {
+      const problem = cause instanceof ApiError ? oidcServerProblem(cause.message) : null
+      if (problem) setFound([problem])
+      else setFailure(explain(cause, '저장하지 못했어요.'))
+    },
   })
   return (
     <>
@@ -314,8 +350,16 @@ function OidcEditForm({
         <DialogTitle>클라이언트 설정 편집</DialogTitle>
         <DialogDescription>{CLIENT_TYPE_LABELS[client.applicationType]}의 유형은 바꿀 수 없어요.</DialogDescription>
       </DialogHeader>
-      <div className="divide-y">
-        <OidcFields type={client.applicationType} draft={draft} onChange={setDraft} />
+      <div ref={fields} className="relative -mx-1 min-h-0 divide-y overflow-y-auto px-1">
+        <OidcFields
+          type={client.applicationType}
+          draft={draft}
+          onChange={(next) => {
+            setDraft(next)
+            if (found.length) setFound(oidcProblems(client.applicationType, next))
+          }}
+          problems={byField(found)}
+        />
       </div>
       {failure ? (
         <Alert variant="destructive">
@@ -329,12 +373,10 @@ function OidcEditForm({
         <Button
           disabled={save.isPending}
           onClick={() => {
-            const problem = oidcDraftProblem(client.applicationType, draft)
-            if (problem) setFailure(problem)
-            else {
-              setFailure(null)
-              save.mutate()
-            }
+            const problems = oidcProblems(client.applicationType, draft)
+            setFound(problems)
+            setFailure(null)
+            if (!problems.length) save.mutate()
           }}
         >
           {save.isPending ? <Spinner data-icon="inline-start" /> : null}
@@ -347,70 +389,59 @@ function OidcEditForm({
 
 function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
   const queryClient = useQueryClient()
+  const { can } = useAdminAccess()
+  const editable = can('PUT', `/api/admin/applications/${slug}/integration`)
   const [editing, setEditing] = useState(false)
   const saml = data.saml
-  const endpoints = data.endpoints ?? {}
   return (
     <div className="flex flex-col gap-6">
-      <Section title="이 시스템의 정보 (앱에 입력)">
-        <SettingRow title="메타데이터 주소" description="앱이 지원하면 이 주소 하나로 아래 값을 모두 읽어요.">
-          <CopyField label="메타데이터 주소" value={endpoints.metadata ?? ''} />
-          <div>
-            <Button asChild variant="outline" size="sm">
-              <a href={endpoints.metadata} target="_blank" rel="noreferrer">
-                <ExternalLinkIcon data-icon="inline-start" />
-                메타데이터 열기
-              </a>
-            </Button>
-          </div>
-        </SettingRow>
-        <SettingRow title="로그인 주소 (SSO)">
-          <CopyField label="로그인 주소" value={endpoints.sso ?? ''} />
-        </SettingRow>
-        <SettingRow title="로그아웃 주소 (SLO)" description="앱에서 로그아웃하면 이 주소로 알려요.">
-          <CopyField label="로그아웃 주소" value={endpoints.slo ?? ''} />
-        </SettingRow>
-        <SettingRow title="로그인 시작 주소" description="이 주소를 열면 WorkPass가 로그인을 시작해 앱으로 바로 들어가요. 실행 주소를 비워 두면 포털 타일도 이 주소를 써요.">
-          <CopyField label="로그인 시작 주소" value={endpoints.login ?? ''} />
-        </SettingRow>
-      </Section>
+      <WorkpassAddresses slug={slug} protocol="saml" />
       <Section title="앱의 정보">
         {saml ? (
           <>
             <SettingRow title="엔티티 ID">
               <CopyField label="엔티티 ID" value={saml.entityId} />
-              <div>
-                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                  <PencilIcon data-icon="inline-start" />
-                  편집
-                </Button>
-              </div>
             </SettingRow>
-            <SettingRow title="ACS 주소" description={saml.acsUrls.length > 1 ? '첫 번째 주소를 기본으로 써요.' : undefined}>
-              {saml.acsUrls.map((url, index) => (
-                <CopyField key={url} label={saml.acsUrls.length > 1 ? `ACS 주소 ${index + 1}` : 'ACS 주소'} value={url} />
-              ))}
+            <SettingRow title="기본 ACS 주소">
+              <CopyField label="기본 ACS 주소" value={saml.acsUrl} />
             </SettingRow>
-            <SettingRow title="앱의 로그아웃 주소">
-              {saml.sloUrl ? <CopyField label="앱의 로그아웃 주소" value={saml.sloUrl} /> : <span className="text-sm text-ink-2">없음</span>}
+            {saml.acsUrls && saml.acsUrls.length > 1 ? (
+              <SettingRow title="추가 ACS 주소">
+                <ValueList values={saml.acsUrls.filter((url) => url !== saml.acsUrl)} />
+              </SettingRow>
+            ) : null}
+            <SettingRow title="로그아웃 주소">
+              {saml.sloUrl ? <CopyField label="로그아웃 주소" value={saml.sloUrl} /> : <span className="text-sm text-ink-2">없음</span>}
             </SettingRow>
             <SettingRow title="NameID 형식">
-              <div>
-                <Badge variant="secondary">{NAME_ID_LABELS[saml.nameIdFormat]}</Badge>
-              </div>
+              <Badge variant="outline">{SAML_NAME_ID_LABELS[saml.nameIdFormat ?? 'emailAddress']}</Badge>
             </SettingRow>
-            <SettingRow title="로그인 요청 서명">
-              <div>
-                <Badge variant="secondary">{saml.wantAuthnRequestsSigned ? '서명된 요청만 받음' : '서명 없는 요청도 받음'}</Badge>
-              </div>
+            <SettingRow title="로그인 요청 서명 확인">
+              <Badge variant="secondary">{saml.wantAuthnRequestsSigned !== false ? '요청 서명 필수' : '서명 없는 요청 허용'}</Badge>
             </SettingRow>
             <SettingRow title="서명 인증서">
-              {saml.signingCertificate ? (
-                <Textarea aria-label="서명 인증서" readOnly rows={4} className="rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
+              {saml.signingCertificate.trim() ? (
+                <Textarea aria-label="서명 인증서" readOnly rows={4} className="max-h-48 rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
               ) : (
-                <span className="text-sm text-ink-2">없음</span>
+                <span className="text-sm text-ink-2">등록된 인증서가 없어요.</span>
               )}
             </SettingRow>
+            {saml.encryptAssertions !== undefined ? (
+              <SettingRow title="로그인 응답 암호화" description="응답에 담긴 사용자 정보를 앱만 읽을 수 있게 암호화해요.">
+                <Badge variant="secondary">{saml.encryptAssertions ? '사용' : '사용 안 함'}</Badge>
+                {saml.encryptionCertificate?.trim() ? (
+                  <Textarea aria-label="암호화 인증서" readOnly rows={4} className="max-h-48 rounded-md border-transparent bg-tint font-mono text-xs" value={saml.encryptionCertificate} />
+                ) : null}
+              </SettingRow>
+            ) : null}
+            {editable ? (
+              <div className="py-4">
+                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                  <PencilIcon data-icon="inline-start" />
+                  앱의 정보 편집
+                </Button>
+              </div>
+            ) : null}
           </>
         ) : (
           <SettingRow title="서비스 제공자">
@@ -419,12 +450,11 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
         )}
       </Section>
       {saml ? <SamlAttributesPanel slug={slug} /> : null}
-      {saml ? (
+      {saml && editing ? (
         <SamlEditDialog
-          open={editing}
-          onOpenChange={setEditing}
           slug={slug}
-          saml={saml}
+          provider={saml}
+          onClose={() => setEditing(false)}
           onSaved={() => queryClient.invalidateQueries({ queryKey: integrationKey(slug) })}
         />
       ) : null}
@@ -432,77 +462,92 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
   )
 }
 
-function SamlEditDialog({ open, onOpenChange, ...form }: { open: boolean; onOpenChange: (open: boolean) => void; slug: string; saml: SamlSettings; onSaved: () => unknown }) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
-        {open ? <SamlEditForm {...form} onClose={() => onOpenChange(false)} /> : null}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function SamlEditForm({ slug, saml, onClose, onSaved }: { slug: string; saml: SamlSettings; onClose: () => void; onSaved: () => unknown }) {
-  const [draft, setDraft] = useState<SamlDraft>(() => samlDraftFrom(saml))
-  const [failure, setFailure] = useState<string | null>(null)
+function SamlEditDialog({
+  slug,
+  provider,
+  onClose,
+  onSaved,
+}: {
+  slug: string
+  provider: SamlProvider
+  onClose: () => void
+  onSaved: () => unknown
+}) {
+  const [draft, setDraft] = useState(() => samlDraftFromProvider(provider))
+  const [importing, setImporting] = useState(false)
+  const [found, setFound] = useState<FieldProblem[]>([])
+  const fields = useFirstProblem(found)
   const save = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, { method: 'PUT', body: JSON.stringify(samlBody(draft)) }),
+    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, {
+      method: 'PUT',
+      body: JSON.stringify(normalizeSamlDraft(draft)),
+    }),
     onSuccess: async () => {
       toast.success('SAML 설정을 저장했어요.')
       await onSaved()
       onClose()
     },
-    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했어요.')),
+    onError: (cause: unknown) => {
+      const problem = cause instanceof ApiError ? samlServerProblem(cause.message) : null
+      if (problem) setFound([problem])
+    },
   })
+  const busy = importing || save.isPending
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>SAML 설정 편집</DialogTitle>
-        <DialogDescription>엔티티 ID는 바꿀 수 없어요. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
-      </DialogHeader>
-      <div className="divide-y">
-        <SamlFields draft={draft} onChange={setDraft} registered={saml.entityId} />
-      </div>
-      {failure ? (
-        <Alert variant="destructive">
-          <AlertDescription>{failure}</AlertDescription>
-        </Alert>
-      ) : null}
-      <DialogFooter>
-        <Button variant="outline" onClick={onClose} disabled={save.isPending}>
-          취소
-        </Button>
-        <Button
-          disabled={save.isPending}
-          onClick={() => {
-            const problem = samlDraftProblem(draft)
-            setFailure(problem)
-            if (!problem) save.mutate()
-          }}
-        >
-          {save.isPending ? <Spinner data-icon="inline-start" /> : null}
-          저장
-        </Button>
-      </DialogFooter>
-    </>
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className={EDIT_DIALOG}>
+        <DialogHeader>
+          <DialogTitle>SAML 설정 편집</DialogTitle>
+          <DialogDescription>앱의 메타데이터를 불러오거나 설정을 직접 수정할 수 있어요.</DialogDescription>
+        </DialogHeader>
+        <div ref={fields} className="relative -mx-1 min-h-0 divide-y overflow-y-auto px-1">
+          <SamlFields
+            draft={draft}
+            setDraft={(next) => {
+              setDraft(next)
+              // What the server refused was about the old values.
+              save.reset()
+              if (found.length) setFound(samlProblems(next))
+            }}
+            pending={save.isPending}
+            importing={importing}
+            setImporting={setImporting}
+            editing
+            problems={byField(found)}
+          />
+        </div>
+        {save.error && !found.length ? (
+          <Alert variant="destructive">
+            <AlertDescription>{explain(save.error, '저장하지 못했어요.')}</AlertDescription>
+          </Alert>
+        ) : null}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={busy}>취소</Button>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              const problems = samlProblems(draft)
+              setFound(problems)
+              if (!problems.length) save.mutate()
+            }}
+          >
+            {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+            저장
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
 function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
   const queryClient = useQueryClient()
+  const { can } = useAdminAccess()
   const [editing, setEditing] = useState(false)
   const party = data.wsfed
-  const endpoints = data.endpoints ?? {}
   return (
     <div className="flex flex-col gap-6">
-      <Section title="이 시스템의 정보 (앱에 입력)">
-        <SettingRow title="메타데이터 주소">
-          <CopyField label="메타데이터 주소" value={endpoints.metadata ?? ''} />
-        </SettingRow>
-        <SettingRow title="로그인 주소">
-          <CopyField label="로그인 주소" value={endpoints.signin ?? ''} />
-        </SettingRow>
-      </Section>
+      <WorkpassAddresses slug={slug} protocol="wsfed" />
       <Section title="앱의 정보">
         {party ? (
           <>
@@ -511,12 +556,14 @@ function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
             </SettingRow>
             <SettingRow title="회신 주소">
               <CopyField label="회신 주소" value={party.replyUrl} />
-              <div>
-                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                  <PencilIcon data-icon="inline-start" />
-                  편집
-                </Button>
-              </div>
+              {can('PUT', `/api/admin/applications/${slug}/integration`) ? (
+                <div>
+                  <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                    <PencilIcon data-icon="inline-start" />
+                    편집
+                  </Button>
+                </div>
+              ) : null}
             </SettingRow>
           </>
         ) : (
@@ -525,13 +572,11 @@ function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
           </SettingRow>
         )}
       </Section>
-      {party ? (
-        <ProviderEditDialog
-          open={editing}
-          onOpenChange={setEditing}
+      {party && editing ? (
+        <WsfedEditDialog
           slug={slug}
-          title="WS-Fed 설정 편집"
-          fields={[{ key: 'replyUrl', label: '회신 주소', value: party.replyUrl }]}
+          replyUrl={party.replyUrl}
+          onClose={() => setEditing(false)}
           onSaved={() => queryClient.invalidateQueries({ queryKey: integrationKey(slug) })}
         />
       ) : null}
@@ -539,70 +584,58 @@ function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
   )
 }
 
-type EditableField = { key: string; label: string; value: string }
-
-function ProviderEditDialog({
-  open,
-  onOpenChange,
-  slug,
-  title,
-  fields,
-  onSaved,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  slug: string
-  title: string
-  fields: EditableField[]
-  onSaved: () => unknown
-}) {
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((field) => [field.key, field.value])))
+function WsfedEditDialog({ slug, replyUrl, onClose, onSaved }: { slug: string; replyUrl: string; onClose: () => void; onSaved: () => unknown }) {
+  const [value, setValue] = useState(replyUrl)
   const [failure, setFailure] = useState<string | null>(null)
   const save = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, { method: 'PUT', body: JSON.stringify(values) }),
+    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, { method: 'PUT', body: JSON.stringify({ replyUrl: value.trim() }) }),
     onSuccess: async () => {
-      toast.success('저장했어요.')
+      toast.success('회신 주소를 저장했어요.')
       await onSaved()
-      onOpenChange(false)
+      onClose()
     },
     onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했어요.')),
   })
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (next) {
-          setValues(Object.fromEntries(fields.map((field) => [field.key, field.value])))
-          setFailure(null)
-        }
-        if (!save.isPending) onOpenChange(next)
-      }}
-    >
+    <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>WS-Fed 설정 편집</DialogTitle>
           <DialogDescription>Realm은 바꿀 수 없어요. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-4">
-          {fields.map((field) => (
-            <div key={field.key} className="flex flex-col gap-1.5">
-              <label htmlFor={`edit-${field.key}`} className="text-sm font-medium text-ink">
-                {field.label}
-              </label>
-              <Input id={`edit-${field.key}`} autoComplete="off" spellCheck={false} value={values[field.key] ?? ''} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} />
-            </div>
-          ))}
-        </div>
-        {failure ? (
-          <Alert variant="destructive">
-            <AlertDescription>{failure}</AlertDescription>
-          </Alert>
-        ) : null}
+        <form
+          id="wsfed-edit"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault()
+            const problem = replyUrlProblem(value)
+            setFailure(problem)
+            if (!problem) save.mutate()
+          }}
+        >
+          <Field>
+            <FieldLabel htmlFor="wsfed-reply">회신 주소</FieldLabel>
+            <Input
+              id="wsfed-reply"
+              type="url"
+              autoComplete="off"
+              spellCheck={false}
+              value={value}
+              aria-invalid={Boolean(failure)}
+              onChange={(event) => {
+                setFailure(null)
+                setValue(event.target.value)
+              }}
+            />
+            <FieldDescription>로그인 결과를 받는 앱의 HTTPS 주소(wreply)예요.</FieldDescription>
+            <FieldError>{failure}</FieldError>
+          </Field>
+        </form>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={save.isPending}>
+          <Button variant="outline" onClick={onClose} disabled={save.isPending}>
             취소
           </Button>
-          <Button disabled={save.isPending} onClick={() => save.mutate()}>
+          <Button type="submit" form="wsfed-edit" disabled={save.isPending}>
             {save.isPending ? <Spinner data-icon="inline-start" /> : null}
             저장
           </Button>

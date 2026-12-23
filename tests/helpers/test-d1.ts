@@ -3,14 +3,14 @@ import { Database } from "bun:sqlite";
 /**
  * Minimal async D1-style adapter over bun:sqlite for tests: only the surface
  * this codebase uses (prepare().bind().run/first/all, batch, meta.changes).
- * Batch runs sequentially, not in a real transaction — statements under test
- * must rely on guarded SQL, not on adapter atomicity.
+ * Batch runs sequentially inside one transaction, matching D1 atomicity.
  */
 export class TestD1 {
   readonly inner: Database;
 
   constructor(filename = ":memory:") {
     this.inner = new Database(filename);
+    this.inner.exec("PRAGMA foreign_keys = ON;");
   }
 
   prepare(sql: string) {
@@ -38,8 +38,15 @@ export class TestD1 {
 
   async batch<T>(statements: Array<{ run: () => Promise<T> }>): Promise<T[]> {
     const results: T[] = [];
-    for (const statement of statements) results.push(await statement.run());
-    return results;
+    this.inner.exec("BEGIN");
+    try {
+      for (const statement of statements) results.push(await statement.run());
+      this.inner.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.inner.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   exec(sql: string): void {

@@ -16,7 +16,8 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/co
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
+import { koreanText } from '@/lib/governance'
 import { TARGET_INFO, type BindingTarget, type Policy } from '@/lib/policies'
 import { useNotificationRules } from './notification-rules'
 
@@ -59,7 +60,7 @@ export function BindingDialog({
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: ['admin', 'policy-bindings'] })
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '연결하지 못했어요.'),
+    onError: (cause: unknown) => setFailure(koreanText(cause, '연결하지 못했어요. 대상을 확인해 주세요.')),
   })
 
   function changeTarget(next: BindingTarget) {

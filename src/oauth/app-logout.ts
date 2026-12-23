@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
 import { isSafeBackchannelUri } from "./backchannel-uri";
+import { signJWT } from "better-auth/plugins/jwt";
 
 export type LogoutStatus = "sent" | "failed" | "not_supported";
 export type LogoutApp = { clientId: string; applicationName: string; status: LogoutStatus; httpStatus?: number };
@@ -20,11 +21,12 @@ export async function appSessionSnapshot(env: Env, userId: string) {
     UNION ALL SELECT clientId, createdAt, sessionId, expiresAt FROM "oauthRefreshToken" WHERE userId = ? AND revoked IS NULL`)
     .bind(userId, userId).all<TokenRow & { expiresAt: string | number }>();
   const active = tokens.results.filter((row) => time(row.expiresAt) > Date.now());
+  const consent = await env.DB.prepare('SELECT DISTINCT clientId FROM "oauthConsent" WHERE userId = ?').bind(userId).all<{ clientId: string }>();
   const clients = await env.DB.prepare(`SELECT c.clientId, c.name, c.backchannelLogoutUri, c.backchannelLogoutSessionRequired,
     (SELECT slug FROM applications a WHERE a.protocol = 'oidc' AND a.binding = c.clientId ORDER BY slug LIMIT 1) AS slug,
     COALESCE((SELECT name FROM applications a WHERE a.protocol = 'oidc' AND a.binding = c.clientId ORDER BY slug LIMIT 1), c.name, c.clientId) AS applicationName
     FROM "oauthClient" c`).all<Client>();
-  return { active, clients: clients.results };
+  return { active, consent: consent.results.map((row) => row.clientId), clients: clients.results };
 }
 
 export function presentSessions(snapshot: Awaited<ReturnType<typeof appSessionSnapshot>>) {
@@ -55,7 +57,7 @@ export async function logoutUserFromApps(env: Env, userId: string, options: {
     const results = await env.DB.batch(statements);
     const revokedTokens = (results[0]?.meta.changes ?? 0) + (results[1]?.meta.changes ?? 0);
     const clients = snapshot.clients.filter((c) => (!options.clientId || c.clientId === options.clientId) &&
-      (snapshot.active.some((t) => t.clientId === c.clientId) || (options.clientId && options.forgetConsent)));
+      (snapshot.active.some((t) => t.clientId === c.clientId) || snapshot.consent?.includes(c.clientId) || (options.clientId && options.forgetConsent)));
     const apps = await Promise.all(clients.map(async (client): Promise<LogoutApp> => {
       const base = { clientId: client.clientId, applicationName: client.applicationName };
       if (!client.backchannelLogoutUri) return { ...base, status: "not_supported" };
@@ -69,14 +71,16 @@ export async function logoutUserFromApps(env: Env, userId: string, options: {
         let status = 200;
         for (const sid of targets) {
           const iat = Math.floor(Date.now() / 1000);
-          const signed = await createAuth(env).api.signJWT({ body: { payload: {
+          const auth = createAuth(env);
+          const signingContext = { context: await auth.$context } as Parameters<typeof signJWT>[0];
+          const token = await signJWT(signingContext, { header: { typ: "logout+jwt" }, options: { jwks: { keyPairConfig: { alg: "ES256" }, keyPairConfigs: [{ alg: "RS256" }] } }, payload: {
             iss: `${new URL(env.AUTH_BASE_URL).origin}/api/auth`, aud: client.clientId, sub: userId,
             iat, exp: iat + 300, jti: crypto.randomUUID(),
             events: { "http://schemas.openid.net/event/backchannel-logout": {} }, ...(sid ? { sid } : {}),
-          } } });
+          } });
           const response = await fetch(client.backchannelLogoutUri, { method: "POST", redirect: "error",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ logout_token: signed.token }), signal: AbortSignal.timeout(5000) });
+            body: new URLSearchParams({ logout_token: token }), signal: AbortSignal.timeout(5000) });
           status = response.status;
           if (!response.ok) return { ...base, status: "failed", httpStatus: status };
         }

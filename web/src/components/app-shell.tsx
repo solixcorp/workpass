@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { toast } from 'sonner'
 import { setTheme, useThemeChoice, type ThemeChoice } from '@/lib/theme'
 import {
   ActivityIcon,
@@ -55,12 +56,15 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
-import { authClient, isAdministrator } from '@/lib/auth-client'
+import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
+import { ProgressiveProfileBannerOrDialog } from '@/features/me/progressive-profile-dialog'
 import { apiFetch } from '@/lib/api'
 import { accountsQuery, membershipsQuery } from '@/lib/accounts'
+import { pendingCertificationsQuery } from '@/lib/certifications'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
+import { signOutEverywhere, signOutSteps } from '@/lib/sign-out'
 import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
 import { ListGestures } from '@/components/list-gestures'
@@ -145,7 +149,7 @@ export function AppShell() {
   const { data: profile } = useQuery(myProfileQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const admin = isAdministrator(session)
+  const admin = canOpenAdminConsole(session)
   const user = session?.user
   const themeChoice = useThemeChoice()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -159,16 +163,19 @@ export function AppShell() {
   const overview = useQuery({
     queryKey: ['admin', 'overview'],
     queryFn: () => apiFetch<{ tasks: Array<{ count: number; to: string; severity: 'high' | 'normal' }> }>('/api/admin/overview'),
-    enabled: admin,
+    enabled: canViewAdminNavPath(session, '/admin'),
     staleTime: 30_000,
   })
   // With one company there is nothing to choose or manage: the pages of organizations come up once there are some.
   // Until then the settings page leads to them, and an invitation to its own address.
   const memberships = useQuery({ ...membershipsQuery, enabled: Boolean(session), staleTime: 30_000 })
-  const organizations = useQuery({ ...accountsQuery, enabled: admin })
+  const organizations = useQuery({ ...accountsQuery, enabled: canViewAdminNavPath(session, '/admin/accounts') })
   const portalNav = (memberships.data?.accounts.length ?? 0) > 1 ? PORTAL_NAV : PORTAL_NAV.filter((item) => item.to !== '/accounts')
-  const adminNav = organizations.data?.accounts.length || organizations.isError ? ADMIN_NAV : ADMIN_NAV.filter((item) => item.to !== '/admin/accounts')
-  const portalCounts: NavCounts = reviews.data?.length ? { '/requests': { count: reviews.data.length } } : {}
+  const adminNav = ADMIN_NAV.filter((item) => canViewAdminNavPath(session, item.to) && (item.to !== '/admin/accounts' || organizations.data?.accounts.length || organizations.isError))
+  // Access reviews and staged approvals wait on the same page.
+  const inbox = useQuery({ ...pendingCertificationsQuery, enabled: Boolean(session) })
+  const waiting = (reviews.data?.length ?? 0) + (inbox.data ?? 0)
+  const portalCounts: NavCounts = waiting ? { '/requests': { count: waiting } } : {}
   const adminCounts: NavCounts = {}
   for (const task of overview.data?.tasks ?? []) {
     // Only what waits on a decision; a count beside 사용자 would read as the number of users.
@@ -181,8 +188,22 @@ export function AppShell() {
     document.title = title ? `${title} · WorkPass` : 'WorkPass'
   }, [pathname])
 
+  const leaving = useRef(false)
   async function signOut() {
-    await authClient.signOut()
+    if (leaving.current) return
+    leaving.current = true
+    // Usually too quick to need a word; the apps that are told as well can take a moment.
+    const slow = setTimeout(() => toast('로그아웃하고 있어요.', { id: 'sign-out', duration: Infinity }), 800)
+    try {
+      await signOutEverywhere(signOutSteps(queryClient))
+    } catch {
+      toast.error('로그아웃하지 못했어요. 연결을 확인하고 다시 시도하세요.', { id: 'sign-out', duration: 6000 })
+      return
+    } finally {
+      clearTimeout(slow)
+      leaving.current = false
+    }
+    toast.dismiss('sign-out')
     queryClient.clear()
     await navigate({ to: '/login', replace: true })
   }
@@ -267,6 +288,7 @@ export function AppShell() {
         </header>
         <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
+          <ProgressiveProfileBannerOrDialog />
           {/* Keyed by the path so each page fades and rises in on navigation, as in Obelisk. */}
           <div key={pathname} className="route-in flex min-w-0 flex-1 flex-col">
             <Outlet />

@@ -21,8 +21,8 @@ import type { Env } from "../env";
 import { createAuth } from "./config";
 import { insertAuditEvent } from "../audit/store";
 import { auditAuthRequest } from "../audit/auth-middleware";
+import { decodeBase64Url, rebuildRequest } from "./routes";
 import { reportRequestFailure } from "../audit/request-context";
-import { rebuildRequest } from "./routes";
 import { authorizeAnswerFor } from "../pages/sign-in";
 import { WORKPASS_CALLBACK_PATH, WORKPASS_SCOPES, workpassClientId, workpassRedirectUri } from "./workpass";
 
@@ -44,7 +44,8 @@ function randomToken(bytes = 32): string {
 
 /** Same-origin in-app path only; anything else collapses to the portal root. */
 export function safePath(value: string | undefined): string {
-  return value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") && value.length <= 512
+  return value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") &&
+    value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value)
     ? value
     : "/";
 }
@@ -54,15 +55,23 @@ function cookieAttributes(env: Env, maxAge: number): string {
   return `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
-function readCookie(context: Context<{ Bindings: Env }>): { s: string; v: string; r: string } | null {
+function cookieKey(env: Env) {
+  return crypto.subtle.importKey("raw", encoder.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+async function readCookie(context: Context<{ Bindings: Env }>) {
   const header = context.req.header("cookie") ?? "";
   const match = header.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE_NAME}=`));
   if (!match) return null;
   try {
-    const padded = match.slice(COOKIE_NAME.length + 1).replace(/-/g, "+").replace(/_/g, "/");
-    const parsed = JSON.parse(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "="))) as Record<string, unknown>;
-    if (typeof parsed.s === "string" && typeof parsed.v === "string" && typeof parsed.r === "string") {
-      return { s: parsed.s, v: parsed.v, r: parsed.r };
+    const value = match.slice(COOKIE_NAME.length + 1);
+    if (!/^[\w-]+\.[\w-]{43}$/.test(value)) return null;
+    const [payload, signature] = value.split(".");
+    const bytes = decodeBase64Url(signature);
+    if (base64Url(bytes) !== signature || !await crypto.subtle.verify("HMAC", await cookieKey(context.env), bytes, encoder.encode(payload))) return null;
+    const parsed = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload))) as Record<string, unknown>;
+    if (typeof parsed.s === "string" && typeof parsed.v === "string" && typeof parsed.r === "string" && typeof parsed.n === "string" && parsed.n) {
+      return { s: parsed.s, v: parsed.v, r: parsed.r, n: parsed.n };
     }
   } catch {
     // Fall through: a malformed cookie is simply "no flow in progress".
@@ -70,14 +79,13 @@ function readCookie(context: Context<{ Bindings: Env }>): { s: string; v: string
   return null;
 }
 
-function decodeJwtSubject(idToken: unknown): string | null {
+function decodeJwtSubject(idToken: unknown, nonce: string): string | null {
   if (typeof idToken !== "string") return null;
   const payload = idToken.split(".")[1];
   if (!payload) return null;
   try {
-    const padded = payload.replace(/-/g, "+").replace(/_/g, "/");
-    const claims = JSON.parse(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "="))) as { sub?: unknown };
-    return typeof claims.sub === "string" ? claims.sub : null;
+    const claims = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload))) as { sub?: unknown; nonce?: unknown };
+    return claims.nonce === nonce && typeof claims.sub === "string" ? claims.sub : null;
   } catch {
     return null;
   }
@@ -101,6 +109,7 @@ async function audit(env: Env, userId: string | null, outcome: "success" | "fail
 workpassRoutes.get("/auth/login", async (context) => {
   const origin = new URL(context.env.AUTH_BASE_URL).origin;
   const state = randomToken(24);
+  const nonce = randomToken(24);
   const verifier = randomToken(32);
   const challenge = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))));
   const returnTo = safePath(context.req.query("redirect"));
@@ -111,7 +120,7 @@ workpassRoutes.get("/auth/login", async (context) => {
     ["client_id", await workpassClientId(context.env)],
     ["code_challenge", challenge],
     ["code_challenge_method", "S256"],
-    ["nonce", randomToken(24)],
+    ["nonce", nonce],
     ["redirect_uri", workpassRedirectUri(context.env)],
     ["response_type", "code"],
     ["state", state],
@@ -124,8 +133,9 @@ workpassRoutes.get("/auth/login", async (context) => {
     .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
     .join("&")}`;
 
-  const cookieValue = btoa(JSON.stringify({ s: state, v: verifier, r: returnTo }))
-    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  const payload = base64Url(encoder.encode(JSON.stringify({ s: state, v: verifier, r: returnTo, n: nonce })));
+  const signature = await crypto.subtle.sign("HMAC", await cookieKey(context.env), encoder.encode(payload));
+  const cookieValue = `${payload}.${base64Url(new Uint8Array(signature))}`;
   const headers = new Headers({
     Location: authorize,
     "Cache-Control": "no-store",
@@ -151,7 +161,7 @@ workpassRoutes.get(WORKPASS_CALLBACK_PATH, async (context) => {
     return new Response(null, { status: 302, headers });
   };
 
-  const flow = readCookie(context);
+  const flow = await readCookie(context);
   const code = context.req.query("code");
   const state = context.req.query("state");
   if (!flow || !code || !state || state !== flow.s || code.length > 512) return fail(null);
@@ -185,7 +195,7 @@ workpassRoutes.get(WORKPASS_CALLBACK_PATH, async (context) => {
 
   const tokens = await tokenResponse.json().catch(() => ({})) as { id_token?: unknown };
   // A code minted for someone else's session must never log this browser in.
-  if (decodeJwtSubject(tokens.id_token) !== session.user.id) {
+  if (decodeJwtSubject(tokens.id_token, flow.n) !== session.user.id) {
     reportRequestFailure(undefined, "oauth_callback_invalid_response");
     return fail(session.user.id);
   }

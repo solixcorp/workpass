@@ -26,7 +26,6 @@ import {
   listAccountMembers,
   listAccounts,
   markAccountInvitationDelivered,
-  removeAccountMember,
   revokeAccountInvitation,
   revokeInvitationById,
   reissueInvitation,
@@ -546,8 +545,16 @@ accountAdminRoutes.delete("/accounts/:id/members/:userId", async (context) => {
         targetUserId: userId,
       };
     }
-    const removed = await removeAccountMember(context.env, accountId, userId);
-    if (!removed) {
+    const removed = await context.env.DB.batch([
+      ...["oauthAccessToken", "oauthRefreshToken", "oauthConsent"].map((table) => context.env.DB.prepare(
+        `DELETE FROM "${table}" WHERE "userId" = ? AND EXISTS (SELECT 1 FROM account_members WHERE account_id = ? AND user_id = ?)
+         AND "clientId" IN (SELECT substr(subject, 6) FROM app_access_policies WHERE required_account = ? AND subject LIKE 'oidc:%'
+           UNION SELECT a.binding FROM applications a JOIN account_applications aa ON aa.application_id = a.id WHERE aa.account_id = ? AND a.protocol = 'oidc' AND a.binding IS NOT NULL)`,
+      ).bind(userId, accountId, userId, accountId, accountId)),
+      context.env.DB.prepare("DELETE FROM account_members WHERE account_id = ? AND user_id = ?").bind(accountId, userId),
+      context.env.DB.prepare("DELETE FROM account_session_contexts WHERE account_id = ? AND user_id = ?").bind(accountId, userId),
+    ]);
+    if (!removed[3]?.meta.changes) {
       return { response: Response.json({ error: "Membership not found" }, { status: 404 }), actorUserId: actor.userId };
     }
     return { response: Response.json({ deleted: true }), actorUserId: actor.userId, targetUserId: userId };

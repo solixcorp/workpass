@@ -1,32 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { ChevronLeftIcon, PencilIcon, ShieldCheckIcon, Trash2Icon } from 'lucide-react'
+import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
+import { ChevronLeftIcon, PencilIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ApiError, apiFetch } from '@/lib/api'
 import { deleteMessage, type DeleteResult } from '@/lib/application-delete'
-import { PROTOCOL_LABELS } from '@/lib/integrations'
+import { appCapabilities, canHoldRules, gateSubject, integrationQuery, PROTOCOL_LABELS } from '@/lib/integrations'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import { AppPolicyDialog } from '../app-policy-dialog'
 import { ApplicationEditDialog, type EditableApplication } from '../application-edit-dialog'
 import { AssignmentPanel } from './assignment-panel'
+import { DeleteButton } from './delete-button'
 import { EntitlementsPanel } from './entitlements-panel'
 import { ProvisioningPanel } from './provisioning-panel'
 import { SignOnPanel } from './sign-on-panel'
@@ -37,12 +29,16 @@ type AdminApplication = EditableApplication & {
   categoryGroup: string | null
 }
 
-/** One app: its state, its sign-in connection, and who may open it. */
+const TABS = ['sign-on', 'assignments', 'entitlements', 'provisioning'] as const
+export type AppTab = (typeof TABS)[number]
 
+/** One app: its state, its sign-in connection, and who may open it. The open tab is in the address (`#provisioning`). */
 export function ApplicationPage() {
   const { slug } = useParams({ strict: false }) as { slug: string }
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const hash = useLocation({ select: (location) => location.hash })
+  const { can } = useAdminAccess()
   const [editing, setEditing] = useState<EditableApplication | null>(null)
   const [policyOpen, setPolicyOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -58,6 +54,9 @@ export function ApplicationPage() {
     await queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] })
   }
 
+  // Only the client itself says whether an OIDC app is an API service, which nobody signs in to.
+  const integration = useQuery({ ...integrationQuery(slug), enabled: data?.protocol === 'oidc' })
+
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => apiFetch(`/api/admin/applications/${slug}/${enabled ? 'enable' : 'disable'}`, { method: 'POST' }),
     onSuccess: refresh,
@@ -69,8 +68,9 @@ export function ApplicationPage() {
     mutationFn: () => apiFetch<DeleteResult>(`/api/admin/applications/${slug}`, { method: 'DELETE' }),
     onSuccess: async (result) => {
       toast.success(deleteMessage(result))
+      // Away first: asking again for what this page shows would only find that it is gone.
+      await navigate({ to: '/admin/applications' })
       await queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] })
-      void navigate({ to: '/admin/applications' })
     },
     onError: (cause: unknown) => {
       setConfirmDelete(false)
@@ -104,6 +104,11 @@ export function ApplicationPage() {
   const app = data
   const icon = app.iconKey ? `/application/${app.slug}/icon` : app.iconUrl
   const protectedApp = app.protected === true
+  const capable = appCapabilities(app.protocol, integration.data?.oidc?.applicationType)
+  const shown: Record<AppTab, boolean> = { 'sign-on': true, assignments: capable.assignment, entitlements: capable.entitlements, provisioning: true }
+  const tab = TABS.find((entry) => entry === hash && shown[entry]) ?? 'sign-on'
+  const editable = can('PATCH', `/api/admin/applications/${app.slug}`)
+  const policies = capable.assignment && can('PUT', '/api/admin/app-access-policies')
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
@@ -132,44 +137,57 @@ export function ApplicationPage() {
           }
           actions={
             <>
-              <Switch
-                aria-label={`${app.name} 사용`}
-                checked={app.enabled}
-                disabled={toggle.isPending || protectedApp}
-                onCheckedChange={(enabled) => toggle.mutate(enabled)}
-              />
-              <Button variant="outline" onClick={() => setEditing(app)}>
-                <PencilIcon data-icon="inline-start" />
-                정보 편집
-              </Button>
-              <Button variant="outline" onClick={() => setPolicyOpen(true)}>
-                <ShieldCheckIcon data-icon="inline-start" />
-                접근 정책
-              </Button>
+              {editable ? (
+                <>
+                  <Switch
+                    aria-label={`${app.name} 사용`}
+                    checked={app.enabled}
+                    disabled={toggle.isPending || protectedApp}
+                    onCheckedChange={(enabled) => toggle.mutate(enabled)}
+                  />
+                  <Button variant="outline" onClick={() => setEditing(app)}>
+                    <PencilIcon data-icon="inline-start" />
+                    정보 편집
+                  </Button>
+                </>
+              ) : null}
+              {policies ? (
+                <Button variant="outline" onClick={() => setPolicyOpen(true)}>
+                  <ShieldCheckIcon data-icon="inline-start" />
+                  접근 정책
+                </Button>
+              ) : null}
               {protectedApp ? (
                 <Badge variant="secondary">기본 앱</Badge>
-              ) : (
-                <Button variant="destructive-ghost" size="icon" aria-label={`${app.name} 삭제`} onClick={() => setConfirmDelete(true)}>
-                  <Trash2Icon />
-                </Button>
-              )}
+              ) : editable ? (
+                <DeleteButton
+                  label={`${app.name} 삭제`}
+                  on={app.enabled}
+                  disabled={toggle.isPending}
+                  onClick={() => setConfirmDelete(true)}
+                />
+              ) : null}
             </>
           }
         />
       </div>
 
-      <Tabs defaultValue="sign-on" className="gap-6">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => void navigate({ to: '/admin/applications/$slug', params: { slug }, hash: value === 'sign-on' ? '' : value, replace: true, resetScroll: false })}
+        className="gap-6"
+      >
         <TabsList>
           <TabsTrigger value="sign-on">로그인 방식</TabsTrigger>
-          <TabsTrigger value="assignments">할당</TabsTrigger>
-          {['oidc', 'saml', 'wsfed'].includes(app.protocol) ? <TabsTrigger value="entitlements">권한</TabsTrigger> : null}
+          {shown.assignments ? <TabsTrigger value="assignments">할당</TabsTrigger> : null}
+          {shown.entitlements ? <TabsTrigger value="entitlements">권한</TabsTrigger> : null}
           <TabsTrigger value="provisioning">프로비저닝</TabsTrigger>
         </TabsList>
         <TabsContent value="sign-on">
-          <SignOnPanel slug={app.slug} name={app.name} protocol={app.protocol} />
+          <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />
         </TabsContent>
         <TabsContent value="assignments">
-          <AssignmentPanel slug={app.slug} />
+          <AssignmentPanel slug={app.slug} takesGroups={canHoldRules(gateSubject(app.protocol, app.binding))} />
         </TabsContent>
         <TabsContent value="entitlements">
           <EntitlementsPanel slug={app.slug} />
@@ -180,32 +198,17 @@ export function ApplicationPage() {
       </Tabs>
 
       <ApplicationEditDialog app={editing} onClose={() => { setEditing(null); void refresh() }} />
-      <AppPolicyDialog app={policyOpen ? { slug: app.slug, name: app.name } : null} onClose={() => setPolicyOpen(false)} />
+      <AppPolicyDialog app={policyOpen ? app : null} onClose={() => setPolicyOpen(false)} />
 
-      <AlertDialog open={confirmDelete} onOpenChange={(open) => !remove.isPending && setConfirmDelete(open)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{app.name}을(를) 삭제할까요?</AlertDialogTitle>
-            <AlertDialogDescription>
-              앱과 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)이 함께 지워지고 되돌릴 수 없어요. 이 앱으로 로그인하던 사용자는 더 이상 열 수 없어요.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={remove.isPending}>취소</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={remove.isPending}
-              onClick={(event) => {
-                event.preventDefault()
-                remove.mutate()
-              }}
-            >
-              {remove.isPending ? <Spinner data-icon="inline-start" /> : null}
-              삭제
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`${app.name} 앱을 삭제할까요?`}
+        description="포털에서 사라지고, 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)도 함께 지워져요. 되돌릴 수 없어요."
+        confirmLabel="삭제"
+        pending={remove.isPending}
+        onConfirm={() => remove.mutate()}
+        onCancel={() => setConfirmDelete(false)}
+      />
     </div>
   )
 }

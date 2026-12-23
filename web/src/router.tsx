@@ -7,7 +7,7 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { AppShell } from '@/components/app-shell'
-import { federationDenied } from '@/lib/federation'
+import { signInRefused, type LoginRedirectError } from '@/lib/federation'
 import { enrollmentQuery } from '@/lib/mfa'
 import { GroupsPage } from '@/features/admin/groups-page'
 import { LoadingScreen } from '@/components/loading-screen'
@@ -21,6 +21,7 @@ import { CibaPage } from '@/features/approvals/ciba-page'
 import { ConsentPage } from '@/features/approvals/consent-page'
 import { DevicePage } from '@/features/approvals/device-page'
 import { IntegrationsPage } from '@/features/integrations/integrations-page'
+import { integrationSearch } from '@/features/integrations/sections'
 import { DeliveryPage } from '@/features/delivery/delivery-page'
 import { LocationPage } from '@/features/location/location-page'
 import { LocationsPage } from '@/features/location/locations-page'
@@ -44,7 +45,8 @@ import { VerifyDevicePage } from '@/features/auth/verify-device-page'
 import { PortalHomePage } from '@/features/portal/home-page'
 import { RequestsPage } from '@/features/requests/requests-page'
 import { SecurityPage } from '@/features/security/security-page'
-import { isAdministrator } from '@/lib/auth-client'
+import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
+import { RegisterPage } from '@/features/auth/register-page'
 import {
   AUTHORIZE_PATH,
   authorizeSearchFromSignedQuery,
@@ -99,7 +101,7 @@ const loginRoute = createRoute({
   path: '/login',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { redirect?: string; oq?: string; error?: string } => {
+  ): { redirect?: string; oq?: string; error?: LoginRedirectError } => {
     const target = safeRedirect(search.redirect)
     // `oq` is the signed OIDC request handed over by /sign-in; the backend
     // re-verifies its signature when it is resumed, so it is passed through.
@@ -115,13 +117,19 @@ const loginRoute = createRoute({
     // visit starts the fixed WorkPass OAuth2 flow, which comes back here
     // with the signed request attached.
     if (search.oq) return
-    // Back from an outside service whose account was refused: begin the same sign-in again, which says so.
-    const again = search.error === 'denied' ? federationDenied() : null
+    // Back from an outside service that did not let the person in: begin the same sign-in again, which says so.
+    const again = search.error ? signInRefused(search.error) : null
     if (again) await leaveFor(again)
     await startWorkpassLogin(search.redirect)
   },
   pendingComponent: LoadingScreen,
   component: LoginPage,
+})
+
+const registerRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/register',
+  component: RegisterPage,
 })
 
 const logoutRoute = createRoute({
@@ -260,8 +268,9 @@ const activityRoute = createRoute({
 const adminRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/admin',
-  beforeLoad: ({ context }) => {
-    if (!isAdministrator(context.session)) throw redirect({ to: '/' })
+  beforeLoad: ({ context, location }) => {
+    if (!canOpenAdminConsole(context.session)) throw redirect({ to: '/' })
+    if (location.pathname.startsWith('/admin/') && !canViewAdminNavPath(context.session, location.pathname)) throw redirect({ to: '/admin' })
   },
   component: Outlet,
 })
@@ -305,6 +314,8 @@ const adminDeliveryRoute = createRoute({
 const adminIntegrationsRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: '/integrations',
+  // The open section. An unknown one is dropped, which shows the overview.
+  validateSearch: integrationSearch,
   component: IntegrationsPage,
 })
 
@@ -374,6 +385,7 @@ const adminAuditRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   loginRoute,
+  registerRoute,
   activateRoute,
   consentRoute,
   locationRoute,

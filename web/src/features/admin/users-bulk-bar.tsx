@@ -9,9 +9,9 @@ import { apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { accountsQuery, type Account } from '@/lib/accounts'
 import { clearPicks, usePicked } from '@/lib/selection'
+import { directoryGroupsQuery, type Group } from './people-data'
 import type { ManagedUser } from './user-actions'
 
-type Group = { id: string; name: string; description: string }
 type Confirm = 'ban' | 'sessions' | null
 
 async function ok(result: { error?: { message?: string } | null }) {
@@ -33,8 +33,7 @@ export function UsersBulkBar({ users, currentUserId }: { users: readonly Managed
   const selfPicked = list.length !== others.length
 
   const groups = useQuery({
-    queryKey: ['admin', 'groups'],
-    queryFn: () => apiFetch<{ groups: Group[] }>('/api/admin/directory-groups?limit=100'),
+    ...directoryGroupsQuery,
     enabled: list.length > 0,
     staleTime: 30_000,
   })

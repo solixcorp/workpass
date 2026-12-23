@@ -75,7 +75,7 @@ export function ReportsPage() {
                   <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(report.createdAt)}</TableCell>
                   <TableCell className="text-right">
                     {report.status === 'open' ? (
-                      <Button variant="outline" size="sm" disabled={close.isPending} onClick={() => close.mutate(report.id)}>
+                      <Button variant="outline" size="sm" aria-label={`${report.name ?? '삭제된 사용자'} 신고 처리 완료`} disabled={close.isPending} onClick={() => close.mutate(report.id)}>
                         처리 완료
                       </Button>
                     ) : (

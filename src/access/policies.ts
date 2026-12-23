@@ -17,6 +17,8 @@ import { evaluateBoundPolicies, loadUserSnapshot } from "../policies/engine";
 import type { PolicyEvaluationContext } from "../policies/types";
 import { APP_MFA_METHODS, availableAppMfaMethods } from "../mfa/app-methods";
 import { externalOrganizationAllows } from "../accounts/external-access";
+import { hasActiveStagedGrant } from "../iga/multi-stage-and-chatops";
+import { evaluateDevicePostureGate } from "../posture/routes";
 
 export interface AppAccessPolicy {
   subject: string;
@@ -216,8 +218,23 @@ export async function evaluateAppAccess(
     return { allowed: false, observedOnly: false, reason: "the user is not a member of the required account" };
   }
   const allowed = await userFulfillsGroupGate(env, policy, userId);
-  const temporal = allowed === false && (await hasActiveTemporalGrant(env, policy.subject, userId));
+  const temporal = !allowed && (await hasActiveTemporalGrant(env, policy.subject, userId) ||
+    await hasActiveStagedGrant(env, userId, policy.subject).catch(() => false));
   if (allowed || temporal) {
+    const user = userId ? await loadUserSnapshot(env, userId) : null;
+    const posture = await evaluateDevicePostureGate(env, { userId, userEmail: user?.email ?? "", subject: policy.subject })
+      .catch((error: unknown) => {
+        if (error instanceof Error && /no such table: device_posture_policies\b/i.test(error.message)) {
+          return { allowed: true, mode: "off", reasons: [] } as const;
+        }
+        throw error;
+      });
+    if (!posture.allowed) {
+      if (policy.enforcementMode === "observe") {
+        return { allowed: true, observedOnly: true, reason: "device posture would deny (observe mode)" };
+      }
+      return { allowed: false, observedOnly: false, reason: posture.reasons.join("; ") || "device posture denied access" };
+    }
     // Bound policies (application target) run after the structural gates; a
     // grant or group membership cannot widen what a bound policy denies.
     const policyResult = await evaluateBoundPolicies(
@@ -225,7 +242,7 @@ export async function evaluateAppAccess(
       "application",
       policy.subject,
       {
-        user: userId ? await loadUserSnapshot(env, userId) : null,
+        user,
         clientIp: runtime.clientIp ?? null,
         subject: policy.subject,
         context: runtime.context ?? {},
@@ -250,12 +267,16 @@ export async function evaluateAppAccess(
   return { allowed: false, observedOnly: false, reason: "the user does not belong to a required group" };
 }
 
+export async function hasEnabledOidcApplication(env: Env, clientId: string): Promise<boolean> {
+  const registered = await env.DB.prepare(
+    "SELECT 1 AS ok FROM applications WHERE protocol = 'oidc' AND binding = ? AND enabled = 1 LIMIT 1",
+  ).bind(clientId).first<{ ok: number }>();
+  return registered !== null;
+}
+
 /**
- * Non-interactive issuance check for one OIDC client (refresh, token exchange,
- * backchannel requests): the external organization gate and the client's
- * access policy. MFA is bound to an interactive session and is not re-proved
- * here. With `requireRegistration`, a client that no application is bound to
- * is refused as well, as the interactive gate does.
+ * Non-interactive issuance check for refresh, token exchange and backchannel requests.
+ * When `requireRegistration` is set, the client must be bound to an enabled application.
  */
 export async function userMayUseOidcClient(
   env: Env,
@@ -264,12 +285,7 @@ export async function userMayUseOidcClient(
   options: { requireRegistration?: boolean } = {},
 ): Promise<boolean> {
   if (!userId || !clientId) return false;
-  if (options.requireRegistration) {
-    const registered = await env.DB.prepare(
-      "SELECT 1 AS ok FROM applications WHERE protocol = 'oidc' AND binding = ? LIMIT 1",
-    ).bind(clientId).first<{ ok: number }>();
-    if (!registered) return false;
-  }
+  if (options.requireRegistration && !(await hasEnabledOidcApplication(env, clientId))) return false;
   if (!(await externalOrganizationAllows(env, userId, `oidc:${clientId}`))) return false;
   const policy = await loadAppAccessPolicy(env, `oidc:${clientId}`);
   return !policy || (await evaluateAppAccess(env, policy, userId)).allowed;

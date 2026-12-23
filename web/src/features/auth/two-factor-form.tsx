@@ -1,5 +1,5 @@
 import { startAuthentication } from '@simplewebauthn/browser'
-import { BellRingIcon, KeyRoundIcon, LifeBuoyIcon, MailIcon, MessageSquareIcon, MicrochipIcon, SmartphoneIcon } from 'lucide-react'
+import { BellRingIcon, KeyRoundIcon, LifeBuoyIcon, MailIcon, MessageSquareIcon, MicrochipIcon, MonitorSmartphoneIcon, SmartphoneIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -12,6 +12,8 @@ import { recommendedSecond, rememberSecondWorked, secondWorkedHere } from '@/lib
 import type { StepUpMethodUi, StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
 import { ActionButton, ALERT_ID, AttemptStatus, MethodList, methodName } from './attempt-controls'
+import { PushApproval } from './push-approval'
+import { useWithPush } from './use-with-push'
 
 /** The person closed the browser's passkey prompt, or it timed out. The library wraps the browser's error. */
 function isPasskeyDeclined(cause: unknown): boolean {
@@ -40,6 +42,7 @@ const LOOK: Record<Key, { icon: ReactNode; proceed: string }> = {
   totp: { icon: <SmartphoneIcon />, proceed: '인증 앱으로 계속' },
   sms: { icon: <MessageSquareIcon />, proceed: '휴대폰으로 계속' },
   email: { icon: <MailIcon />, proceed: '이메일로 계속' },
+  workpass_push: { icon: <MonitorSmartphoneIcon />, proceed: '다른 기기로 승인' },
   duo_push: { icon: <BellRingIcon />, proceed: '푸시 보내기' },
   hotp: { icon: <MicrochipIcon />, proceed: '보안 토큰으로 계속' },
   backup_code: { icon: <LifeBuoyIcon />, proceed: '백업 코드로 계속' },
@@ -60,20 +63,26 @@ const post = <T,>(attempt: Attempt, path: string, body: unknown = {}) =>
  * `alreadyDone`: asked before a retry. A code works once, so when the answer to a right one was lost,
  * sending it again would be refused; the server is asked first whether it already counted.
  */
-export function TwoFactorForm({
-  ui,
-  onVerified,
-  onCancel,
-  shared,
-  alreadyDone,
-}: {
+export function TwoFactorForm({ ui: sent, ...props }: Props) {
+  const ui = useWithPush(sent)
+  if (ui.methods.length > 0) return <MethodForm {...props} ui={ui} />
+  return (
+    <Alert>
+      <AlertDescription>지금 쓸 수 있는 인증 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
+    </Alert>
+  )
+}
+
+type Props = {
   ui: StepUpUi
   /** Runs under the same button. */
   onVerified: (attempt: Attempt) => ReturnType<Task> | void
   onCancel?: () => void
   shared?: [AttemptState, Attempts]
   alreadyDone?: (signal: AbortSignal) => Promise<boolean>
-}) {
+}
+
+function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone }: Props) {
   const own = useAttempts()
   const [state, attempts] = shared ?? own
   const only = ui.methods.length === 1 && !isDirect(ui.methods[0]!) ? ui.methods[0]! : null
@@ -158,14 +167,6 @@ export function TwoFactorForm({
     })
   }
 
-  if (ui.methods.length === 0) {
-    return (
-      <Alert>
-        <AlertDescription>지금 확인할 수 있는 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
-      </Alert>
-    )
-  }
-
   const status = shared ? null : <AttemptStatus state={state} />
   const cancel = onCancel ? (
     <Button type="button" variant="ghost" className="w-full text-ink-2" onClick={onCancel} disabled={busy}>
@@ -194,6 +195,35 @@ export function TwoFactorForm({
         {status}
         {cancel}
       </>
+    )
+  }
+
+  const another = only ? null : (
+    <Button type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" disabled={busy} onClick={() => choose(null)}>
+      다른 방법으로 확인
+    </Button>
+  )
+
+  if (method.input === 'number') {
+    const name = `second-factor:${method.key}`
+    return (
+      <FieldGroup>
+        <PushApproval
+          state={state}
+          attempts={attempts}
+          name={name}
+          method={method}
+          refuse={(cause, message) => {
+            passOver(method.key)
+            return refuse(cause, 'box', message)
+          }}
+          // The server has recorded the proof by now, so only what follows it is left to do.
+          onApproved={() => verify(name, method, async () => undefined)}
+        />
+        {another ? <div className="flex flex-col items-center">{another}</div> : null}
+        {status}
+        {cancel}
+      </FieldGroup>
     )
   }
 
@@ -310,11 +340,7 @@ export function TwoFactorForm({
               코드 다시 받기
             </Button>
           ) : null}
-          {only ? null : (
-            <Button type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" disabled={busy} onClick={() => choose(null)}>
-              다른 방법으로 확인
-            </Button>
-          )}
+          {another}
         </div>
         {status}
         {cancel}

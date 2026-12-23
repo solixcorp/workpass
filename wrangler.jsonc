@@ -45,7 +45,8 @@
       "/dev/*",
       "/_internal/*",
       "/application/*",
-      "/profile-picture/*"
+      "/profile-picture/*",
+      "/posture/*"
     ]
   },
   // D1 lives in Seoul (ICN). Smart Placement left the Worker in the visitor's
@@ -72,6 +73,7 @@
   ],
   "triggers": {
     "crons": [
+      "*/5 * * * *",
       "17 4 * * *"
     ]
   },

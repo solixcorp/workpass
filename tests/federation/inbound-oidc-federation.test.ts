@@ -1,0 +1,107 @@
+import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
+import { Hono } from 'hono';
+import worker from '../../src/index';
+import { createAuth } from '../../src/auth/config';
+import { ensureFederationSchema } from '../../src/federation/schema';
+import { federationAdminRoutes } from '../../src/federation/admin-routes';
+import { federationProtocolRoutes } from '../../src/federation/protocol-routes';
+import { createTestD1 } from '../test-d1';
+import type { Env } from '../../src/env';
+
+const origin = 'http://127.0.0.1:8787';
+const issuer = 'https://idp.example.com';
+const { db } = createTestD1();
+const env = { DB:db, AUTH_SECRET:'workpass-test-secret-0123456789abcdef-0123', AUTH_BASE_URL:origin, ENABLE_MIGRATIONS:'true', MIGRATION_TOKEN:'migration-token-0123456789abcdef-0123456789', ENABLE_ADMIN_BOOTSTRAP:'true', ADMIN_BOOTSTRAP_TOKEN:'bootstrap-token-0123456789abcdef-0123456789', ALLOW_PLAINTEXT_PASSWORD_LOGIN:'true', AEAD_SEALING_KEY:btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) } as unknown as Env;
+const app = new Hono<{Bindings: Env}>();
+app.route('/api/admin',federationAdminRoutes);
+app.route('/',federationProtocolRoutes);
+app.on(['GET','POST'],'/api/auth/*', c => createAuth(c.env).handler(c.req.raw));
+const originalFetch = globalThis.fetch;
+let privateKey: CryptoKey, jwk: JsonWebKey;
+let adminCookie = '';
+let tokenClaims: Record<string,unknown> = {};
+const b64 = (data: Uint8Array) => btoa(Array.from(data,x=>String.fromCharCode(x)).join('')).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const json64 = (value: unknown) => b64(new TextEncoder().encode(JSON.stringify(value)));
+async function call(path:string, init:RequestInit = {}) { return app.fetch(new Request(origin+path,init),env); }
+async function admin(path:string, method = 'GET', body?: unknown) { return call('/api/admin/identity-providers'+path,{ method, headers:{ cookie:adminCookie, origin, 'content-type':'application/json' }, ...(body === undefined ? {} : {body:JSON.stringify(body)}) }); }
+async function flow(claims:Record<string,unknown> = {}, changeCookie = false) {
+  const start = await call('/auth/federation/test-idp/start?redirect=%2Fdashboard');
+  expect(start.status).toBe(302);
+  const auth = new URL(start.headers.get('location')!);
+  tokenClaims = { sub:'new-sub',email:'new@partner.com',email_verified:true,name:'New Person',...claims, nonce: claims.nonce ?? auth.searchParams.get('nonce') };
+  const cookie = start.headers.get('set-cookie')!.split(';')[0]!;
+  const value = changeCookie ? cookie.slice(0,-1) + (cookie.endsWith('A') ? 'B' : 'A') : cookie;
+  return call(`/auth/federation/test-idp/callback?code=abc&state=${encodeURIComponent(auth.searchParams.get('state')!)}`,{headers:{cookie:value}});
+}
+beforeAll(async () => {
+  const pair = await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+  privateKey = pair.privateKey; jwk = await crypto.subtle.exportKey('jwk',pair.publicKey); Object.assign(jwk,{kid:'key1',alg:'RS256',use:'sig'});
+  const run = (path:string,init:RequestInit) => worker.fetch(new Request(origin+path,init),env,{waitUntil:()=>{},passThroughOnException:()=>{}} as unknown as ExecutionContext);
+  expect((await run('/_internal/migrate',{method:'POST',headers:{authorization:`Bearer ${env.MIGRATION_TOKEN}`}})).status).toBe(200);
+  expect((await run('/api/admin/bootstrap',{method:'POST',headers:{authorization:`Bearer ${env.ADMIN_BOOTSTRAP_TOKEN}`,origin,'content-type':'application/json'},body:JSON.stringify({email:'admin@partner.com',name:'Admin',username:'wpadmin',password:'WorkPassOnly-7d9Kpw9zL2'})})).status).toBe(201);
+  const signIn = await run('/api/auth/sign-in/email',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({email:'admin@partner.com',password:'WorkPassOnly-7d9Kpw9zL2'})});
+  expect(signIn.status).toBe(200);
+  adminCookie = signIn.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  await ensureFederationSchema(env);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({issuer,authorization_endpoint:`${issuer}/authorize`,token_endpoint:`${issuer}/token`,jwks_uri:`${issuer}/jwks`});
+    if (url === `${issuer}/jwks`) return Response.json({keys:[jwk]});
+    if (url === `${issuer}/token`) {
+      expect(new URLSearchParams(init?.body as string).get('code_verifier')).toBeTruthy();
+      const now = Math.floor(Date.now()/1000);
+      const h = json64({alg:'RS256',kid:'key1'}), p = json64({iss:issuer,aud:'client',iat:now,exp:now+300,...tokenClaims});
+      const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5',privateKey,new TextEncoder().encode(`${h}.${p}`));
+      return Response.json({id_token:`${h}.${p}.${b64(new Uint8Array(sig))}`});
+    }
+    return originalFetch(input,init);
+  }) as typeof fetch;
+});
+afterAll(() => { globalThis.fetch = originalFetch; });
+describe('inbound OIDC federation', () => {
+  test('administrator CRUD seals secrets and rejects private issuers', async () => {
+    const input = {slug:'test-idp',name:'Partner',kind:'oidc',issuer,clientId:'client',clientSecret:'secret',emailDomains:['Partner.COM'],jitProvisioning:true,enabled:true};
+    expect((await admin('', 'POST',{...input,issuer:'https://127.0.0.1'})).status).toBe(400);
+    const noKey = { ...env, AEAD_SEALING_KEY: '' } as Env;
+    const noKeyResponse = await app.fetch(new Request(origin+'/api/admin/identity-providers', {method:'POST',headers:{cookie:adminCookie,origin,'content-type':'application/json'},body:JSON.stringify(input)}), noKey);
+    expect(noKeyResponse.status).toBe(409);
+    const created = await admin('','POST',input); expect(created.status).toBe(201);
+    expect(JSON.stringify(await created.json())).not.toContain('secret');
+    const row = await db.prepare('SELECT sealed_client_secret FROM external_identity_providers WHERE slug = ?').bind('test-idp').first<{sealed_client_secret:string}>();
+    expect(row!.sealed_client_secret).not.toBe('secret');
+    expect((await admin('','POST',input)).status).toBe(409);
+    expect((await admin('/test-idp','DELETE')).status).toBe(409);
+    expect((await admin('/test-idp','PUT',{issuer:'https://other.example.com'})).status).toBe(400);
+  });
+  test('public discovery selects enabled provider by domain', async () => {
+    expect((await (await call('/api/federation/providers')).json() as any).providers[0].slug).toBe('test-idp');
+    expect((await (await call('/api/federation/lookup?email=Alice%40PARTNER.COM')).json() as any).provider.slug).toBe('test-idp');
+    expect((await (await call('/api/federation/lookup?email=alice%40other.com')).json() as any).provider).toBeNull();
+  });
+  test('verified token provisions a user and creates a real session', async () => {
+    const res = await flow(); expect(res.status).toBe(302); expect(res.headers.get('location')).toBe(origin+'/dashboard');
+    const cookies = res.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+    const session = await call('/api/auth/get-session',{headers:{cookie:cookies}});
+    expect((await session.json() as any).user.email).toBe('new@partner.com');
+  });
+  test('rejects administrator auto-link, unverified email, invalid nonce and cookie, and unauthorized domains', async () => {
+    expect((await flow({sub:'admin-sub',email:'admin@partner.com'})).headers.get('location')).toBe('/login?error=denied');
+    expect((await flow({sub:'unverified',email_verified:false})).status).toBe(400);
+    expect((await flow({sub:'wrong-nonce',nonce:'wrong'})).status).toBe(400);
+    expect((await flow({},true)).status).toBe(400);
+    expect((await flow({sub:'bad-domain',email:'x@other.com'})).status).toBe(403);
+  });
+  test('links non-admin accounts and rejects banned accounts', async () => {
+    const now = new Date().toISOString();
+    for (const [id,email,banned] of [['existing','existing@partner.com',0],['banned','banned@partner.com',1]] as const) await db.prepare('INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)').bind(id,id,email,1,'user',banned,now,now).run();
+    expect((await flow({sub:'existing-sub',email:'existing@partner.com'})).headers.get('location')).toBe(origin+'/dashboard');
+    expect((await db.prepare('SELECT user_id FROM federated_identities WHERE subject = ?').bind('existing-sub').first<{user_id:string}>())?.user_id).toBe('existing');
+    expect((await flow({sub:'banned-sub',email:'banned@partner.com'})).headers.get('location')).toBe('/login?error=denied');
+    await db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind('existing').run();
+    expect((await flow({sub:'existing-sub',email:'existing@partner.com'})).headers.get('location')).toBe('/login?error=denied');
+  });
+  test('requires disabling before deletion', async () => {
+    expect((await admin('/test-idp/disable','POST')).status).toBe(200);
+    expect((await admin('/test-idp','DELETE')).status).toBe(200);
+  });
+});

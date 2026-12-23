@@ -1,9 +1,10 @@
 export type StepUpMethodUi = {
-  key: 'totp' | 'sms' | 'email' | 'backup_code' | 'hotp' | 'duo_push' | 'passkey'
+  /** `workpass_push` never comes from the server: lib/push-challenge.ts adds it when the person has an approval device. */
+  key: 'totp' | 'sms' | 'email' | 'backup_code' | 'hotp' | 'duo_push' | 'passkey' | 'workpass_push'
   label: string
   description?: string
   fieldLabel: string
-  input: 'otp6' | 'text' | 'push' | 'passkey'
+  input: 'otp6' | 'text' | 'push' | 'passkey' | 'number'
   send?: {
     label: string
     hint: string
@@ -20,6 +21,8 @@ export type StepUpUi = {
   description: string
   submit: { label: string }
   methods: StepUpMethodUi[]
+  /** Set here, not by the server. False: approving on another device would not satisfy this challenge. */
+  push?: boolean
   alternatives: Array<{ label: string; action: 'cancel' }>
   banner: {
     title: string

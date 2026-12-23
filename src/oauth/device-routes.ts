@@ -14,6 +14,10 @@ import { insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
 import { createAuth } from "../auth/config";
 import { checkOidcAccess } from "../access/oidc-gate";
+import { hasEnabledOidcApplication } from "../access/policies";
+import { locationGate } from "../security/location-gate";
+import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
+import { sessionChallengeBlocks } from "../security/step-up";
 import {
   createDeviceGrant, decideDeviceGrant, loadDeviceGrantByUserCode, normalizeUserCode,
 } from "./device-flow";
@@ -110,6 +114,21 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   if (allowedScopes && allowedScopes.length > 0 && requestedScopes.some((entry: string) => !allowedScopes.includes(entry))) {
     return context.json({ error: "invalid_scope" }, 400, FORM_HEADERS);
   }
+  const request = context.req.raw;
+  if (!(await hasEnabledOidcApplication(env, clientId))) {
+    return context.json({ error: "unauthorized_client" }, 400, FORM_HEADERS);
+  }
+  // Device clients can authorize without an end-user session. Check it when present.
+  const session = request.headers.has("cookie") ? await createAuth(env).api.getSession({ headers: request.headers }) : null;
+  if (session) {
+    const binding = await enforceAuthenticatedSessionGeoBinding(env, request, session);
+    if (binding) return binding;
+    if (await sessionChallengeBlocks(env, session.session.token)) {
+      return context.json({ error: "access_denied", reason: "step_up_required" }, 403, FORM_HEADERS);
+    }
+  }
+  const location = await locationGate(env, { request, userId: session?.user.id ?? null, path, subject: `oidc:${clientId}` });
+  if (!location.allowed) return context.json({ error: "access_denied", reason: "location_denied" }, 403, FORM_HEADERS);
   const issuance = await createDeviceGrant(env, clientId, requestedScopes).catch((error) => {
     reportRequestFailure(error, "oauth_device_issuance_failed");
     return null;
@@ -140,6 +159,8 @@ deviceFlowRoutes.post("/api/device/flow/verify", async (context) => {
   const auth = createAuth(env);
   const session = await auth.api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: "unauthorized" }, 401);
+  const binding = await enforceAuthenticatedSessionGeoBinding(env, context.req.raw, session);
+  if (binding) return binding;
   // Codes are guessable in bulk only by asking often: one budget per user
   // covers lookups and decisions.
   const limited = await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, "/api/device/flow/verify", session.user.id);
@@ -175,10 +196,17 @@ deviceFlowRoutes.post("/api/device/flow/verify", async (context) => {
 async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Promise<Response> {
   const env = context.env;
   if (!enabled(env)) return context.notFound();
+  const request = context.req.raw;
+  if (request.headers.get("origin") !== new URL(env.AUTH_BASE_URL).origin) {
+    return context.json({ error: "access_denied" }, 403, FORM_HEADERS);
+  }
   const auth = createAuth(env);
-  const session = await auth.api.getSession({ headers: context.req.raw.headers });
+  const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return context.json({ error: "unauthorized" }, 401);
-  const limited = await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, "/api/device/flow/approve", session.user.id);
+  const binding = await enforceAuthenticatedSessionGeoBinding(env, request, session);
+  if (binding) return binding;
+  const path = context.req.path;
+  const limited = await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, path, session.user.id);
   if (limited) return limited;
   const form = (await formBody(context).catch(() => ({}))) as Record<string, unknown>;
   const userCodeRaw = form.user_code as string | undefined;
@@ -188,8 +216,10 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
     try {
       const grant = await loadDeviceGrantByUserCode(env, userCode);
       if (!grant || grant.status !== "pending") return context.json({ error: "invalid_request" }, 409);
-      const denied = await checkOidcAccess(env, grant.clientId, session);
+      const denied = await checkOidcAccess(env, grant.clientId, session, { clientIp: request.headers.get("cf-connecting-ip") });
       if (denied) return denied;
+      const location = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${grant.clientId}` });
+      if (!location.allowed) return context.json({ error: "access_denied", reason: "location_denied" }, 403, FORM_HEADERS);
     } catch (error) {
       reportRequestFailure(error, "oauth_policy_unavailable");
       return context.json({ error: "Authorization policy unavailable" }, 503);
@@ -203,7 +233,7 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
     actor_user_id: session.user.id, target_user_id: session.user.id,
     event_type: approve ? "authentication.device_flow.approved" : "authentication.device_flow.denied",
     outcome: decided ? "success" : "failure",
-    request_path: "/api/device/flow/approve",
+    request_path: path,
   });
   if (!decided) return context.json({ error: "invalid_request", error_description: "Unknown, expired, or already-decided request" }, 409);
   return context.json({ status: approve ? "approved" : "denied" });

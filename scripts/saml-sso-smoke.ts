@@ -268,8 +268,18 @@ const successes = racedStatuses.filter((status) => status === 200).length;
 const rejections = racedStatuses.filter((status) => status === 400).length;
 expect("race yields one issuance and seven rejections", successes === 1 && rejections === 7, racedStatuses);
 
-// Tampered request bytes break the binding signature.
-const tamperedUrl = ssoUrl.replace(encodeURIComponent(spAcsUrl), encodeURIComponent(spAcsUrl.replace("acs", "ac1")));
+// Tampered Signature on a fresh unconsumed AuthnRequest breaks the binding signature.
+const freshTamperId = `_${randomId("tamper", 10).replace(/-/g, "")}`;
+const freshTamperUrl = await buildSignedSsoUrl(
+  '<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ' +
+  `ID="${freshTamperId}" Version="2.0" IssueInstant="${new Date().toISOString().replace(/\.\d+Z$/, "Z")}" ` +
+  `Destination="${base}${SSO_PATH}" AssertionConsumerServiceURL="${spAcsUrl}">` +
+  `<saml:Issuer>${spEntityId}</saml:Issuer></samlp:AuthnRequest>`,
+  spKeyPair.privateKey!,
+);
+const tamperedUrl = freshTamperUrl.replace(/Signature=([A-Za-z0-9%])/u, (_, first: string) =>
+  `Signature=${first === "A" ? "B" : "A"}`,
+);
 const tampered = await fetch(tamperedUrl, { headers: { Cookie: cookieHeader() } });
 expect("tampered request rejected", tampered.status === 400, tampered.status + " " + (await tampered.clone().text()).slice(0, 120));
 

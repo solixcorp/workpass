@@ -5,6 +5,7 @@ export interface Env extends Partial<WorkerBindings> {
   OIDC_EMAIL_DOMAIN?: string;
   /** "true" forces device-risk checks off whatever the stored setting says (lockout recovery). */
   FINGERPRINT_BREAK_GLASS?: string;
+  FINGERPRINT_BLOCK_SIGN_IN?: string;
   FINGERPRINT_REGION?: "us" | "eu" | "ap";
   FINGERPRINT_SERVER_API_KEY?: string;
   /** Public (browser) key for the Fingerprint JS agent; safe to expose. */

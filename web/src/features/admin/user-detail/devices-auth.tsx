@@ -3,15 +3,18 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2Icon, LogOutIcon, MinusCircleIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { useEffect, useState, type ReactNode } from 'react'
-import { PickAllHead, PickRow, TargetList, usePrunePicks } from '@/components/pick'
+import { TargetList, usePrunePicks } from '@/components/pick'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
+import { useAdminAccess } from '@/lib/use-admin-access'
+import { serverText } from '../people-data'
+import { ListPickHead, ListRow } from '../pickable'
 import { UserMfaDialog } from '../user-mfa-dialog'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
 
@@ -208,8 +211,10 @@ function DeviceFingerprintsDialog({
   )
 }
 
-export function DevicesTab({ id }: { id: string }) {
+export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
   const queryClient = useQueryClient()
+  const { superAdmin } = useAdminAccess()
+  const caution = `이 사용자의 앱 로그인 상태와 토큰은 그대로 남을 수 있어요. 계정이 도용된 것 같다면 모든 세션을 종료하고 ${superAdmin ? '계정을 비활성화하세요' : '최고 관리자에게 알리세요'}. 아래 세션이 맞는지 확인하세요.`
   const [openDevice, setOpenDevice] = useState<Devices['devices'][number] | null>(null)
   const [openEntry, setOpenEntry] = useState<Fingerprint | null>(null)
   const query = useUserData<Devices>(id, 'devices')
@@ -219,7 +224,7 @@ export function DevicesTab({ id }: { id: string }) {
       toast.success('세션을 종료했어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'users', 'detail', id] })
     },
-    onError: (error) => toast.error(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '세션을 종료하지 못했어요.'),
+    onError: (error) => toast.error(serverText(error, '세션을 종료하지 못했어요.')),
   })
 
   // Picking: end several of the person's sessions at once. The session you are using yourself
@@ -229,7 +234,7 @@ export function DevicesTab({ id }: { id: string }) {
   const loaded = query.data?.sessions
   const endable = (loaded ?? []).filter((session) => !session.current)
   const ids = endable.map((session) => session.id)
-  useSelectAll(() => ids)
+  useSelectAll(() => (canEnd ? ids : []))
   usePrunePicks(loaded ? ids : undefined)
   useEffect(() => clearPicks, [])
   const chosen = endable.filter((session) => picks.has(session.id))
@@ -333,19 +338,19 @@ export function DevicesTab({ id }: { id: string }) {
       <DeviceFingerprintsDialog device={openDevice} fingerprints={fingerprints} onClose={() => setOpenDevice(null)} onOpen={setOpenEntry} />
       <FingerprintDialog entry={openEntry} onClose={() => setOpenEntry(null)} />
 
-      <Panel title="열려 있는 세션" description="하나씩 끝낼 수 있어요. 끝낸 기기는 다시 로그인해야 해요.">
+      <Panel title="열려 있는 세션" description={canEnd ? '하나씩 끝낼 수 있어요. 끝낸 기기는 다시 로그인해야 해요.' : '지금 로그인해 둔 기기예요.'}>
         {sessions.length === 0 ? (
           <Nothing>열려 있는 세션이 없어요.</Nothing>
         ) : (
           <Table>
             <TableHeader>
               <TableRow>
-                <PickAllHead ids={ids} label="종료할 수 있는 세션 모두 선택" />
+                <ListPickHead pickable={canEnd} ids={ids} label="종료할 수 있는 세션 모두 선택" />
                 <TableHead>기기</TableHead>
                 <TableHead>IP</TableHead>
                 <TableHead>시작</TableHead>
                 <TableHead>만료</TableHead>
-                <TableHead className="w-28" />
+                {canEnd ? <TableHead className="w-28" /> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -359,30 +364,32 @@ export function DevicesTab({ id }: { id: string }) {
                     <TableCell className="text-ink-2">{session.ip ?? '알 수 없음'}</TableCell>
                     <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.createdAt)}</TableCell>
                     <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.expiresAt)}</TableCell>
-                    <TableCell className="text-right">
-                      <ConfirmAction
-                        title="이 사용자의 세션을 종료할까요?"
-                        description="그 기기는 바로 로그아웃돼요. 이 사용자의 앱 로그인 상태와 토큰은 그대로 남을 수 있으니, 계정이 도용된 것 같다면 모든 세션 종료나 계정 잠금을 쓰세요. 아래 세션이 맞는지 확인하세요."
-                        details={[{ label: 'IP', value: session.ip ?? '알 수 없음' }, { label: '시작', value: formatDateTime(session.createdAt) }, { label: '만료', value: formatDateTime(session.expiresAt) }]}
-                        confirmLabel="종료"
-                        onConfirm={() => revoke.mutate(session.id)}
-                      >
-                        <Button variant="destructive-ghost" size="sm" disabled={session.current || revoke.isPending || bulkRevoke.isPending}>
-                          종료
-                        </Button>
-                      </ConfirmAction>
-                    </TableCell>
+                    {canEnd ? (
+                      <TableCell className="text-right">
+                        <ConfirmAction
+                          title="이 사용자의 세션을 종료할까요?"
+                          description={`그 기기는 바로 로그아웃돼요. ${caution}`}
+                          details={[{ label: 'IP', value: session.ip ?? '알 수 없음' }, { label: '시작', value: formatDateTime(session.createdAt) }, { label: '만료', value: formatDateTime(session.expiresAt) }]}
+                          confirmLabel="종료"
+                          onConfirm={() => revoke.mutate(session.id)}
+                        >
+                          <Button variant="destructive-ghost" size="sm" disabled={session.current || revoke.isPending || bulkRevoke.isPending}>
+                            종료
+                          </Button>
+                        </ConfirmAction>
+                      </TableCell>
+                    ) : null}
                   </>
                 )
                 return session.current ? (
                   <TableRow key={session.id}>
-                    <TableCell className="w-10 pr-0" />
+                    {canEnd ? <TableCell className="w-10 pr-0" /> : null}
                     {cells}
                   </TableRow>
                 ) : (
-                  <PickRow key={session.id} id={session.id} label={`${session.device} 세션`}>
+                  <ListRow key={session.id} pickable={canEnd} id={session.id} label={`${session.device} 세션`}>
                     {cells}
-                  </PickRow>
+                  </ListRow>
                 )
               })}
             </TableBody>
@@ -457,7 +464,7 @@ export function DevicesTab({ id }: { id: string }) {
       <ConfirmDialog
         open={bulkOpen}
         title={`세션 ${chosen.length}개를 종료할까요?`}
-        description="고른 기기는 바로 로그아웃돼요. 이 사용자의 앱 로그인 상태와 토큰은 그대로 남을 수 있으니, 계정이 도용된 것 같다면 모든 세션 종료나 계정 잠금을 쓰세요. 아래 세션이 맞는지 확인하세요."
+        description={`고른 기기는 바로 로그아웃돼요. ${caution}`}
         details={[
           {
             label: '세션',
@@ -516,7 +523,7 @@ function Row({ title, detail, on }: { title: string; detail: ReactNode; on: bool
   )
 }
 
-export function AuthenticatorsTab({ id, name, email }: { id: string; name: string; email: string }) {
+export function AuthenticatorsTab({ id, name, email, canManage }: { id: string; name: string; email: string; canManage: boolean }) {
   const query = useUserData<Authenticators>(id, 'authenticators')
   const [manage, setManage] = useState(false)
   if (query.isPending) return <Loading />
@@ -527,7 +534,7 @@ export function AuthenticatorsTab({ id, name, email }: { id: string; name: strin
       <Panel
         title="등록된 인증 수단"
         description="사용자가 등록해 둔 로그인과 2차 인증 수단이에요."
-        action={<Button variant="outline" size="sm" onClick={() => setManage(true)}>2차 인증 관리</Button>}
+        action={canManage ? <Button variant="outline" size="sm" onClick={() => setManage(true)}>2차 인증 관리</Button> : undefined}
       >
         <div className="grid gap-3 md:grid-cols-2">
           <Row title="비밀번호" on={password.set} detail={password.set ? (password.changedAt ? `${formatDateTime(password.changedAt)}에 설정` : '설정됨') : '아직 설정하지 않았어요.'} />

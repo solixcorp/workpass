@@ -1,6 +1,8 @@
 import { betterAuth } from "better-auth";
-import { isAPIError } from "better-auth/api";
+import { createAuthEndpoint, isAPIError } from "better-auth/api";
+import { deleteSessionCookie } from "better-auth/cookies";
 import { jwt, phoneNumber, twoFactor, username } from "better-auth/plugins";
+import { createJwk, type Jwk } from "better-auth/plugins/jwt";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { passkey } from "@better-auth/passkey";
@@ -29,6 +31,15 @@ export type AuthInstance = ReturnType<typeof createAuth>;
 export function oidcIssuer(env: Env): string {
   return `${new URL(env.AUTH_BASE_URL).origin}/api/auth`;
 }
+
+export const advertisedMetadata = {
+  scopes_supported: [...STANDARD_SCOPES],
+  token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"],
+  claims_supported: [
+    "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "sid", "email", "email_verified",
+    "name", "given_name", "family_name", "picture", "phone_number", "phone_number_verified", "groups", "entitlements",
+  ],
+};
 
 export function createAuth(env: Env, passkeyRememberMe = false) {
   validateAuthEnvironment(env);
@@ -70,6 +81,13 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
     disabledPaths: [
       "/token",
       "/update-user",
+      "/oauth2/create-client",
+      "/oauth2/update-client",
+      "/oauth2/delete-client",
+      "/oauth2/get-client",
+      "/oauth2/get-clients",
+      "/oauth2/client/rotate-secret",
+      "/oauth2/client/rotate-keys",
       ...(env.ALLOW_PLAINTEXT_PASSWORD_LOGIN === "true"
         ? []
         : ["/sign-in/email", "/sign-in/username"]),
@@ -181,6 +199,7 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         roles: { admin: adminAc, user: userAc },
       }),
       jwt({
+        disableSettingJwtHeader: true,
         jwt: {
           issuer: oidcIssuer(env),
           // The plugin replaces the payload wholesale: keep the built-in
@@ -191,8 +210,36 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         },
         // `jwks` is a top-level jwt-plugin option (sibling of `jwt:`) —
         // nesting it inside `jwt:` silently falls back to EdDSA signing.
-        jwks: { keyPairConfig: { alg: "ES256" } },
+        jwks: { keyPairConfig: { alg: "ES256" }, keyPairConfigs: [{ alg: "RS256" }] },
+        adapter: {
+          async createJwk(data, ctx) {
+            // If a pinned resource is the first token issued, 1.7 otherwise
+            // falls back to its RSA key for every subsequent unpinned ID token.
+            const adapter = ctx.context.adapter;
+            if (data.alg === "RS256" && !await adapter.findOne({ model: "jwks", where: [{ field: "alg", value: "ES256" }] })) {
+              await createJwk(ctx, { jwks: { keyPairConfig: { alg: "ES256" } } });
+            }
+            return adapter.create<Jwk>({ model: "jwks", data });
+          },
+        },
       }),
+      {
+        id: "workpass-logout",
+        endpoints: {
+          // Run inside Better Auth's endpoint context so the provider's session
+          // delete hooks revoke tokens and notify RPs even without a browser cookie.
+          endHintedSession: createAuthEndpoint.serverOnly({
+            method: "POST",
+            requireHeaders: true,
+            metadata: { $Infer: { body: {} as { token: string } } },
+          }, async (ctx) => {
+            const current = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
+            await ctx.context.internalAdapter.deleteSession(ctx.body.token);
+            if (current === ctx.body.token) deleteSessionCookie(ctx);
+            return ctx.json({ success: true });
+          }),
+        },
+      },
       passkey({ rpID: authBaseUrl.hostname, rpName: "Internal Auth", advanced: { webAuthnChallengeCookie: PASSKEY_CHALLENGE_COOKIE }, authenticatorSelection: { userVerification: "required" } }),
       phoneNumber({
         // sms OTP delivery: the dev/mock webhook records the code; production
@@ -234,7 +281,9 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         // scope: the user model has no address source.
         scopes: [...STANDARD_SCOPES, ...WORKPASS_SCOPES],
         // WorkPass scopes are first-party only: keep them out of public discovery.
-        advertisedMetadata: { scopes_supported: [...STANDARD_SCOPES] },
+        advertisedMetadata,
+        clientPrivileges: async () => false,
+        resourcePrivileges: async () => false,
         // The provider hands the standard profile claims out at UserInfo only.
         // Relying parties that never call UserInfo (Cloudflare Access reads the
         // ID token alone) need them in the ID token, so the scopes the user

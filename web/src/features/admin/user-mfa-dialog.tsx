@@ -36,8 +36,9 @@ import {
 } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { serverText } from './people-data'
 
 type UserMfa = {
   required: boolean
@@ -64,8 +65,19 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
   const [failure, setFailure] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key })
-  const fail = (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '처리하지 못했어요.')
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: key }),
+      user ? queryClient.invalidateQueries({ queryKey: ['admin', 'users', 'detail', user.id] }) : undefined,
+    ])
+
+  /** A token key typed for one person must not wait in the form for the next. */
+  function close() {
+    setLabel('')
+    setSeed('')
+    setFailure(null)
+    onClose()
+  }
 
   const attach = useMutation({
     mutationFn: () =>
@@ -80,7 +92,7 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
       toast.success('토큰을 추가했어요.')
       await refresh()
     },
-    onError: fail,
+    onError: (cause: unknown) => setFailure(serverText(cause, '토큰을 추가하지 못했어요.')),
   })
 
   const remove = useMutation({
@@ -90,7 +102,7 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
       toast.success('토큰을 삭제했어요.')
       await refresh()
     },
-    onError: fail,
+    onError: (cause: unknown) => toast.error(serverText(cause, '토큰을 삭제하지 못했어요.')),
   })
 
   const reset = useMutation({
@@ -102,7 +114,7 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
     },
     onError: (cause: unknown) => {
       setConfirmReset(false)
-      fail(cause)
+      toast.error(serverText(cause, '2차 인증을 초기화하지 못했어요.'))
     },
   })
 
@@ -114,7 +126,7 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
 
   return (
     <>
-      <Dialog open={user !== null} onOpenChange={(open) => !open && onClose()}>
+      <Dialog open={user !== null} onOpenChange={(open) => !open && close()}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>2차 인증 관리</DialogTitle>
@@ -228,14 +240,14 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
             <Button variant="destructive-ghost" disabled={!data || reset.isPending} onClick={() => setConfirmReset(true)}>
               2차 인증 초기화
             </Button>
-            <Button variant="outline" onClick={onClose}>
+            <Button variant="outline" onClick={close}>
               닫기
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
+      <AlertDialog open={confirmReset} onOpenChange={(open) => !reset.isPending && setConfirmReset(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{user?.email}의 2차 인증을 초기화할까요?</AlertDialogTitle>
@@ -245,7 +257,14 @@ export function UserMfaDialog({ user, onClose }: { user: MfaUser | null; onClose
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => reset.mutate()}>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={reset.isPending}
+              onClick={(event) => {
+                event.preventDefault()
+                reset.mutate()
+              }}
+            >
               초기화
             </AlertDialogAction>
           </AlertDialogFooter>

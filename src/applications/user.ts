@@ -22,12 +22,15 @@ applicationUserRoutes.get("/api/applications", async (context) => {
   const applications = await listVisibleApplications(context.env, session.user.id);
   return context.json({
     applications: applications.map((application) => {
-      const launchInitiatesLogin = application.protocol === "oidc" && application.slug !== "workpass-dashboard" && Boolean(application.launchUrl);
+      let launchInitiatesLogin = application.protocol === "oidc" && application.slug !== "workpass-dashboard" && Boolean(application.launchUrl);
       let launchUrl = application.launchUrl;
       if (launchInitiatesLogin && launchUrl) {
         const url = new URL(launchUrl);
         url.searchParams.set("iss", oidcIssuer(context.env));
         launchUrl = url.toString();
+      } else if (application.protocol === "saml" && !launchUrl) {
+        launchUrl = `${new URL(context.env.AUTH_BASE_URL).origin}/saml/login/${encodeURIComponent(application.slug)}`;
+        launchInitiatesLogin = true;
       }
       return {
         slug: application.slug,

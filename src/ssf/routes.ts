@@ -75,8 +75,7 @@ ssfReceiverRoutes.post("/api/ssf/receiver/:streamId", async (context) => {
     algorithms: algorithmsFor(context.env),
   }, inbox);
   if (response.status === 202) {
-    // Queue + audit are independent; receiving must never mutate accounts
-    // until a dedicated, event-specific handler processes the row.
+    // Queue/processing and audit are independent.
     const audited = await failClosedAudit(context.env);
     if (!audited) return context.json({ err: "processing_backlog" }, 503);
   }

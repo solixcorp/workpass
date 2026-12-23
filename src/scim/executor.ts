@@ -6,7 +6,8 @@
  */
 
 import type { Env } from "../env";
-import { createScimUser, patchScimUser, type ScimTarget } from "./client";
+import { createScimUser, patchScimUser, validScimTargetUrl, type ScimTarget } from "./client";
+import { resolveProvisioningBearerToken, type ProvisioningCredentialTarget } from "./oauth-token";
 import { getObjectAttributes, type AttributeValue } from "../objects/attributes";
 import { claimScimOperation, completeScimCreate, finishScimOperation, getScimOperation } from "./operations";
 import { getScimUserMapping } from "./mappings";
@@ -28,11 +29,7 @@ export function loadScimExecutorConfig(env: Env): ScimExecutorConfig | null {
   const bearerToken = env.SCIM_BEARER_TOKEN;
   if (!targetId || !baseUrl || !bearerToken || !/^[A-Za-z0-9_-]{1,128}$/.test(targetId)) return null;
   try {
-    const url = new URL(baseUrl);
-    const protocolOk = url.protocol === "https:" ||
-      (env.SCIM_DEV_LOOPBACK_TARGET === "true" && url.protocol === "http:" &&
-        (url.hostname === "127.0.0.1" || url.hostname === "localhost"));
-    if (!protocolOk || url.username || url.password || url.search || url.hash || !bearerToken.trim()) return null;
+    if (!validScimTargetUrl(baseUrl, env.SCIM_DEV_LOOPBACK_TARGET === "true") || !bearerToken.trim()) return null;
     return { targetId, target: { baseUrl, bearerToken, allowLoopbackHttp: env.SCIM_DEV_LOOPBACK_TARGET === "true" } };
   } catch {
     return null;
@@ -84,18 +81,53 @@ export async function executeScimOperation(env: Env, config: ScimExecutorConfig,
   return await finishScimOperation(env, operationId, "succeeded");
 }
 
+type AppScimTarget = ProvisioningCredentialTarget & { slug: string };
+
+async function listEnabledAppScimTargets(env: Env): Promise<AppScimTarget[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT slug, base_url, sealed_token, auth_mode, oauth_token_url, oauth_client_id,
+              oauth_sealed_secret, oauth_scope, oauth_cached_token_sealed, oauth_token_expires_at
+       FROM app_provisioning_targets WHERE enabled = 1`,
+    ).all<AppScimTarget>();
+    return results;
+  } catch {
+    // Older schemas store only bearer credentials.
+    try {
+      const { results } = await env.DB.prepare(
+        "SELECT slug, base_url, sealed_token FROM app_provisioning_targets WHERE enabled = 1",
+      ).all<AppScimTarget>();
+      return results;
+    } catch {
+      return [];
+    }
+  }
+}
+
 /** Drain queued SCIM operations: claimed oldest-first, capped per run. */
 export async function dispatchPendingScimOperations(env: Env, maxOperations = 50): Promise<number> {
-  const config = loadScimExecutorConfig(env);
-  if (!config) return 0;
+  const configs = new Map<string, ScimExecutorConfig>();
+  const globalConfig = loadScimExecutorConfig(env);
+  if (globalConfig) configs.set(globalConfig.targetId, globalConfig);
+  const targets = await listEnabledAppScimTargets(env);
+  const allowLoopbackHttp = env.SCIM_DEV_LOOPBACK_TARGET === "true";
+  for (const row of targets) {
+    if (!validScimTargetUrl(row.base_url, allowLoopbackHttp)) continue;
+    try {
+      const token = await resolveProvisioningBearerToken(env, row.slug, row, allowLoopbackHttp);
+      const targetId = `app:${row.slug}`;
+      configs.set(targetId, { targetId, target: { baseUrl: row.base_url, bearerToken: token, allowLoopbackHttp } });
+    } catch { /* unreadable credentials must never be sent */ }
+  }
+  if (!configs.size || maxOperations <= 0) return 0;
   const pending = await env.DB.prepare(
-    "SELECT id FROM scim_operations WHERE status = 'pending' AND target_id = ? ORDER BY created_at ASC, id ASC LIMIT ?",
-  ).bind(config.targetId, maxOperations).all<{ id: string }>();
+    `SELECT id, target_id FROM scim_operations WHERE status = 'pending' AND target_id IN (${[...configs.keys()].map(() => "?").join(",")}) ORDER BY created_at ASC, id ASC LIMIT ?`,
+  ).bind(...configs.keys(), maxOperations).all<{ id: string; target_id: string }>();
   let executed = 0;
   for (const row of pending.results) {
     let succeeded: boolean;
     try {
-      succeeded = await executeScimOperation(env, config, row.id);
+      succeeded = await executeScimOperation(env, configs.get(row.target_id)!, row.id);
     } catch (error) {
       console.error("Pending SCIM operation execution failed", {
         operationId: row.id,
@@ -107,8 +139,8 @@ export async function dispatchPendingScimOperations(env: Env, maxOperations = 50
     if (succeeded) executed += 1;
   }
   if (pending.results.length >= maxOperations && maxOperations > 0) {
-    const remaining = await env.DB.prepare("SELECT COUNT(*) AS count FROM scim_operations WHERE status = 'pending' AND target_id = ?")
-      .bind(config.targetId).first<{ count: number }>();
+    const remaining = await env.DB.prepare(`SELECT COUNT(*) AS count FROM scim_operations WHERE status = 'pending' AND target_id IN (${[...configs.keys()].map(() => "?").join(",")})`)
+      .bind(...configs.keys()).first<{ count: number }>();
     console.info("SCIM pending operations", { processed: pending.results.length, remaining: remaining?.count ?? 0 });
   }
   return executed;
@@ -131,6 +163,15 @@ export async function scheduleScimAttributeSync(env: Env, userId: string): Promi
   const id = await createScimOperation(env, { targetId: config.targetId, userId, operation: "update" });
   if (id === null) await recordSkippedAttributeSync(env, config.targetId, userId, "진행 중인 작업 있음");
   return id !== null;
+}
+
+/** Queue deactivation only for enabled app targets with an existing mapping. */
+export async function scheduleScimDeactivation(env: Env, userId: string): Promise<void> {
+  const rows = await env.DB.prepare(`SELECT m.target_id FROM scim_user_mappings m
+    JOIN app_provisioning_targets t ON m.target_id = 'app:' || t.slug
+    WHERE m.user_id = ? AND t.enabled = 1`).bind(userId).all<{ target_id: string }>();
+  const { createScimOperation } = await import("./operations");
+  for (const row of rows.results) await createScimOperation(env, { targetId: row.target_id, userId, operation: "deactivate" });
 }
 
 async function recordSkippedAttributeSync(env: Env, targetId: string, userId: string, reason: string): Promise<void> {

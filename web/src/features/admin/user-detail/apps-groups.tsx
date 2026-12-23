@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { PlusIcon, UserMinusIcon, XIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { PickAllHead, PickRow, TargetList, usePrunePicks } from '@/components/pick'
+import { TargetList, usePrunePicks } from '@/components/pick'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,8 +12,12 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
-import { groupsQuery } from '@/lib/integrations'
+import { canViewAdminNavPath } from '@/lib/admin-roles'
+import { sessionQuery } from '@/lib/queries'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
+import { useAdminAccess } from '@/lib/use-admin-access'
+import { directoryGroupsQuery, serverText } from '../people-data'
+import { ListPickHead, ListRow } from '../pickable'
 import { UserAppsDialog } from '../user-apps-dialog'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
 
@@ -33,6 +37,9 @@ type UserApp = {
 const PROTOCOLS: Record<string, string> = { bookmark: '북마크', saml: 'SAML', wsfed: 'WS-Fed', oidc: 'OIDC', swa: 'SWA' }
 
 export function ApplicationsTab({ id, name, email }: { id: string; name: string; email: string }) {
+  const { data: session } = useQuery(sessionQuery)
+  const { superAdmin } = useAdminAccess()
+  const canOpenApps = canViewAdminNavPath(session, '/admin/applications')
   const query = useUserData<{ applications: UserApp[] }>(id, 'applications')
   const [activity, setActivity] = useState(false)
   if (query.isPending) return <Loading />
@@ -41,7 +48,7 @@ export function ApplicationsTab({ id, name, email }: { id: string; name: string;
   return (
     <Panel
       title="할당된 앱"
-      description="앱은 그룹 단위로만 할당돼요. 이 사용자에게 앱을 주거나 빼려면 그룹을 바꾸거나 앱의 할당 설정을 바꾸세요."
+      description={superAdmin ? '앱은 그룹 단위로만 할당돼요. 이 사용자에게 앱을 주거나 빼려면 그룹을 바꾸거나 앱의 할당 설정을 바꾸세요.' : '이 사용자가 열 수 있는 앱과 그 이유예요. 앱은 그룹 단위로 할당돼요.'}
       action={
         <Button variant="outline" size="sm" onClick={() => setActivity(true)}>
           허용한 권한·위험 기록
@@ -66,14 +73,15 @@ export function ApplicationsTab({ id, name, email }: { id: string; name: string;
             {mine.map((app) => (
               <TableRow key={app.slug}>
                 <TableCell>
-                  <Link to="/admin/applications/$slug" params={{ slug: app.slug }} className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink underline-offset-4 hover:underline">
-                    {app.icon ? (
-                      <img src={app.icon} alt="" className="size-6 rounded-sm border object-contain" />
-                    ) : (
-                      <span className="flex size-6 items-center justify-center rounded-sm bg-surface-2 text-xs text-ink-2">{app.name.slice(0, 1)}</span>
-                    )}
-                    <span className="truncate">{app.name}</span>
-                  </Link>
+                  {canOpenApps ? (
+                    <Link to="/admin/applications/$slug" params={{ slug: app.slug }} className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink underline-offset-4 hover:underline">
+                      <AppName app={app} />
+                    </Link>
+                  ) : (
+                    <span className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink">
+                      <AppName app={app} />
+                    </span>
+                  )}
                 </TableCell>
                 <TableCell className="text-ink-2">{PROTOCOLS[app.protocol] ?? app.protocol}</TableCell>
                 <TableCell>
@@ -109,10 +117,23 @@ export function ApplicationsTab({ id, name, email }: { id: string; name: string;
   )
 }
 
-export function GroupsTab({ id }: { id: string }) {
+function AppName({ app }: { app: UserApp }) {
+  return (
+    <>
+      {app.icon ? (
+        <img src={app.icon} alt="" className="size-6 rounded-sm border object-contain" />
+      ) : (
+        <span className="flex size-6 items-center justify-center rounded-sm bg-surface-2 text-xs text-ink-2">{app.name.slice(0, 1)}</span>
+      )}
+      <span className="truncate">{app.name}</span>
+    </>
+  )
+}
+
+export function GroupsTab({ id, canEdit }: { id: string; canEdit: boolean }) {
   const queryClient = useQueryClient()
   const query = useUserData<{ groups: Array<{ id: string; name: string; description: string | null }> }>(id, 'groups')
-  const all = useQuery(groupsQuery)
+  const all = useQuery({ ...directoryGroupsQuery, enabled: canEdit })
   const [picked, setPicked] = useState('')
 
   const refresh = async () => {
@@ -127,7 +148,7 @@ export function GroupsTab({ id }: { id: string }) {
       toast.success('그룹에 추가했어요.')
       await refresh()
     },
-    onError: () => toast.error('그룹에 추가하지 못했어요.'),
+    onError: (cause: unknown) => toast.error(serverText(cause, '그룹에 추가하지 못했어요.')),
   })
   const remove = useMutation({
     mutationFn: (groupId: string) => apiFetch(`/api/admin/directory-groups/${groupId}/members/${id}`, { method: 'DELETE' }),
@@ -135,7 +156,7 @@ export function GroupsTab({ id }: { id: string }) {
       toast.success('그룹에서 뺐어요.')
       await refresh()
     },
-    onError: () => toast.error('그룹에서 빼지 못했어요.'),
+    onError: (cause: unknown) => toast.error(serverText(cause, '그룹에서 빼지 못했어요.')),
   })
 
   // Picking: take the person out of several groups at once (and put them back from the toast).
@@ -143,7 +164,7 @@ export function GroupsTab({ id }: { id: string }) {
   const [bulkOpen, setBulkOpen] = useState(false)
   const loaded = query.data?.groups
   const ids = (loaded ?? []).map((group) => group.id)
-  useSelectAll(() => ids)
+  useSelectAll(() => (canEdit ? ids : []))
   usePrunePicks(loaded ? ids : undefined)
   useEffect(() => clearPicks, [])
   const chosen = (loaded ?? []).filter((group) => picks.has(group.id))
@@ -171,31 +192,33 @@ export function GroupsTab({ id }: { id: string }) {
   if (query.isPending) return <Loading />
   if (query.error) return <Failed what="그룹" />
   const joined = new Set(query.data.groups.map((group) => group.id))
-  const choices = (all.data ?? []).filter((group) => !joined.has(group.id))
+  const choices = (all.data?.groups ?? []).filter((group) => !joined.has(group.id))
 
   return (
     <Panel
       title="그룹"
       description="그룹에 들어가면 그 그룹에 할당된 앱을 열 수 있게 돼요."
       action={
-        <div className="flex items-center gap-2">
-          <Select value={picked} onValueChange={setPicked}>
-            <SelectTrigger size="sm" aria-label="추가할 그룹" className="w-48">
-              <SelectValue placeholder={choices.length ? '그룹 고르기' : '추가할 그룹 없음'} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {choices.map((group) => (
-                  <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <Button size="sm" disabled={!picked || add.isPending} onClick={() => add.mutate(picked)}>
-            <PlusIcon data-icon="inline-start" />
-            추가
-          </Button>
-        </div>
+        canEdit ? (
+          <div className="flex items-center gap-2">
+            <Select value={picked} onValueChange={setPicked}>
+              <SelectTrigger size="sm" aria-label="추가할 그룹" className="w-48">
+                <SelectValue placeholder={choices.length ? '그룹 고르기' : '추가할 그룹 없음'} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {choices.map((group) => (
+                    <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <Button size="sm" disabled={!picked || add.isPending} onClick={() => add.mutate(picked)}>
+              <PlusIcon data-icon="inline-start" />
+              추가
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       {query.data.groups.length === 0 ? (
@@ -204,31 +227,33 @@ export function GroupsTab({ id }: { id: string }) {
         <Table>
           <TableHeader>
             <TableRow>
-              <PickAllHead ids={ids} label="그룹 모두 선택" />
+              <ListPickHead pickable={canEdit} ids={ids} label="그룹 모두 선택" />
               <TableHead>그룹</TableHead>
               <TableHead>설명</TableHead>
-              <TableHead className="w-12" />
+              {canEdit ? <TableHead className="w-12" /> : null}
             </TableRow>
           </TableHeader>
           <TableBody>
             {query.data.groups.map((group) => (
-              <PickRow key={group.id} id={group.id} label={group.name}>
+              <ListRow key={group.id} pickable={canEdit} id={group.id} label={group.name}>
                 <TableCell className="font-medium">{group.name}</TableCell>
                 <TableCell className="text-ink-2">{group.description || '—'}</TableCell>
-                <TableCell>
-                  <ConfirmAction
-                    title={`${group.name} 그룹에서 뺄까요?`}
-                    description="이 그룹으로 받던 앱 접근과 권한이 바로 사라져요. 앱에 이미 연결된 로그인 상태는 앱이 확인할 때까지 남을 수 있어요."
-                    details={[{ label: '그룹', value: group.name }]}
-                    confirmLabel="빼기"
-                    onConfirm={() => remove.mutate(group.id)}
-                  >
-                    <Button variant="destructive-ghost" size="icon-sm" aria-label={`${group.name}에서 빼기`} disabled={remove.isPending || bulkRemove.isPending}>
-                      <XIcon />
-                    </Button>
-                  </ConfirmAction>
-                </TableCell>
-              </PickRow>
+                {canEdit ? (
+                  <TableCell>
+                    <ConfirmAction
+                      title={`${group.name} 그룹에서 뺄까요?`}
+                      description="이 그룹으로 받던 앱 접근과 권한이 바로 사라져요. 앱에 이미 연결된 로그인 상태는 앱이 확인할 때까지 남을 수 있어요."
+                      details={[{ label: '그룹', value: group.name }]}
+                      confirmLabel="빼기"
+                      onConfirm={() => remove.mutate(group.id)}
+                    >
+                      <Button variant="destructive-ghost" size="icon-sm" aria-label={`${group.name}에서 빼기`} disabled={remove.isPending || bulkRemove.isPending}>
+                        <XIcon />
+                      </Button>
+                    </ConfirmAction>
+                  </TableCell>
+                ) : null}
+              </ListRow>
             ))}
           </TableBody>
         </Table>

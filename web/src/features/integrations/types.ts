@@ -6,6 +6,7 @@ export type Status = {
     operationCounts: { pending: number; in_progress: number; succeeded: number; failed: number; outcome_unknown: number }
     lastActivityAt: string | null
   }
+  scimApplicationTargets: { configured: number; enabled: number }
   scimInbound: { enabled: boolean; configured: boolean; lastActivityAt: string | null }
   ssfSender: { enabled: boolean; configured: boolean; streamCount: number; lastActivityAt: string | null }
   ssfReceiver: { enabled: boolean; configured: boolean; streamCount: number; lastActivityAt: string | null }
@@ -23,6 +24,7 @@ export type ScimOperation = {
   updated_at: string
   user_name: string | null
   user_email: string | null
+  applicationName: string | null
   resolved_at?: string | null
   resolved_by_name?: string | null
   resolution_note?: string | null
@@ -70,3 +72,24 @@ export type UnpolicedApp = {
 }
 
 export type Paged<K extends string, T> = { [key in K]: T[] } & { total: number; page: number; limit: number }
+
+export type ExternalIdpKind = 'google' | 'microsoft' | 'okta' | 'oidc'
+
+export interface ExternalIdentityProvider {
+  id: string
+  slug: string
+  name: string
+  kind: ExternalIdpKind
+  issuer: string
+  clientId: string
+  hasClientSecret: boolean
+  scopes: string[]
+  emailDomains: string[]
+  jitProvisioning: boolean
+  autoLinkByEmail: boolean
+  enabled: boolean
+  callbackUrl: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}

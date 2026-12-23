@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
+import { makeSignature } from "better-auth/crypto";
 import { createCibaRequest } from "../../src/oauth/ciba";
 import { createDeviceGrant } from "../../src/oauth/device-flow";
 import mod from "../../src/index";
@@ -57,26 +58,33 @@ describe("approval pages data", () => {
     expect((await call("/api/auth/sign-in/username", { method: "POST", body: { username: "apradmin", password: PASSWORD } })).status).toBe(200);
     const created = await json(await call("/api/admin/oidc-clients", { method: "POST", body: { name: "Wiki", applicationType: "web", redirectUris: [CALLBACK] } }));
     clientId = created.client.clientId;
-    await call("/api/admin/applications", { method: "POST", body: { slug: "wiki", name: "Wiki", protocol: "oidc", binding: clientId } });
+    expect((await call("/api/admin/applications", { method: "POST", body: { slug: "wiki", name: "Wiki", protocol: "oidc", binding: clientId } })).status).toBe(201);
+    expect((await call("/api/admin/applications/wiki/enable", { method: "POST" })).status).toBe(200);
   });
 
-  const query = (scope: string) => `/api/consent/context?${new URLSearchParams({ client_id: clientId, scope })}`;
+  const query = async (scope: string) => {
+    const params = new URLSearchParams({ client_id: clientId, scope, exp: String(Math.floor(Date.now() / 1000) + 300) });
+    params.sort();
+    params.set("sig", await makeSignature(params.toString(), env.AUTH_SECRET));
+    return `/api/consent/context?${params}`;
+  };
 
   test("the consent page needs a session, then says who asks for what and whether this person may continue", async () => {
     const saved = new Map(jar);
     jar.clear();
-    expect((await call(query("openid"))).status).toBe(401);
+    expect((await call(await query("openid"))).status).toBe(401);
     for (const [key, value] of saved) jar.set(key, value);
+    expect((await call(`/api/consent/context?${new URLSearchParams({ client_id: clientId, scope: "openid" })}`)).status).toBe(400);
 
     // A hostile scope is data in JSON, never markup.
     const hostile = "</script><script>alert(1)</script>";
-    const view = await json(await call(query(`openid ${hostile}`)));
+    const view = await json(await call(await query(`openid ${hostile}`)));
     expect(view).toMatchObject({ allowed: true, application: { name: "Wiki" }, account: { email: "admin@approvals.test" } });
     expect(view.scopes).toEqual(["openid", hostile]);
 
     const sales = (await json(await call("/api/admin/directory-groups", { method: "POST", body: { name: "sales", description: "" } }))).group;
     await call("/api/admin/applications/wiki/assignment", { method: "PUT", body: { mode: "groups", groups: [sales.id] } });
-    expect((await json(await call(query("openid")))).allowed).toBe(false);
+    expect((await json(await call(await query("openid")))).allowed).toBe(false);
     expect((await call("/api/consent/context")).status).toBe(400);
   });
 

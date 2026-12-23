@@ -14,6 +14,7 @@ import { auditStandaloneOperation } from "../audit/store";
 import { getApplication, type ApplicationRow } from "./store";
 import { loadOidcClient } from "./oidc-clients";
 import { workpassClientId } from "../auth/workpass";
+import { oidcIssuer } from "../auth/config";
 import { loadAppAccessPolicy, upsertAppAccessPolicy } from "../access/policies";
 import {
   getSamlServiceProvider,
@@ -21,6 +22,7 @@ import {
   validateSamlServiceProvider,
 } from "../saml/service-providers";
 import { importSamlServiceProviderTrustedKey } from "../saml/certificates";
+import { loadSamlEncryptionSettings, validateSamlEncryptionSettings } from "../saml/routes";
 import { MAPPING_SOURCES, readMappings, replaceMappingStatements, validateMappingBody } from "../saml/attribute-mapping";
 import { setWsfedRelyingPartyEnabled, validateWsfedRelyingParty } from "../wsfed/relying-parties";
 import { setSwaApplicationEnabled } from "../swa/applications";
@@ -56,7 +58,7 @@ export async function syncProvider(env: Env, app: ApplicationRow, enabled: boole
   if (app.protocol === "saml") {
     const provider = await samlByEntity(env, app.binding);
     if (!provider) return "SAML 서비스 제공자를 찾을 수 없습니다.";
-    if (enabled) {
+    if (enabled && (provider.wantAuthnRequestsSigned !== false || provider.signingCertificate !== "")) {
       try {
         await importSamlServiceProviderTrustedKey(provider.signingCertificate);
       } catch {
@@ -126,15 +128,29 @@ integrationRoutes.get("/applications/:slug/integration", async (context) => {
   const origin = new URL(context.env.AUTH_BASE_URL).origin;
   const base = { protocol: app.protocol, binding: app.binding, issuer: origin };
 
-  if (app.protocol === "oidc" && app.binding) {
-    return context.json({ ...base, oidc: await loadOidcClient(context.env, app.binding) });
+  if (app.protocol === "oidc") {
+    const issuer = oidcIssuer(context.env);
+    return context.json({ ...base, issuer, discoveryUrl: `${issuer}/.well-known/openid-configuration`,
+      oidc: app.binding ? await loadOidcClient(context.env, app.binding) : null });
   }
-  if (app.protocol === "saml" && app.binding) {
-    const provider = await samlByEntity(context.env, app.binding);
+  if (app.protocol === "saml") {
+    const provider = app.binding ? await samlByEntity(context.env, app.binding) : null;
     return context.json({
       ...base,
-      saml: provider && { entityId: provider.entityId, acsUrl: provider.acsUrl, signingCertificate: provider.signingCertificate },
-      endpoints: { metadata: `${origin}/saml/metadata`, sso: `${origin}/saml/sso` },
+      saml: provider && {
+        entityId: provider.entityId,
+        acsUrl: provider.acsUrl,
+        acsUrls: provider.acsUrls ?? [provider.acsUrl],
+        sloUrl: provider.sloUrl ?? null,
+        nameIdFormat: provider.nameIdFormat ?? "emailAddress",
+        wantAuthnRequestsSigned: provider.wantAuthnRequestsSigned !== false,
+        signingCertificate: provider.signingCertificate,
+        ...await loadSamlEncryptionSettings(context.env, provider.id),
+      },
+      endpoints: {
+        metadata: `${origin}/saml/metadata`, sso: `${origin}/saml/sso`,
+        slo: `${origin}/saml/slo`, login: `${origin}/saml/login/${encodeURIComponent(app.slug)}`,
+      },
     });
   }
   if (app.protocol === "wsfed" && app.binding) {
@@ -162,21 +178,62 @@ integrationRoutes.put("/applications/:slug/integration", async (context) => {
   if (app.protocol === "saml") {
     const provider = await samlByEntity(context.env, app.binding);
     if (!provider) return context.json({ error: "SAML 서비스 제공자를 찾을 수 없습니다." }, 404);
-    const next = {
-      ...provider,
-      acsUrl: typeof body.acsUrl === "string" ? body.acsUrl.trim() : provider.acsUrl,
-      signingCertificate: typeof body.signingCertificate === "string" ? body.signingCertificate.trim() : provider.signingCertificate,
-    };
+    if (Array.isArray(body) || (body.signingCertificate !== undefined && typeof body.signingCertificate !== "string")) {
+      return context.json({ error: "요청 형식이 올바르지 않습니다." }, 400);
+    }
+    let next;
     try {
-      validateSamlServiceProvider(next);
-      await importSamlServiceProviderTrustedKey(next.signingCertificate);
+      next = validateSamlServiceProvider({
+        ...provider,
+        acsUrl: body.acsUrl === undefined ? provider.acsUrl : body.acsUrl,
+        // Replacing the primary must not leave the retired endpoint authorized.
+        acsUrls: body.acsUrls === undefined ? provider.acsUrls?.slice(1) : body.acsUrls,
+        sloUrl: body.sloUrl === undefined ? provider.sloUrl : body.sloUrl,
+        nameIdFormat: body.nameIdFormat === undefined ? provider.nameIdFormat : body.nameIdFormat,
+        wantAuthnRequestsSigned: body.wantAuthnRequestsSigned === undefined ? provider.wantAuthnRequestsSigned : body.wantAuthnRequestsSigned,
+        signingCertificate: body.signingCertificate?.trim() ?? provider.signingCertificate,
+      });
+      if (next.wantAuthnRequestsSigned !== false || next.signingCertificate !== "") {
+        await importSamlServiceProviderTrustedKey(next.signingCertificate);
+      }
     } catch {
-      return context.json({ error: "ACS 주소는 https여야 하고, 서명 인증서는 RSA 인증서(PEM)여야 합니다." }, 400);
+      return context.json({ error: "ACS 및 SLO 주소, NameID 형식과 서명 인증서(PEM)를 확인하세요." }, 400);
+    }
+    const changeEncryption = body.encryptAssertions !== undefined || body.encryptionCertificate !== undefined;
+    const currentEncryption = changeEncryption ? await loadSamlEncryptionSettings(context.env, provider.id) : null;
+    let encryption: Awaited<ReturnType<typeof validateSamlEncryptionSettings>> | undefined;
+    if (changeEncryption) {
+      try {
+        encryption = await validateSamlEncryptionSettings(
+          body.encryptAssertions === undefined ? currentEncryption?.encryptAssertions ?? false : body.encryptAssertions,
+          body.encryptionCertificate === undefined ? currentEncryption?.encryptionCertificate ?? "" : body.encryptionCertificate,
+        );
+      } catch {
+        return context.json({ error: "Invalid SAML assertion encryption settings" }, 400);
+      }
+      if (!currentEncryption && (encryption.encryptAssertions || encryption.encryptionCertificate)) {
+        return context.json({ error: "SAML assertion encryption is unavailable" }, 409);
+      }
     }
     return auditStandaloneOperation(context.env, "saml.service_provider.update", context.req.path, async () => {
-      await context.env.DB.prepare("UPDATE saml_service_providers SET acs_url = ?, signing_certificate = ? WHERE id = ?")
-        .bind(next.acsUrl, next.signingCertificate, provider.id).run();
-      return { response: Response.json({ updated: true }), actorUserId: admin.userId, targetUserId: provider.id };
+      const values = [next.acsUrl, JSON.stringify(next.acsUrls), next.sloUrl, next.nameIdFormat,
+        Number(next.wantAuthnRequestsSigned), next.signingCertificate];
+      const update = `UPDATE saml_service_providers SET acs_url = ?, acs_urls = ?, slo_url = ?,
+        name_id_format = ?, want_authn_requests_signed = ?, signing_certificate = ?`;
+      let response: Response;
+      if (encryption && currentEncryption) {
+        const result = await context.env.DB.prepare(`${update}, encrypt_assertions = ?, encryption_certificate = ?
+          WHERE id = ? AND encrypt_assertions = ? AND encryption_certificate = ?`)
+          .bind(...values, Number(encryption.encryptAssertions), encryption.encryptionCertificate, provider.id,
+            Number(currentEncryption.encryptAssertions), currentEncryption.encryptionCertificate).run();
+        response = result.meta.changes > 0
+          ? Response.json({ updated: true, ...encryption })
+          : Response.json({ error: "SAML assertion encryption settings changed concurrently" }, { status: 409 });
+      } else {
+        await context.env.DB.prepare(`${update} WHERE id = ?`).bind(...values, provider.id).run();
+        response = Response.json({ updated: true });
+      }
+      return { response, actorUserId: admin.userId, targetUserId: provider.id };
     });
   }
   if (app.protocol === "wsfed") {

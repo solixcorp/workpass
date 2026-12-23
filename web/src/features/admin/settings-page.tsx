@@ -29,6 +29,9 @@ import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { formatDateTime } from '@/lib/format'
+import { koreanText } from '@/lib/governance'
+
+import { RegistrationProfilingSection } from './registration-profiling-section'
 
 type SettingEntry = {
   key: string
@@ -91,7 +94,7 @@ function PasswordRulesCard() {
       await queryClient.invalidateQueries({ queryKey: rulesKey })
     },
     onError: (cause: unknown) =>
-      setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
+      setFailure(koreanText(cause, '저장하지 못했어요. 값을 확인해 주세요.')),
   })
 
   if (error) {
@@ -172,7 +175,7 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <PageHeader title="설정" description="서비스 전체에 적용되는 동작과 비밀번호 규칙을 정해요." />
+      <PageHeader title="설정" description="서비스 전체에 적용되는 동작, 비밀번호 규칙, 계정을 만드는 방법을 정해요." />
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>설정을 불러오지 못했어요.</AlertDescription>
@@ -204,6 +207,7 @@ export function SettingsPage() {
         })
       )}
       <PasswordRulesCard />
+      <RegistrationProfilingSection />
       <section className="flex flex-col gap-3">
         <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">협력사 관리</h2>
         <div className="rounded-lg border">
@@ -231,7 +235,7 @@ function SettingField({ entry }: { entry: SettingEntry }) {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: settingsKey })
   const failure = (cause: unknown) =>
-    setError(cause instanceof ApiError ? cause.message : '저장하지 못했어요.')
+    setError(koreanText(cause, '저장하지 못했어요. 값을 확인해 주세요.'))
 
   const save = useMutation({
     mutationFn: (value: string) =>
@@ -368,7 +372,7 @@ function OrganizationLogoField() {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: loginConfigQuery.queryKey })
   const explain = (cause: unknown, fallback: string) =>
-    setError(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : fallback)
+    setError(koreanText(cause, fallback))
 
   const upload = useMutation({
     mutationFn: uploadLogo,

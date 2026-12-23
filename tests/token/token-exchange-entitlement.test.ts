@@ -20,6 +20,8 @@ async function fixture() {
   await ensureApplicationTables(env);
   sqlite.exec(`CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, username TEXT, role TEXT, banned INTEGER);
     INSERT INTO "user" (id, role, banned) VALUES ('user-a', 'user', 0);
+    INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at)
+      VALUES ('app-client-a', 'app-client-a', 'Client A', 'oidc', 'client-a', 1, 'admin', 'now', 'now');
     INSERT INTO app_access_policies (subject, allowed_methods, bypass_window_seconds, enforcement_mode, require_mfa, mfa_methods, updated_by, updated_at)
       VALUES ('oidc:client-a', 'password', 0, 'enforce', 0, '', 'admin', 'now');
     INSERT INTO directory_groups (id, name, description, created_by, created_at, updated_at) VALUES ('group', 'Group', '', 'admin', 'now', 'now');

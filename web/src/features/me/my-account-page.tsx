@@ -18,10 +18,12 @@ import { ProfilePictureActions } from '@/components/profile-picture-editor'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { canEditOwn, isFieldLocked, myProfileQuery, type MyProfile } from '@/lib/me'
+import { enrollmentQuery } from '@/lib/mfa'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { ChangePasswordDialog } from './change-password-dialog'
 import { ConnectedApps } from './connected-apps'
+import { SwaApps } from './swa-apps'
 import { VerifyPhoneDialog } from './verify-phone-dialog'
 import { needsReverification, useReverification } from '@/features/security/reverify'
 
@@ -52,6 +54,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 /** The person's own page: personal information, security methods and sessions. */
 export function MyAccountPage() {
   const profile = useQuery(myProfileQuery)
+  const enrollment = useQuery(enrollmentQuery)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -98,6 +101,8 @@ export function MyAccountPage() {
   const me = profile.data
   const closedNote = '관리자가 관리하는 항목이에요.'
   const picture = picturePath(me.picture)
+  // The profile knows only of the authenticator app and mail codes; a hardware token or Duo counts as well.
+  const usesSecondFactor = me.twoFactorEnabled || Boolean(enrollment.data?.methods.some((method) => method.state === 'enrolled'))
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
@@ -213,12 +218,14 @@ export function MyAccountPage() {
             </Button>
           }
         >
-          {me.twoFactorEnabled ? '사용 중' : '사용하지 않음'}
+          {usesSecondFactor ? '사용 중' : '사용하지 않음'}
         </Row>
         <p className="px-5 py-3 text-xs text-ink-3">패스키, 인증 앱, 보안 토큰과 신뢰한 기기는 보안 화면에서 관리해요.</p>
       </Card>
 
       <ConnectedApps />
+
+      <SwaApps />
 
       <Card title="세션">
         <Row

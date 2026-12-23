@@ -1,20 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { PencilIcon, PlusIcon, SearchIcon, SlidersHorizontalIcon, Trash2Icon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { PencilIcon, PlusIcon, SearchIcon, SlidersHorizontalIcon } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -35,11 +26,12 @@ import { deleteMessage, type DeleteResult } from '@/lib/application-delete'
 import { formatDateTime } from '@/lib/format'
 import { PROTOCOL_LABELS } from '@/lib/integrations'
 import { useSelectAll } from '@/lib/selection'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
 import { ApplicationsBulkBar } from './applications-bulk-bar'
 import { AppPolicyDialog, type PolicyApp } from './app-policy-dialog'
 import { ApplicationEditDialog } from './application-edit-dialog'
-import { NewIntegrationDialog } from './integration/new-integration-dialog'
+import { DeleteButton } from './integration/delete-button'
 
 type AdminApplication = {
   slug: string
@@ -63,7 +55,9 @@ const applicationsKey = ['admin', 'applications'] as const
 
 export function ApplicationsPage() {
   const queryClient = useQueryClient()
-  const [createOpen, setCreateOpen] = useState(false)
+  const { can } = useAdminAccess()
+  const manages = can('POST', '/api/admin/applications')
+  const policies = can('PUT', '/api/admin/app-access-policies')
   const [pendingDelete, setPendingDelete] = useState<AdminApplication | null>(null)
   const [policyApp, setPolicyApp] = useState<PolicyApp | null>(null)
   const [editing, setEditing] = useState<AdminApplication | null>(null)
@@ -87,11 +81,14 @@ export function ApplicationsPage() {
   const remove = useMutation({
     mutationFn: (slug: string) => apiFetch<DeleteResult>(`/api/admin/applications/${slug}`, { method: 'DELETE' }),
     onSuccess: (result) => {
+      setPendingDelete(null)
       toast.success(deleteMessage(result))
       return queryClient.invalidateQueries({ queryKey: applicationsKey })
     },
-    onError: (cause: unknown) =>
-      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '앱을 삭제하지 못했어요.'),
+    onError: (cause: unknown) => {
+      setPendingDelete(null)
+      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '앱을 삭제하지 못했어요.')
+    },
   })
 
   const counts = useMemo(() => {
@@ -109,7 +106,7 @@ export function ApplicationsPage() {
     })
   }, [data, query, status])
 
-  const ids = useMemo(() => shown.map((app) => app.slug), [shown])
+  const ids = useMemo(() => (manages ? shown.map((app) => app.slug) : []), [shown, manages])
   useSelectAll(() => ids)
   usePrunePicks(data ? ids : undefined)
 
@@ -117,11 +114,15 @@ export function ApplicationsPage() {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       <PageHeader
         title="앱"
-        description="사용자 포털에 보이는 앱과 로그인 연동을 관리해요."
+        description={manages ? '사용자 포털에 보이는 앱과 로그인 연동을 관리해요.' : '사용자 포털에 보이는 앱과 로그인 연동을 확인해요.'}
         actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <PlusIcon data-icon="inline-start" />앱 연동 만들기
-          </Button>
+          manages ? (
+            <Button asChild>
+              <Link to="/admin/applications/new">
+                <PlusIcon data-icon="inline-start" />앱 연동 만들기
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 
@@ -162,7 +163,7 @@ export function ApplicationsPage() {
             <EmptyHeader>
               <EmptyTitle>{data.length === 0 ? '등록된 앱이 없어요' : '조건에 맞는 앱이 없어요'}</EmptyTitle>
               <EmptyDescription>
-                {data.length === 0 ? '앱 연동을 만들면 사용자 포털에 표시돼요.' : '검색어나 상태를 바꿔 보세요.'}
+                {data.length === 0 ? (manages ? '앱 연동을 만들면 사용자 포털에 표시돼요.' : '관리자가 앱을 추가하면 여기에 나와요.') : '검색어나 상태를 바꿔 보세요.'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -170,17 +171,17 @@ export function ApplicationsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <PickAllHead ids={ids} label="보이는 앱 모두 선택" />
+                {manages ? <PickAllHead ids={ids} label="보이는 앱 모두 선택" /> : null}
                 <TableHead>앱</TableHead>
                 <TableHead>방식</TableHead>
-                <TableHead>그룹</TableHead>
+                <TableHead>분류</TableHead>
                 <TableHead>등록일</TableHead>
-                <TableHead className="sticky right-0 w-px bg-background">사용</TableHead>
+                {manages ? <TableHead className="sticky right-0 w-px bg-background">사용</TableHead> : <TableHead>상태</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
               {shown.map((application) => (
-                <PickRow key={application.slug} id={application.slug} label={application.name}>
+                <ApplicationRow key={application.slug} pickable={manages} id={application.slug} label={application.name}>
                   <TableCell>
                     <div className="flex min-w-0 items-center gap-3">
                       <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-sm border bg-card">
@@ -217,79 +218,80 @@ export function ApplicationsPage() {
                   <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">
                     {formatDateTime(application.createdAt)}
                   </TableCell>
-                  <TableCell className="sticky right-0 w-px whitespace-nowrap bg-background">
-                    <div className="flex items-center justify-end gap-2">
-                      <Switch
-                        aria-label={`${application.name} 사용`}
-                        checked={application.enabled}
-                        disabled={toggle.isPending || application.protected}
-                        onCheckedChange={(enabled) => toggle.mutate({ slug: application.slug, enabled })}
-                      />
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`${application.name} 편집`}
-                        onClick={() => setEditing(application)}
-                      >
-                        <PencilIcon />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`${application.name} 접근 정책`}
-                        onClick={() => setPolicyApp({ slug: application.slug, name: application.name })}
-                      >
-                        <SlidersHorizontalIcon />
-                      </Button>
-                      {application.protected ? (
-                        <Badge variant="secondary">기본 앱</Badge>
-                      ) : (
+                  {manages ? (
+                    <TableCell className="sticky right-0 w-px whitespace-nowrap bg-background">
+                      <div className="flex items-center justify-end gap-2">
+                        <Switch
+                          aria-label={`${application.name} 사용`}
+                          checked={application.enabled}
+                          disabled={toggle.isPending || application.protected}
+                          onCheckedChange={(enabled) => toggle.mutate({ slug: application.slug, enabled })}
+                        />
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`${application.name} 삭제`}
-                          onClick={() => setPendingDelete(application)}
+                          aria-label={`${application.name} 편집`}
+                          onClick={() => setEditing(application)}
                         >
-                          <Trash2Icon />
+                          <PencilIcon />
                         </Button>
-                      )}
-                    </div>
-                  </TableCell>
-                </PickRow>
+                        {policies ? (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`${application.name} 접근 정책`}
+                            onClick={() => setPolicyApp(application)}
+                          >
+                            <SlidersHorizontalIcon />
+                          </Button>
+                        ) : null}
+                        {application.protected ? (
+                          <Badge variant="secondary">기본 앱</Badge>
+                        ) : (
+                          <DeleteButton
+                            label={`${application.name} 삭제`}
+                            on={application.enabled}
+                            onClick={() => setPendingDelete(application)}
+                          />
+                        )}
+                      </div>
+                    </TableCell>
+                  ) : (
+                    <TableCell>
+                      <Badge variant={application.enabled ? 'secondary' : 'outline'}>{application.enabled ? '활성' : '비활성'}</Badge>
+                    </TableCell>
+                  )}
+                </ApplicationRow>
               ))}
             </TableBody>
           </Table>
         )}
       </div>
 
-      <NewIntegrationDialog open={createOpen} onOpenChange={setCreateOpen} />
       <AppPolicyDialog app={policyApp} onClose={() => setPolicyApp(null)} />
       <ApplicationEditDialog app={editing} onClose={() => setEditing(null)} />
 
-      <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{pendingDelete?.name} 앱을 삭제할까요?</AlertDialogTitle>
-            <AlertDialogDescription>
-              포털에서 사라지고, 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)도 함께 지워져요. 되돌릴 수 없어요.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                if (pendingDelete) remove.mutate(pendingDelete.slug)
-                setPendingDelete(null)
-              }}
-            >
-              삭제
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={`${pendingDelete?.name ?? ''} 앱을 삭제할까요?`}
+        description="포털에서 사라지고, 이 앱의 로그인 연동(클라이언트, 서비스 제공자 등)도 함께 지워져요. 되돌릴 수 없어요."
+        confirmLabel="삭제"
+        pending={remove.isPending}
+        onConfirm={() => pendingDelete && remove.mutate(pendingDelete.slug)}
+        onCancel={() => setPendingDelete(null)}
+      />
 
-      <ApplicationsBulkBar applications={shown} />
+      {manages ? <ApplicationsBulkBar applications={shown} /> : null}
     </div>
+  )
+}
+
+/** Rows are picked for the bulk actions; an administrator who has none gets plain rows. */
+function ApplicationRow({ pickable, id, label, children }: { pickable: boolean; id: string; label: string; children: ReactNode }) {
+  if (!pickable) return <TableRow>{children}</TableRow>
+  return (
+    <PickRow id={id} label={label}>
+      {children}
+    </PickRow>
   )
 }

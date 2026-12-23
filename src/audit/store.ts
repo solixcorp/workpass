@@ -145,6 +145,14 @@ export async function insertAuditEvent<T>(
   } catch {
     // Queue-less behavior is the documented failsafe.
   }
+  if (event.outcome !== "started") {
+    try {
+      const { runMatchingWorkflowsForEvent } = await import("../hooks/workflows");
+      await runMatchingWorkflowsForEvent(env, { ...event, event_context: eventContext ?? null });
+    } catch {
+      // Optional table or workflow failures must never break audit writes.
+    }
+  }
   if (event.outcome === "success") await notifySecurityEvent(env, event.event_type, event.target_user_id ?? event.actor_user_id);
   return results;
 }
@@ -181,6 +189,19 @@ export async function updateAuditEvent(
     .run();
   if (result.meta.changes !== 1) {
     throw new Error("Audit event is missing or already finalized");
+  }
+  try {
+    const { runMatchingWorkflowsForEvent } = await import("../hooks/workflows");
+    await runMatchingWorkflowsForEvent(env, {
+      id,
+      event_type: row.event_type,
+      outcome: update.outcome,
+      actor_user_id: update.actor_user_id,
+      target_user_id: update.target_user_id,
+      event_context: mergedContext,
+    });
+  } catch {
+    // Optional table or workflow failures must never break audit writes.
   }
   if (update.outcome === "success") await notifySecurityEvent(env, row.event_type, update.target_user_id ?? update.actor_user_id);
 }

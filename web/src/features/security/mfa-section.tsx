@@ -34,6 +34,7 @@ import { authClient } from '@/lib/auth-client'
 import { opaqueConfirmPassword } from '@/lib/opaque'
 import { formatDateTime } from '@/lib/format'
 import { enrollmentKey, enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
+import { useWithPush } from '@/features/auth/use-with-push'
 import { TwoFactorForm } from '@/features/auth/two-factor-form'
 
 type Flow =
@@ -182,7 +183,8 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
   const [sent, setSent] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { ui, blockedReason, steps } = view.verification
+  const { blockedReason, steps } = view.verification
+  const ui = useWithPush({ ...view.verification.ui, push: open && steps.secondMode === 'existing' })
 
   function close() {
     setPassword('')

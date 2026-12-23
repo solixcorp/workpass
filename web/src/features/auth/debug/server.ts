@@ -32,7 +32,7 @@ export type After = 'done' | 'second' | 'enroll' | 'app-second' | 'forbidden' | 
 export const SPEEDS = { normal: 0, slow: 3500, late: 8000, never: Number.POSITIVE_INFINITY } as const
 export type Speed = keyof typeof SPEEDS
 
-export const PROVIDER: FederationProvider = { slug: 'debug', name: 'Microsoft', kind: 'oidc', loginUrl: '/auth/federation/debug' }
+export const PROVIDER: FederationProvider = { slug: 'debug', name: 'Microsoft', kind: 'oidc', loginUrl: '/auth/federation/debug/start' }
 const TRACE = 'WP-7K3Q-9FXM-2BTR'
 const WAIT = 20
 
@@ -157,7 +157,9 @@ export class DebugServer {
       case '/api/auth/get-session': return json(null)
       // Asked before a retry whether the first try had counted.
       case '/api/security/step-up/challenge': return says('No session', 401)
-      case '/api/federation/lookup': return json({ provider: null })
+      case '/api/federation/lookup':
+      case '/api/federation/saml/lookup': return json({ provider: null })
+      case '/api/mfa/push/devices': return json({ devices: [] })
       case '/api/mfa/enrollment': return json({ ...enrollment, mustEnroll: (this.owes || this.after === 'enroll') && !this.enrolled })
       case '/api/auth/two-factor/enable':
         return json({ method: 'totp', totpURI: `otpauth://totp/WorkPass:${encodeURIComponent(this.account)}?secret=JBSWY3DPEHPK3PXP&issuer=WorkPass`, backupCodes: ['debug-00001', 'debug-00002', 'debug-00003', 'debug-00004'] })

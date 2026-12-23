@@ -11,6 +11,7 @@ import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { STANDARD_SCOPES, workpassClientId } from "../auth/workpass";
 import { isSafeBackchannelUri } from "../oauth/backchannel-uri";
+import { TOKEN_EXCHANGE_GRANT } from "../token/grant";
 
 export const oidcClientRoutes = new Hono<{ Bindings: Env }>();
 
@@ -63,6 +64,8 @@ export interface ClientInput {
   redirectUris: string[];
   postLogoutRedirectUris: string[];
   scopes: string[];
+  tokenEndpointAuthMethod?: "client_secret_basic" | "client_secret_post";
+  resources?: string[];
   requirePkce: boolean;
   dpop: boolean;
   backchannelLogoutUri?: string | null;
@@ -122,6 +125,17 @@ export function validateClientInput(raw: unknown, mode: "create" | "patch"): Par
     out.applicationType = value.applicationType as ClientType;
   }
   const type = out.applicationType ?? (value.applicationType as ClientType | undefined) ?? "web";
+  if (value.tokenEndpointAuthMethod !== undefined) {
+    if ((type !== "web" && type !== "service") ||
+        (value.tokenEndpointAuthMethod !== "client_secret_basic" && value.tokenEndpointAuthMethod !== "client_secret_post")) {
+      throw new Error("클라이언트 인증 방식이 올바르지 않습니다.");
+    }
+    out.tokenEndpointAuthMethod = value.tokenEndpointAuthMethod;
+  }
+  if (value.resources !== undefined) {
+    if (!Array.isArray(value.resources)) throw new Error("리소스 주소 목록이 올바르지 않습니다.");
+    out.resources = uriList(value.resources, "리소스 주소", "web", 100);
+  }
 
   if (value.grants !== undefined) {
     if (!Array.isArray(value.grants) || value.grants.some((g) => typeof g !== "string" || !Object.hasOwn(GRANTS, g))) {
@@ -163,6 +177,7 @@ export function validateClientInput(raw: unknown, mode: "create" | "patch"): Par
     const scopes = [...new Set(value.scopes as string[])];
     if (type === "service") {
       if (scopes.some((s) => !SERVICE_SCOPE.test(s))) throw new Error("범위는 영문, 숫자, . _ : - 만 쓸 수 있습니다.");
+      if (scopes.some((s) => (STANDARD_SCOPES as readonly string[]).includes(s))) throw new Error("API 서비스 앱은 사용자 범위를 쓸 수 없습니다.");
     } else if (scopes.some((s) => !(STANDARD_SCOPES as readonly string[]).includes(s))) {
       throw new Error("사용할 수 없는 범위가 있습니다.");
     }
@@ -192,6 +207,7 @@ interface Row {
   postLogoutRedirectUris: string | null;
   scopes: string | null;
   clientCredentialsScopes: string | null;
+  resources: string;
   grantTypes: string | null;
   tokenEndpointAuthMethod: string | null;
   applicationType: string | null;
@@ -215,7 +231,8 @@ function parseList(value: string | null): string[] {
 
 const SELECT = `SELECT id, clientId, name, redirectUris, postLogoutRedirectUris, scopes, clientCredentialsScopes,
   grantTypes, tokenEndpointAuthMethod, applicationType, requirePKCE, dpopBoundAccessTokens, disabled, createdAt,
-  backchannelLogoutUri, backchannelLogoutSessionRequired
+  backchannelLogoutUri, backchannelLogoutSessionRequired,
+  (SELECT json_group_array(resourceId) FROM "oauthClientResource" WHERE clientId = "oauthClient".clientId) AS resources
   FROM "oauthClient"`;
 
 function present(row: Row) {
@@ -228,6 +245,8 @@ function present(row: Row) {
     name: row.name ?? row.clientId,
     applicationType: type,
     confidential,
+    tokenEndpointAuthMethod: row.tokenEndpointAuthMethod,
+    resources: parseList(row.resources),
     grants,
     redirectUris: parseList(row.redirectUris),
     postLogoutRedirectUris: parseList(row.postLogoutRedirectUris),
@@ -251,25 +270,52 @@ function columnsFor(input: ClientInput) {
   const service = input.applicationType === "service";
   const grants = [...new Set(input.grants)];
   // Refresh tokens are issued only to clients that were granted offline_access.
-  const scopes = new Set(input.scopes.length ? input.scopes : ["openid", "profile", "email"]);
+  const scopes = new Set(service || input.scopes.length ? input.scopes : ["openid", "profile", "email"]);
   if (!service) {
     scopes.add("openid");
     if (grants.includes("refresh_token")) scopes.add("offline_access");
     else scopes.delete("offline_access");
   }
   const responseTypes = grants.includes("authorization_code") ? ["code"] : [];
+  const grantTypes: string[] = grants.map((grant) => GRANTS[grant]);
+  // Only session-bound subject tokens can be exchanged. The operator must
+  // separately enable exchange and allowlist this client's target resources.
+  if (input.applicationType === "web" && input.resources?.length) grantTypes.push(TOKEN_EXCHANGE_GRANT);
   return {
-    scopes: JSON.stringify(service ? ["openid"] : [...scopes]),
+    scopes: JSON.stringify(service ? [] : [...scopes]),
     clientCredentialsScopes: service ? JSON.stringify([...scopes]) : null,
-    grantTypes: JSON.stringify(grants.map((g) => GRANTS[g])),
+    grantTypes: JSON.stringify(grantTypes),
     responseTypes: JSON.stringify(responseTypes),
     redirectUris: JSON.stringify(input.redirectUris),
     postLogoutRedirectUris: JSON.stringify(input.postLogoutRedirectUris),
-    tokenEndpointAuthMethod: input.applicationType === "web" || service ? "client_secret_basic" : "none",
+    tokenEndpointAuthMethod: input.applicationType === "web" || service ? input.tokenEndpointAuthMethod ?? "client_secret_basic" : "none",
     applicationType: input.applicationType === "native" ? "native" : "web",
     requirePKCE: service ? 0 : input.requirePkce || input.applicationType === "spa" || input.applicationType === "native" ? 1 : 0,
     dpop: input.dpop ? 1 : 0,
   };
+}
+
+// requireAdministrator initializes the provider, which seeds OAUTH_RESOURCES.
+// The foreign key is the resource identifier URI, not the resource row id.
+async function validateResources(env: Env, resources?: string[]) {
+  if (!resources?.length) return;
+  const missing = await env.DB.prepare(`SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS (
+    SELECT 1 FROM "oauthResource" WHERE identifier = requested.value AND disabled = 0
+  ) LIMIT 1`).bind(JSON.stringify(resources)).first();
+  if (missing) throw new Error("등록되어 있고 사용 중인 리소스 주소만 넣을 수 있습니다.");
+}
+
+function resourceStatements(env: Env, clientId: string, resources?: string[]) {
+  if (!resources) return [];
+  const list = JSON.stringify(resources);
+  return [
+    env.DB.prepare(`DELETE FROM "oauthClientResource" WHERE clientId = ? AND resourceId NOT IN (SELECT value FROM json_each(?))`)
+      .bind(clientId, list),
+    env.DB.prepare(`INSERT INTO "oauthClientResource" (id, clientId, resourceId, createdAt)
+      SELECT lower(hex(randomblob(16))), ?, value, ? FROM json_each(?) requested
+      WHERE NOT EXISTS (SELECT 1 FROM "oauthClientResource" WHERE clientId = ? AND resourceId = requested.value)`)
+      .bind(clientId, new Date().toISOString(), list, clientId),
+  ];
 }
 
 oidcClientRoutes.use("/oidc-clients*", async (context, next) => {
@@ -291,6 +337,7 @@ oidcClientRoutes.post("/oidc-clients", async (context) => {
   let input: ClientInput;
   try {
     const partial = validateClientInput(body, "create");
+    await validateResources(context.env, partial.resources);
     input = {
       name: partial.name!,
       applicationType: partial.applicationType!,
@@ -298,6 +345,8 @@ oidcClientRoutes.post("/oidc-clients", async (context) => {
       redirectUris: partial.redirectUris ?? [],
       postLogoutRedirectUris: partial.postLogoutRedirectUris ?? [],
       scopes: partial.scopes ?? [],
+      tokenEndpointAuthMethod: partial.tokenEndpointAuthMethod,
+      resources: partial.resources,
       requirePkce: partial.requirePkce ?? true,
       dpop: partial.dpop ?? false,
       backchannelLogoutUri: partial.backchannelLogoutUri ?? null,
@@ -315,7 +364,7 @@ oidcClientRoutes.post("/oidc-clients", async (context) => {
     const secret = confidential ? newSecret() : null;
     const cols = columnsFor(input);
     const now = new Date().toISOString();
-    await context.env.DB.prepare(
+    const insert = context.env.DB.prepare(
       `INSERT INTO "oauthClient"
          (id, clientId, clientSecret, name, redirectUris, postLogoutRedirectUris, scopes, clientCredentialsScopes,
           grantTypes, responseTypes, tokenEndpointAuthMethod, applicationType, skipConsent, requirePKCE,
@@ -326,7 +375,8 @@ oidcClientRoutes.post("/oidc-clients", async (context) => {
       cols.redirectUris, cols.postLogoutRedirectUris, cols.scopes, cols.clientCredentialsScopes,
       cols.grantTypes, cols.responseTypes, cols.tokenEndpointAuthMethod, cols.applicationType,
       cols.requirePKCE, cols.dpop, now, now, input.backchannelLogoutUri, input.backchannelLogoutSessionRequired ? 1 : 0,
-    ).run();
+    );
+    await context.env.DB.batch([insert, ...resourceStatements(context.env, clientId, input.resources)]);
     const client = await loadOidcClient(context.env, clientId);
     return {
       response: Response.json({ client, clientSecret: secret }, { status: 201 }),
@@ -349,6 +399,7 @@ oidcClientRoutes.patch("/oidc-clients/:clientId", async (context) => {
   let merged: ClientInput;
   try {
     const patch = validateClientInput(body && typeof body === "object" ? { ...body, applicationType: current.applicationType } : body, "patch");
+    await validateResources(context.env, patch.resources);
     merged = {
       name: patch.name ?? current.name,
       applicationType: current.applicationType,
@@ -356,6 +407,8 @@ oidcClientRoutes.patch("/oidc-clients/:clientId", async (context) => {
       redirectUris: patch.redirectUris ?? current.redirectUris,
       postLogoutRedirectUris: patch.postLogoutRedirectUris ?? current.postLogoutRedirectUris,
       scopes: patch.scopes ?? current.scopes,
+      tokenEndpointAuthMethod: patch.tokenEndpointAuthMethod,
+      resources: patch.resources,
       requirePkce: patch.requirePkce ?? current.requirePkce,
       dpop: patch.dpop ?? current.dpop,
       backchannelLogoutUri: patch.backchannelLogoutUri === undefined ? current.backchannelLogoutUri : patch.backchannelLogoutUri,
@@ -370,15 +423,17 @@ oidcClientRoutes.patch("/oidc-clients/:clientId", async (context) => {
     if (merged.backchannelLogoutUri && !await context.env.DB.prepare("SELECT 1 FROM oidc_logout_uri_approvals WHERE uri = ?").bind(merged.backchannelLogoutUri).first()) {
       return { response: Response.json({ error: "승인되지 않은 로그아웃 주소입니다." }, { status: 400 }), actorUserId: admin.userId, targetUserId: clientId };
     }
-    const cols = columnsFor(merged);
-    await context.env.DB.prepare(
+    const cols = columnsFor({ ...merged, resources: merged.resources ?? current.resources });
+    const update = context.env.DB.prepare(
       `UPDATE "oauthClient" SET name = ?, redirectUris = ?, postLogoutRedirectUris = ?, scopes = ?,
+         tokenEndpointAuthMethod = COALESCE(?, tokenEndpointAuthMethod),
          clientCredentialsScopes = ?, grantTypes = ?, responseTypes = ?, requirePKCE = ?,
           dpopBoundAccessTokens = ?, updatedAt = ?, backchannelLogoutUri = ?, backchannelLogoutSessionRequired = ? WHERE clientId = ?`,
     ).bind(
-      merged.name, cols.redirectUris, cols.postLogoutRedirectUris, cols.scopes, cols.clientCredentialsScopes,
+      merged.name, cols.redirectUris, cols.postLogoutRedirectUris, cols.scopes, merged.tokenEndpointAuthMethod ?? null, cols.clientCredentialsScopes,
       cols.grantTypes, cols.responseTypes, cols.requirePKCE, cols.dpop, new Date().toISOString(), merged.backchannelLogoutUri, merged.backchannelLogoutSessionRequired ? 1 : 0, clientId,
-    ).run();
+    );
+    await context.env.DB.batch([update, ...resourceStatements(context.env, clientId, merged.resources)]);
     return {
       response: Response.json({ client: await loadOidcClient(context.env, clientId) }),
       actorUserId: admin.userId,

@@ -64,8 +64,38 @@ import { organizationLogoRoutes } from "./settings/routes";
 import { meRoutes } from "./users/me-routes";
 import { appSessionsRoutes } from "./users/app-sessions-routes";
 import { locationPublicRoutes } from "./security/location-routes";
+import { federationProtocolRoutes } from "./federation/protocol-routes";
 import { reportRequestFailure } from "./audit/request-context";
 import { traceRequest } from "./audit/trace-response";
+import { parRoutes } from "./oauth/par";
+import { cleanupAdvancedOidcState } from "./oauth/advanced-oidc-schema";
+import { x509AuthRoutes } from "./x509/routes";
+import { cleanupJwtBearerReplay, jwtBearerProtocolRoutes } from "./token/jwt-bearer-jag";
+import { pushMfaRoutes } from "./mfa/push-routes";
+import { cleanupPushChallenges } from "./mfa/push-schema";
+import { cleanupDbscChallenges, dbscRoutes } from "./security/dbsc";
+import { customAuthServerPublicRoutes } from "./cas/server";
+import { cleanupCustomAuthCodes } from "./cas/schema";
+import { samlIdpSloRoutes } from "./saml/idp-slo";
+import { swaVaultUserRoutes } from "./swa/vault";
+import { swaExtensionRoutes } from "./swa/extension-bundle";
+import { cleanupInboundSamlRequests, inboundSamlProtocolRoutes } from "./federation/saml-inbound";
+import { directoryConnectorAgentRoutes } from "./connectors/ldap-bridge";
+import { radiusAuthRoutes } from "./connectors/radius-gateway";
+import { cleanupRadiusNonces } from "./connectors/schema";
+import { oppAgentPollRoutes } from "./opp/routes";
+import { igaUserRoutes } from "./iga/routes";
+import { cleanupIgaState } from "./iga/schema";
+import { devicePostureIngestRoutes } from "./posture/routes";
+import { cleanupDevicePostureState } from "./posture/schema";
+import { registrationPublicAndUserRoutes } from "./registration/routes";
+import { accessGatewayPublicRoutes } from "./gateway/proxy";
+import { pamUserAndBastionRoutes } from "./pam/routes";
+import { cleanupPamState } from "./pam/schema";
+import { cleanupHooksWorkflowsLogs } from "./hooks/schema";
+import { flushSiemStreams } from "./siem/streaming";
+import { reconcileGroupRules } from "./groups/rules-engine";
+
 const app = new Hono<{ Bindings: Env }>();
 
 // Global security headers applied to every response. Per-route CSP (set in
@@ -117,6 +147,9 @@ app.get("/", (context) =>
 app.route("/", deviceFlowRoutes);
 app.route("/", cibaRoutes);
 app.route("/", passwordChangeRoutes);
+app.route("/", parRoutes);
+app.route("/", x509AuthRoutes);
+app.route("/", jwtBearerProtocolRoutes);
 app.route("/", authRoutes);
 app.route("/", samlProtocolRoutes);
 app.route("/", wsfedProtocolRoutes);
@@ -126,6 +159,7 @@ app.route("/", swaUserRoutes);
 // The MFA sub-router declares /mfa/... paths; the public surface is /api/mfa/...,
 // matching every caller, audit record, and document.
 app.route("/api", mfaRoutes);
+app.route("/api", pushMfaRoutes);
 app.route("/api", mfaEnrollRoutes);
 app.route("/api", mfaEnrollGateRoutes);
 // OPAQUE sessions issue only after the login gate (banned accounts and the
@@ -135,6 +169,19 @@ app.route("/", opaqueRoutes);
 // authorization-code round trip (BFF; tokens never reach the browser).
 app.route("/", idxRoutes);
 app.route("/", workpassRoutes);
+app.route("/", customAuthServerPublicRoutes);
+app.route("/", samlIdpSloRoutes);
+app.route("/", swaVaultUserRoutes);
+app.route("/", swaExtensionRoutes);
+app.route("/", inboundSamlProtocolRoutes);
+app.route("/", directoryConnectorAgentRoutes);
+app.route("/", radiusAuthRoutes);
+app.route("/api/opp", oppAgentPollRoutes);
+app.route("/", igaUserRoutes);
+app.route("/", devicePostureIngestRoutes);
+app.route("/", registrationPublicAndUserRoutes);
+app.route("/", accessGatewayPublicRoutes);
+app.route("/", pamUserAndBastionRoutes);
 app.route("/", activationRoutes);
 app.route("/.well-known", webfingerRoutes);
 app.route("/api/admin", adminRoutes);
@@ -146,6 +193,7 @@ app.route("/api/security", lockdownRoutes);
 // Step-up challenge status for the acting session (second factor required
 // after a risky decision); see src/security/step-up.ts.
 app.route("/api/security", stepUpRoutes);
+app.route("/api/security", dbscRoutes);
 // Admin-issued one-time recovery links and redemption for locked accounts;
 // see src/security/account-recovery.ts.
 app.route("/api/security", recoveryRoutes);
@@ -167,6 +215,7 @@ app.route("/", accessRequestUserRoutes);
 app.route("/", meRoutes);
 app.route("/", appSessionsRoutes);
 app.route("/", locationPublicRoutes);
+app.route("/", federationProtocolRoutes);
 // Breached-password range proxy for browser-side OPAQUE password rules.
 app.route("/", hibpRoutes);
 
@@ -208,6 +257,19 @@ async function scheduled(
     ["dispatchPendingScimOperations", () => dispatchPendingScimOperations(env)],
     ["dispatchPendingEventNotifications", () => dispatchPendingEventNotifications(env, time)],
     ["cleanupAccessRequests", () => cleanupAccessRequests(env, time)],
+    ["flushSiemStreams", () => flushSiemStreams(env)],
+    ["reconcileGroupRules", () => reconcileGroupRules(env)],
+    ["cleanupPushChallenges", () => cleanupPushChallenges(env, new Date(time))],
+    ["cleanupAdvancedOidcState", () => cleanupAdvancedOidcState(env, new Date(time))],
+    ["cleanupJwtBearerReplay", () => cleanupJwtBearerReplay(env, new Date(time))],
+    ["cleanupCustomAuthCodes", () => cleanupCustomAuthCodes(env, new Date(time))],
+    ["cleanupInboundSamlRequests", () => cleanupInboundSamlRequests(env, new Date(time))],
+    ["cleanupRadiusNonces", () => cleanupRadiusNonces(env, new Date(time))],
+    ["cleanupIgaState", () => cleanupIgaState(env, new Date(time))],
+    ["cleanupDevicePostureState", () => cleanupDevicePostureState(env, new Date(time))],
+    ["cleanupDbscChallenges", () => cleanupDbscChallenges(env, new Date(time))],
+    ["cleanupHooksWorkflowsLogs", () => cleanupHooksWorkflowsLogs(env, new Date(time))],
+    ["cleanupPamState", () => cleanupPamState(env, new Date(time))],
     // Order matters: abandoned "started" rows are finalized first so sealing
     // and the backup export are not held back by them, and the keyed
     // checkpoint is sealed before the export so it reaches R2 the same run.
@@ -215,7 +277,19 @@ async function scheduled(
     ["sealAuditCheckpoints", () => sealAuditCheckpoints(env, time)],
     ["backupAuditEvents", () => backupAuditEvents(env, time)],
   ];
-  for (const [job, run] of jobs) {
+  const fastDispatchJobs = new Set([
+    "attemptPendingSSFDispatch",
+    "expireScimLeases",
+    "dispatchPendingScimOperations",
+    "dispatchPendingEventNotifications",
+    "cleanupAccessRequests",
+    "flushSiemStreams",
+    "reconcileGroupRules",
+  ]);
+  const selectedJobs = controller.cron === "*/5 * * * *"
+    ? jobs.filter(([job]) => fastDispatchJobs.has(job))
+    : jobs;
+  for (const [job, run] of selectedJobs) {
     try {
       await run();
     } catch (error) {

@@ -1,7 +1,7 @@
 import { startAuthentication } from '@simplewebauthn/browser'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useSearch } from '@tanstack/react-router'
-import { Building2Icon, EyeIcon, EyeOffIcon, KeyRoundIcon, MailIcon, MessageSquareIcon, MicrochipIcon, RectangleEllipsisIcon, SmartphoneIcon } from 'lucide-react'
+import { Link, useSearch } from '@tanstack/react-router'
+import { Building2Icon, EyeIcon, EyeOffIcon, IdCardIcon, KeyRoundIcon, MailIcon, MessageSquareIcon, MicrochipIcon, RectangleEllipsisIcon, SmartphoneIcon } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { AuthWait, SignInShell, type AuthMotion } from '@/components/auth-shell'
@@ -22,7 +22,7 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
 import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type RefusalDetail, type Task } from '@/lib/attempt'
 import type { AuthSession } from '@/lib/auth-client'
-import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, takeDenied, type FederationProvider } from '@/lib/federation'
+import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, signInExtrasQuery, smartCardStart, takeRefused, type FederationProvider } from '@/lib/federation'
 import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
 import { authorizeAddress, freshSignedRequest, onceMore, signInAgain } from '@/lib/fresh-request'
 import {
@@ -81,8 +81,10 @@ const SETUP_ICONS: Record<NonNullable<EnrollmentView['methods'][number]['signIn'
 
 /** The second-factor screen an app's access policy asks for, when the server sent one. */
 function appChallenge(body: unknown): StepUpUi | null {
-  const ui = (body as { ui?: StepUpUi } | null)?.ui
-  return ui && Array.isArray(ui.methods) && ui.methods.length > 0 ? ui : null
+  const { ui, requiredMethods } = (body ?? {}) as { ui?: StepUpUi; requiredMethods?: string[] }
+  if (!ui || !Array.isArray(ui.methods) || ui.methods.length === 0) return null
+  // The server records an approval on another device as an authenticator-app proof.
+  return { ...ui, push: !requiredMethods || requiredMethods.includes('totp') }
 }
 
 const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속', sms: '휴대폰으로 계속', email: '이메일로 계속' }
@@ -101,6 +103,8 @@ const QUIET_MS = 400
 const PROVIDERS_MS = 1500
 
 const FEDERATION_DENIED = '이 외부 계정으로는 로그인할 수 없어요. 비밀번호나 패스키로 로그인하거나 관리자에게 문의하세요.'
+const REQUEST_LOST = '로그인 요청을 확인하지 못했어요. 다시 로그인해 주세요.'
+const SMART_CARD_REFUSED = '스마트카드로 로그인할 수 없어요. 카드가 꽂혀 있는지 확인하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_DOWN = '외부 로그인에 연결할 수 없어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_GONE = '지금은 쓸 수 없는 외부 로그인이에요. 다른 방법으로 로그인하세요.'
 
@@ -124,6 +128,7 @@ export function LoginPage() {
   const { data: loginConfig } = useQuery({ ...loginConfigQuery, enabled: false })
   const { data: app } = useQuery({ ...appBrandQuery(routeRequest ?? ''), enabled: false })
   const { data: providers = [] } = useQuery({ ...federationProvidersQuery, enabled: false })
+  const { data: extras } = useQuery({ ...signInExtrasQuery, enabled: false })
   /** The outside service the typed address's domain belongs to. */
   const [match, setMatch] = useState<FederationProvider | null>(null)
   const fingerprintConfig = loginConfig?.fingerprint ?? null
@@ -242,7 +247,7 @@ export function LoginPage() {
       }),
       // Off the clock: an extra way in must not hold up the others, nor fail them.
       Promise.race([
-        queryClient.fetchQuery(federationProvidersQuery).catch(() => undefined),
+        Promise.all([queryClient.fetchQuery(federationProvidersQuery), queryClient.fetchQuery(signInExtrasQuery)]).catch(() => undefined),
         new Promise((resolve) => setTimeout(resolve, PROVIDERS_MS)),
       ]),
     ]).catch((cause: unknown) => refuse(cause, undefined))
@@ -254,10 +259,9 @@ export function LoginPage() {
     }
     if (Date.now() - began >= QUIET_MS) await attempt.answered()
     showIdx(first)
-    if (takeDenied()) {
-      passOver('federation')
-      throw new Refusal({ text: FEDERATION_DENIED, place: 'box' })
-    }
+    const refused = takeRefused()
+    if (refused === 'denied') passOver('federation')
+    if (refused) throw new Refusal({ text: refused === 'denied' ? FEDERATION_DENIED : REQUEST_LOST, place: 'box' })
   }
 
   useEffect(() => {
@@ -461,6 +465,22 @@ export function LoginPage() {
       })
     rememberReturn(returnTo)
     go(address)
+    return attempt.hold()
+  }
+
+  /**
+   * The browser asks for the card's certificate, which takes the person's time, and the answer carries the
+   * session. Opening the address instead would show a refused card as a page of code.
+   */
+  const smartCard: Task = async (attempt) => {
+    const returnTo = authorizeAddress(oq ?? '')
+    await attempt
+      .untimed(() => checkFederationStart(smartCardStart(returnTo), attempt.signal))
+      .catch((cause: unknown) => {
+        if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+        throw new Refusal({ text: SMART_CARD_REFUSED, place: 'box' })
+      })
+    go(returnTo)
     return attempt.hold()
   }
 
@@ -944,7 +964,8 @@ export function LoginPage() {
       : offered
   const recommended = recommendedMethod<(typeof offered)[number] | (typeof methods)[number]>(methods, { passkeyWorked, passedOver })
   const outside = later ? [] : providers
-  const separator = ui.separator ?? (outside.length > 0 ? '또는' : undefined)
+  const card = !later && extras?.smartCard === true
+  const separator = ui.separator ?? (outside.length > 0 || card ? '또는' : undefined)
   // A step the server thinks is the only one still has the service beside it.
   const back: IdxUiAlternative[] = match && later && ui.options.length === 0 && ui.action !== 'share-location' && !ui.alternatives.some((alternative) => alternative.action === 'switch-method')
     ? [{ label: '다른 방법으로 확인', action: 'switch-method', placement: 'after', variant: 'link' }]
@@ -964,17 +985,30 @@ export function LoginPage() {
       {outside.map((provider) => (
         <ActionButton
           {...controls}
-          key={provider.slug}
-          name={`federation:${provider.slug}`}
+          key={provider.loginUrl}
+          name={`federation:${provider.loginUrl}`}
           icon={<Building2Icon />}
           label={`${shortName(provider.name)} 계정으로 계속하기`}
           type="button"
           variant="outline"
           size="lg"
           className="w-full"
-          onPress={() => attempts.start(`federation:${provider.slug}`, federate(provider))}
+          onPress={() => attempts.start(`federation:${provider.loginUrl}`, federate(provider))}
         />
       ))}
+      {card ? (
+        <ActionButton
+          {...controls}
+          name="smart-card"
+          icon={<IdCardIcon />}
+          label="스마트카드로 계속하기"
+          type="button"
+          variant="outline"
+          size="lg"
+          className="w-full"
+          onPress={() => attempts.start('smart-card', smartCard)}
+        />
+      ) : null}
       {separator ? <FieldSeparator>{separator}</FieldSeparator> : null}
 
       {recommended ? <MethodList {...controls} methods={methods} recommended={recommended.id} /> : null}
@@ -1028,8 +1062,13 @@ export function LoginPage() {
       ) : null}
 
       {after.filter((alternative) => alternative.variant !== 'link').map(button)}
-      {links.length > 0 ? (
+      {links.length > 0 || (!later && extras?.registration) ? (
         <AuthLinks>
+          {!later && extras?.registration ? (
+            <Button asChild variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink">
+              <Link to="/register">계정 만들기</Link>
+            </Button>
+          ) : null}
           {links.map((alternative) => (
             <AuthLink {...controls} key={alternative.action} name={alternative.action} label={alternative.label} onPress={() => runAlternative(alternative)} />
           ))}
