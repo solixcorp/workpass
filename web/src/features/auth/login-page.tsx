@@ -1,7 +1,7 @@
 import { startAuthentication } from '@simplewebauthn/browser'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
-import { Building2Icon, EyeIcon, EyeOffIcon, KeyRoundIcon, MailIcon, MessageSquareIcon, RectangleEllipsisIcon } from 'lucide-react'
+import { Building2Icon, EyeIcon, EyeOffIcon, KeyRoundIcon, MailIcon, MessageSquareIcon, MicrochipIcon, RectangleEllipsisIcon, SmartphoneIcon } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { AuthWait, SignInShell, type AuthMotion } from '@/components/auth-shell'
@@ -17,14 +17,6 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from '@/components/ui/input-group'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemTitle,
-} from '@/components/ui/item'
 import { EnrollmentDialogs } from '@/features/security/mfa-section'
 import { ApiError, apiFetch } from '@/lib/api'
 import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
@@ -54,7 +46,7 @@ import { normalizeIdentifier, opaqueSignIn, type OpaqueSignInResult } from '@/li
 import { passkeyWorkedHere, recommendedMethod, rememberPasskeyWorked, type MethodKind } from '@/lib/recommend'
 import type { StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
-import { ActionButton, ALERT_ID, AttemptStatus, MethodList, methodName, SignedInList } from './attempt-controls'
+import { ActionButton, ALERT_ID, AttemptStatus, ENTERING, EnteringSpinner, MethodList, methodName } from './attempt-controls'
 import { APP_METHOD, appPreviewOn } from './app-preview/app-method'
 import { debugLink, debugOn, type DebugStep } from './debug/link'
 import { TwoFactorForm } from './two-factor-form'
@@ -79,6 +71,14 @@ const ICONS: Record<IdxIcon, ReactNode> = {
   email: <MailIcon />,
 }
 
+/** The methods that can be set up during a sign-in. */
+const SETUP_ICONS: Record<NonNullable<EnrollmentView['methods'][number]['signIn']>['icon'], ReactNode> = {
+  totp: <SmartphoneIcon />,
+  sms: <MessageSquareIcon />,
+  email: <MailIcon />,
+  hotp: <MicrochipIcon />,
+}
+
 /** The second-factor screen an app's access policy asks for, when the server sent one. */
 function appChallenge(body: unknown): StepUpUi | null {
   const ui = (body as { ui?: StepUpUi } | null)?.ui
@@ -86,9 +86,6 @@ function appChallenge(body: unknown): StepUpUi | null {
 }
 
 const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속', sms: '휴대폰으로 계속', email: '이메일로 계속' }
-
-/** How the last screen names what was checked. */
-const PROOF: Record<IdxIcon, string> = { password: '비밀번호', passkey: '패스키', sms: '문자 코드', email: '이메일 코드' }
 
 const CHECKING_DEVICE = '기기를 확인하는 중이에요…'
 const STARTED_OVER = '시간이 지나 처음부터 다시 시작했어요.'
@@ -145,10 +142,7 @@ export function LoginPage() {
   // Each step shown gets a new number, so the shell can bring it in from the side the person is heading.
   const [screen, setScreen] = useState<{ step: number; direction: Direction }>({ step: 0, direction: 'forward' })
   const messages = useRef<IdxUiMessages | null>(null)
-  // What proved the person so far, for the last screen; and what was tried or left in this sign-in, for the list.
-  const [proof, setProof] = useState<string[]>([])
-  /** Who a passkey or an earlier session turned out to be: no address was typed for those. */
-  const [recognized, setRecognized] = useState('')
+  // What was tried or left in this sign-in, for the list.
   const [passedOver, setPassedOver] = useState<ReadonlySet<MethodKind>>(new Set())
   const [passkeyWorked, setPasskeyWorked] = useState(passkeyWorkedHere)
   /** Set once the server has confirmed the whole sign-in: the address it answered with. */
@@ -193,8 +187,6 @@ export function LoginPage() {
   function forget() {
     proven.current = false
     setIdentifier('')
-    setRecognized('')
-    setProof([])
     setMatch(null)
     setPassedOver(new Set())
   }
@@ -258,7 +250,6 @@ export function LoginPage() {
     if (session) {
       // A browser that already holds a session only needs to resume the request.
       signedIn.current = true
-      setRecognized(session.user?.email ?? '')
       return attempt.next(finish)
     }
     if (Date.now() - began >= QUIET_MS) await attempt.answered()
@@ -437,9 +428,9 @@ export function LoginPage() {
       passOver('passkey')
       throw new Refusal({ text: failed ?? '', place: 'box' })
     })
-    const verified = await attempt
+    await attempt
       .request((signal) =>
-        apiFetch<{ user?: { email?: string } } | null>('/api/auth/passkey/verify-authentication', {
+        apiFetch('/api/auth/passkey/verify-authentication', {
           method: 'POST',
           signal,
           body: JSON.stringify({
@@ -452,10 +443,8 @@ export function LoginPage() {
       .catch((cause: unknown) => refusePasskey(cause))
     signedIn.current = true
     proven.current = true
-    setRecognized(verified?.user?.email ?? '')
     rememberPasskeyWorked()
     setPasskeyWorked(true)
-    setProof([idx?.ui.options.find((option) => option.icon === 'passkey')?.label ?? '패스키'])
     return attempt.next(afterSignIn)
   }
 
@@ -487,10 +476,9 @@ export function LoginPage() {
   }
 
   /** The credential held: the second factor it still owes, or on to the end. */
-  async function letIn(attempt: Attempt, checked: string[], challenge: StepUpUi | null): Promise<Outcome> {
+  async function letIn(attempt: Attempt, challenge: StepUpUi | null): Promise<Outcome> {
     signedIn.current = true
     proven.current = true
-    setProof(checked)
     if (challenge) {
       await attempt.answered()
       show(() => setStepUp(challenge))
@@ -557,7 +545,7 @@ export function LoginPage() {
           if (cause instanceof ApiError && cause.status < 500) return null
           throw cause
         })
-      if (open) return letIn(attempt, [PROOF[channel]], open.required && open.ui ? open.ui : null)
+      if (open) return letIn(attempt, open.required && open.ui ? open.ui : null)
     }
     const eventId = await deviceEvent(attempt, 'login.code', identifier)
     let owed: Awaited<ReturnType<typeof idxVerifyCode>>
@@ -577,7 +565,7 @@ export function LoginPage() {
         ...(byPlace || about === 'denied' ? { code: byPlace ? 'location_denied' : 'access_denied', trace: cause.trace } : {}),
       })
     }
-    return letIn(attempt, [PROOF[channel]], owed?.ui ?? null)
+    return letIn(attempt, owed?.ui ?? null)
   }
 
   const shareLocation: Task = async (attempt) => {
@@ -638,7 +626,7 @@ export function LoginPage() {
             return secret
           }
           const result = await tryPassword(attempt, typed)
-          if (result.status === 'ok') return letIn(attempt, ['비밀번호'], result.stepUp?.ui ?? null)
+          if (result.status === 'ok') return letIn(attempt, result.stepUp?.ui ?? null)
           passOver('password')
           if (result.status !== 'authenticator_required') refusePassword(result, result.status)
           const password = typed()
@@ -652,7 +640,7 @@ export function LoginPage() {
           const kept = held.current
           if (!kept) return passwordAgain(attempt, { text: TYPE_AGAIN, place: 'note', focus: true })
           const result = await tryPassword(attempt, () => kept.password, code)
-          if (result.status === 'ok') return letIn(attempt, ['비밀번호', '인증 앱'], result.stepUp?.ui ?? null)
+          if (result.status === 'ok') return letIn(attempt, result.stepUp?.ui ?? null)
           setValues({})
           if (result.status !== 'invalid_credentials') refusePassword(result, result.status === 'authenticator_required' ? 'unavailable' : result.status)
           // The server does not say which of the two was wrong. Only a password it accepted before is known to be right.
@@ -699,14 +687,13 @@ export function LoginPage() {
   }
 
   /** The debug panel puts a step on the screen, as if everything before it had happened. */
-  function openStep({ screen: step, second, enroll, proof: checked = [], passwordRight, provider, then }: DebugStep) {
+  function openStep({ screen: step, second, enroll, signedIn: byNow = false, passwordRight, provider, then }: DebugStep) {
     attempts.dispose()
     forget()
     setLate(true)
     setDestination(null)
     setIdentifier(step.identifier ?? '')
-    setProof(checked)
-    signedIn.current = proven.current = checked.length > 0
+    signedIn.current = proven.current = byNow
     showIdx(step)
     if (second) setStepUp(second)
     if (enroll) {
@@ -774,13 +761,11 @@ export function LoginPage() {
   )
 
   if (destination && (late || screen.step > 1)) {
-    const name = app?.name ?? '앱'
     return (
       <SignInShell
         {...shell}
-        title="확인했어요"
-        // Worded without a particle after the name: which one is right cannot be told for a name in Latin letters.
-        description={`${name} 화면이 곧 열려요`}
+        title={ENTERING.title}
+        description={ENTERING.description}
         status={
           <p role="status" className="text-center text-[13px] text-ink-2">
             {state.stage === 'stuck' ? (
@@ -794,7 +779,7 @@ export function LoginPage() {
           </p>
         }
       >
-        <SignedInList account={recognized || identifier || undefined} proof={proof} last={{ title: `${name} 여는 중`, text: '잠시만 기다려 주세요', spinner: true }} />
+        <EnteringSpinner />
       </SignInShell>
     )
   }
@@ -816,42 +801,33 @@ export function LoginPage() {
 
   if (enrolling) {
     const view: EnrollmentView | undefined = enrollment.data
-    const options = (view?.methods ?? []).filter(
-      (method) => method.state === 'available' && (method.key === 'totp' || method.key === 'otp' || method.key === 'hotp'),
+    const options = (view?.methods ?? []).flatMap(({ key, state: ready, signIn }) =>
+      ready === 'available' && signIn && key !== 'duo' ? [{ ...signIn, id: key, icon: SETUP_ICONS[signIn.icon], onPress: () => setEnrollKind(key) }] : [],
     )
     return (
-      <SignInShell {...shell} title={view?.signIn.title} destination={goingTo} description={view?.signIn.description} account={identifier ? { identifier } : undefined}>
+      <SignInShell
+        {...shell}
+        title={view?.signIn.title}
+        destination={goingTo}
+        description={view?.signIn.description}
+        account={identifier ? { identifier, action: change('leave', leave) } : undefined}
+      >
         {view ? (
           <>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-0.5">
-                <h2 className="text-sm font-medium text-ink">{view.signIn.requiredHeading}</h2>
-                <p className="text-[13px] text-ink-2 break-keep">{view.signIn.hint}</p>
-              </div>
-              <ItemGroup className="grid auto-rows-fr gap-2">
-                {options.map((method) => (
-                  <Item key={method.key} variant="outline">
-                    <ItemContent>
-                      <ItemTitle>{method.label}</ItemTitle>
-                      <ItemDescription className="line-clamp-none">{method.description}</ItemDescription>
-                    </ItemContent>
-                    <ItemActions>
-                      <Button variant="outline" size="sm" disabled={busy} onClick={() => setEnrollKind(method.key as 'totp' | 'otp' | 'hotp')}>
-                        {view.signIn.setup}
-                      </Button>
-                    </ItemActions>
-                  </Item>
-                ))}
-              </ItemGroup>
-              {options.length === 0 ? (
-                <Alert>
-                  <AlertDescription>지금 설정할 수 있는 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
-                </Alert>
-              ) : null}
-            </div>
-            <AuthLinks>
-              <AuthLink {...controls} name="leave" label={view.signIn.back} onPress={() => attempts.start('leave', leave)} />
-            </AuthLinks>
+            {options.length > 0 ? (
+              // The server lists them best first.
+              <MethodList {...controls} methods={options} recommended={options[0]!.id} />
+            ) : (
+              <Alert>
+                <AlertDescription>지금 설정할 수 있는 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
+              </Alert>
+            )}
+            {/* A passkey sign-in never asked for an address: without the pill, the way back stays a link. */}
+            {identifier ? null : (
+              <AuthLinks>
+                <AuthLink {...controls} name="leave" label={view.signIn.back} onPress={() => attempts.start('leave', leave)} />
+              </AuthLinks>
+            )}
             <EnrollmentDialogs view={view} kind={enrollKind} onClose={() => setEnrollKind(null)} />
           </>
         ) : null}
@@ -874,10 +850,7 @@ export function LoginPage() {
       >
         <TwoFactorForm
           ui={stepUp}
-          onVerified={(attempt, method) => {
-            setProof((current) => [...current, method])
-            return finish(attempt)
-          }}
+          onVerified={finish}
           shared={[state, attempts]}
           alreadyDone={async (signal) => {
             // The account's own challenge first, then what this application asks for.

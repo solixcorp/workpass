@@ -19,7 +19,7 @@ export const RETRY_AFTER = 5500
 export const MINIMUM = 600
 /** How long the dots take to fill once the answer is in. Part of the minimum. */
 export const FILL = 380
-/** How long "확인했어요" is on the screen before the browser goes on. */
+/** How long the last screen shows before the browser goes on. */
 export const CONFIRMED = 700
 /** Still on the page this long after the browser was sent on: offer to open it by hand. */
 export const STUCK_AFTER = 2600

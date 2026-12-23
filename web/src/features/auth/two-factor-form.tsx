@@ -35,12 +35,11 @@ const CODE_PATHS: Partial<Record<Key, string>> = {
   hotp: '/api/mfa/hotp/verify',
 }
 
-/** `proof` is how the last screen names what was checked, where the method's own label is an instruction. */
-const LOOK: Record<Key, { icon: ReactNode; proceed: string; proof?: string }> = {
+const LOOK: Record<Key, { icon: ReactNode; proceed: string }> = {
   passkey: { icon: <KeyRoundIcon />, proceed: '패스키로 계속' },
   totp: { icon: <SmartphoneIcon />, proceed: '인증 앱으로 계속' },
-  sms: { icon: <MessageSquareIcon />, proceed: '휴대폰으로 계속', proof: '문자 코드' },
-  email: { icon: <MailIcon />, proceed: '이메일로 계속', proof: '이메일 코드' },
+  sms: { icon: <MessageSquareIcon />, proceed: '휴대폰으로 계속' },
+  email: { icon: <MailIcon />, proceed: '이메일로 계속' },
   duo_push: { icon: <BellRingIcon />, proceed: '푸시 보내기' },
   hotp: { icon: <MicrochipIcon />, proceed: '보안 토큰으로 계속' },
   backup_code: { icon: <LifeBuoyIcon />, proceed: '백업 코드로 계속' },
@@ -69,8 +68,8 @@ export function TwoFactorForm({
   alreadyDone,
 }: {
   ui: StepUpUi
-  /** Runs under the same button, with the name of the method that was used. */
-  onVerified: (attempt: Attempt, method: string) => ReturnType<Task> | void
+  /** Runs under the same button. */
+  onVerified: (attempt: Attempt) => ReturnType<Task> | void
   onCancel?: () => void
   shared?: [AttemptState, Attempts]
   alreadyDone?: (signal: AbortSignal) => Promise<boolean>
@@ -126,7 +125,7 @@ export function TwoFactorForm({
       const done = attempt.retried && alreadyDone ? await attempt.request(alreadyDone) : false
       if (!done) await work(attempt)
       rememberSecondWorked(used.key)
-      return attempt.next(async (next) => onVerified(next, LOOK[used.key].proof ?? used.label))
+      return attempt.next(async (next) => onVerified(next))
     })
   }
 

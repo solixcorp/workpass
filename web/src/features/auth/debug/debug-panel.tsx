@@ -1,4 +1,5 @@
 import { BugIcon, ChevronDownIcon, XIcon } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CopyButton } from '@/components/copy-button'
@@ -6,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { apiFetch } from '@/lib/api'
 import type { Stage } from '@/lib/attempt'
+import { sessionQuery } from '@/lib/queries'
 import { lastCode, readAccounts, resetTries, totp, type DebugAccount } from './accounts'
 import { AFTERS, controlsOn, fieldOn, opOf, OUTCOMES, press, PROVES, SPEED_LABELS } from './controls'
 import { installDebugServer } from './install'
@@ -15,15 +17,14 @@ import { PROVIDER, screen, secondFactor, type After, type Op, type ScreenKey } f
 const server = installDebugServer()
 
 const STAGES: Record<Stage, string> = {
-  idle: '입력 대기', running: '요청 중', slow: '느려짐', waiting: '응답 대기 (다시 시도 가능)', answered: '응답 도착', failed: '요청 실패', done: '확인됨', stuck: '확인됨 (안 넘어감)',
+  idle: '입력 대기', running: '요청 중', slow: '느려짐', waiting: '응답 대기 (다시 시도 가능)', answered: '응답 도착', failed: '요청 실패', done: '로그인됨', stuck: '로그인됨 (안 넘어감)',
 }
-const STEPS = { load: '처음 불러오기', second: '2차 인증', enroll: '보안 방법 등록', done: '확인했어요' }
+const STEPS = { load: '처음 불러오기', second: '2차 인증', enroll: '보안 방법 등록', done: '기기 인증 중' }
 
-const PROOF = ['비밀번호']
 /** A step, and what is pressed on it at once to reach the state behind it. */
 type Jump = { label: string; step: (account: string) => DebugStep; press?: [control: string, op: Op] }
 const at = (label: string, key: ScreenKey, more: Partial<DebugStep> = {}): Jump => ({ label, step: (account) => ({ screen: screen(key, account), provider: null, ...more }) })
-const second = (label: string, ...keys: Parameters<typeof secondFactor>): Jump => at(label, 'password', { second: secondFactor(...keys), proof: PROOF })
+const second = (label: string, ...keys: Parameters<typeof secondFactor>): Jump => at(label, 'password', { second: secondFactor(...keys), signedIn: true })
 const sent = (label: string, key: 'sms' | 'email'): Jump => ({ ...second(label, key), press: [`second-factor:${key}:send`, 'second-send'] })
 
 const JUMPS: [group: string, Jump[]][] = [
@@ -34,9 +35,9 @@ const JUMPS: [group: string, Jump[]][] = [
   ['코드로 로그인', [at('이메일 보내기', 'email'), at('이메일 코드 입력', 'emailCode'), at('문자 보내기', 'sms'), at('문자 코드 입력', 'smsCode')]],
   ['2차 인증', [
     second('방법 목록'), second('인증 앱', 'totp'), second('문자 번호 확인', 'sms'), sent('문자 코드 입력', 'sms'), second('이메일 주소 확인', 'email'), sent('이메일 코드 입력', 'email'),
-    second('패스키', 'passkey'), second('Duo 푸시', 'duo_push'), second('보안 토큰', 'hotp'), second('백업 코드', 'backup_code'), at('보안 방법 등록', 'password', { enroll: true, proof: PROOF }),
+    second('패스키', 'passkey'), second('Duo 푸시', 'duo_push'), second('보안 토큰', 'hotp'), second('백업 코드', 'backup_code'), at('보안 방법 등록', 'password', { enroll: true, signedIn: true }),
   ]],
-  ['시작과 끝', [at('처음 불러오기', 'first', { then: 'load' }), at('확인했어요', 'password', { proof: PROOF, then: 'finish' })]],
+  ['시작과 끝', [at('처음 불러오기', 'first', { then: 'load' }), at('기기 인증 중', 'password', { signedIn: true, then: 'finish' })]],
 ]
 
 const PAGES: [address: string, label: string][] = [
@@ -53,6 +54,7 @@ export default function DebugPanel() {
   const [said, setSaid] = useState<string | null>(null)
   const panel = useRef<HTMLElement>(null)
   const { page } = debugLink
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     debugLink.listeners.add(redraw)
@@ -166,6 +168,11 @@ export default function DebugPanel() {
           <section className="flex flex-col items-start gap-2">
             <p className="text-ink-2">지금은 로그인 화면이 아니에요.</p>
             <Button type="button" size="sm" onClick={() => void signOut()}>로그아웃하고 로그인 화면 열기</Button>
+            {window.location.pathname === '/logout' ? (
+              <Button type="button" variant="outline" size="sm" onClick={() => queryClient.setQueryData(sessionQuery.queryKey, { user: { email: account } } as never)}>
+                로그인된 계정이 있는 것처럼 보기
+              </Button>
+            ) : null}
           </section>
         )}
 

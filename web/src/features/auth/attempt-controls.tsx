@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronRightIcon, CircleAlertIcon, RotateCwIcon, WifiOffIcon } from 'lucide-react'
+import { ChevronRightIcon, CircleAlertIcon, RotateCwIcon, WifiOffIcon } from 'lucide-react'
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from 'cn'
 import { CopyButton } from '@/components/copy-button'
@@ -198,37 +198,14 @@ function CompactMethod({ state, attempts, method }: Omit<ControlProps, 'name'> &
   )
 }
 
-/**
- * The whole sign-in is confirmed: what was checked, and that the application is opening. The server has
- * said yes by now and the browser is on its way; nothing waits for this list.
- */
-export function SignedInList({ account, proof, last }: { account?: string; proof: string[]; last: { title: string; text: string; spinner: boolean } }) {
-  const done = [
-    ...(account ? [{ title: '계정', text: account }] : []),
-    { title: '본인 확인', text: proof.length > 0 ? proof.join(' + ') : '이미 로그인되어 있어요' },
-  ]
+/** The last screen: the server has said yes, and the browser is on its way to the application. */
+export const ENTERING = { title: '기기를 인증하고 있어요', description: '잠시만 기다려 주세요' }
+
+export function EnteringSpinner() {
   return (
-    <ol className="auth-progress">
-      {done.map((entry) => (
-        <li key={entry.title} data-done>
-          <span className="auth-mark" aria-hidden="true">
-            <CheckIcon />
-          </span>
-          <span className="min-w-0">
-            <span className="block font-medium text-ink">{entry.title}</span>
-            <span className="block truncate text-[13px] text-ink-2" title={entry.text}>{entry.text}</span>
-          </span>
-          <span className="sr-only">완료</span>
-        </li>
-      ))}
-      <li>
-        <span className="auth-mark" aria-hidden="true">{last.spinner ? <Spinner /> : null}</span>
-        <span className="min-w-0">
-          <span className="block font-medium wrap-anywhere text-ink">{last.title}</span>
-          <span className="block text-[13px] text-ink-2">{last.text}</span>
-        </span>
-      </li>
-    </ol>
+    <div aria-hidden="true" className="flex justify-center pt-10 text-ink-2">
+      <Spinner className="size-7" />
+    </div>
   )
 }
 

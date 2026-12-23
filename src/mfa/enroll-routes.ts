@@ -33,6 +33,8 @@ interface MethodView {
   stateLabel: string;
   /** What the user can do with this method right now. */
   actions: Array<"enroll" | "add" | "remove">;
+  /** How the list during sign-in shows it, in the words of the sign-in's own lists. Only for what can be set up there. */
+  signIn?: { icon: "totp" | "sms" | "email" | "hotp"; label: string; description: string; proceed: string };
 }
 
 const STATE_LABEL: Record<MethodState, string> = {
@@ -56,7 +58,7 @@ export interface EnrollmentView {
   requiredNotice: string;
   methods: MethodView[];
   /** The card shown during sign-in when a required second factor is not set up yet. */
-  signIn: { title: string; description: string; requiredHeading: string; hint: string; setup: string; back: string };
+  signIn: { title: string; description: string; back: string };
   hotpTokens: Array<{ id: string; label: string; createdAt: string; verified: boolean }>;
   backupCodes: { available: boolean; label: string; description: string };
   disable: { available: boolean; label: string; description: string; blockedReason?: string };
@@ -91,6 +93,7 @@ export async function buildEnrollmentView(
       state: pick(policy.allow.totp, hasTotp),
       stateLabel: "",
       actions: policy.allow.totp && !hasTotp ? ["enroll"] : [],
+      signIn: { icon: "totp", label: "인증 앱", description: "앱에 나오는 6자리 코드로 확인해요.", proceed: "인증 앱 설정하기" },
     },
     {
       key: "otp",
@@ -102,6 +105,9 @@ export async function buildEnrollmentView(
       state: pick(policy.allow.otp, twoFactorEnabled),
       stateLabel: "",
       actions: policy.allow.otp && !twoFactorEnabled ? ["enroll"] : [],
+      signIn: smsDelivery
+        ? { icon: "sms", label: "휴대폰으로 코드 받기", description: "등록된 번호로 문자를 보내요.", proceed: "문자 코드 설정하기" }
+        : { icon: "email", label: "이메일로 코드 받기", description: "이 계정의 이메일로 코드를 보내요.", proceed: "이메일 코드 설정하기" },
     },
     {
       key: "hotp",
@@ -110,6 +116,7 @@ export async function buildEnrollmentView(
       state: pick(policy.allow.hotp, tokens.results.some((token) => token.verified === 1 || token.verified === true)),
       stateLabel: "",
       actions: policy.allow.hotp ? ["add"] : [],
+      signIn: { icon: "hotp", label: "보안 토큰", description: "토큰에 나오는 6자리 코드로 확인해요.", proceed: "보안 토큰 설정하기" },
     },
     {
       key: "duo",
@@ -169,10 +176,7 @@ export async function buildEnrollmentView(
     methods,
     signIn: {
       title: "보안 방법 설정",
-      description: "보안 방법은 사용자 본인만 접근할 수 있도록 계정을 보호합니다.",
-      requiredHeading: "지금 요구됨",
-      hint: "아래 방법 중 하나를 설정하면 로그인을 계속할 수 있습니다.",
-      setup: "설정",
+      description: "관리자가 이 계정에 2차 인증을 필수로 정했어요. 방법 하나를 설정하면 계속할 수 있어요.",
       back: "로그인으로 돌아가기",
     },
     hotpTokens: tokens.results.map((token) => ({ ...token, verified: token.verified === 1 || token.verified === true })),

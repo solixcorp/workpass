@@ -27,8 +27,10 @@ export type EnrollmentView = {
     state: 'enrolled' | 'available' | 'blocked' | 'unconfigured'
     stateLabel: string
     actions: Array<'enroll' | 'add' | 'remove'>
+    /** How the list during sign-in shows it; absent for what cannot be set up there. */
+    signIn?: { icon: 'totp' | 'sms' | 'email' | 'hotp'; label: string; description: string; proceed: string }
   }>
-  signIn: { title: string; description: string; requiredHeading: string; hint: string; setup: string; back: string }
+  signIn: { title: string; description: string; back: string }
   hotpTokens: Array<{ id: string; label: string; createdAt: string; verified: boolean }>
   backupCodes: { available: boolean; label: string; description: string }
   disable: { available: boolean; label: string; description: string; blockedReason?: string }

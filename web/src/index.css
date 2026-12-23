@@ -195,14 +195,20 @@
 .auth-form [data-slot='input']:read-only {
     background: transparent;
 }
-/* The six digits fill the column like the fields do. */
-.auth-form .cn-input-otp, .auth-form [data-slot='input-otp-group'] {
-    width: 100%;
+/* A code's boxes are as large as a digit needs and stand in the middle, with their label and hint. */
+.auth-form .cn-input-otp {
+    width: fit-content;
+    margin-inline: auto;
 }
 .auth-form [data-slot='input-otp-slot'] {
-    flex: 1;
-    width: auto;
-    height: 44px;
+    width: 44px;
+    height: 48px;
+}
+.auth-form [data-slot='field']:has(.cn-input-otp) {
+    text-align: center;
+}
+.auth-form [data-slot='field']:has(.cn-input-otp) > [data-slot='field-label'] {
+    justify-content: center;
 }
 
 /* Sign-in motion (src/components/auth-shell.tsx): short, once, and never in the way. Nothing animates out and
@@ -278,9 +284,9 @@
 :is([data-stage='slow'], [data-stage='waiting']) .auth-dots i { animation: auth-hop 1.9s infinite; }
 :is([data-stage='slow'], [data-stage='waiting']) .auth-dots i:nth-child(2) { animation-delay: .3s; }
 :is([data-stage='slow'], [data-stage='waiting']) .auth-dots i:nth-child(3) { animation-delay: .6s; }
-[data-stage='answered'] .auth-dots i { background: var(--text); }
-[data-stage='answered'] .auth-dots i:nth-child(2) { transition-delay: .09s; }
-[data-stage='answered'] .auth-dots i:nth-child(3) { transition-delay: .18s; }
+:is([data-stage='answered'], [data-stage='done'], [data-stage='stuck']) .auth-dots i { background: var(--text); }
+:is([data-stage='answered'], [data-stage='done'], [data-stage='stuck']) .auth-dots i:nth-child(2) { transition-delay: .09s; }
+:is([data-stage='answered'], [data-stage='done'], [data-stage='stuck']) .auth-dots i:nth-child(3) { transition-delay: .18s; }
 [data-stage='failed'] .auth-dots i { background: color-mix(in srgb, var(--danger) 40%, transparent); }
 /* The middle dot breaks into a badge with an exclamation mark. */
 [data-stage='failed'] .auth-dots i:nth-child(2) {
@@ -295,27 +301,6 @@
         linear-gradient(#fff, #fff) 50% 6.5px / 2px 7px no-repeat,
         radial-gradient(#fff 1.2px, transparent 1.6px) 50% 15px / 4px 4px no-repeat,
         var(--danger-solid);
-}
-/* Its counterpart: everything is confirmed. */
-:is([data-stage='done'], [data-stage='stuck']) .auth-dots i { background: color-mix(in srgb, var(--ok) 45%, transparent); }
-:is([data-stage='done'], [data-stage='stuck']) .auth-dots i:nth-child(2) {
-    position: relative;
-    width: 24px;
-    height: 24px;
-    margin-inline: -2px;
-    background: var(--ok-text);
-    animation: auth-pop .36s cubic-bezier(.16, 1, .3, 1);
-}
-:is([data-stage='done'], [data-stage='stuck']) .auth-dots i:nth-child(2)::after {
-    content: '';
-    position: absolute;
-    left: 7px;
-    top: 7.5px;
-    width: 10px;
-    height: 5.5px;
-    border: solid var(--bg);
-    border-width: 0 0 2px 2px;
-    transform: rotate(-45deg);
 }
 .auth-hero[data-stage='failed'] { animation: auth-shake .36s; }
 @keyframes auth-pop {
@@ -367,44 +352,6 @@
 [data-slot='auth-method'][data-failed] {
     background: var(--danger-soft);
 }
-/* The list of what was confirmed. */
-.auth-progress {
-    padding: 6px 18px;
-    border-radius: 18px;
-    background: var(--tint);
-    font-size: var(--fs-base);
-    line-height: 1.4;
-}
-.auth-progress li {
-    position: relative;
-    display: flex;
-    min-height: 58px;
-    align-items: center;
-    gap: 13px;
-    animation: auth-rise .3s var(--ease-out) both;
-}
-.auth-progress li:nth-child(2) { animation-delay: .12s; }
-.auth-progress li:nth-child(3) { animation-delay: .24s; }
-.auth-progress li:not(:last-child)::after {
-    content: '';
-    position: absolute;
-    top: 43px;
-    left: 10.5px;
-    width: 1.5px;
-    height: 30px;
-    background: color-mix(in srgb, var(--ok) 35%, transparent);
-}
-.auth-mark {
-    display: grid;
-    width: 22px;
-    height: 22px;
-    flex: none;
-    place-items: center;
-    border-radius: 50%;
-}
-[data-done] > .auth-mark { background: var(--ok-text); color: var(--bg); }
-.auth-mark svg { width: 13px; height: 13px; stroke-width: 3; }
-.auth-mark [data-slot='spinner'], .auth-mark [role='status'] { width: 16px; height: 16px; stroke-width: 2; }
 /* The danger box under the button. */
 .auth-box {
     column-gap: 10px;
@@ -434,7 +381,7 @@
     animation: auth-rise var(--dur-mid) var(--ease-out) both;
 }
 @media (prefers-reduced-motion: reduce) {
-    .auth-enter, .auth-backdrop-in, .auth-step > *, .auth-say, .auth-progress li, .auth-dots i:nth-child(2), .auth-form :is([data-slot='field-error'], [role='alert']),
+    .auth-enter, .auth-backdrop-in, .auth-step > *, .auth-say, .auth-dots i:nth-child(2), .auth-form :is([data-slot='field-error'], [role='alert']),
     .auth-turn, .auth-hero[data-stage='failed'], .auth-hero .auth-dots i {
         animation: none;
     }

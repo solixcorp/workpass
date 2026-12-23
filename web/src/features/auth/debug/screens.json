@@ -561,7 +561,13 @@
         "stateLabel": "등록 가능",
         "actions": [
           "enroll"
-        ]
+        ],
+        "signIn": {
+          "icon": "totp",
+          "label": "인증 앱",
+          "description": "앱에 나오는 6자리 코드로 확인해요.",
+          "proceed": "인증 앱 설정하기"
+        }
       },
       {
         "key": "otp",
@@ -571,7 +577,13 @@
         "stateLabel": "등록 가능",
         "actions": [
           "enroll"
-        ]
+        ],
+        "signIn": {
+          "icon": "sms",
+          "label": "휴대폰으로 코드 받기",
+          "description": "등록된 번호로 문자를 보내요.",
+          "proceed": "문자 코드 설정하기"
+        }
       },
       {
         "key": "hotp",
@@ -581,7 +593,13 @@
         "stateLabel": "등록 가능",
         "actions": [
           "add"
-        ]
+        ],
+        "signIn": {
+          "icon": "hotp",
+          "label": "보안 토큰",
+          "description": "토큰에 나오는 6자리 코드로 확인해요.",
+          "proceed": "보안 토큰 설정하기"
+        }
       },
       {
         "key": "duo",
@@ -594,10 +612,7 @@
     ],
     "signIn": {
       "title": "보안 방법 설정",
-      "description": "보안 방법은 사용자 본인만 접근할 수 있도록 계정을 보호합니다.",
-      "requiredHeading": "지금 요구됨",
-      "hint": "아래 방법 중 하나를 설정하면 로그인을 계속할 수 있습니다.",
-      "setup": "설정",
+      "description": "관리자가 이 계정에 2차 인증을 필수로 정했어요. 방법 하나를 설정하면 계속할 수 있어요.",
       "back": "로그인으로 돌아가기"
     },
     "hotpTokens": [],

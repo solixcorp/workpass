@@ -32,8 +32,8 @@ export type DebugStep = {
   screen: IdxState
   second?: StepUpUi
   enroll?: boolean
-  /** What proved the person so far; none before a credential. */
-  proof?: string[]
+  /** A credential was right already. */
+  signedIn?: boolean
   /** The password was already accepted when the one-time code is asked for. */
   passwordRight?: boolean
   provider?: FederationProvider | null

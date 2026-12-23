@@ -4,7 +4,7 @@ import { SignInShell } from '@/components/auth-shell'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { IDLE, isBusy, type AttemptState, type Stage } from '@/lib/attempt'
-import { SignedInList } from '../attempt-controls'
+import { ENTERING, EnteringSpinner } from '../attempt-controls'
 import { previewConfirmer, type AppConfirmation, type AppResult } from './app-method'
 
 const STAGES: Record<'waiting' | AppResult, Stage> = { waiting: 'running', confirmed: 'done', not_opened: 'idle' }
@@ -72,12 +72,8 @@ export default function AppPreview({
 
   if (phase === 'confirmed') {
     return (
-      <SignInShell {...common} title="확인했어요" description={`${shell.app?.name ?? '앱'} 화면이 곧 열려요`}>
-        <SignedInList
-          account={account?.identifier}
-          proof={['WorkPass 앱']}
-          last={{ title: '미리보기에서는 여기서 멈춰요', text: '실제로 로그인되지 않았어요', spinner: false }}
-        />
+      <SignInShell {...common} title={ENTERING.title} description={ENTERING.description} status={<p className="text-center text-[13px] text-ink-2">미리보기라 여기서 멈춰요. 실제로 로그인되지 않았어요.</p>}>
+        <EnteringSpinner />
         <div className="flex justify-center">{link('확인 방법 목록으로 돌아가기', () => onLeave(false))}</div>
       </SignInShell>
     )
