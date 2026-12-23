@@ -3,6 +3,7 @@ import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
 import { locationGate } from "../../src/security/location-gate";
+import { sealLocationProofEnvelope } from "../../src/security/location-envelope";
 import { buildCertificateDer, derToPem, fromBase64Url } from "../saml/saml-x509";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
@@ -151,8 +152,9 @@ describe("location proof scope and protocol handlers", () => {
     const headers: Record<string, string> = { ...(init?.headers ?? {}) };
     if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
     if (init?.method && init.method !== "GET") headers.Origin = ORIGIN;
-    if (init?.body !== undefined) headers["Content-Type"] = "application/json";
-    const request = new Request(`${ORIGIN}${path}`, { method: init?.method ?? "GET", headers, redirect: "manual", body: init?.body === undefined ? undefined : JSON.stringify(init.body) });
+    const binary = init?.body instanceof Uint8Array ? init.body : undefined;
+    if (init?.body !== undefined) headers["Content-Type"] = binary ? "application/octet-stream" : "application/json";
+    const request = new Request(`${ORIGIN}${path}`, { method: init?.method ?? "GET", headers, redirect: "manual", body: binary ?? (init?.body === undefined ? undefined : JSON.stringify(init.body)) });
     if (init?.cf) Object.defineProperty(request, "cf", { value: init.cf });
     const response = await mod.fetch(request, env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
     for (const cookie of response.headers.getSetCookie()) {
@@ -164,7 +166,11 @@ describe("location proof scope and protocol handlers", () => {
   const json = async (response: Response) => await response.json() as any;
   const putPolicy = (mode: "off" | "observe" | "enforce", signal = "browser") => call("/api/admin/location/policy", { method: "PUT", body: { mode, signal, networkMarginKm: 0, maxAccuracyM: 1000, exemptGroups: [] } });
   const proof = async (place: typeof seoul) => {
-    const response = await call("/api/location/proof", { method: "POST", body: { latitude: place.latitude, longitude: place.longitude, accuracy: 20 } });
+    const challenge = await call("/api/location/challenge", { method: "POST" });
+    expect(challenge.status).toBe(200);
+    const { challengeId, publicKey } = await json(challenge);
+    const body = await sealLocationProofEnvelope({ challengeId, serverPublicKey: publicKey, origin: ORIGIN, latitude: place.latitude, longitude: place.longitude, accuracy: 20 });
+    const response = await call("/api/location/proof", { method: "POST", body });
     expect(await json(response)).toEqual({ ok: true });
     expect(response.headers.get("set-cookie")).toContain("wp_location=");
     return jar.get("wp_location")!;

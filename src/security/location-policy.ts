@@ -29,6 +29,11 @@
 
 import type { Env } from "../env";
 import { haversineKm } from "./geo";
+import { isLoopbackAuthOrigin, matchCorporateNetwork, matchCorporatePlaces, parseAsnNumber, parseIp } from "./cidr";
+import { digestVisitorId, fingerprintMode, verifyFingerprintEvent } from "./fingerprint";
+import { proofClientIp } from "./location-envelope";
+
+export { proofClientIp };
 
 export type LocationMode = "off" | "observe" | "enforce";
 export type LocationSignal = "network" | "browser" | "network_or_browser";
@@ -40,6 +45,7 @@ export interface LocationPolicy {
   networkMarginKm: number;
   /** A browser position less precise than this is not accepted. */
   maxAccuracyM: number;
+  corroborationKm: number;
   exemptGroups: string[];
 }
 
@@ -48,6 +54,7 @@ export const DEFAULT_LOCATION_POLICY: LocationPolicy = {
   signal: "network_or_browser",
   networkMarginKm: 30,
   maxAccuracyM: 1000,
+  corroborationKm: 40,
   exemptGroups: [],
 };
 
@@ -58,12 +65,14 @@ export interface Place {
   longitude: number;
   radiusM: number;
   enabled: boolean;
+  allowedCidrs: string[];
+  allowedAsns: number[];
 }
 
 export const PROOF_COOKIE = "wp_location";
 export const PROOF_TTL_SECONDS = 15 * 60;
 /** How far the edge network position may lie from a place a browser claims to be in. */
-export const BROWSER_CORROBORATION_KM = 500;
+export const BROWSER_CORROBORATION_KM = 40;
 /** Proof attempts (every attempt, accepted or not) per client address and per account. */
 export const PROOF_ATTEMPT_LIMIT = 30;
 export const PROOF_ATTEMPT_WINDOW_MS = 10 * 60_000;
@@ -73,16 +82,25 @@ const SIGNALS = new Set(["network", "browser", "network_or_browser"]);
 
 export async function loadLocationPolicy(env: Env, strict = false): Promise<LocationPolicy> {
   try {
-    const row = await env.DB.prepare(
-      "SELECT mode, signal, network_margin_km AS networkMarginKm, max_accuracy_m AS maxAccuracyM, exempt_groups AS exemptGroups FROM location_policy WHERE id = 1",
-    ).first<{ mode: string; signal: string; networkMarginKm: number; maxAccuracyM: number; exemptGroups: string }>();
+    let row: { mode: string; signal: string; networkMarginKm: number; maxAccuracyM: number; corroborationKm?: number; exemptGroups: string } | null;
+    try {
+      row = await env.DB.prepare(
+        "SELECT mode, signal, network_margin_km AS networkMarginKm, max_accuracy_m AS maxAccuracyM, corroboration_km AS corroborationKm, exempt_groups AS exemptGroups FROM location_policy WHERE id = 1",
+      ).first();
+    } catch {
+      row = await env.DB.prepare(
+        "SELECT mode, signal, network_margin_km AS networkMarginKm, max_accuracy_m AS maxAccuracyM, exempt_groups AS exemptGroups FROM location_policy WHERE id = 1",
+      ).first();
+    }
     if (!row || !MODES.has(row.mode) || !SIGNALS.has(row.signal)) return DEFAULT_LOCATION_POLICY;
     let exempt: string[] = [];
     try {
       const parsed: unknown = JSON.parse(row.exemptGroups);
       if (Array.isArray(parsed)) exempt = parsed.filter((id): id is string => typeof id === "string");
     } catch { /* unreadable: no exemptions */ }
-    return { mode: row.mode as LocationMode, signal: row.signal as LocationSignal, networkMarginKm: row.networkMarginKm, maxAccuracyM: row.maxAccuracyM, exemptGroups: exempt };
+    const rawCorroborationKm = Number(row.corroborationKm ?? BROWSER_CORROBORATION_KM);
+    const corroborationKm = Number.isFinite(rawCorroborationKm) && rawCorroborationKm >= 1 && rawCorroborationKm <= 500 ? rawCorroborationKm : BROWSER_CORROBORATION_KM;
+    return { mode: row.mode as LocationMode, signal: row.signal as LocationSignal, networkMarginKm: row.networkMarginKm, maxAccuracyM: row.maxAccuracyM, corroborationKm, exemptGroups: exempt };
   } catch {
     if (strict) throw new Error("Location policy unavailable");
     // Not migrated yet: the policy is off.
@@ -91,24 +109,51 @@ export async function loadLocationPolicy(env: Env, strict = false): Promise<Loca
 }
 
 export async function saveLocationPolicy(env: Env, policy: LocationPolicy, adminId: string): Promise<void> {
-  await env.DB.prepare(
-    `INSERT INTO location_policy (id, mode, signal, network_margin_km, max_accuracy_m, exempt_groups, updated_by, updated_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, signal = excluded.signal, network_margin_km = excluded.network_margin_km,
-       max_accuracy_m = excluded.max_accuracy_m, exempt_groups = excluded.exempt_groups, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-  ).bind(policy.mode, policy.signal, policy.networkMarginKm, policy.maxAccuracyM, JSON.stringify(policy.exemptGroups), adminId, new Date().toISOString()).run();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO location_policy (id, mode, signal, network_margin_km, max_accuracy_m, corroboration_km, exempt_groups, updated_by, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, signal = excluded.signal, network_margin_km = excluded.network_margin_km,
+         max_accuracy_m = excluded.max_accuracy_m, corroboration_km = excluded.corroboration_km, exempt_groups = excluded.exempt_groups, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    ).bind(policy.mode, policy.signal, policy.networkMarginKm, policy.maxAccuracyM, policy.corroborationKm ?? 40, JSON.stringify(policy.exemptGroups), adminId, new Date().toISOString()).run();
+  } catch {
+    await env.DB.prepare(
+      `INSERT INTO location_policy (id, mode, signal, network_margin_km, max_accuracy_m, exempt_groups, updated_by, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, signal = excluded.signal, network_margin_km = excluded.network_margin_km,
+         max_accuracy_m = excluded.max_accuracy_m, exempt_groups = excluded.exempt_groups, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    ).bind(policy.mode, policy.signal, policy.networkMarginKm, policy.maxAccuracyM, JSON.stringify(policy.exemptGroups), adminId, new Date().toISOString()).run();
+  }
 }
 
 export async function listPlaces(env: Env, onlyEnabled = false, strict = false): Promise<Place[]> {
   try {
-    const rows = await env.DB.prepare(
-      `SELECT id, name, latitude, longitude, radius_m AS radiusM, enabled FROM location_places ${onlyEnabled ? "WHERE enabled = 1" : ""} ORDER BY name ASC LIMIT 200`,
-    ).all<{ id: string; name: string; latitude: number; longitude: number; radiusM: number; enabled: number }>();
-    return rows.results.map((row) => ({ ...row, enabled: row.enabled === 1 }));
+    let rows: { results: Array<{ id: string; name: string; latitude: number; longitude: number; radiusM: number; enabled: number; allowedCidrs?: string | null; allowedAsns?: string | null }> };
+    try {
+      rows = await env.DB.prepare(
+        `SELECT id, name, latitude, longitude, radius_m AS radiusM, enabled, allowed_cidrs AS allowedCidrs, allowed_asns AS allowedAsns FROM location_places ${onlyEnabled ? "WHERE enabled = 1" : ""} ORDER BY name ASC LIMIT 200`,
+      ).all();
+    } catch {
+      rows = await env.DB.prepare(
+        `SELECT id, name, latitude, longitude, radius_m AS radiusM, enabled FROM location_places ${onlyEnabled ? "WHERE enabled = 1" : ""} ORDER BY name ASC LIMIT 200`,
+      ).all();
+    }
+    return rows.results.map((row) => ({ ...row, enabled: row.enabled === 1, allowedCidrs: parseJsonArray(row.allowedCidrs, "string") as string[], allowedAsns: parseJsonArray(row.allowedAsns, "number") as number[] }));
   } catch {
     if (strict) throw new Error("Location places unavailable");
     return [];
   }
+}
+
+function parseJsonArray(raw: unknown, kind: "string" | "number"): Array<string | number> {
+  if (typeof raw !== "string") return [];
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) return [];
+    return kind === "string"
+      ? value.filter((item): item is string => typeof item === "string")
+      : value.map(parseAsnNumber).filter((item): item is number => item !== null);
+  } catch { return []; }
 }
 
 /** The position the edge derived for this request, when it provides one. */
@@ -120,22 +165,17 @@ export function networkPoint(request: Request): { latitude: number; longitude: n
   return { latitude, longitude, country: typeof cf.country === "string" ? cf.country : null, city: typeof cf.city === "string" ? cf.city : null };
 }
 
-/** The client address a proof is bound to; local runs without the edge share one value. */
-export function proofClientIp(request: Request): string {
-  return (request.headers.get("cf-connecting-ip") ?? "local").slice(0, 64);
-}
-
 /**
  * Whether the edge's view of this request leaves room for a browser claim to
  * be inside `place`. See the file header for what this does and does not buy.
  */
-export function networkCorroborates(request: Request, place: { latitude: number; longitude: number; radiusM: number }): boolean {
+export function networkCorroborates(request: Request, place: { latitude: number; longitude: number; radiusM: number }, options?: { authBaseUrl?: string; corroborationKm?: number }): boolean {
   const cf = (request as unknown as { cf?: unknown }).cf;
-  if (cf === undefined || cf === null) return true;
+  if (cf === undefined || cf === null) return options?.authBaseUrl === undefined || isLoopbackAuthOrigin(options.authBaseUrl);
   const point = networkPoint(request);
   if (!point) return false;
   const distanceM = haversineKm({ ...point, source: "event" }, { latitude: place.latitude, longitude: place.longitude, source: "event" }) * 1000;
-  return distanceM <= place.radiusM + BROWSER_CORROBORATION_KM * 1000;
+  return distanceM <= place.radiusM + (options?.corroborationKm ?? BROWSER_CORROBORATION_KM) * 1000;
 }
 
 export function nearestPlace(point: { latitude: number; longitude: number }, places: Place[]): { place: Place; distanceM: number } | null {
@@ -153,7 +193,7 @@ export interface LocationVerdict {
   /** The check itself passed, whatever the mode. */
   pass: boolean;
   mode: LocationMode;
-  method: "off" | "exempt" | "network" | "browser" | "none";
+  method: "off" | "exempt" | "corporate" | "network" | "browser" | "none";
   /** The browser could still satisfy the check by sharing its position. */
   needsBrowser: boolean;
   reason: "ok" | "outside" | "no_signal" | "needs_browser" | "no_places";
@@ -198,8 +238,53 @@ async function validProof(
   // Bound to where and for whom it was minted, and still not contradicted by the edge.
   if (row.clientIp !== proofClientIp(request)) return null;
   if (row.userId && userId && row.userId !== userId) return null;
-  if (!networkCorroborates(request, row)) return null;
+  if (await hasDisqualifyingLocationSignals(env, request, userId ?? row.userId)) return null;
+  const policy = await loadLocationPolicy(env);
+  if (!networkCorroborates(request, row, { authBaseUrl: env.AUTH_BASE_URL, corroborationKm: policy.corroborationKm })) return null;
   return { placeId: row.placeId, placeName: row.name, distanceM: row.distanceM };
+}
+
+const DISQUALIFYING_LOCATION_REASONS = new Set([
+  "vpn_detected", "proxy_detected", "tampering_detected", "tor_network_detected",
+  "ip_blocklisted", "bot_detected", "datacenter_ip_detected",
+]);
+
+export async function hasDisqualifyingLocationSignals(
+  env: Env,
+  request: Request,
+  userId: string | null,
+  fingerprintEventId?: string | null,
+): Promise<boolean> {
+  if ((request as unknown as { cf?: { country?: unknown } }).cf?.country === "T1") return true;
+  const corporate = await matchCorporateNetwork(env, { request });
+  const isDisqualifyingReason = (reason: string) => DISQUALIFYING_LOCATION_REASONS.has(reason) &&
+    (reason !== "datacenter_ip_detected" || !corporate.matched);
+
+  if (fingerprintEventId && fingerprintMode(env) !== "disabled") {
+    const verified = await verifyFingerprintEvent({ env, request, eventId: fingerprintEventId });
+    if (!verified.event || verified.error) return true;
+    const event = verified.event;
+    if (event.vpn || event.proxy || event.tampering || event.torNode || event.attackSource || event.emailSpam || event.bot === "bad" || (event.datacenterIp && !corporate.matched)) return true;
+  }
+
+  try {
+    const rawIp = request.headers.get("cf-connecting-ip")?.trim() ?? null;
+    const networkDigest = rawIp ? await digestVisitorId(env, `network:${rawIp}`) : null;
+    if (userId || networkDigest) {
+      const conditions: string[] = [];
+      const bindings: string[] = [];
+      if (userId) { conditions.push("user_id = ?"); bindings.push(userId); }
+      if (networkDigest) { conditions.push("network_digest = ?"); bindings.push(networkDigest); }
+      const row = await env.DB.prepare(
+        `SELECT risk_reasons AS riskReasons FROM auth_device_observations WHERE occurred_at > ? AND (${conditions.join(" OR ")}) ORDER BY occurred_at DESC LIMIT 1`,
+      ).bind(new Date(Date.now() - 15 * 60_000).toISOString(), ...bindings).first<{ riskReasons: string | null }>();
+      if (row?.riskReasons) {
+        const reasons: unknown = JSON.parse(row.riskReasons);
+        if (Array.isArray(reasons) && reasons.some((reason) => typeof reason === "string" && isDisqualifyingReason(reason))) return true;
+      }
+    }
+  } catch { /* isolated DBs may not have fingerprint observations */ }
+  return false;
 }
 
 export function parsePlaceIds(value: string): string[] {
@@ -245,6 +330,15 @@ export async function evaluateLocation(
   const places = (await listPlaces(env, true, true)).filter((place) => scopedIds === null || scopedIds.includes(place.id));
   if (places.length === 0) return result(scopedIds === null, { reason: "no_places" });
 
+  const cfCountry = (input.request as unknown as { cf?: { country?: unknown } }).cf?.country;
+  const ipHeader = input.request.headers.get("cf-connecting-ip")?.trim() ?? null;
+  const ip = ipHeader !== null || parseIp(proofClientIp(input.request)) ? proofClientIp(input.request) : null;
+  const cfAsn = parseAsnNumber((input.request as unknown as { cf?: { asn?: unknown } }).cf?.asn);
+  if (cfCountry !== "T1") {
+    const match = matchCorporatePlaces(places, { ip, asns: [cfAsn] });
+    if (match.matched) return result(true, { method: "corporate", placeName: match.placeName, distanceM: 0 });
+  }
+
   const point = policy.signal === "browser" ? null : networkPoint(input.request);
   let nearest: { place: Place; distanceM: number } | null = null;
   if (point) {
@@ -277,7 +371,7 @@ export async function evaluateLocation(
  */
 export async function recordLocationProof(
   env: Env,
-  input: { request: Request; latitude: number; longitude: number; accuracyM: number; userId: string | null },
+  input: { request: Request; latitude: number; longitude: number; accuracyM: number; userId: string | null; fingerprintEventId?: string | null },
 ): Promise<{ ok: true; token: string } | { ok: false; reason: "rejected" | "unavailable" }> {
   const policy = await loadLocationPolicy(env);
   if (policy.signal === "network") return { ok: false, reason: "unavailable" };
@@ -285,7 +379,9 @@ export async function recordLocationProof(
   if (input.accuracyM > policy.maxAccuracyM) return { ok: false, reason: "rejected" };
   const nearest = nearestPlace(input, places);
   if (!nearest || nearest.distanceM > nearest.place.radiusM) return { ok: false, reason: "rejected" };
-  if (!networkCorroborates(input.request, nearest.place)) return { ok: false, reason: "rejected" };
+  if (await hasDisqualifyingLocationSignals(env, input.request, input.userId, input.fingerprintEventId)) return { ok: false, reason: "rejected" };
+  const corroborationPolicy = await loadLocationPolicy(env);
+  if (!networkCorroborates(input.request, nearest.place, { authBaseUrl: env.AUTH_BASE_URL, corroborationKm: corroborationPolicy.corroborationKm })) return { ok: false, reason: "rejected" };
   const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
   const now = Date.now();
   await env.DB.prepare(

@@ -42,6 +42,12 @@ export interface Env extends Partial<WorkerBindings> {
   MFA_ALLOW_OTP?: string;
   MFA_ALLOW_HOTP?: string;
   MFA_ALLOW_DUO?: string;
+  /** Adaptive MFA exemptions for regular users on Tier 0 corporate networks / Tier 1 trusted devices ("on" default, "off" disables). */
+  MFA_EXEMPT_CORPORATE_NETWORK?: string;
+  MFA_EXEMPT_TRUSTED_DEVICE?: string;
+  /** Pre-auth dirty network gate overrides. */
+  PRE_AUTH_BLOCKED_COUNTRIES?: string;
+  PRE_AUTH_IP_REPUTATION_THRESHOLD?: string;
   /** "off" hides and refuses passkey sign-in everywhere. */
   LOGIN_ALLOW_PASSKEY?: string;
   /** Whether people may edit their own name, phone number and Telegram username (admin settings); anything but "on" closes the field. */
@@ -133,6 +139,8 @@ export interface Env extends Partial<WorkerBindings> {
    * vars; it exists solely for local smoke-test bootstrapping.
    */
   ALLOW_PLAINTEXT_PASSWORD_LOGIN?: string;
+  /** Accept legacy JSON browser location proofs only when explicitly set to "true". */
+  LOCATION_PROOF_ALLOW_LEGACY_JSON?: string;
   RESEND_API_KEY?: string;
   MFA_OTP_EMAIL_FROM?: string;
   /**

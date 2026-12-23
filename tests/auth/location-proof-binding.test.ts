@@ -10,12 +10,15 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
-import { evaluateLocation, PROOF_ATTEMPT_LIMIT } from "../../src/security/location-policy";
+import { evaluateLocation, networkCorroborates, PROOF_ATTEMPT_LIMIT } from "../../src/security/location-policy";
+import { digestVisitorId } from "../../src/security/fingerprint";
+import { sealLocationProofEnvelope } from "../../src/security/location-envelope";
 
 const ORIGIN = "http://127.0.0.1:8787";
 const PASSWORD = "Proof-7d9Kpw9zL2x";
 const SEOUL = { latitude: 37.5665, longitude: 126.978, country: "KR", city: "Seoul" };
 const BUSAN = { latitude: 35.1796, longitude: 129.0756, country: "KR", city: "Busan" };
+const SUWON = { latitude: 37.2636, longitude: 127.0286, country: "KR", city: "Suwon" };
 const SAN_FRANCISCO = { latitude: 37.7749, longitude: -122.4194, country: "US", city: "San Francisco" };
 const INSIDE = { latitude: 37.5667, longitude: 126.9782, accuracy: 30 };
 
@@ -34,13 +37,20 @@ describe("location proof binding", () => {
     const headers: Record<string, string> = { Origin: ORIGIN, ...(init.headers ?? {}) };
     if (init.cookie) headers.Cookie = init.cookie;
     if (init.ip) headers["cf-connecting-ip"] = init.ip;
-    if (init.body !== undefined) headers["Content-Type"] = "application/json";
-    const request = new Request(`${ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
+    const binary = init.body instanceof Uint8Array ? init.body : undefined;
+    if (init.body !== undefined) headers["Content-Type"] = binary ? "application/octet-stream" : "application/json";
+    const request = new Request(`${ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: binary ?? (init.body === undefined ? undefined : JSON.stringify(init.body)) });
     if (init.cf) Object.defineProperty(request, "cf", { value: init.cf });
     return await mod.fetch(request, env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
   }
-  const proof = (ip: string, cf: Record<string, unknown> | undefined, body: unknown = INSIDE, cookie?: string) =>
-    call("/api/location/proof", { method: "POST", body, ip, cf, cookie });
+  const proof = async (ip: string, cf: Record<string, unknown> | undefined, position = INSIDE, cookie?: string) => {
+    const init = { method: "POST", ip, cf, cookie };
+    const challenge = await call("/api/location/challenge", init);
+    expect(challenge.status).toBe(200);
+    const { challengeId, publicKey } = await challenge.json() as { challengeId: string; publicKey: string };
+    const body = await sealLocationProofEnvelope({ challengeId, serverPublicKey: publicKey, origin: ORIGIN, ...position });
+    return call("/api/location/proof", { ...init, body });
+  };
   const proofCookie = (response: Response) => response.headers.getSetCookie().find((value) => value.startsWith("wp_location="))?.split(";")[0] ?? "";
   const satisfied = async (ip: string, cf: Record<string, unknown>, cookie: string) =>
     ((await (await call("/api/location/status", { ip, cf, cookie })).json()) as any).satisfied as boolean;
@@ -51,7 +61,7 @@ describe("location proof binding", () => {
     adminId = ((await boot.json()) as any).user.id;
     const login = await call("/api/auth/sign-in/username", { method: "POST", body: { username: "proofbind", password: PASSWORD } });
     adminCookie = login.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
-    expect((await call("/api/admin/location/places", { method: "POST", cookie: adminCookie, body: { name: "서울 본사", latitude: SEOUL.latitude, longitude: SEOUL.longitude, radiusM: 500 } })).status).toBe(201);
+    expect((await call("/api/admin/location/places", { method: "POST", cookie: adminCookie, body: { name: "서울 본사", latitude: SEOUL.latitude, longitude: SEOUL.longitude, radiusM: 500, allowedCidrs: ["10.0.0.0/8"] } })).status).toBe(201);
     // Observe mode keeps the administrator signed in while the browser signal is exercised.
     expect((await call("/api/admin/location/policy", { method: "PUT", cookie: adminCookie, body: { mode: "observe", signal: "browser", networkMarginKm: 30, maxAccuracyM: 1000, exemptGroups: [] } })).status).toBe(200);
   });
@@ -65,38 +75,69 @@ describe("location proof binding", () => {
     const outside = await proof("198.51.100.1", SEOUL, { latitude: 35.18, longitude: 129.07, accuracy: 20 });
     expect(await outside.json()).toEqual({ ok: false, reason: "not_verified" });
     expect(proofCookie(far)).toBe("");
-    // Same region: the claim is accepted.
-    expect(await (await proof("198.51.100.1", BUSAN)).json()).toEqual({ ok: true });
+    // Suwon is beyond the 30km coarse network margin but within the default 40km corroboration radius.
+    expect(await (await proof("198.51.100.1", SUWON)).json()).toEqual({ ok: true });
+    expect(await (await proof("198.51.100.1", BUSAN)).json()).toEqual({ ok: false, reason: "not_verified" });
   });
 
   test("a proof only works from the address that minted it and while the edge agrees", async () => {
-    const minted = await proof("198.51.100.2", BUSAN);
+    const minted = await proof("198.51.100.2", SUWON);
     const cookie = proofCookie(minted);
     expect(cookie).toContain("wp_location=");
-    expect(await satisfied("198.51.100.2", BUSAN, cookie)).toBe(true);
-    expect(await satisfied("198.51.100.99", BUSAN, cookie)).toBe(false);
+    expect(await satisfied("198.51.100.2", SUWON, cookie)).toBe(true);
+    expect(await satisfied("198.51.100.99", SUWON, cookie)).toBe(false);
     expect(await satisfied("198.51.100.2", SAN_FRANCISCO, cookie)).toBe(false);
   });
 
   test("a proof minted in a session belongs to that account", async () => {
-    const minted = await proof("198.51.100.3", BUSAN, INSIDE, adminCookie);
+    const minted = await proof("198.51.100.3", SUWON, INSIDE, adminCookie);
     const cookie = proofCookie(minted);
     const request = (userCookie: string) => {
       const value = new Request(`${ORIGIN}/`, { headers: { Cookie: userCookie, "cf-connecting-ip": "198.51.100.3" } });
-      Object.defineProperty(value, "cf", { value: BUSAN });
+      Object.defineProperty(value, "cf", { value: SUWON });
       return value;
     };
     expect((await evaluateLocation(env, { request: request(cookie), userId: adminId })).pass).toBe(true);
     expect((await evaluateLocation(env, { request: request(cookie), userId: "someone-else" })).pass).toBe(false);
   });
 
+  test("missing request.cf fails closed for production auth origins", () => {
+    const request = new Request("https://auth.corp.example/");
+    expect(networkCorroborates(request, SEOUL, { authBaseUrl: "https://auth.corp.example" })).toBe(false);
+    expect(networkCorroborates(request, SEOUL)).toBe(true);
+  });
+
+  test("recent hostile observations reject GPS proofs and invalidate cookies, with corporate datacenter exception", async () => {
+    const addRisk = async (ip: string, reason: string) => {
+      await db.prepare("INSERT INTO auth_device_observations (id, user_id, visitor_digest, network_digest, occurred_at, risk_action, risk_reasons, signals) VALUES (?, ?, ?, ?, ?, 'deny', ?, '{}')")
+        .bind(crypto.randomUUID(), "risk-user", `v-${ip}`, await digestVisitorId(env, `network:${ip}`), new Date().toISOString(), JSON.stringify([reason])).run();
+    };
+    for (const [index, reason] of ["vpn_detected", "proxy_detected", "tampering_detected", "datacenter_ip_detected"].entries()) {
+      const ip = `198.51.100.${20 + index}`;
+      await addRisk(ip, reason);
+      expect(await (await proof(ip, SUWON)).json()).toEqual({ ok: false, reason: "not_verified" });
+      const accepted = await proof(`198.51.100.${30 + index}`, SUWON);
+      const cookie = proofCookie(accepted);
+      expect(cookie).toContain("wp_location=");
+      // The observation is keyed to this address and invalidates its existing proof at use time.
+      await addRisk(`198.51.100.${30 + index}`, reason);
+      expect(await satisfied(`198.51.100.${30 + index}`, SUWON, cookie)).toBe(false);
+    }
+    await addRisk("10.1.2.3", "datacenter_ip_detected");
+    expect(await (await proof("10.1.2.3", undefined)).json()).toEqual({ ok: true });
+  });
+
   test("every attempt counts against the address, valid or not", async () => {
     for (let i = 0; i < PROOF_ATTEMPT_LIMIT; i += 1) {
-      expect((await proof("198.51.100.4", BUSAN, { latitude: "x" })).status).toBe(200);
+      const body = i % 2 === 0 ? new Uint8Array([1]) : INSIDE;
+      const response = await call("/api/location/proof", { method: "POST", body, ip: "198.51.100.4", cf: SUWON });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: false, reason: "not_verified" });
     }
-    const limited = await proof("198.51.100.4", BUSAN);
+    const limited = await proof("198.51.100.4", SUWON);
     expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ ok: false, reason: "rate_limited" });
     expect(proofCookie(limited)).toBe("");
-    expect((await proof("198.51.100.5", BUSAN)).status).toBe(200);
+    expect(await (await proof("198.51.100.5", SUWON)).json()).toEqual({ ok: true });
   });
 });

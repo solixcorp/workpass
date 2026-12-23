@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
+import { sealLocationProofEnvelope } from "../../src/security/location-envelope";
+import { PROOF_ATTEMPT_LIMIT } from "../../src/security/location-policy";
 import { createTestD1 } from "../test-d1";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
@@ -26,10 +28,11 @@ describe("sign-in places", () => {
     const headers: Record<string, string> = { ...(init?.headers ?? {}) };
     if (jar.size && init?.cookies !== false) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
     if (init?.method && init.method !== "GET" && !headers.Origin) headers.Origin = ORIGIN;
-    if (init?.body !== undefined) headers["Content-Type"] = "application/json";
+    const binary = init?.body instanceof Uint8Array ? init.body : undefined;
+    if (init?.body !== undefined) headers["Content-Type"] = binary ? "application/octet-stream" : "application/json";
     const outgoing = new Request(`${ORIGIN}${path}`, {
       method: init?.method ?? "GET", headers, redirect: "manual",
-      body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+      body: binary ?? (init?.body === undefined ? undefined : JSON.stringify(init.body)),
     });
     if (init?.cf) Object.defineProperty(outgoing, "cf", { value: init.cf });
     const response = await mod.fetch(outgoing, env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
@@ -50,6 +53,7 @@ describe("sign-in places", () => {
 
   const SEOUL = { latitude: "37.5700", longitude: "126.9800", country: "KR", city: "Seoul" };
   const BUSAN = { latitude: "35.1796", longitude: "129.0756", country: "KR", city: "Busan" };
+  const SUWON = { latitude: "37.2636", longitude: "127.0286", country: "KR", city: "Suwon" };
   const policy = (over: Record<string, unknown>) => ({ mode: "enforce", signal: "network_or_browser", networkMarginKm: 30, maxAccuracyM: 1000, exemptGroups: [], ...over });
   const put = (body: unknown, cf?: Record<string, unknown>) => call("/api/admin/location/policy", { method: "PUT", body, cf });
   const authorize = (cf?: Record<string, unknown>) => call(authorizePath(), { cf });
@@ -71,12 +75,14 @@ describe("sign-in places", () => {
     expect((await make({ name: "", latitude: 37.5, longitude: 127, radiusM: 500 })).status).toBe(400);
     expect((await make({ name: "x", latitude: 91, longitude: 127, radiusM: 500 })).status).toBe(400);
     expect((await make({ name: "x", latitude: 37.5, longitude: 127, radiusM: 10 })).status).toBe(400);
-    const hq = (await json(await make({ name: "서울 본사", latitude: 37.5665, longitude: 126.978, radiusM: 500 }))).place;
+    const hq = (await json(await make({ name: "서울 본사", latitude: 37.5665, longitude: 126.978, radiusM: 500, allowedCidrs: ["10.20.3.4/24", "10.20.3.0/24"], allowedAsns: ["AS64512", 64512] }))).place;
+    expect(hq.allowedCidrs).toEqual(["10.20.3.0/24"]);
+    expect(hq.allowedAsns).toEqual([64512]);
     expect(hq.id).toBeTruthy();
-    const edited = await call(`/api/admin/location/places/${hq.id}`, { method: "PUT", body: { name: "서울 본사", latitude: 37.5665, longitude: 126.978, radiusM: 800 } });
+    const edited = await call(`/api/admin/location/places/${hq.id}`, { method: "PUT", body: { name: "서울 본사", latitude: 37.5665, longitude: 126.978, radiusM: 800, allowedCidrs: ["10.20.3.0/24"], allowedAsns: [64512] } });
     expect(edited.status).toBe(200);
     const view = await json(await call("/api/admin/location"));
-    expect(view.places).toMatchObject([{ name: "서울 본사", radiusM: 800, enabled: true }]);
+    expect(view.places).toMatchObject([{ name: "서울 본사", radiusM: 800, enabled: true, allowedCidrs: ["10.20.3.0/24"], allowedAsns: [64512] }]);
     expect(view.policy.mode).toBe("off");
     expect((await call("/api/admin/location/places/missing", { method: "DELETE" })).status).toBe(404);
   });
@@ -87,6 +93,20 @@ describe("sign-in places", () => {
     expect((await put(policy({ networkMarginKm: 9999 }), SEOUL)).status).toBe(400);
     expect((await put(policy({ mode: "enforce", signal: "network" }), SEOUL)).status).toBe(200);
     expect((await json(await call("/api/admin/location", { cf: SEOUL }))).self).toMatchObject({ pass: true, method: "network", placeName: "서울 본사" });
+  });
+
+  test("corporate CIDR and ASN match before geographic signals, and corroboration is configurable", async () => {
+    const invalidCidr = await call("/api/admin/location/places", { method: "POST", body: { name: "bad cidr", latitude: 1, longitude: 1, radiusM: 100, allowedCidrs: ["nope"] } });
+    expect(invalidCidr.status).toBe(400);
+    const invalidAsn = await call("/api/admin/location/places", { method: "POST", body: { name: "bad asn", latitude: 1, longitude: 1, radiusM: 100, allowedAsns: [0] } });
+    expect(invalidAsn.status).toBe(400);
+    expect((await put(policy({ corroborationKm: 0 }), SEOUL)).status).toBe(400);
+    expect((await put(policy({ corroborationKm: 41 }), SEOUL)).status).toBe(200);
+    const corporateByCidr = await json(await call("/api/admin/location", { cf: { country: "US" }, headers: { "cf-connecting-ip": "10.20.3.10" } }));
+    expect(corporateByCidr.self).toMatchObject({ pass: true, method: "corporate", placeName: "서울 본사" });
+    const corporateByAsn = await json(await call("/api/admin/location", { cf: { country: "US", asn: "AS64512" } }));
+    expect(corporateByAsn.self).toMatchObject({ pass: true, method: "corporate" });
+    await put(policy({ signal: "network" }), SEOUL);
   });
 
   test("an app sign-in from outside is turned away, or sent to share a position when that could help", async () => {
@@ -106,10 +126,16 @@ describe("sign-in places", () => {
   });
 
   test("a browser inside a place is let through for a few minutes, a browser outside is not", async () => {
-    const proof = (body: unknown, cf?: Record<string, unknown>) => call("/api/location/proof", { method: "POST", body, cf });
+    const proof = async (position: { latitude: number; longitude: number; accuracy: number }, cf?: Record<string, unknown>) => {
+      const challenge = await call("/api/location/challenge", { method: "POST", cf });
+      expect(challenge.status).toBe(200);
+      const { challengeId, publicKey } = await json(challenge);
+      const body = await sealLocationProofEnvelope({ challengeId, serverPublicKey: publicKey, origin: ORIGIN, ...position });
+      return call("/api/location/proof", { method: "POST", body, cf });
+    };
     // Outside, imprecise and malformed positions all get the same answer: no oracle for where places are.
     const refused = { ok: false, reason: "not_verified" };
-    for (const body of [{ latitude: 35.18, longitude: 129.07, accuracy: 20 }, { latitude: 37.5665, longitude: 126.978, accuracy: 5000 }, { latitude: "x", longitude: 1, accuracy: 1 }]) {
+    for (const body of [{ latitude: 35.18, longitude: 129.07, accuracy: 20 }, { latitude: 37.5665, longitude: 126.978, accuracy: 5000 }, { latitude: NaN, longitude: 1, accuracy: 1 }]) {
       const response = await proof(body, BUSAN);
       expect(response.status).toBe(200);
       expect(await json(response)).toEqual(refused);
@@ -118,15 +144,30 @@ describe("sign-in places", () => {
     expect(foreign.status).toBe(403);
 
     expect((await json(await call("/api/location/status", { cf: BUSAN, cookies: false }))).satisfied).toBe(false);
-    const ok = await proof({ latitude: 37.5667, longitude: 126.9782, accuracy: 30 }, BUSAN);
+    const busan = await proof({ latitude: 37.5667, longitude: 126.9782, accuracy: 30 }, BUSAN);
+    expect(await json(busan)).toEqual(refused);
+    const ok = await proof({ latitude: 37.5667, longitude: 126.9782, accuracy: 30 }, SUWON);
     expect(await json(ok)).toEqual({ ok: true });
     expect(ok.headers.get("set-cookie")).toContain("wp_location=");
     expect(ok.headers.get("set-cookie")).toContain("HttpOnly");
-    // The cookie jar now carries the proof: the same browser passes from Busan.
-    const after = await authorize(BUSAN);
+    // The cookie jar now carries the proof: the same browser passes from Suwon.
+    const after = await authorize(SUWON);
     expect(after.headers.get("location")).not.toContain("/location");
     expect(after.headers.get("location")).not.toContain("access_denied");
-    expect((await json(await call("/api/location/status", { cf: BUSAN }))).satisfied).toBe(true);
+    expect((await json(await call("/api/location/status", { cf: SUWON }))).satisfied).toBe(true);
+  });
+
+  test("malformed binary and plaintext JSON both count against the proof budget", async () => {
+    const init = { method: "POST", cf: SUWON, cookies: false, headers: { "cf-connecting-ip": "198.51.100.50" } };
+    const plaintext = { latitude: 37.5667, longitude: 126.9782, accuracy: 30 };
+    for (let i = 0; i < PROOF_ATTEMPT_LIMIT; i += 1) {
+      const response = await call("/api/location/proof", { ...init, body: i % 2 === 0 ? new Uint8Array([1]) : plaintext });
+      expect(response.status).toBe(200);
+      expect(await json(response)).toEqual({ ok: false, reason: "not_verified" });
+    }
+    const limited = await call("/api/location/proof", { ...init, body: plaintext });
+    expect(limited.status).toBe(429);
+    expect(await json(limited)).toEqual({ ok: false, reason: "rate_limited" });
   });
 
   test("the sign-in screen asks for a position only when it could help, and can be skipped", async () => {
