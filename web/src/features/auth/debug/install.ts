@@ -1,4 +1,5 @@
 import { debugLink } from './link'
+import { replaceMethod } from './replace'
 import { DebugServer, SPEEDS } from './server'
 
 /** Puts the debug server between the page and everything it asks: requests, the passkey dialog, the location. */
@@ -60,31 +61,27 @@ export function installDebugServer(): DebugServer {
 
   if (navigator.credentials) {
     const real = navigator.credentials.get.bind(navigator.credentials)
-    Object.defineProperty(navigator.credentials, 'get', {
-      configurable: true,
-      value: async (options?: CredentialRequestOptions) => {
-        const outcome = server.dialog(debugLink.page?.step === 'second' ? 'second-passkey' : 'passkey', ['cancel'])
-        if (outcome === null) return real(options)
-        await wait(700, options?.signal)
-        if (outcome === 'cancel') throw new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')
-        return credential()
-      },
+    const replaced = replaceMethod(navigator, 'credentials', 'get', async (options?: CredentialRequestOptions) => {
+      const outcome = server.dialog(debugLink.page?.step === 'second' ? 'second-passkey' : 'passkey', ['cancel'])
+      if (outcome === null) return real(options)
+      await wait(700, options?.signal)
+      if (outcome === 'cancel') throw new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')
+      return credential()
     })
+    if (!replaced) console.warn('Debug panel: the passkey dialog is locked by the browser or an extension, so the real one opens.')
   }
 
   if (navigator.geolocation) {
     const real = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation)
-    Object.defineProperty(navigator.geolocation, 'getCurrentPosition', {
-      configurable: true,
-      value: (done: PositionCallback, failed?: PositionErrorCallback | null, options?: PositionOptions) => {
-        const outcome = server.dialog('location', ['blocked'])
-        if (outcome === null) return real(done, failed, options)
-        setTimeout(() => {
-          if (outcome === 'blocked') failed?.({ code: 1, message: 'denied' } as GeolocationPositionError)
-          else done({ coords: { latitude: 0, longitude: 0, accuracy: 10 }, timestamp: Date.now() } as GeolocationPosition)
-        }, 400)
-      },
+    const replaced = replaceMethod(navigator, 'geolocation', 'getCurrentPosition', (done: PositionCallback, failed?: PositionErrorCallback | null, options?: PositionOptions) => {
+      const outcome = server.dialog('location', ['blocked'])
+      if (outcome === null) return real(done, failed, options)
+      setTimeout(() => {
+        if (outcome === 'blocked') failed?.({ code: 1, message: 'denied' } as GeolocationPositionError)
+        else done({ coords: { latitude: 0, longitude: 0, accuracy: 10 }, timestamp: Date.now() } as GeolocationPosition)
+      }, 400)
     })
+    if (!replaced) console.warn('Debug panel: the location is locked by the browser or an extension, so the real one is asked for.')
   }
   return server
 }

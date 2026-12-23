@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { AFTERS, opOf, OUTCOMES } from "../../web/src/features/auth/debug/controls";
 import { totp } from "../../web/src/features/auth/debug/accounts";
 import { debugOn } from "../../web/src/features/auth/debug/link";
+import { replaceMethod } from "../../web/src/features/auth/debug/replace";
 import { DebugServer, PASSWORD_PATH, screen, secondFactor, type Op } from "../../web/src/features/auth/debug/server";
 import { stepUpUi } from "../../src/security/step-up-ui";
 import { saveLocationPolicy } from "../../src/security/location-policy";
@@ -102,6 +103,33 @@ describe("its switch", () => {
     expect(await source("features/auth/debug/early.ts")).toContain("\nif (import.meta.env.DEV && debugOn()) {\n");
     expect((await source("main.tsx")).match(/^import .*/m)![0]).toBe("import './features/auth/debug/early'");
     expect(await source("main.tsx")).toContain("import.meta.env.DEV && debugOn() ? lazy(() => import('@/features/auth/debug/debug-panel')) : null");
+  });
+});
+
+describe("the browser's own dialogs", () => {
+  class Credentials {
+    #kept = "real";
+    get() { return this.#kept; }
+    create() { return this.#kept; }
+  }
+  const locked = (writable: boolean) => Object.defineProperty(new Credentials(), "get", { configurable: false, writable, value: () => "extension" });
+
+  test("are replaced, also when an extension locked its own", () => {
+    for (const credentials of [new Credentials(), locked(true), locked(false), Object.freeze(new Credentials())]) {
+      const owner = { credentials };
+      for (const answer of ["first", "second"]) {
+        expect(replaceMethod(owner, "credentials", "get", () => answer)).toBeTrue();
+        expect(owner.credentials.get()).toBe(answer);
+      }
+      expect(owner.credentials.create()).toBe("real");
+      expect(owner.credentials).toBeInstanceOf(Credentials);
+    }
+  });
+
+  test("stay as they are when everything is locked, without an error", () => {
+    const owner = Object.freeze({ credentials: locked(false) });
+    expect(replaceMethod(owner, "credentials", "get", () => "panel")).toBeFalse();
+    expect(owner.credentials.get()).toBe("extension");
   });
 });
 
