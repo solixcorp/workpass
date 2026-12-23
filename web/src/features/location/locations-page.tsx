@@ -43,6 +43,8 @@ function describe(verdict: Verdict): { good: boolean; text: string } {
       return { good: true, text: '위치 제한이 꺼져 있어요.' }
     case 'exempt':
       return { good: true, text: '예외 그룹에 속해 있어 위치와 상관없이 통과해요.' }
+    case 'corporate':
+      return { good: true, text: `사내 등록 네트워크(IP/ASN)가 ${place}와 일치해 통과해요.` }
     case 'network':
       return { good: true, text: `접속 네트워크 위치가 ${place} 안에 있어 통과해요.` }
     case 'browser':
@@ -136,6 +138,9 @@ export function LocationsPage() {
             ? `서버가 파악한 이 접속의 위치: ${[view.edge.city, view.edge.country].filter(Boolean).join(', ') || '알 수 없음'}`
             : '서버가 이 접속의 위치를 알려 주지 않아요. 개발 환경이거나 위치 정보가 꺼진 경우이며, 이때 네트워크 위치만으로는 확인할 수 없어요.'}
         </p>
+        {view.edge.ip || view.edge.asn != null ? (
+          <p className="text-[13px] text-ink-2">{[view.edge.ip ? `IP ${view.edge.ip}` : null, view.edge.asn != null ? `AS${view.edge.asn}` : null].filter(Boolean).join(' · ')}</p>
+        ) : null}
         <div>
           <Button variant="outline" size="sm" disabled={check.isPending || view.policy.mode === 'off'} onClick={() => check.mutate()}>
             {check.isPending ? <Spinner data-icon="inline-start" /> : null}
@@ -171,7 +176,15 @@ export function LocationsPage() {
             <TableBody>
               {view.places.map((place) => (
                 <PickRow key={place.id} id={place.id} label={place.name}>
-                  <TableCell className="font-medium">{place.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {place.name}
+                    {(place.allowedCidrs?.length ?? 0) > 0 || (place.allowedAsns?.length ?? 0) > 0 ? (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {place.allowedCidrs?.length ? <Badge variant="secondary">CIDR {place.allowedCidrs.length}개</Badge> : null}
+                        {place.allowedAsns?.length ? <Badge variant="secondary">ASN {place.allowedAsns.length}개</Badge> : null}
+                      </div>
+                    ) : null}
+                  </TableCell>
                   <TableCell>
                     <a className="inline-flex items-center gap-1 text-ink-2 tabular-nums hover:text-ink hover:underline" target="_blank" rel="noopener noreferrer" href={`https://www.openstreetmap.org/?mlat=${place.latitude}&mlon=${place.longitude}#map=15/${place.latitude}/${place.longitude}`}>
                       {place.latitude.toFixed(4)}, {place.longitude.toFixed(4)}
@@ -229,7 +242,7 @@ export function LocationsPage() {
 
 function PolicyCard({ view }: { view: LocationView }) {
   const queryClient = useQueryClient()
-  const [policy, setPolicy] = useState<Policy>(view.policy)
+  const [policy, setPolicy] = useState<Policy>({ ...view.policy, corroborationKm: view.policy.corroborationKm ?? 40 })
   const [failure, setFailure] = useState<string | null>(null)
   const save = useMutation({
     mutationFn: () => apiFetch('/api/admin/location/policy', { method: 'PUT', body: JSON.stringify(policy) }),
@@ -287,6 +300,11 @@ function PolicyCard({ view }: { view: LocationView }) {
           <FieldLabel htmlFor="accuracy">브라우저 위치 최대 오차 (m)</FieldLabel>
           <Input id="accuracy" inputMode="numeric" disabled={!usesBrowser} value={policy.maxAccuracyM} onChange={(event) => setPolicy({ ...policy, maxAccuracyM: Number(event.target.value) || 0 })} />
           <FieldDescription>이보다 부정확한 브라우저 위치는 받지 않아요.</FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="corroboration">GPS–네트워크 교차검증 최대 반경 (km)</FieldLabel>
+          <Input id="corroboration" inputMode="numeric" disabled={!usesBrowser} value={policy.corroborationKm ?? 40} onChange={(event) => setPolicy({ ...policy, corroborationKm: Number(event.target.value) || 0 })} />
+          <FieldDescription>브라우저 GPS 좌표와 접속 IP 네트워크 위치 차이가 이 거리를 넘으면 위치 위조로 보고 거절해요. (기본 40km)</FieldDescription>
         </Field>
       </div>
 
