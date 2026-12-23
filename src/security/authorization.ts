@@ -15,6 +15,8 @@ import { getSessionMfaProof, type MfaCheckedSession } from "../mfa/second-factor
 import { userMustUseMfa } from "../mfa/policy";
 import { LEGACY_WORKPASS_CLIENT_ID } from "../auth/workpass";
 import { userIsActive } from "./issuance-guard";
+import { enforceAuthenticatedSessionGeoBinding } from "./session-geo-binding";
+import { canAccessAdminSurface, enforceDelegatedTargetGuard, parseAdminRoles } from "./delegated-rbac";
 
 export function requireSameOrigin(context: Context<{ Bindings: Env }>): Response | null {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
@@ -49,14 +51,27 @@ export async function administratorMfaAllowed(env: Env, session: MfaCheckedSessi
 export async function requireAdministrator(
   context: Context<{ Bindings: Env }>,
 ): Promise<{ userId: string } | Response> {
+  return requireAdminRole(context, false);
+}
+
+export async function requireSuperAdministrator(
+  context: Context<{ Bindings: Env }>,
+): Promise<{ userId: string } | Response> {
+  return requireAdminRole(context, true);
+}
+
+async function requireAdminRole(context: Context<{ Bindings: Env }>, superOnly: boolean): Promise<{ userId: string } | Response> {
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
   // A deactivated account is treated as signed out even if a session row
   // survived the ban (defence in depth behind the ban trigger).
   if (!session || !(await userIsActive(context.env, session.user.id).catch(() => false))) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (geoViolation) return geoViolation;
   const role = (session.user as typeof session.user & { role?: unknown }).role;
-  if (typeof role !== "string" || !role.split(",").includes("admin")) {
+  const roles = parseAdminRoles(role);
+  if (!roles.includes("admin") && (superOnly || !roles.some((value) => ["auditor", "helpdesk", "app_admin"].includes(value)))) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
   if (!await administratorMfaAllowed(context.env, session)) {
@@ -65,6 +80,13 @@ export async function requireAdministrator(
   const mutating = context.req.method !== "GET";
   if (mutating) {
     const rejection = requireSameOrigin(context);
+    if (rejection) return rejection;
+  }
+  if (!roles.includes("admin")) {
+    if (!canAccessAdminSurface(roles, context.req.method, new URL(context.req.url).pathname)) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const rejection = await enforceDelegatedTargetGuard(context, roles);
     if (rejection) return rejection;
   }
   return { userId: session.user.id };
