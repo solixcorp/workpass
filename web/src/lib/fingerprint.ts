@@ -28,7 +28,9 @@ let started: { agent: Agent; readyAt: number } | null = null
 /**
  * Loads the agent on first use; safe to call repeatedly. It is third-party code
  * running in the sign-in origin, so callers start it only once a secret is out
- * of the page (see fingerprintEventId), never when the screen opens.
+ * of the page (see fingerprintEventId), never when the screen opens. The one
+ * exception is the location step of the sign-in: it comes before the password,
+ * so where it is asked for the agent is already there when one is typed.
  */
 function startFingerprint(config: LoginConfig['fingerprint']): void {
   // The CSP admits only the custom subdomain, so without one the agent could not load anyway.

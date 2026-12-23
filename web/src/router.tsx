@@ -7,6 +7,7 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { AppShell } from '@/components/app-shell'
+import { onSessionMoved } from '@/lib/api'
 import { signInRefused, type LoginRedirectError } from '@/lib/federation'
 import { enrollmentQuery } from '@/lib/mfa'
 import { GroupsPage } from '@/features/admin/groups-page'
@@ -455,6 +456,16 @@ export const router = createRouter({
   defaultPendingMs: 120,
   defaultPendingMinMs: 700,
   defaultPendingComponent: LoadingScreen,
+})
+
+// The server ended the session because the network or the place changed: the sign-in says so. On a public
+// page only the reason is kept, for whenever the person signs in next.
+onSessionMoved(() => {
+  signInRefused('moved')
+  if (router.state.matches.some((match) => match.routeId === authenticatedRoute.id)) {
+    const { pathname, search, hash } = window.location
+    void startWorkpassLogin(`${pathname}${search}${hash}`)
+  }
 })
 
 declare module '@tanstack/react-router' {

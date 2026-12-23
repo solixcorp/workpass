@@ -26,7 +26,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, apiFetch } from '@/lib/api'
+import { ApiError, apiFetch, noticeRefusal } from '@/lib/api'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { formatDateTime } from '@/lib/format'
 import { koreanText } from '@/lib/governance'
@@ -359,6 +359,7 @@ async function uploadLogo(file: File) {
   })
   const body = (await response.json().catch(() => null)) as { logo?: unknown; error?: unknown } | null
   if (response.ok && typeof body?.logo === 'string') return
+  noticeRefusal(response.status, body)
   throw new ApiError(response.status, typeof body?.error === 'string' ? body.error : '', body)
 }
 

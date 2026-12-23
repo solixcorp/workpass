@@ -8,7 +8,7 @@ import { AuthWait, SignInShell, type AuthMotion } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
 import {
@@ -18,11 +18,12 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group'
 import { EnrollmentDialogs } from '@/features/security/mfa-section'
+import { canOpenAdminConsole } from '@/lib/admin-roles'
 import { ApiError, apiFetch } from '@/lib/api'
 import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
 import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type RefusalDetail, type Task } from '@/lib/attempt'
 import type { AuthSession } from '@/lib/auth-client'
-import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, signInExtrasQuery, smartCardStart, takeRefused, type FederationProvider } from '@/lib/federation'
+import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, signInExtrasQuery, smartCardStart, takeRefused, type FederationProvider, type SignInRefusal } from '@/lib/federation'
 import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
 import { authorizeAddress, freshSignedRequest, onceMore, signInAgain } from '@/lib/fresh-request'
 import {
@@ -40,11 +41,12 @@ import {
   type IdxUiField,
   type IdxUiMessages,
 } from '@/lib/idx'
-import { currentPosition, positionOutcome, sendPosition } from '@/lib/location'
+import { CLOCK_WRONG, currentPosition, positionEventId, positionOutcome, sendPosition, type ShareOutcome } from '@/lib/location'
 import { enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
-import { normalizeIdentifier, opaqueSignIn, type OpaqueSignInResult } from '@/lib/opaque'
+import { normalizeIdentifier, opaqueSignIn, type OpaqueSignInResult, type StepUpRequirement } from '@/lib/opaque'
 import { passkeyWorkedHere, recommendedMethod, rememberPasskeyWorked, type MethodKind } from '@/lib/recommend'
 import type { StepUpUi } from '@/lib/step-up'
+import { mayOfferTrust, trustThisBrowser } from '@/lib/trust-browser'
 import { useAttempts } from '@/lib/use-attempts'
 import { ActionButton, ALERT_ID, AttemptStatus, ENTERING, EnteringSpinner, MethodList, methodName } from './attempt-controls'
 import { APP_METHOD, appPreviewOn } from './app-preview/app-method'
@@ -90,20 +92,26 @@ function appChallenge(body: unknown): StepUpUi | null {
 const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속', sms: '휴대폰으로 계속', email: '이메일로 계속' }
 
 const CHECKING_DEVICE = '기기를 확인하는 중이에요…'
+const TRUSTING = '이 브라우저를 등록하는 중이에요…'
 const STARTED_OVER = '시간이 지나 처음부터 다시 시작했어요.'
 const TYPE_AGAIN = '안전을 위해 비밀번호를 지웠어요. 다시 입력해 주세요.'
 
 /** How long a typed password is kept for its retry. After that the person types it again. */
 const SECRET_KEPT_MS = 60_000
-/** And while the one-time code after it is being typed. */
+/** And while the one-time code after it is being typed, or a second factor after which this browser can be trusted. */
 const SECRET_KEPT_FOR_CODE_MS = 3 * 60_000
 /** The first page load shows its card only when it takes longer than this. */
 const QUIET_MS = 400
+/** Whether to offer trust waits this long at most for the account's role. */
+const ROLE_LIMIT_MS = 1500
 /** The first step waits this long at most for the outside services; later they still appear, on their own. */
 const PROVIDERS_MS = 1500
 
 const FEDERATION_DENIED = '이 외부 계정으로는 로그인할 수 없어요. 비밀번호나 패스키로 로그인하거나 관리자에게 문의하세요.'
+const SESSION_MOVED = '접속 네트워크 또는 위치가 변경되어 보안을 위해 세션이 종료되었어요. 다시 로그인해 주세요.'
 const REQUEST_LOST = '로그인 요청을 확인하지 못했어요. 다시 로그인해 주세요.'
+/** Why the sign-in before this one ended. */
+const REFUSED: Record<SignInRefusal, string> = { denied: FEDERATION_DENIED, oauth: REQUEST_LOST, moved: SESSION_MOVED }
 const SMART_CARD_REFUSED = '스마트카드로 로그인할 수 없어요. 카드가 꽂혀 있는지 확인하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_DOWN = '외부 로그인에 연결할 수 없어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_GONE = '지금은 쓸 수 없는 외부 로그인이에요. 다른 방법으로 로그인하세요.'
@@ -164,22 +172,35 @@ export function LoginPage() {
     return () => clearTimeout(timer)
   }, [])
 
-  /** The password while its one-time code step is open; never in the page itself. `right`: the server accepted it already. */
-  const held = useRef<{ password: string; right: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
+  /**
+   * The password while the step after it is open; never in the page itself. `right`: the server accepted it already.
+   * `trust`: this browser is to be trusted once the second factor is through, which takes the password again.
+   */
+  const held = useRef<{ password: string; right: boolean; trust: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
+  /** The choice as the step shows it; null when it is not offered. */
+  const [trust, setTrust] = useState<boolean | null>(null)
   function drop() {
     clearTimeout(held.current?.timer)
     held.current = null
   }
   function hold(password: string, right: boolean) {
-    held.current = { password, right, timer: setTimeout(drop, SECRET_KEPT_FOR_CODE_MS) }
+    held.current = { password, right, trust: false, timer: setTimeout(drop, SECRET_KEPT_FOR_CODE_MS) }
   }
-  useEffect(() => drop, [])
+  useEffect(() => {
+    // The browser may keep a page it leaves, with everything in it.
+    window.addEventListener('pagehide', drop)
+    return () => {
+      window.removeEventListener('pagehide', drop)
+      drop()
+    }
+  }, [])
 
   /** Show another step. Nothing typed in the last one carries over. */
   function show(update: () => void, direction: Direction = 'forward') {
     drop()
     setValues({})
     setStepUp(null)
+    setTrust(null)
     setEnrolling(false)
     setAppOpen(false)
     update()
@@ -252,6 +273,8 @@ export function LoginPage() {
       ]),
     ]).catch((cause: unknown) => refuse(cause, undefined))
     messages.current = first.ui.messages
+    // Taken also when nothing is shown: with a session it is about an earlier sign-in.
+    const refused = takeRefused()
     if (session) {
       // A browser that already holds a session only needs to resume the request.
       signedIn.current = true
@@ -259,9 +282,8 @@ export function LoginPage() {
     }
     if (Date.now() - began >= QUIET_MS) await attempt.answered()
     showIdx(first)
-    const refused = takeRefused()
     if (refused === 'denied') passOver('federation')
-    if (refused) throw new Refusal({ text: refused === 'denied' ? FEDERATION_DENIED : REQUEST_LOST, place: 'box' })
+    if (refused) throw new Refusal({ text: REFUSED[refused], place: 'box' })
   }
 
   useEffect(() => {
@@ -324,6 +346,7 @@ export function LoginPage() {
     showIdx(next, 'back')
     forget()
     setValues({ identifier: email })
+    if (takeRefused() === 'moved') throw new Refusal({ text: SESSION_MOVED, place: 'box' })
     return { note: STARTED_OVER }
   }
 
@@ -496,15 +519,40 @@ export function LoginPage() {
   }
 
   /** The credential held: the second factor it still owes, or on to the end. */
-  async function letIn(attempt: Attempt, challenge: StepUpUi | null): Promise<Outcome> {
+  async function letIn(attempt: Attempt, challenge: Pick<StepUpRequirement, 'ui' | 'reasons'> | null, password: string | null = null): Promise<Outcome> {
     signedIn.current = true
     proven.current = true
     if (challenge) {
+      const offer = (administrator: boolean) =>
+        mayOfferTrust({ reasons: challenge.reasons, fingerprint: fingerprintConfig, passwordHeld: Boolean(password), administrator })
+      const offered = offer(false) && offer(await isAdministrator(attempt))
       await attempt.answered()
-      show(() => setStepUp(challenge))
+      show(() => setStepUp(challenge.ui))
+      if (password && offered) {
+        hold(password, true)
+        setTrust(false)
+      }
       return
     }
     return attempt.next(afterSignIn)
+  }
+
+  /** The new session's own role, which the server tells it. Not being able to tell, or not in time, is a no. */
+  function isAdministrator(attempt: Attempt): Promise<boolean> {
+    return attempt.untimed(() =>
+      apiFetch<AuthSession | null>('/api/auth/get-session', { signal: AbortSignal.timeout(ROLE_LIMIT_MS) }).then(canOpenAdminConsole, () => false),
+    )
+  }
+
+  /** The second factor is through: trust this browser if that was chosen, and finish whatever comes of it. */
+  const afterSecond: Task = async (attempt) => {
+    const password = held.current?.trust ? held.current.password : null
+    drop()
+    if (password) {
+      const eventId = () => fingerprintEventId(fingerprintConfig, 'trust.device')
+      await attempt.untimed(() => trustThisBrowser({ password, eventId, signal: attempt.signal }), TRUSTING)
+    }
+    return attempt.next(finish)
   }
 
   /** One whole password exchange, with the one-time code when there is one. */
@@ -565,7 +613,7 @@ export function LoginPage() {
           if (cause instanceof ApiError && cause.status < 500) return null
           throw cause
         })
-      if (open) return letIn(attempt, open.required && open.ui ? open.ui : null)
+      if (open) return letIn(attempt, open.required && open.ui ? { ui: open.ui } : null)
     }
     const eventId = await deviceEvent(attempt, 'login.code', identifier)
     let owed: Awaited<ReturnType<typeof idxVerifyCode>>
@@ -585,7 +633,7 @@ export function LoginPage() {
         ...(byPlace || about === 'denied' ? { code: byPlace ? 'location_denied' : 'access_denied', trace: cause.trace } : {}),
       })
     }
-    return letIn(attempt, owed?.ui ?? null)
+    return letIn(attempt, owed)
   }
 
   const shareLocation: Task = async (attempt) => {
@@ -593,8 +641,15 @@ export function LoginPage() {
       if (cause instanceof Abandoned) throw cause
       return positionOutcome(cause)
     })
-    const outcome = typeof position === 'string' ? position : await attempt.request((signal) => sendPosition(position, signal))
+    let outcome: ShareOutcome
+    if (typeof position === 'string') {
+      outcome = position
+    } else {
+      const eventId = await attempt.untimed(() => positionEventId(fingerprintConfig), fingerprintConfig ? CHECKING_DEVICE : null)
+      outcome = await attempt.request((signal) => sendPosition(position, eventId, signal))
+    }
     if (outcome === 'ok') return first(attempt, 'forward')
+    if (outcome === 'clock') throw new Refusal({ text: CLOCK_WRONG, place: 'box' })
     const key = { outside: 'location_outside', inaccurate: 'location_inaccurate', blocked: 'location_blocked', rate_limited: 'rate_limited', unavailable: 'unavailable' } as const
     throw new Refusal({ text: messages.current?.[key[outcome]] ?? '', place: 'box' })
   }
@@ -646,7 +701,7 @@ export function LoginPage() {
             return secret
           }
           const result = await tryPassword(attempt, typed)
-          if (result.status === 'ok') return letIn(attempt, result.stepUp?.ui ?? null)
+          if (result.status === 'ok') return letIn(attempt, result.stepUp, secret)
           passOver('password')
           if (result.status !== 'authenticator_required') refusePassword(result, result.status)
           const password = typed()
@@ -660,7 +715,7 @@ export function LoginPage() {
           const kept = held.current
           if (!kept) return passwordAgain(attempt, { text: TYPE_AGAIN, place: 'note', focus: true })
           const result = await tryPassword(attempt, () => kept.password, code)
-          if (result.status === 'ok') return letIn(attempt, result.stepUp?.ui ?? null)
+          if (result.status === 'ok') return letIn(attempt, result.stepUp, kept.password)
           setValues({})
           if (result.status !== 'invalid_credentials') refusePassword(result, result.status === 'authenticator_required' ? 'unavailable' : result.status)
           // The server does not say which of the two was wrong. Only a password it accepted before is known to be right.
@@ -701,6 +756,7 @@ export function LoginPage() {
 
   /** Back to the first step to use another account. */
   const leave: Task = async (attempt) => {
+    drop()
     await signOut(attempt)
     await first(attempt)
     forget()
@@ -870,7 +926,28 @@ export function LoginPage() {
       >
         <TwoFactorForm
           ui={stepUp}
-          onVerified={finish}
+          onVerified={afterSecond}
+          choice={
+            trust === null ? null : (
+              <Field orientation="horizontal" data-slot="trust-browser" className="pl-1.5">
+                <Checkbox
+                  id="trust-browser"
+                  checked={trust}
+                  aria-disabled={busy || undefined}
+                  aria-describedby="trust-browser-hint"
+                  onCheckedChange={(checked) => {
+                    if (busy) return
+                    if (held.current) held.current.trust = checked === true
+                    setTrust(checked === true)
+                  }}
+                />
+                <FieldContent>
+                  <FieldLabel htmlFor="trust-browser">이 브라우저를 30일간 신뢰하기</FieldLabel>
+                  <FieldDescription id="trust-browser-hint">본인 기기에서만 선택하세요.</FieldDescription>
+                </FieldContent>
+              </Field>
+            )
+          }
           shared={[state, attempts]}
           alreadyDone={async (signal) => {
             // The account's own challenge first, then what this application asks for.
