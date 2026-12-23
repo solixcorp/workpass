@@ -5,7 +5,7 @@ import { createTestD1 } from "../test-d1";
 import { hashSessionToken } from "../../src/users/login-history";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 
-test("a risky device can be trusted only after fresh reverification, and never when tampered", async () => {
+test("a device can be trusted only after fresh reverification, and never while its last check shows a risk", async () => {
   const { db } = createTestD1();
   const origin = "http://127.0.0.1:8787";
   const env = {
@@ -60,7 +60,7 @@ test("a risky device can be trusted only after fresh reverification, and never w
     .bind(new Date(Date.now() - 3 * 86400000).toISOString(), "risky-token", "tampered-token", "unlinked-token").run();
 
   const overview = async () => ((await (await call("/api/security/sessions/overview")).json()) as { sessions: Array<Record<string, any>> }).sessions;
-  expect((await overview()).find((s) => s.id === "risky-session")!.trust).toMatchObject({ level: "review", trusted: false, canTrust: true });
+  expect((await overview()).find((s) => s.id === "risky-session")!.trust).toMatchObject({ level: "review", trusted: false, canTrust: false });
   expect((await overview()).find((s) => s.id === "unlinked-session")!.trust).toMatchObject({ trusted: false, canTrust: false });
 
   // No fresh password + second check yet.
@@ -74,6 +74,12 @@ test("a risky device can be trusted only after fresh reverification, and never w
   expect((await call("/api/security/trusted-devices/from-session", "POST", { sessionId: "nope" })).status).toBe(404);
   expect((await call("/api/security/trusted-devices/from-session", "POST", {})).status).toBe(400);
 
+  const vpn = await call("/api/security/trusted-devices/from-session", "POST", { sessionId: "risky-session" });
+  expect([vpn.status, ((await vpn.json()) as { code: string }).code]).toEqual([403, "device_risk"]);
+  // Signed in again without the VPN: the newest check counts.
+  await db.prepare(`INSERT INTO auth_device_observations (id, user_id, visitor_digest, occurred_at, risk_action, risk_reasons, signals)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).bind("o3", userId, "digest-risky", new Date(Date.now() + 1000).toISOString(), "step_up", JSON.stringify(["untrusted_device", "incognito_detected"]), "{}").run();
+  expect((await overview()).find((s) => s.id === "risky-session")!.trust).toMatchObject({ trusted: false, canTrust: true });
   const ok = await call("/api/security/trusted-devices/from-session", "POST", { sessionId: "risky-session" });
   expect(ok.status).toBe(201);
   const trusted = await db.prepare("SELECT visitor_digest, revoked_at FROM trusted_devices WHERE user_id = ?").bind(userId).all<{ visitor_digest: string; revoked_at: string | null }>();

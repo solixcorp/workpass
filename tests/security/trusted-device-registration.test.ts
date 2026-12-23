@@ -66,4 +66,20 @@ describe("trusting this browser", () => {
     expect(await register()).toMatchObject({ status: 403, body: { code: "verification_required" } });
     expect(await registered()).toBe(0);
   });
+
+  test.each([
+    ["vpn", { vpn: true }], ["proxy", { proxy: true }], ["virtual_machine", { virtual_machine: true }],
+    ["datacenter address", { ip_info: { v4: { datacenter_result: true } } }], ["low confidence", { identification: { visitor_id: "laptop", confidence: { score: 0.2 } } }],
+  ])("is not offered over a %s", async (_name, seen) => {
+    expect(await recordSessionMfaProof(h.env, b.token(), userId, "hotp")).toBeTrue();
+    await h.passwordProof(b.token(), userId);
+    signals = seen;
+    const refused = await register();
+    expect(refused).toMatchObject({ status: 403, body: { code: "device_risk" } });
+    expect(refused.body.error).toEndWith("세요.");
+    expect(await registered()).toBe(0);
+    // The password was right, so the same page may try again without it.
+    signals = { incognito: true, developer_tools: true };
+    expect((await register()).status).toBe(201);
+  });
 });

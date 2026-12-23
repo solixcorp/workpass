@@ -7,11 +7,13 @@ import { revokeTrustedDevices } from "./trusted-device-store";
 import { requireAdministrator, requireSameOrigin } from "./authorization";
 import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
+import { showsDeviceRisk } from "./pre-auth-network-gate";
 import { latestObservations } from "./device-trust";
 import { ENROLL_GATE_TTL_MS, enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
 import {
   consumeFingerprintLookupBudget,
   digestVisitorId,
+  evaluateFingerprintRisk,
   fingerprintMode,
   verifyFingerprintEvent,
 } from "./fingerprint";
@@ -122,7 +124,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
           ? { level: observed.level, score: observed.score, observedAt: observed.observedAt }
           : { level: "unknown", score: 0, observedAt: null }),
         trusted: digest ? trustedDigests.has(digest) : false,
-        canTrust: Boolean(digest) && !(digest && trustedDigests.has(digest)),
+        canTrust: Boolean(digest) && !(digest && trustedDigests.has(digest)) && !showsDeviceRisk(observed?.reasons ?? []),
       },
     };
   }) });
@@ -252,24 +254,9 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         };
       }
       const event = verified.event;
-      const minimumConfidence = Number(context.env.FINGERPRINT_MIN_CONFIDENCE ?? "0.7");
-      const suspectThreshold = context.env.FINGERPRINT_SUSPECT_SCORE_THRESHOLD
-        ? Number(context.env.FINGERPRINT_SUSPECT_SCORE_THRESHOLD)
-        : null;
-      if (
-        event.confidence < minimumConfidence ||
-        (event.bot !== undefined && event.bot !== "not_detected") ||
-        event.tampering ||
-        event.torNode ||
-        event.attackSource ||
-        (suspectThreshold !== null &&
-          event.suspectScore !== undefined &&
-          event.suspectScore >= suspectThreshold)
-      ) {
-        return {
-          response: Response.json({ error: "Device verification failed" }, { status: 403 }),
-          actorUserId: session.user.id,
-        };
+      const risk = await evaluateFingerprintRisk({ env: context.env, userId: session.user.id, event, request: context.req.raw });
+      if ((event.bot !== undefined && event.bot !== "not_detected") || showsDeviceRisk(risk.reasons)) {
+        return { response: riskyDevice(), actorUserId: session.user.id, eventContext: { reasons: risk.reasons } };
       }
 
       if (!await confirmation(auth, context.req.raw)) {
@@ -352,8 +339,10 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
   );
 });
 
-/** Reasons that mean the device's identity itself cannot be believed; a password and a code do not change that. */
-const NEVER_TRUSTABLE = new Set(["bot_detected", "tampering_detected", "tor_network_detected", "ip_blocklisted"]);
+const riskyDevice = () => Response.json({
+  error: "VPN이나 프록시 같은 위험 신호가 확인되어 이 기기를 신뢰할 수 없어요. VPN이나 프록시를 끄고 다시 로그인한 뒤 시도하세요.",
+  code: "device_risk",
+}, { status: 403 });
 
 trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
   const originFailure = requireSameOrigin(context);
@@ -389,9 +378,7 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
     return context.json({ error: "이 기기는 기기 확인 기록이 없어 신뢰할 수 없습니다. 다시 로그인한 뒤 시도하세요." }, 409);
   }
   const observed = (await latestObservations(context.env, session.user.id, [linked.visitor_digest])).get(linked.visitor_digest);
-  if (observed?.reasons.some((reason) => NEVER_TRUSTABLE.has(reason))) {
-    return context.json({ error: "이 기기는 조작되었거나 신뢰할 수 없는 네트워크로 확인되어 신뢰할 수 없습니다." }, 403);
-  }
+  if (observed && showsDeviceRisk(observed.reasons)) return riskyDevice();
 
   const label = describeDevice(target.userAgent ?? linked.user_agent).label.slice(0, 80);
   return auditStandaloneOperation(

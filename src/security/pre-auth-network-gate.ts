@@ -94,10 +94,20 @@ type ExemptionReason = "corporate_network" | "trusted_device";
 type Exemption = { exempt: true; reason: ExemptionReason } | { exempt: false; reason: null };
 const benignReasons = new Set(["incognito_detected", "developer_tools_detected", "untrusted_device"]);
 
+/** Does the device check say more than "not seen here before"? */
+const beyondBenign = (reasons: readonly string[]): boolean => reasons.some((reason) => !benignReasons.has(reason));
+
+/**
+ * Does it speak against trusting the device from now on? Everything beyond the
+ * harmless reasons does, except that the provider could not place the address:
+ * that is missing information, not a finding.
+ */
+export const showsDeviceRisk = (reasons: readonly string[]): boolean => beyondBenign(reasons.filter((reason) => reason !== "geo_position_unavailable"));
+
 export async function evaluateAdaptiveMfaExemption(env: Env, input: AdaptiveMfaContext & { userId: string }): Promise<Exemption> {
   const none = { exempt: false, reason: null } as const;
   if (await loadUserHasPrivilegedMfaRole(env, input.userId).catch(() => true)) return none;
-  if (["step_up", "deny", "authenticator"].includes(input.riskAction ?? "") || input.riskReasons?.some(r => !benignReasons.has(r))) return none;
+  if (["step_up", "deny", "authenticator"].includes(input.riskAction ?? "") || beyondBenign(input.riskReasons ?? [])) return none;
   if ((input.request as unknown as { cf?: { country?: unknown } }).cf?.country === "T1") return none;
   if (env.MFA_EXEMPT_CORPORATE_NETWORK !== "off" &&
     (input.networkTier === "tier0_corporate" || (await matchCorporateNetwork(env, { request: input.request })).matched)) {
