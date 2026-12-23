@@ -200,7 +200,7 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
     // requireMfa honors session-bound proofs, not enrollment.
     if (policy.requireMfa && !(await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods))) {
       console.error("SWA grant rejected", { stage: "mfa-required" });
-      if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods);
+      if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
       return context.json({ error: GENERIC_REJECTION }, 403);
     }
     const evaluation = await evaluateAppAccess(context.env, policy, session.user.id);

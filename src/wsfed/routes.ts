@@ -203,7 +203,7 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       if (policy.requireMfa) {
         const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
         if (!satisfied) {
-          if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods);
+          if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
           return rejectSignin(context, "mfa-required");
         }
       }
