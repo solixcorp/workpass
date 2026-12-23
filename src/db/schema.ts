@@ -2,6 +2,29 @@ import type { Env } from "../env";
 import { ensureExternalAccountTables } from "../accounts/external-access";
 import { ensureAccountDisplayNames } from "../accounts/schema";
 import { ensureAccountLifecycleGuards } from "./account-lifecycle";
+import { ensureScimGroupSyncSchema } from "../scim/group-sync";
+import { ensureFederationSchema } from "../federation/schema";
+import { ensurePushMfaSchema } from "../mfa/push-schema";
+import { ensureX509Schema } from "../x509/schema";
+import { ensureAdvancedOidcSchema } from "../oauth/advanced-oidc-schema";
+import { ensureJwtBearerSchema } from "../token/jwt-bearer-jag";
+import { ensureCustomAuthServersSchema } from "../cas/schema";
+import { ensureSamlExtendedSchema } from "../saml/encryption";
+import { ensureSwaVaultSchema } from "../swa/vault";
+import { ensureInboundSamlFederationSchema } from "../federation/saml-inbound";
+import { ensureConnectorsSchema } from "../connectors/schema";
+import { ensureScimOauthSchema } from "../scim/oauth-token";
+import { ensureOppSchema } from "../opp/schema";
+import { ensureGroupRulesSchema } from "../groups/rules-schema";
+import { ensureIgaSchema } from "../iga/schema";
+import { ensureDevicePostureSchema } from "../posture/schema";
+import { ensureDbscSchema } from "../security/dbsc";
+import { ensureRegistrationSchema } from "../registration/schema";
+import { ensureDelegatedRbacSchema } from "../security/delegated-rbac";
+import { ensureHooksWorkflowsSchema } from "../hooks/schema";
+import { ensureSiemSchema } from "../siem/schema";
+import { ensureAccessGatewaySchema } from "../gateway/schema";
+import { ensurePamSchema } from "../pam/schema";
 
 export async function ensureApplicationTables(env: Env): Promise<void> {
   // Some isolated callers initialise application tables without Better Auth.
@@ -477,10 +500,30 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       id TEXT PRIMARY KEY NOT NULL,
       entity_id TEXT NOT NULL UNIQUE,
       acs_url TEXT NOT NULL,
+      acs_urls TEXT NOT NULL DEFAULT '[]',
+      slo_url TEXT,
+      name_id_format TEXT NOT NULL DEFAULT 'emailAddress' CHECK (name_id_format IN ('emailAddress', 'persistent', 'transient', 'unspecified')),
       signing_certificate TEXT NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1))
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      want_authn_requests_signed INTEGER NOT NULL DEFAULT 1 CHECK (want_authn_requests_signed IN (0, 1))
     )`,
   ).run();
+  try {
+    await env.DB.prepare(
+      "ALTER TABLE saml_service_providers ADD COLUMN want_authn_requests_signed INTEGER NOT NULL DEFAULT 1 CHECK (want_authn_requests_signed IN (0, 1))",
+    ).run();
+  } catch {
+    /* already present */
+  }
+  try {
+    await env.DB.prepare("ALTER TABLE saml_service_providers ADD COLUMN acs_urls TEXT NOT NULL DEFAULT '[]'").run();
+  } catch { /* already present */ }
+  try {
+    await env.DB.prepare("ALTER TABLE saml_service_providers ADD COLUMN slo_url TEXT").run();
+  } catch { /* already present */ }
+  try {
+    await env.DB.prepare("ALTER TABLE saml_service_providers ADD COLUMN name_id_format TEXT NOT NULL DEFAULT 'emailAddress' CHECK (name_id_format IN ('emailAddress', 'persistent', 'transient', 'unspecified'))").run();
+  } catch { /* already present */ }
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS saml_attribute_mappings (
       provider_id TEXT NOT NULL REFERENCES saml_service_providers (id) ON DELETE CASCADE,
@@ -1252,6 +1295,29 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     group_id TEXT NOT NULL REFERENCES directory_groups(id) ON DELETE CASCADE,
     PRIMARY KEY(entitlement_id, group_id)
   )`).run();
+  await ensureScimGroupSyncSchema(env);
+  await ensureFederationSchema(env);
+  await ensurePushMfaSchema(env);
+  await ensureX509Schema(env);
+  await ensureAdvancedOidcSchema(env);
+  await ensureJwtBearerSchema(env);
+  await ensureCustomAuthServersSchema(env);
+  await ensureSamlExtendedSchema(env);
+  await ensureSwaVaultSchema(env);
+  await ensureInboundSamlFederationSchema(env);
+  await ensureConnectorsSchema(env);
+  await ensureScimOauthSchema(env);
+  await ensureOppSchema(env);
+  await ensureGroupRulesSchema(env);
+  await ensureIgaSchema(env);
+  await ensureDevicePostureSchema(env);
+  await ensureDbscSchema(env);
+  await ensureRegistrationSchema(env);
+  await ensureDelegatedRbacSchema(env);
+  await ensureHooksWorkflowsSchema(env);
+  await ensureSiemSchema(env);
+  await ensureAccessGatewaySchema(env);
+  await ensurePamSchema(env);
   // Last: the ban triggers name tables created above.
   await ensureAccountLifecycleGuards(env);
 }

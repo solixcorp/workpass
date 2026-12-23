@@ -49,6 +49,18 @@ export const VOLATILE_TABLES: Readonly<Record<string, string>> = {
   location_proofs: "location proofs live minutes and are removed after a day",
   phone_verifications: "phone verification codes are removed a day after expiry",
   user_notifications: "read notifications are removed after 90 days; users can dismiss them",
+  mfa_push_challenges: "number-matching push challenges expire or are decided and pruned after 24 hours",
+  oauth_par_requests: "pushed authorization requests are single-use and expire in 60 seconds",
+  oauth_token_cert_bindings: "certificate-bound token thumbprints expire with their access tokens",
+  jwt_bearer_jti_cache: "JWT bearer assertion JTI replay records expire after their replay window",
+  custom_auth_codes: "custom authorization server codes are single-use and expire in 60 seconds",
+  saml_inbound_authn_requests: "inbound SAML AuthnRequest ids are single-use and expire in ten minutes",
+  radius_request_nonces: "RADIUS gateway request nonces expire after the replay window",
+  iga_chatops_nonces: "ChatOps signed callback nonces expire after the replay window",
+  device_posture_reports: "expired EDR and MDM posture reports are pruned by the cleanup job",
+  dbsc_challenges: "hardware-bound session challenges are single-use and expire in two minutes",
+  automation_workflow_runs: "workflow run logs and deduplication records are pruned after 30 days (retention)",
+  pam_issued_grants: "expired ephemeral SSH certificate and RDP ticket grants are pruned after retention",
 };
 
 /** These scheduled jobs can reduce counts, but a rollout must still flag any decrease. */
