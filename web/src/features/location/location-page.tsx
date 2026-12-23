@@ -1,13 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
-import { MapPinIcon } from 'lucide-react'
 import { useState } from 'react'
+import { AuthShell } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { CLOCK_WRONG, shareLocation, type ShareOutcome } from '@/lib/location'
-import { ApprovalCard } from '@/features/approvals/approval-card'
 
 const FAILURES: Record<Exclude<ShareOutcome, 'ok'>, string> = {
   outside: '허용된 장소 안이라는 걸 확인하지 못했어요. 위치 서비스를 켜고 지정된 장소 가까이에서 다시 시도하세요.',
@@ -43,21 +42,19 @@ export function LocationPage() {
   }
 
   return (
-    <ApprovalCard>
-      <div className="flex flex-col items-center gap-3 text-center">
-        <MapPinIcon className="size-[22px] text-ink-3" />
-        <h1 className="text-xl font-semibold tracking-[-0.01em]">위치를 확인하세요</h1>
-        <p className="text-sm text-ink-2">이 조직은 지정된 장소 근처에서만 로그인할 수 있어요. 브라우저에서 내 위치를 공유해 주세요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요.</p>
-      </div>
+    <AuthShell
+      title="위치를 확인하세요"
+      description="이 조직은 지정된 장소 근처에서만 로그인할 수 있어요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요."
+    >
       {failure ? (
         <Alert variant="destructive">
           <AlertDescription>{failure}</AlertDescription>
         </Alert>
       ) : null}
-      <Button disabled={pending} onClick={share}>
+      <Button size="lg" className="w-full" disabled={pending} onClick={share}>
         {pending ? <Spinner data-icon="inline-start" /> : null}
         내 위치 공유
       </Button>
-    </ApprovalCard>
+    </AuthShell>
   )
 }

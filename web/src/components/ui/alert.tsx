@@ -22,8 +22,22 @@ function Alert({
   variant = "default",
   ...props
 }: React.ComponentProps<"div"> & { variant?: AlertVariant | null }) {
+  const box = React.useRef<HTMLDivElement>(null)
+  // In a dialog that scrolls, what went wrong can be under its buttons: bring it out, also when the same
+  // thing goes wrong again. `scroll-py` on the dialog (surfaces.ts) keeps it clear of title and buttons.
+  React.useEffect(() => {
+    const dialog = variant === "destructive" ? box.current?.closest<HTMLElement>("[role=dialog]") : null
+    if (!dialog) return
+    const show = () => box.current?.scrollIntoView({ block: "nearest" })
+    const later = () => requestAnimationFrame(show)
+    // Not for one that was there when the dialog opened: the focus is not inside yet.
+    if (dialog.contains(document.activeElement)) show()
+    dialog.addEventListener("submit", later)
+    return () => dialog.removeEventListener("submit", later)
+  }, [variant])
   return (
     <NoonAlert
+      ref={box}
       data-slot="alert"
       data-variant={variant}
       role="alert"

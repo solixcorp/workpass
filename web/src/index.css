@@ -513,3 +513,11 @@ body[data-dock] [data-sonner-toaster][data-y-position='bottom'] {
         animation: none;
     }
 }
+
+/* On a phone a dialog is a sheet with its buttons at the bottom, where a toast from before would cover them:
+   it moves above them (web/src/components/ui/sonner.tsx). */
+@media (max-width: 600px) {
+    body:has([role='dialog'][data-state='open'], [role='alertdialog'][data-state='open']) [data-sonner-toaster][data-y-position='bottom'] {
+        bottom: calc(84px + env(safe-area-inset-bottom)) !important;
+    }
+}

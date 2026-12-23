@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
+import { auditStandaloneOperation } from "../audit/store";
 import { createAuth } from "../auth/config";
 import { requireSameOrigin } from "../security/authorization";
-import { revokeBoundSession } from "../security/session-geo-binding";
 import { hashSessionToken } from "../users/login-history";
 import { importSamlIdpPrivateKey } from "./certificates";
 import { ensureSamlExtendedSchema } from "./encryption";
@@ -77,19 +77,21 @@ samlIdpSloRoutes.post("/api/saml/slo/idp", async context => {
   const auth = createAuth(context.env);
   const session = await auth.api.getSession({ headers: context.req.raw.headers });
   if (!session || !session.session.token) return context.json({ error: "Unauthorized" }, 401);
-  let targets: Awaited<ReturnType<typeof fanOutSamlIdpLogoutForUser>>;
-  try {
-    targets = await fanOutSamlIdpLogoutForUser(context.env, session.user.id, session.session.token);
-  } catch {
-    await revokeBoundSession(context.env, session.session.token, session.user.id);
-    context.header("Cache-Control", "no-store");
-    return context.json({ error: "Local session revoked; application logout could not be completed" }, 503);
-  }
-  await revokeBoundSession(context.env, session.session.token, session.user.id);
-  const cookie = (await auth.$context).authCookies.sessionToken;
-  context.header("Set-Cookie", `${cookie.name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookie.attributes.secure ? "; Secure" : ""}`);
-  context.header("Cache-Control", "no-store");
-  return context.json({ targets });
+  // Nobody can have signed in to a SAML app without signing material, so there is nobody to tell.
+  const signing = Boolean(context.env.SAML_IDP_ENTITY_ID && context.env.SAML_IDP_SIGNING_PRIVATE_KEY);
+  const targets = signing ? await fanOutSamlIdpLogoutForUser(context.env, session.user.id, session.session.token).catch(() => null) : [];
+  // Ended through Better Auth, so the OIDC apps hear of it too and every cookie goes; the entry names the person.
+  return auditStandaloneOperation(context.env, "authentication.session.sign_out", "/api/saml/slo/idp", async () => {
+    const ended = await auth.api.signOut({ headers: context.req.raw.headers, asResponse: true });
+    const response = !ended.ok
+      ? Response.json({ error: "Sign-out failed" }, { status: 500 })
+      : targets
+        ? Response.json({ targets })
+        : Response.json({ error: "Local session revoked; application logout could not be completed" }, { status: 503 });
+    response.headers.set("Cache-Control", "no-store");
+    for (const cookie of ended.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
+    return { response, actorUserId: session.user.id };
+  });
 });
 
 // The GET only displays a confirmation; the same-origin POST performs logout.

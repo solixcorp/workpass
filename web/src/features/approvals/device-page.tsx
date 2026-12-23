@@ -9,7 +9,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
-import { ScopeList } from './approval-card'
+import { ScopeList } from './scope-list'
 
 type Pending = { client_name: string; scopes: string[]; expires_in: number }
 

@@ -68,7 +68,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "organization",
     type: "text",
     label: "조직 이름",
-    description: "로그인 카드 맨 위와 콘솔 사이드바에 표시됩니다.",
+    description: "로그인 화면에 표시돼요.",
     default: DEFAULT_ORGANIZATION_NAME,
     maxLength: 64,
   },
