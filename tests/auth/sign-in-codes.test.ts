@@ -338,7 +338,7 @@ describe("the password together with the authenticator app", () => {
     }
   });
 
-  test("the step for both is one the server draws, the same for every address", async () => {
+  test("the code step after the password is one the server draws, only a code, the same for every address", async () => {
     const screens = [];
     for (const email of [MEMBER, NOBODY]) {
       const b = h.browser();
@@ -346,7 +346,7 @@ describe("the password together with the authenticator app", () => {
       const both = await (await post(b, "/idp/idx/challenge", { stateHandle, authenticator: { id: "autPasswordAppWorkPass0005" } })).json() as any;
       screens.push(both.remediation.value[0].ui);
     }
-    expect(screens[0].fields.map((field: any) => field.name)).toEqual(["passcode", "authenticatorCode"]);
+    expect(screens[0].fields.map((field: any) => field.name)).toEqual(["authenticatorCode"]);
     expect(screens[1]).toEqual(screens[0]);
   });
 });

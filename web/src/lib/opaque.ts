@@ -38,8 +38,9 @@ export type OpaqueSignInResult =
   // Wrong password, unknown account and unenrolled account are deliberately
   // one outcome: the server answers all three identically.
   | { status: 'invalid_credentials' }
-  // The password alone is not looked at now; it is with a code from the authenticator app.
-  | { status: 'authenticator_required' }
+  // A code from the authenticator app is wanted too. `passwordHeld`: the password itself was right;
+  // otherwise it was not looked at.
+  | { status: 'authenticator_required'; passwordHeld: boolean }
   | { status: 'rate_limited'; retryAfter: number | null }
   | { status: 'denied' | 'location_denied'; trace: string | null }
   | { status: 'unavailable' }
@@ -93,7 +94,7 @@ export async function opaqueSignIn(
     )
   } catch (error) {
     if (!(error instanceof ApiError) || error.status >= 500) throw error
-    if (wantsAuthenticator(error)) return { status: 'authenticator_required' }
+    if (wantsAuthenticator(error)) return { status: 'authenticator_required', passwordHeld: false }
     return error.status === 429 ? { status: 'rate_limited', retryAfter: error.retryAfter } : { status: 'unavailable' }
   }
 
@@ -123,7 +124,7 @@ export async function opaqueSignIn(
     if (error.status === 401) return { status: 'invalid_credentials' }
     if (error.status === 429) return { status: 'rate_limited', retryAfter: error.retryAfter }
     if (error.status !== 403) return { status: 'unavailable' }
-    if (wantsAuthenticator(error)) return { status: 'authenticator_required' }
+    if (wantsAuthenticator(error)) return { status: 'authenticator_required', passwordHeld: true }
     // The place is only named once the password proved right.
     const { code } = (error.body ?? {}) as { code?: string }
     return { status: code === 'location_denied' ? 'location_denied' : 'denied', trace: error.trace }

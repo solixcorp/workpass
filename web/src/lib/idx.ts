@@ -36,6 +36,7 @@ export type IdxUiAlternative = {
 export type IdxUiMessages = {
   invalid_credentials: string
   invalid_pair: string
+  authenticator_invalid: string
   code_invalid: string
   code_sent_again: string
   passkey_failed: string
@@ -59,7 +60,7 @@ export type IdxUi = {
   fields: IdxUiField[]
   options: IdxUiOption[]
   submit?: { label: string }
-  action: 'identify' | 'select-authenticator' | 'send-code' | 'verify-code' | 'opaque-password' | 'passkey' | 'share-location'
+  action: 'identify' | 'select-authenticator' | 'send-code' | 'verify-code' | 'authenticator-code' | 'opaque-password' | 'passkey' | 'share-location'
   alternatives: IdxUiAlternative[]
   separator?: string
   messages: IdxUiMessages
@@ -122,8 +123,9 @@ export async function idxIdentify(handle: string, identifier: string, signal?: A
   return toState(await post('/idp/idx/identify', { identifier, stateHandle: handle }, signal))
 }
 
-/** The password step that takes a code from the authenticator app as well. The server names it when it wants both. */
-export const PASSWORD_AND_APP = 'autPasswordAppWorkPass0005'
+export const PASSWORD_STEP = 'autPasswordWorkPass0001'
+/** The one-time code step that follows a password when the server wants more than that. */
+export const AFTER_PASSWORD_STEP = 'autPasswordAppWorkPass0005'
 
 /** Ask for a sign-in code, or for the last one again when nothing is named. Answered the same for every address. */
 export async function idxSendCode(handle: string, to: { channel: IdxIcon; last4?: string } | null, signal?: AbortSignal): Promise<IdxState> {

@@ -84,8 +84,8 @@ const CATALOG: Record<AuthenticatorKey, AuthenticatorDefinition> = {
   email: { key: "email", type: "email", displayName: "이메일로 코드 받기", description: "이 이메일로 코드를 보내요", icon: "email", id: "autEmailWorkPass0004", methodType: "email" },
 };
 
-/** The password step that also takes a code from the authenticator app. Never listed: the client asks for it when the server wants both. */
-const PASSWORD_AND_APP_ID = "autPasswordAppWorkPass0005";
+/** The one-time code step after a password that needs more. Never listed: the client asks for it when the password step says so. */
+const AFTER_PASSWORD_ID = "autPasswordAppWorkPass0005";
 
 /**
  * Copy for outcomes that resolve on other endpoints (OPAQUE, WebAuthn).
@@ -95,7 +95,8 @@ const PASSWORD_AND_APP_ID = "autPasswordAppWorkPass0005";
  */
 const OUTCOME_MESSAGES = {
   invalid_credentials: "로그인 정보가 맞지 않아요. 이메일과 비밀번호를 다시 확인해 주세요.",
-  invalid_pair: "비밀번호나 인증 앱 코드가 맞지 않아요. 둘 다 다시 입력해 주세요.",
+  invalid_pair: "비밀번호나 인증 앱 코드가 맞지 않아요. 비밀번호부터 다시 입력해 주세요.",
+  authenticator_invalid: "코드가 맞지 않거나 시간이 지났어요. 다시 입력해 주세요.",
   code_sent_again: "새 코드를 요청했어요. 마지막에 받은 코드를 입력하세요.",
   code_invalid: "코드가 맞지 않거나 시간이 지났어요. 다시 입력하거나 새 코드를 받아 주세요.",
   passkey_failed: "패스키 확인이 취소됐거나 실패했어요.",
@@ -274,7 +275,7 @@ async function authorizationRequest(env: Env, oauthQuery: unknown): Promise<Reco
  * protocol step the primary button performs; the client only implements the
  * protocols themselves (OPAQUE, WebAuthn) and posts to the hrefs given here.
  */
-type UiAction = "identify" | "select-authenticator" | "send-code" | "verify-code" | "opaque-password" | "passkey" | "share-location" | "request-link";
+type UiAction = "identify" | "select-authenticator" | "send-code" | "verify-code" | "authenticator-code" | "opaque-password" | "passkey" | "share-location" | "request-link";
 
 interface RemediationUi {
   title: string;
@@ -467,6 +468,27 @@ function challengeRemediation(
       }),
     };
   }
+  // The code goes with the password of the step before, in the same OPAQUE exchange. Whether that
+  // password was right is not said here, and every address gets this step alike.
+  if (withApp) {
+    return {
+      ...common,
+      href: `${origin}/api/opaque/auth/start`,
+      protocol: "opaque",
+      value: [formField("authenticatorCode", { label: "6자리 코드", required: true }), stateHandleField(handle)],
+      ui: ui({
+        title: "추가 인증",
+        description: "인증 앱의 6자리 코드를 입력하세요",
+        action: "authenticator-code",
+        fields: [{
+          name: "authenticatorCode", kind: "code", label: "인증 앱의 6자리 코드", autocomplete: "one-time-code", required: true,
+          hint: "인증 앱이 없으면 다른 방법을 쓰거나 15분 뒤에 다시 하세요.",
+        }],
+        submit: { label: "확인" },
+        alternatives: [...switchAlternative, CANCEL_ALTERNATIVE],
+      }),
+    };
+  }
   // The password is never sent: the client runs the OPAQUE exchange against
   // this endpoint, which carries protocol messages only.
   return {
@@ -479,18 +501,11 @@ function challengeRemediation(
       stateHandleField(handle),
     ],
     ui: ui({
-      title: withApp ? "비밀번호와 인증 앱 확인" : "비밀번호 입력",
-      // The same for every address, so it speaks of an app the person may not have.
-      description: withApp ? "안전을 위해 비밀번호와 인증 앱 코드를 함께 입력하세요" : "계정 비밀번호를 입력하세요",
+      title: "비밀번호 입력",
+      description: "계정 비밀번호를 입력하세요",
       badge: "password",
       action: "opaque-password",
-      fields: [
-        { name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true },
-        ...(withApp ? [{
-          name: "authenticatorCode", kind: "code" as const, label: "인증 앱의 6자리 코드", autocomplete: "one-time-code", required: true,
-          hint: "인증 앱이 없으면 다른 방법을 쓰거나 15분 뒤에 다시 하세요.",
-        }] : []),
-      ],
+      fields: [{ name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true }],
       submit: { label: "확인" },
       alternatives: [
         ...switchAlternative,
@@ -680,7 +695,7 @@ idxRoutes.post("/idp/idx/challenge", async (context) => {
   if (chosen === undefined) {
     return context.json(await authenticatorResponse(context.env, next.handle, next.expiresAt, state.identifier, keys, { forceSelect: true }));
   }
-  const withApp = chosen === PASSWORD_AND_APP_ID && authenticatorAllowed(context.env);
+  const withApp = chosen === AFTER_PASSWORD_ID && authenticatorAllowed(context.env);
   const selected = keys.find((key) => CATALOG[key].id === chosen || (withApp && key === "password"));
   if (!selected) {
     const failure = errorBody("사용할 수 없는 로그인 방법입니다.", 400);

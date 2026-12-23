@@ -28,7 +28,7 @@ import {
 import { EnrollmentDialogs } from '@/features/security/mfa-section'
 import { ApiError, apiFetch } from '@/lib/api'
 import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
-import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type Task } from '@/lib/attempt'
+import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type RefusalDetail, type Task } from '@/lib/attempt'
 import type { AuthSession } from '@/lib/auth-client'
 import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, takeDenied, type FederationProvider } from '@/lib/federation'
 import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
@@ -40,7 +40,8 @@ import {
   idxRequestLink,
   idxSendCode,
   idxVerifyCode,
-  PASSWORD_AND_APP,
+  AFTER_PASSWORD_STEP,
+  PASSWORD_STEP,
   type IdxIcon,
   type IdxState,
   type IdxUiAlternative,
@@ -85,6 +86,8 @@ const TYPE_AGAIN = '안전을 위해 비밀번호를 지웠어요. 다시 입력
 
 /** How long a typed password is kept for its retry. After that the person types it again. */
 const SECRET_KEPT_MS = 60_000
+/** And while the one-time code after it is being typed. */
+const SECRET_KEPT_FOR_CODE_MS = 3 * 60_000
 /** The first page load shows its card only when it takes longer than this. */
 const QUIET_MS = 400
 /** The first step waits this long at most for the outside services; later they still appear, on their own. */
@@ -96,10 +99,6 @@ const FEDERATION_GONE = '지금은 쓸 수 없는 외부 로그인이에요. 다
 
 /** Requests that change nothing on the server, so a slow one may be sent a second time by itself. */
 const REPEAT = { repeat: true }
-
-/** Which sentence a refused password gets. With the app's code beside it, nobody says which of the two was wrong. */
-const refusedAs = (status: Exclude<OpaqueSignInResult['status'], 'ok'>, withApp: boolean) =>
-  status === 'authenticator_required' ? 'unavailable' : status === 'invalid_credentials' && withApp ? 'invalid_pair' : status
 
 type Direction = Exclude<AuthMotion, 'enter'>
 
@@ -156,8 +155,20 @@ export function LoginPage() {
     return () => clearTimeout(timer)
   }, [])
 
+  /** The password while its one-time code step is open; never in the page itself. `right`: the server accepted it already. */
+  const held = useRef<{ password: string; right: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
+  function drop() {
+    clearTimeout(held.current?.timer)
+    held.current = null
+  }
+  function hold(password: string, right: boolean) {
+    held.current = { password, right, timer: setTimeout(drop, SECRET_KEPT_FOR_CODE_MS) }
+  }
+  useEffect(() => drop, [])
+
   /** Show another step. Nothing typed in the last one carries over. */
   function show(update: () => void, direction: Direction = 'forward') {
+    drop()
     setValues({})
     setStepUp(null)
     setEnrolling(false)
@@ -194,7 +205,7 @@ export function LoginPage() {
   }
 
   /** An idx answer. A 401 means the transaction is over (they last ten minutes): begin a new one. */
-  async function idxStep(attempt: Attempt, send: (signal: AbortSignal) => Promise<IdxState>, email = identifier): Promise<Outcome> {
+  async function idxStep(attempt: Attempt, send: (signal: AbortSignal) => Promise<IdxState>, email = identifier, shown?: () => void): Promise<Outcome> {
     let next: IdxState
     try {
       next = await attempt.request(send, REPEAT)
@@ -204,6 +215,7 @@ export function LoginPage() {
     }
     await attempt.answered()
     showIdx(next)
+    shown?.()
   }
 
   // ── Starting ─────────────────────────────────────────────────────────────────────────────────────
@@ -477,6 +489,37 @@ export function LoginPage() {
     return attempt.next(afterSignIn)
   }
 
+  /** One whole password exchange, with the one-time code when there is one. */
+  async function tryPassword(attempt: Attempt, password: () => string, authenticatorCode?: string): Promise<OpaqueSignInResult> {
+    password()
+    const eventId = await deviceEvent(attempt, 'login.password', identifier)
+    return opaqueSignIn(identifier, password(), { send: (request) => attempt.request(request), fingerprintEventId: eventId, rememberMe, authenticatorCode })
+  }
+
+  function refusePassword(result: OpaqueSignInResult, message: keyof IdxUiMessages): never {
+    throw new Refusal({
+      text: messages.current?.[message] ?? '',
+      place: 'box',
+      focus: true,
+      wait: result.status === 'rate_limited' ? result.retryAfter : null,
+      ...('trace' in result ? { code: result.status === 'denied' ? 'access_denied' : 'location_denied', trace: result.trace } : {}),
+    })
+  }
+
+  /** Back from the one-time code to the password, with the reason under it. */
+  async function passwordAgain(attempt: Attempt, reason: RefusalDetail): Promise<Outcome> {
+    if (!idx) return
+    let next: IdxState
+    try {
+      next = await attempt.request((signal) => idxChallenge(idx.stateHandle, PASSWORD_STEP, signal), REPEAT)
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401) return startOver(attempt, identifier)
+      return refuse(cause, messages.current?.unavailable)
+    }
+    showIdx(next, 'back')
+    throw new Refusal(reason)
+  }
+
   /** Asks for a code. Not repeated by itself when slow: every request is another message. */
   async function sendCode(attempt: Attempt, to: Parameters<typeof idxSendCode>[1]): Promise<Outcome> {
     if (!idx) return
@@ -570,7 +613,6 @@ export function LoginPage() {
         // origin and must not find the password in the page. It is never put back; until the server
         // has answered, a retry finds it here, for a minute at most.
         let secret: string | null = values.passcode ?? ''
-        const authenticatorCode = idx.ui.fields.some((field) => field.name === 'authenticatorCode') ? (values.authenticatorCode ?? '') : undefined
         setValues({})
         const forget = () => {
           secret = null
@@ -578,34 +620,32 @@ export function LoginPage() {
         }
         const timer = setTimeout(forget, SECRET_KEPT_MS)
         attempts.start('submit', async (attempt) => {
-          if (!secret) throw new Refusal({ text: TYPE_AGAIN, place: 'note', focus: true })
-          const eventId = await attempt.untimed(
-            () => fingerprintEventId(fingerprintConfig, 'login.password', identifier),
-            fingerprintConfig ? CHECKING_DEVICE : null,
-          )
-          if (!secret) throw new Refusal({ text: TYPE_AGAIN, place: 'note', focus: true })
-          const result = await opaqueSignIn(identifier, secret, {
-            send: (request) => attempt.request(request),
-            fingerprintEventId: eventId,
-            rememberMe,
-            authenticatorCode,
+          const typed = () => {
+            if (!secret) throw new Refusal({ text: TYPE_AGAIN, place: 'note', focus: true })
+            return secret
+          }
+          const result = await tryPassword(attempt, typed)
+          if (result.status === 'ok') return letIn(attempt, ['비밀번호'], result.stepUp?.ui ?? null)
+          passOver('password')
+          if (result.status !== 'authenticator_required') refusePassword(result, result.status)
+          const password = typed()
+          await idxStep(attempt, (signal) => idxChallenge(stateHandle, AFTER_PASSWORD_STEP, signal), identifier, () => {
+            hold(password, result.passwordHeld)
           })
-          if (result.status === 'authenticator_required' && authenticatorCode === undefined) {
-            passOver('password')
-            return idxStep(attempt, (signal) => idxChallenge(stateHandle, PASSWORD_AND_APP, signal))
-          }
-          if (result.status !== 'ok') {
-            passOver('password')
-            throw new Refusal({
-              text: messages.current?.[refusedAs(result.status, authenticatorCode !== undefined)] ?? '',
-              place: 'box',
-              focus: true,
-              wait: result.status === 'rate_limited' ? result.retryAfter : null,
-              ...('trace' in result ? { code: result.status === 'denied' ? 'access_denied' : 'location_denied', trace: result.trace } : {}),
-            })
-          }
-          return letIn(attempt, authenticatorCode === undefined ? ['비밀번호'] : ['비밀번호', '인증 앱'], result.stepUp?.ui ?? null)
         }, forget)
+      } else if (action === 'authenticator-code') {
+        const code = values.authenticatorCode ?? ''
+        attempts.start('submit', async (attempt) => {
+          const kept = held.current
+          if (!kept) return passwordAgain(attempt, { text: TYPE_AGAIN, place: 'note', focus: true })
+          const result = await tryPassword(attempt, () => kept.password, code)
+          if (result.status === 'ok') return letIn(attempt, ['비밀번호', '인증 앱'], result.stepUp?.ui ?? null)
+          setValues({})
+          if (result.status !== 'invalid_credentials') refusePassword(result, result.status === 'authenticator_required' ? 'unavailable' : result.status)
+          // The server does not say which of the two was wrong. Only a password it accepted before is known to be right.
+          if (kept.right) throw new Refusal({ text: messages.current?.authenticator_invalid ?? '', place: 'box', focus: true })
+          return passwordAgain(attempt, { text: messages.current?.invalid_pair ?? '', place: 'box', focus: true })
+        })
       }
     })
   }
