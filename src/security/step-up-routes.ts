@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
-import { getSessionMfaProof } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { loginRequiresSecondFactor } from "../mfa/policy";
 import {
   openStepUpChallenge,
@@ -141,9 +141,9 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
   // session is looked at, whichever sign-in path created it (OPAQUE, passkey).
   if ((challenge.state === "none" || challenge.state === "expired") && token) {
     const user = session.user as { id: string; role?: unknown };
-    const proven = await getSessionMfaProof(context.env, token).catch(() => null);
+    const baselineOk = await sessionSatisfiesBaselineMfa(context.env, session);
     // Required by policy, or a factor the person enrolled themselves.
-    if (!proven && (await loginRequiresSecondFactor(context.env, user.id))) {
+    if (!baselineOk && (await loginRequiresSecondFactor(context.env, user.id))) {
       const available = await usableSecondFactors(context.env, user.id, token);
       if (available.length > 0 && await openStepUpChallenge({
         env: context.env, sessionToken: token, userId: user.id, reasons: ["mfa_required"], requestPath: REQUEST_PATH,

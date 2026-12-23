@@ -20,6 +20,7 @@ import { ensureGroupRulesSchema } from "../groups/rules-schema";
 import { ensureIgaSchema } from "../iga/schema";
 import { ensureDevicePostureSchema } from "../posture/schema";
 import { ensureDbscSchema } from "../security/dbsc";
+import { ensureLocationProofChallengeSchema } from "../security/location-envelope";
 import { ensureRegistrationSchema } from "../registration/schema";
 import { ensureDelegatedRbacSchema } from "../security/delegated-rbac";
 import { ensureHooksWorkflowsSchema } from "../hooks/schema";
@@ -584,6 +585,18 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       verified_at TEXT NOT NULL
     )`,
   ).run();
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS session_adaptive_mfa_exemptions (
+      session_token TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      reason TEXT NOT NULL CHECK (reason IN ('corporate_network', 'trusted_device')),
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )`,
+  ).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS session_adaptive_mfa_exemptions_user_idx ON session_adaptive_mfa_exemptions (user_id, expires_at)",
+  ).run();
   // Multi-account switching: tenant-like accounts a user may belong to and
   // switch between (see docs/design/multi-accounts.md).
   await env.DB.prepare(
@@ -821,6 +834,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       asn_digest TEXT,
       country_code TEXT,
       city_digest TEXT,
+      visitor_digest TEXT,
       network_level TEXT NOT NULL CHECK (network_level IN ('off', 'asn', 'asn_and_ip')),
       geoip_level TEXT NOT NULL CHECK (geoip_level IN ('off', 'country', 'country_and_city')),
       bound_at TEXT NOT NULL
@@ -829,6 +843,11 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS session_network_bindings_user_idx ON session_network_bindings (user_id)",
   ).run();
+  try {
+    await env.DB.prepare("ALTER TABLE session_network_bindings ADD COLUMN visitor_digest TEXT").run();
+  } catch {
+    // Column already present.
+  }
   // Step-up challenge requirements (docs/security/device-risk-and-trust.md):
   // sessions flagged by a risky decision must complete a second factor before
   // SSO issuance; a recorded proof satisfies the user's open challenges.
@@ -1239,12 +1258,21 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       latitude REAL NOT NULL,
       longitude REAL NOT NULL,
       radius_m INTEGER NOT NULL,
+      allowed_cidrs TEXT NOT NULL DEFAULT '[]',
+      allowed_asns TEXT NOT NULL DEFAULT '[]',
       enabled INTEGER NOT NULL DEFAULT 1,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
   ).run();
+  for (const col of ["allowed_cidrs TEXT NOT NULL DEFAULT '[]'", "allowed_asns TEXT NOT NULL DEFAULT '[]'"]) {
+    try {
+      await env.DB.prepare(`ALTER TABLE location_places ADD COLUMN ${col}`).run();
+    } catch {
+      // Column already present.
+    }
+  }
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS location_policy (
       id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
@@ -1252,11 +1280,17 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       signal TEXT NOT NULL CHECK (signal IN ('network', 'browser', 'network_or_browser')),
       network_margin_km INTEGER NOT NULL,
       max_accuracy_m INTEGER NOT NULL,
+      corroboration_km INTEGER NOT NULL DEFAULT 40,
       exempt_groups TEXT NOT NULL DEFAULT '[]',
       updated_by TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
   ).run();
+  try {
+    await env.DB.prepare("ALTER TABLE location_policy ADD COLUMN corroboration_km INTEGER NOT NULL DEFAULT 40").run();
+  } catch {
+    // Column already present.
+  }
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS location_proofs (
       token_hash TEXT PRIMARY KEY NOT NULL,
@@ -1278,6 +1312,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   } catch {
     // Column already present.
   }
+  await ensureLocationProofChallengeSchema(env);
   // How e-mail and SMS leave this system, chosen by an administrator. Secrets
   // are sealed; this row replaces the matching deployment variables.
   await env.DB.prepare(

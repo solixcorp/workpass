@@ -17,7 +17,7 @@ import { constantTimeTokenMatches } from "../security/tokens";
 import { verifyOAuth1Request } from "./verify";
 import { externalOrganizationAllows } from "../accounts/external-access";
 import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
-import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { issuanceAllowed, userIsActive } from "../security/issuance-guard";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { sessionChallengeBlocks, usableSecondFactors } from "../security/step-up";
@@ -279,7 +279,7 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
     return context.json({ error: "You cannot give this application access" }, 403);
   }
   const holdsFactor = heldSecondFactors(await usableSecondFactors(context.env, session.user.id)).length > 0;
-  if ((holdsFactor || userMustUseMfa(context.env, session.user)) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
+  if ((holdsFactor || userMustUseMfa(context.env, session.user)) && !(await sessionSatisfiesBaselineMfa(context.env, session))) {
     return context.json({ error: "Additional verification is required" }, 403);
   }
   const approved = await approveTemporaryToken(context.env, pending.token, session.user.id);

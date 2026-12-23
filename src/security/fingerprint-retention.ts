@@ -19,6 +19,7 @@ export async function cleanupFingerprintData(env: Env, now = new Date()): Promis
        'login_history',
        'phone_verifications',
        'location_proofs',
+       'location_proof_challenges',
        'user_notifications'
      )`,
   ).all<{ name: string }>();
@@ -60,6 +61,9 @@ export async function cleanupFingerprintData(env: Env, now = new Date()): Promis
   if (tables.has("location_proofs")) {
     statements.push(env.DB.prepare("DELETE FROM location_proofs WHERE expires_at < ?")
       .bind(new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString()));
+  }
+  if (tables.has("location_proof_challenges")) {
+    statements.push(env.DB.prepare("DELETE FROM location_proof_challenges WHERE expires_at < ?").bind(nowIso));
   }
   if (tables.has("phone_verifications")) {
     statements.push(env.DB.prepare("DELETE FROM phone_verifications WHERE expires_at < ?")

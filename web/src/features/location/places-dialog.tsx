@@ -12,6 +12,31 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { currentPosition, positionFailureMessage } from '@/lib/location'
 import type { Place } from './types'
 
+function validCidr(value: string): boolean {
+  const parts = value.split('/')
+  if (parts.length > 2) return false
+  const [address, prefix] = parts
+  let bits: number
+  if (address.includes(':')) {
+    if (!/^[\da-f:.]+$/i.test(address)) return false
+    try {
+      new URL(`http://[${address}]/`)
+    } catch {
+      return false
+    }
+    bits = 128
+  } else {
+    const octets = address.split('.')
+    if (octets.length !== 4 || octets.some((octet) => !/^(?:0|[1-9]\d{0,2})$/.test(octet) || Number(octet) > 255)) return false
+    bits = 32
+  }
+  return prefix === undefined || (/^(?:0|[1-9]\d{0,2})$/.test(prefix) && Number(prefix) <= bits)
+}
+
+function tokens(value: string): string[] {
+  return value.split(/[,\s]+/).filter(Boolean)
+}
+
 /** One allowed place: a name, a centre and a radius. */
 export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Place | null; onClose: () => void }) {
   const queryClient = useQueryClient()
@@ -19,6 +44,8 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
   const [latitude, setLatitude] = useState(place ? String(place.latitude) : '')
   const [longitude, setLongitude] = useState(place ? String(place.longitude) : '')
   const [radius, setRadius] = useState(place ? String(place.radiusM) : '500')
+  const [cidrs, setCidrs] = useState((place?.allowedCidrs ?? []).join(', '))
+  const [asns, setAsns] = useState((place?.allowedAsns ?? []).join(', '))
   const [failure, setFailure] = useState<string | null>(null)
   const [locating, setLocating] = useState(false)
 
@@ -26,7 +53,7 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
     mutationFn: () =>
       apiFetch(place ? `/api/admin/location/places/${place.id}` : '/api/admin/location/places', {
         method: place ? 'PUT' : 'POST',
-        body: JSON.stringify({ name, latitude: Number(latitude), longitude: Number(longitude), radiusM: Number(radius), enabled: place?.enabled ?? true }),
+        body: JSON.stringify({ name, latitude: Number(latitude), longitude: Number(longitude), radiusM: Number(radius), enabled: place?.enabled ?? true, allowedCidrs: tokens(cidrs), allowedAsns: tokens(asns).map((asn) => Number(asn.replace(/^as/i, ''))) }),
       }),
     onSuccess: async () => {
       toast.success(place ? '장소를 저장했어요.' : '장소를 추가했어요.')
@@ -53,6 +80,14 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
   function submit(event: FormEvent) {
     event.preventDefault()
     setFailure(null)
+    if (!tokens(cidrs).every(validCidr)) {
+      setFailure('사내 IP 대역(CIDR) 형식이 올바르지 않아요. 예: 203.0.113.0/24')
+      return
+    }
+    if (!tokens(asns).every((asn) => /^(?:as)?[1-9]\d{0,9}$/i.test(asn) && Number(asn.replace(/^as/i, '')) <= 4_294_967_295)) {
+      setFailure('ASN은 양의 정수로 입력하세요. 예: 4766')
+      return
+    }
     save.mutate()
   }
 
@@ -89,6 +124,15 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
               <FieldLabel htmlFor="place-radius">반경 (미터)</FieldLabel>
               <Input id="place-radius" inputMode="numeric" value={radius} onChange={(event) => setRadius(event.target.value)} />
               <FieldDescription>50m에서 500,000m(500km)까지예요. 건물 하나는 200~500m, 도시 전체는 20,000m 안팎이에요.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="place-cidrs">사내 공인 IP 대역 (CIDR, 선택)</FieldLabel>
+              <Input id="place-cidrs" value={cidrs} onChange={(event) => setCidrs(event.target.value)} placeholder="예: 203.0.113.0/24, 198.51.100.10/32" />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="place-asns">사내 네트워크 ASN (선택)</FieldLabel>
+              <Input id="place-asns" value={asns} onChange={(event) => setAsns(event.target.value)} placeholder="예: 4766, AS9318" />
+              <FieldDescription>등록된 사내 고정 IP 대역(CIDR)이나 ASN에서 접속하면 브라우저 위치 공유 없이 사내 신뢰망(Tier 0)으로 확인해요.</FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (

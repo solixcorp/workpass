@@ -6,8 +6,11 @@
  * ML scores, methods and details are not used in risk decisions.
  * MITM attack and location spoofing are retired here in favor of network signals.
  */
+import { insertAuditEvent } from "../audit/store";
 import type { Env } from "../env";
+import { matchCorporateNetwork, type NetworkTier } from "./cidr";
 import { haversineKm, resolveGeoPoint, type GeoPoint } from "./geo";
+import { revokeTrustedDevice } from "./trusted-device-store";
 
 export type FingerprintMode = "disabled" | "enforce";
 
@@ -54,6 +57,8 @@ export interface FingerprintRisk {
   trustedDeviceId: string | null;
   countryCode: string | null;
   networkDigest: string | null;
+  networkTier: NetworkTier;
+  trustedDeviceRevoked: boolean;
 }
 
 const REGION_HOSTS: Record<NonNullable<Env["FINGERPRINT_REGION"]>, string> = {
@@ -90,7 +95,7 @@ export function fingerprintBlocksSignIn(env: Env): boolean {
  * sign-in continues instead of locking the person out of every new device.
  * Any stronger reason still needs the factor.
  */
-const NEW_DEVICE_REASONS = new Set(["untrusted_device", "low_identification_confidence"]);
+const NEW_DEVICE_REASONS = new Set(["untrusted_device"]);
 
 export function isNewDeviceOnly(reasons: string[]): boolean {
   const meaningful = reasons.filter((reason) => reason !== "incognito_detected" && reason !== "developer_tools_detected");
@@ -426,18 +431,27 @@ export async function evaluateFingerprintRisk(input: {
   env: Env;
   userId: string;
   event: FingerprintEvent;
+  request?: Request | null;
+  isPrivilegedUser?: boolean;
 }): Promise<FingerprintRisk> {
   const visitorDigest = await digestVisitorId(input.env, input.event.visitorId);
   const now = new Date();
   const minimumConfidence = Number(input.env.FINGERPRINT_MIN_CONFIDENCE ?? "0.7");
   const reasons: string[] = [];
-  let action: FingerprintRisk["action"] = "allow";
+
+  const corporate = input.event.torNode || input.event.countryCode === "T1"
+    ? { matched: false, placeId: null, placeName: null, matchedBy: null }
+    : await matchCorporateNetwork(input.env, {
+      ip: input.event.networkAddress ?? input.request?.headers.get("cf-connecting-ip")?.trim() ?? null,
+      asns: [input.event.asnV4, input.event.asnV6],
+      request: input.request,
+    });
 
   if (input.event.bot === "bad") reasons.push("bot_detected");
   if (input.event.tampering) reasons.push("tampering_detected");
   const signals = [
     [input.event.torNode, "tor_network_detected"],
-    [input.event.attackSource, "ip_blocklisted"],
+    [input.event.attackSource === true || input.event.emailSpam === true, "ip_blocklisted"],
     [input.event.virtualMachine, "virtual_machine_detected"],
     [input.event.developerTools, "developer_tools_detected"],
     [input.event.vpn, "vpn_detected"],
@@ -447,7 +461,7 @@ export async function evaluateFingerprintRisk(input: {
     [input.event.rareDevice, "rare_device_detected"],
     [input.event.highActivityDevice, "high_activity_device_detected"],
     [input.event.simulator, "simulator_detected"],
-    [input.event.datacenterIp, "datacenter_ip_detected"],
+    [input.event.datacenterIp === true && !corporate.matched, "datacenter_ip_detected"],
   ] as const;
   for (const [detected, reason] of signals) if (detected === true) reasons.push(reason);
   const suspectThreshold = input.env.FINGERPRINT_SUSPECT_SCORE_THRESHOLD
@@ -551,31 +565,42 @@ export async function evaluateFingerprintRisk(input: {
     }
   }
 
-  // Travel plausibility and distance are review-grade evidence, not proof:
-  // VPNs, carrier NAT, and GeoIP database error cause false positives, so
-  // these findings yield step_up, never deny.
-  // Tampering is step-up, not deny: privacy browsers and extensions that
-  // spoof fingerprint values trip it for honest users, who can still prove
-  // themselves with a second factor.
   const hardSignals = new Set([
     "bot_detected",
     "tor_network_detected",
     "ip_blocklisted",
+    "datacenter_ip_detected",
+    "tampering_detected",
+    "impossible_travel",
   ]);
-  if (reasons.some((reason) => hardSignals.has(reason))) action = "deny";
-  else if (
-    reasons.includes("tampering_detected") ||
-    reasons.includes("virtual_machine_detected") ||
-    reasons.includes("suspect_score_threshold") ||
-    reasons.includes("rapid_device_and_country_change") ||
-    reasons.includes("impossible_travel") ||
-    reasons.includes("history_distance_exceeded") ||
-    reasons.includes("geo_position_unavailable") ||
-    signals.slice(4).some(([, reason]) => !INFORMATIONAL_REASONS.has(reason) && reasons.includes(reason)) ||
-    reasons.includes("untrusted_device") ||
-    reasons.includes("low_identification_confidence")
-  ) {
+  let action: FingerprintRisk["action"] = "allow";
+  let networkTier: NetworkTier;
+  if (reasons.some((reason) => hardSignals.has(reason))) {
+    action = "deny";
+    networkTier = "tier3_hostile";
+  } else if (reasons.some((reason) => reason !== "untrusted_device" && !INFORMATIONAL_REASONS.has(reason))) {
     action = "step_up";
+    networkTier = "tier2_degraded";
+  } else {
+    networkTier = corporate.matched ? "tier0_corporate" : "tier1_clean";
+    const exempt = corporate.matched && !input.isPrivilegedUser && input.env.MFA_EXEMPT_CORPORATE_NETWORK !== "off";
+    if (!exempt && reasons.includes("untrusted_device")) action = "step_up";
+  }
+
+  let trustedDeviceRevoked = false;
+  if (action === "deny" && trustedDevice?.id && input.userId) {
+    trustedDeviceRevoked = await revokeTrustedDevice(input.env, input.userId, trustedDevice.id).catch(() => false);
+    if (trustedDeviceRevoked) {
+      await insertAuditEvent(input.env, {
+        id: crypto.randomUUID(),
+        actor_user_id: input.userId,
+        target_user_id: input.userId,
+        event_type: "authentication.trusted_device.auto_revoke",
+        outcome: "success",
+        request_path: "/security/fingerprint",
+        event_context: { deviceId: trustedDevice.id, reasons },
+      }).catch(() => {});
+    }
   }
 
   return {
@@ -585,6 +610,8 @@ export async function evaluateFingerprintRisk(input: {
     trustedDeviceId: trustedDevice?.id ?? null,
     countryCode: input.event.countryCode,
     networkDigest,
+    networkTier,
+    trustedDeviceRevoked,
   };
 }
 
@@ -666,7 +693,7 @@ export async function recordFingerprintObservation(input: {
       JSON.stringify(input.risk.reasons),
       JSON.stringify(fingerprintSignalSnapshot(input.event)),
     ),
-    ...(input.risk.trustedDeviceId
+    ...(input.risk.trustedDeviceId && input.risk.action === "allow" && !input.risk.trustedDeviceRevoked
       ? [input.env.DB.prepare(
           "UPDATE trusted_devices SET last_seen_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
         ).bind(now, input.risk.trustedDeviceId, input.userId)]
@@ -753,7 +780,7 @@ function parseEvent(value: unknown): FingerprintEvent | null {
       if (!geolocation || typeof geolocation !== "object") continue;
       const locationRecord = geolocation as Record<string, unknown>;
       const code = locationRecord.country_code;
-      if (typeof code === "string" && /^[A-Z]{2}$/.test(code)) {
+      if (typeof code === "string" && (/^[A-Z]{2}$/.test(code) || code === "T1")) {
         countryCode = code;
       }
       latitude = parseCoordinate(locationRecord.latitude, 90);

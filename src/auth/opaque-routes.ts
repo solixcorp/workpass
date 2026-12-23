@@ -32,6 +32,7 @@ import { insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
 import { auditStandaloneOperation } from "../audit/store";
 import { evaluateOpaqueLoginGate } from "./opaque-login";
+import { evaluatePreAuthNetworkGate } from "../security/pre-auth-network-gate";
 import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import { recordReputationOutcome } from "../policies/reputation";
 import { policyClientIp } from "../policies/password-entry";
@@ -330,6 +331,8 @@ opaqueRoutes.post("/api/opaque/register/finish", async (context) => {
 
 opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   context.header("Cache-Control", "no-store");
+  const pre = await evaluatePreAuthNetworkGate(context.env, context.req.raw, { enforceDefaultIpReputation: false });
+  if (!pre.allowed) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   try {
   let body: unknown;
   try { body = await context.req.json(); } catch { return opaqueBadRequest(context, "The OPAQUE authentication could not be processed"); }

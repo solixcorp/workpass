@@ -11,6 +11,8 @@ import {
 } from "./location-policy";
 import { consumeBudget } from "./rate-budget";
 import { createAuth } from "../auth/config";
+import { normalizeCidr, parseAsnNumber } from "./cidr";
+import { issueLocationProofChallenge, openLocationProofEnvelope } from "./location-envelope";
 
 export const locationAdminRoutes = new Hono<{ Bindings: Env }>();
 export const locationPublicRoutes = new Hono<{ Bindings: Env }>();
@@ -48,13 +50,13 @@ locationAdminRoutes.get("/location", async (context) => {
   const appRules = appRows.results.map((row) => { const app = applications.find((a) => a.subject === row.subject); return { subject: row.subject, applicationName: app?.name ?? null, applicationSlug: app?.slug ?? null, placeIds: parsePlaceIds(row.place_ids), mode: row.mode }; });
   return context.json({
     policy, places, groups, groupRules, appRules, applications,
-    edge: { available: edge !== null, country: edge?.country ?? null, city: edge?.city ?? null },
+    edge: { available: edge !== null, country: edge?.country ?? null, city: edge?.city ?? null, ip: context.req.header("cf-connecting-ip")?.trim() ?? null, asn: parseAsnNumber((context.req.raw as unknown as { cf?: { asn?: unknown } }).cf?.asn) },
     // How this administrator's own connection fares against the policy right now.
     self,
   });
 });
 
-function validPlace(body: unknown): { name: string; latitude: number; longitude: number; radiusM: number; enabled: boolean } | { error: string } {
+function validPlace(body: unknown): { name: string; latitude: number; longitude: number; radiusM: number; enabled: boolean; allowedCidrs: string[]; allowedAsns: number[] } | { error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "요청 형식이 올바르지 않습니다." };
   const value = body as Record<string, unknown>;
   const name = typeof value.name === "string" ? value.name.trim() : "";
@@ -65,7 +67,23 @@ function validPlace(body: unknown): { name: string; latitude: number; longitude:
   if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) return { error: "경도는 -180에서 180 사이여야 합니다." };
   const radiusM = Math.round(Number(value.radiusM));
   if (!Number.isFinite(radiusM) || radiusM < 50 || radiusM > 500_000) return { error: "반경은 50m에서 500km 사이여야 합니다." };
-  return { name, latitude, longitude, radiusM, enabled: value.enabled !== false };
+  const rawCidrs = value.allowedCidrs === undefined ? [] : value.allowedCidrs;
+  if (!Array.isArray(rawCidrs) || rawCidrs.length > 50) return { error: "사내 IP 대역(CIDR) 형식이 올바르지 않습니다." };
+  const allowedCidrs: string[] = [];
+  for (const item of rawCidrs) {
+    const normalized = normalizeCidr(item);
+    if (!normalized) return { error: "사내 IP 대역(CIDR) 형식이 올바르지 않습니다." };
+    if (!allowedCidrs.includes(normalized)) allowedCidrs.push(normalized);
+  }
+  const rawAsns = value.allowedAsns === undefined ? [] : value.allowedAsns;
+  if (!Array.isArray(rawAsns) || rawAsns.length > 50) return { error: "ASN 번호가 올바르지 않습니다." };
+  const allowedAsns: number[] = [];
+  for (const item of rawAsns) {
+    const asn = parseAsnNumber(item);
+    if (asn === null) return { error: "ASN 번호가 올바르지 않습니다." };
+    if (!allowedAsns.includes(asn)) allowedAsns.push(asn);
+  }
+  return { name, latitude, longitude, radiusM, enabled: value.enabled !== false, allowedCidrs, allowedAsns };
 }
 
 locationAdminRoutes.post("/location/places", async (context) => {
@@ -78,8 +96,8 @@ locationAdminRoutes.post("/location/places", async (context) => {
   return auditStandaloneOperation(context.env, "location.place.create", context.req.path, async () => {
     const now = new Date().toISOString();
     await context.env.DB.prepare(
-      "INSERT INTO location_places (id, name, latitude, longitude, radius_m, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).bind(id, place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, admin.userId, now, now).run();
+      "INSERT INTO location_places (id, name, latitude, longitude, radius_m, enabled, allowed_cidrs, allowed_asns, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(id, place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), admin.userId, now, now).run();
     return { response: Response.json({ place: { id, ...place } }, { status: 201 }), actorUserId: admin.userId, targetUserId: null };
   });
 });
@@ -92,8 +110,8 @@ locationAdminRoutes.put("/location/places/:id", async (context) => {
   if ("error" in place) return context.json({ error: place.error }, 400);
   return auditStandaloneOperation(context.env, "location.place.update", context.req.path, async () => {
     const result = await context.env.DB.prepare(
-      "UPDATE location_places SET name = ?, latitude = ?, longitude = ?, radius_m = ?, enabled = ?, updated_at = ? WHERE id = ?",
-    ).bind(place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, new Date().toISOString(), id).run();
+      "UPDATE location_places SET name = ?, latitude = ?, longitude = ?, radius_m = ?, enabled = ?, allowed_cidrs = ?, allowed_asns = ?, updated_at = ? WHERE id = ?",
+    ).bind(place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), new Date().toISOString(), id).run();
     const found = (result.meta?.changes ?? 0) > 0;
     return { response: found ? Response.json({ place: { id, ...place } }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
   });
@@ -184,14 +202,17 @@ locationAdminRoutes.put("/location/policy", async (context) => {
   if (!["network", "browser", "network_or_browser"].includes(body.signal as string)) return context.json({ error: "확인 방식이 올바르지 않습니다." }, 400);
   const margin = Math.round(Number(body.networkMarginKm));
   const accuracy = Math.round(Number(body.maxAccuracyM));
+  const existingPolicy = body.corroborationKm === undefined ? await loadLocationPolicy(context.env) : null;
+  const corroborationKm = body.corroborationKm === undefined ? existingPolicy?.corroborationKm ?? 40 : Number(body.corroborationKm);
   if (!Number.isFinite(margin) || margin < 0 || margin > 500) return context.json({ error: "네트워크 허용 오차는 0km에서 500km 사이여야 합니다." }, 400);
   if (!Number.isFinite(accuracy) || accuracy < 20 || accuracy > 50_000) return context.json({ error: "브라우저 위치 정확도는 20m에서 50km 사이여야 합니다." }, 400);
+  if (!Number.isInteger(corroborationKm) || corroborationKm < 1 || corroborationKm > 500) return context.json({ error: "GPS-네트워크 교차검증 반경은 1km에서 500km 사이여야 합니다." }, 400);
   const exemptGroups = Array.isArray(body.exemptGroups) ? [...new Set((body.exemptGroups as unknown[]).filter((id): id is string => typeof id === "string" && id.length <= 128))].slice(0, 50) : [];
   if (exemptGroups.length) {
     const found = await context.env.DB.prepare(`SELECT id FROM directory_groups WHERE id IN (${exemptGroups.map(() => "?").join(",")})`).bind(...exemptGroups).all<{ id: string }>();
     if (found.results.length !== exemptGroups.length) return context.json({ error: "없는 그룹이 있습니다." }, 400);
   }
-  const policy: LocationPolicy = { mode: body.mode as LocationMode, signal: body.signal as LocationSignal, networkMarginKm: margin, maxAccuracyM: accuracy, exemptGroups };
+  const policy: LocationPolicy = { mode: body.mode as LocationMode, signal: body.signal as LocationSignal, networkMarginKm: margin, maxAccuracyM: accuracy, corroborationKm, exemptGroups };
 
   // Never lock the person who is saving out of their own organization.
   if (policy.mode === "enforce") {
@@ -218,6 +239,21 @@ locationPublicRoutes.get("/api/location/status", async (context) => {
   return context.json({ enforced: policy.mode === "enforce", satisfied: verdict.pass, canShareLocation: policy.signal !== "network" });
 });
 
+async function locationProofUserId(env: Env, request: Request): Promise<string | null> {
+  const session = await createAuth(env).api.getSession({ headers: request.headers }).catch(() => null);
+  return session?.user?.id ?? null;
+}
+
+locationPublicRoutes.post("/api/location/challenge", async (context) => {
+  context.header("Cache-Control", "no-store");
+  if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) return context.json({ ok: false, reason: "unavailable" }, 403);
+  const request = context.req.raw;
+  const budget = await consumeBudget(context.env, `location_challenge:${proofClientIp(request)}`, 60, PROOF_ATTEMPT_WINDOW_MS);
+  if (!budget?.allowed) return context.json({ ok: false, reason: "rate_limited" }, 429);
+  const userId = await locationProofUserId(context.env, request);
+  return context.json(await issueLocationProofChallenge(context.env, { request, userId }));
+});
+
 /**
  * The browser reports where it is; inside a place, it gets a short-lived
  * cookie that says so. Every attempt counts against the caller's address (and
@@ -230,22 +266,34 @@ locationPublicRoutes.post("/api/location/proof", async (context) => {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) return context.json({ ok: false, reason: "unavailable" }, 403);
   const rejected = () => context.json({ ok: false, reason: "not_verified" });
   const limited = () => context.json({ ok: false, reason: "rate_limited" }, 429);
-  const byAddress = await consumeBudget(context.env, `location_proof:${proofClientIp(context.req.raw)}`, PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS);
+  const request = context.req.raw;
+  const byAddress = await consumeBudget(context.env, `location_proof:${proofClientIp(request)}`, PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS);
   if (!byAddress?.allowed) return limited();
-  const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers }).catch(() => null);
-  const userId = session?.user?.id ?? null;
+  const userId = await locationProofUserId(context.env, request);
   if (userId) {
     const byAccount = await consumeBudget(context.env, `location_proof_user:${userId}`, PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS);
     if (!byAccount?.allowed) return limited();
   }
-  const body = (await context.req.json().catch(() => null)) as { latitude?: unknown; longitude?: unknown; accuracy?: unknown } | null;
-  const latitude = Number(body?.latitude);
-  const longitude = Number(body?.longitude);
-  const accuracy = Number(body?.accuracy);
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || !Number.isFinite(accuracy) || accuracy < 0) {
-    return rejected();
+  const contentType = context.req.header("content-type")?.toLowerCase().split(";")[0]?.trim();
+  let proof: Awaited<ReturnType<typeof openLocationProofEnvelope>>;
+  if (contentType === "application/octet-stream") {
+    const body = await context.req.arrayBuffer().catch(() => null);
+    if (!body) return rejected();
+    proof = await openLocationProofEnvelope(context.env, { packet: new Uint8Array(body), request, userId });
+    if (!proof) return rejected();
+  } else {
+    if (context.env.LOCATION_PROOF_ALLOW_LEGACY_JSON !== "true") return rejected();
+    const body = (await context.req.json().catch(() => null)) as { latitude?: unknown; longitude?: unknown; accuracy?: unknown; fingerprintEventId?: unknown; fingerprint?: { event_id?: unknown } } | null;
+    const latitude = Number(body?.latitude);
+    const longitude = Number(body?.longitude);
+    const accuracyM = Number(body?.accuracy);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || !Number.isFinite(accuracyM) || accuracyM < 0) {
+      return rejected();
+    }
+    const fingerprintEventId = typeof body?.fingerprintEventId === "string" ? body.fingerprintEventId : typeof body?.fingerprint?.event_id === "string" ? body.fingerprint.event_id : null;
+    proof = { latitude, longitude, accuracyM, fingerprintEventId };
   }
-  const result = await recordLocationProof(context.env, { request: context.req.raw, latitude, longitude, accuracyM: accuracy, userId });
+  const result = await recordLocationProof(context.env, { request, userId, ...proof });
   if (!result.ok) return result.reason === "unavailable" ? context.json({ ok: false, reason: "unavailable" }) : rejected();
   context.header("Set-Cookie", proofCookie(context.env, result.token));
   return context.json({ ok: true });

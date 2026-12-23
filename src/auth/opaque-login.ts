@@ -25,6 +25,7 @@
  */
 
 import type { Env } from "../env";
+import { loadUserHasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 import { alertRiskyLogin, isBlockingRisk } from "../security/risky-login-alert";
 import {
   claimAndConsumeFingerprintEvent,
@@ -62,6 +63,8 @@ export type OpaqueLoginDecision = {
   action: "allow" | "step_up" | "deny" | "authenticator";
   reasons: string[];
   visitorDigest?: string | null;
+  trustedDeviceId?: string | null;
+  networkTier?: string | null;
 };
 
 async function recordDecision(
@@ -104,14 +107,13 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   if (fingerprintMode(env) === "disabled") return { allowed: true, action: "allow", reasons };
   // Without blocking the device is still read and recorded, and sign-in goes on.
   const blocks = fingerprintBlocksSignIn(env);
-  const pass = (list: string[], visitorDigest?: string | null): OpaqueLoginDecision =>
-    ({ allowed: true, action: "allow", reasons: list, ...(visitorDigest !== undefined ? { visitorDigest } : {}) });
+  const pass = (list: string[]): OpaqueLoginDecision => ({ allowed: true, action: "allow", reasons: list });
 
   // A device that is refused on the password alone gets in with the authenticator app beside it.
-  const refuse = async (list: string[], visitorDigest?: string | null): Promise<OpaqueLoginDecision> => {
-    if (input.authenticator) return pass(list, visitorDigest);
+  const refuse = async (list: string[], device: Partial<OpaqueLoginDecision> = {}): Promise<OpaqueLoginDecision> => {
+    if (input.authenticator) return { ...pass(list), ...device };
     const app = input.userId !== null && (input.method ?? "password") === "password" && await hasAuthenticator(env, input.userId);
-    return { allowed: false, action: app ? "authenticator" : "deny", reasons: list };
+    return { allowed: false, action: app ? "authenticator" : "deny", reasons: list, ...device };
   };
 
   // 3. Device risk: the shared login pipeline.
@@ -153,7 +155,8 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
 
   let risk: FingerprintRisk | null = null;
   try {
-    risk = await evaluateFingerprintRisk({ env, userId: input.userId ?? "", event });
+    risk = await evaluateFingerprintRisk({ env, userId: input.userId ?? "", event, request: input.request,
+      isPrivilegedUser: input.userId ? await loadUserHasPrivilegedMfaRole(env, input.userId) : false });
   } catch {
     risk = null;
   }
@@ -176,23 +179,25 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
     await alertRiskyLogin(env, { userId: input.userId, request: input.request, reasons: risk.reasons, blocked: blocks });
   }
 
-  if (!blocks) return pass([...risk.reasons, ...reasons], risk.visitorDigest);
+  const device = { visitorDigest: risk.visitorDigest, trustedDeviceId: risk.trustedDeviceId,
+    networkTier: risk.networkTier };
+  if (!blocks) return { ...pass([...risk.reasons, ...reasons]), ...device };
 
   if (risk.action !== "allow" || reasons.includes("observation_unavailable")) {
     if (risk.action === "deny" || !input.userId) {
-      return await refuse([...risk.reasons, ...reasons], risk.visitorDigest);
+      return await refuse([...risk.reasons, ...reasons], device);
     }
     // Step-up with the challenge flow: the session issues and SSO issuance
     // stays withheld until a second factor is verified, when the account can
     // complete one. Without any factor this stays fail closed (denied).
-    if (input.authenticator) return pass([...risk.reasons, ...reasons], risk.visitorDigest);
-    return await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons]);
+    if (input.authenticator) return { ...pass([...risk.reasons, ...reasons]), ...device };
+    return { ...await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons]), ...device };
   }
   return {
     allowed: true,
     action: risk.action,
     reasons: [...risk.reasons, ...reasons],
-    visitorDigest: risk.visitorDigest,
+    ...device,
   };
 }
 

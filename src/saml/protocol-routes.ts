@@ -32,7 +32,7 @@ import {
   policyTtlSeconds,
   type AppAccessPolicy,
 } from "../access/policies";
-import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
 import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
 import { usableSecondFactors } from "../security/step-up";
 import { requestClientIp } from "../security/rate-budget";
@@ -201,7 +201,7 @@ async function authorizeAndIssueSamlResponse(options: {
   const sessionUser = session.user as { id: string; role?: unknown };
   const usable = await usableSecondFactors(context.env, sessionUser.id);
   const holdsFactor = heldSecondFactors(usable).length > 0;
-  if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
+  if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session))) {
     return reject(context, "mfa-required");
   }
 

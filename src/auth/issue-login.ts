@@ -12,6 +12,8 @@ import { recordSessionFirstFactor, recordSessionMfaProof } from "../mfa/second-f
 import { policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
+import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from "../security/pre-auth-network-gate";
+import { bindSessionNetwork } from "../security/session-geo-binding";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
 import { recordLogin } from "../users/login-history";
@@ -68,6 +70,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
 
   const risky = gate.action === "step_up";
   let owed: { reasons: string[]; methods: string[] } | null = null;
+  let exempt: "corporate_network" | "trusted_device" | null = null;
   if (login.method !== "password") {
     const second = await codeNeedsSecond(env, userId, risky).catch(() => null);
     if (!second) return login.unavailable();
@@ -78,7 +81,16 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     if (second.owed) owed = { reasons: risky ? gate.reasons.slice(0, 5) : ["mfa_required"], methods: second.methods };
   } else if (!login.authenticator) {
     // A required second factor the account already has is asked for right here.
-    const required = !risky && await loginRequiresSecondFactor(env, userId).catch(() => false);
+    // Only here can the company network or a trusted device stand in for it: a
+    // code by email or text message never opens an account that owes more.
+    let required = false;
+    if (!risky) {
+      const wanted = await loginRequiresSecondFactor(env, userId).catch(() => null);
+      if (wanted === null) return login.unavailable();
+      exempt = (await evaluateAdaptiveMfaExemption(env, { userId, request: context.req.raw, trustedDeviceId: gate.trustedDeviceId,
+        riskAction: "allow", riskReasons: gate.reasons, networkTier: gate.networkTier })).reason;
+      required = wanted && !exempt;
+    }
     if (risky || required) {
       owed = { reasons: required ? ["mfa_required"] : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };
     }
@@ -116,6 +128,10 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     await audit("failure").catch(() => undefined);
     return login.unavailable();
   }
+
+  await bindSessionNetwork({ env, sessionToken: session.token, userId, request: context.req.raw,
+    ...(gate.visitorDigest ? { visitorDigest: gate.visitorDigest } : {}) }).catch(() => false);
+  if (exempt) await recordAdaptiveMfaExemption(env, session.token, userId, exempt);
 
   const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, !rememberMe);
   await audit("success", { event_context: { rememberMe, ...(login.method === "password" ? {} : { method: login.method }), ...(login.authenticator ? { authenticator: true } : {}) } });

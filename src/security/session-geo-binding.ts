@@ -1,7 +1,9 @@
 import type { Env } from "../env";
 import type { AuthInstance } from "../auth/config";
-import { digestVisitorId } from "./fingerprint";
 import { insertAuditEvent } from "../audit/store";
+import { hashSessionToken } from "../users/login-history";
+import { digestVisitorId } from "./fingerprint";
+import { revokeTrustedDeviceByDigest } from "./trusted-device-store";
 
 /**
  * Session network/GeoIP binding — the session-side half of authentik's
@@ -148,6 +150,7 @@ export async function bindSessionNetwork(input: {
   sessionToken: string;
   userId: string;
   request: Request | null;
+  visitorDigest?: string | null;
 }): Promise<boolean> {
   const mode = sessionBindingMode(input.env);
   const networkLevel = networkBindingLevel(input.env);
@@ -181,25 +184,37 @@ export async function bindSessionNetwork(input: {
     network_level: networkLevel,
     geoip_level: geoIpLevel,
   };
+  const values = [
+    row.session_token,
+    input.userId,
+    row.network_digest,
+    row.asn_digest,
+    row.country_code,
+    row.city_digest,
+    row.network_level,
+    row.geoip_level,
+    new Date().toISOString(),
+  ];
   try {
-    await input.env.DB.prepare(
-      `INSERT INTO session_network_bindings
-        (session_token, user_id, network_digest, asn_digest, country_code, city_digest, network_level, geoip_level, bound_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(session_token) DO NOTHING`,
-    )
-      .bind(
-        row.session_token,
-        input.userId,
-        row.network_digest,
-        row.asn_digest,
-        row.country_code,
-        row.city_digest,
-        row.network_level,
-        row.geoip_level,
-        new Date().toISOString(),
-      )
-      .run();
+    try {
+      // The session creation hook can capture the envelope before a digest is available.
+      await input.env.DB.prepare(
+        `INSERT INTO session_network_bindings
+          (session_token, user_id, network_digest, asn_digest, country_code, city_digest, network_level, geoip_level, bound_at, visitor_digest)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_token) DO UPDATE SET visitor_digest = excluded.visitor_digest
+         WHERE session_network_bindings.user_id = excluded.user_id
+           AND session_network_bindings.visitor_digest IS NULL AND excluded.visitor_digest IS NOT NULL`,
+      ).bind(...values, input.visitorDigest ?? null).run();
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("no column named visitor_digest")) throw error;
+      await input.env.DB.prepare(
+        `INSERT INTO session_network_bindings
+          (session_token, user_id, network_digest, asn_digest, country_code, city_digest, network_level, geoip_level, bound_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_token) DO NOTHING`,
+      ).bind(...values).run();
+    }
     return true;
   } catch (error) {
     console.warn("Session network binding could not be recorded", {
@@ -221,15 +236,15 @@ export async function enforceSessionNetworkBinding(input: {
   userId: string | null;
   path: string;
 }): Promise<Response | null> {
-  const env = input.env;
+  const { env, sessionToken, userId } = input;
   const mode = sessionBindingMode(env);
   if (mode === "disabled" || !isSessionBindingEnforcedPath(input.path)) return null;
 
   const verdict = await evaluateSessionBinding({
     env,
     request: input.request,
-    sessionToken: input.sessionToken,
-    userId: input.userId,
+    sessionToken,
+    userId,
     mode,
   });
   if (verdict.action === "allow") return null;
@@ -237,8 +252,8 @@ export async function enforceSessionNetworkBinding(input: {
   try {
     await insertAuditEvent(env, {
       id: crypto.randomUUID(),
-      actor_user_id: input.userId,
-      target_user_id: input.userId,
+      actor_user_id: userId,
+      target_user_id: userId,
       event_type: mode === "enforce"
         ? "authentication.session.location_violation"
         : "authentication.session.location_drift.observe",
@@ -249,8 +264,46 @@ export async function enforceSessionNetworkBinding(input: {
     // The verdict below applies even if this audit row cannot be written;
     // session termination itself is the durable protection.
   }
-  if (verdict.action === "observe") return null;
-  await revokeBoundSession(env, input.sessionToken!, input.userId!);
+  if (verdict.action === "observe" || !sessionToken || !userId) return null;
+
+  let visitorDigest: string | null = null;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT visitor_digest FROM session_network_bindings WHERE session_token = ? LIMIT 1",
+    ).bind(sessionToken).first<{ visitor_digest: string | null }>();
+    visitorDigest = row?.visitor_digest ?? null;
+  } catch {
+    // Older binding schemas can still link a device through login history.
+  }
+  if (!visitorDigest) {
+    try {
+      const sessionTokenHash = await hashSessionToken(sessionToken);
+      const row = await env.DB.prepare(
+        `SELECT visitor_digest FROM login_history
+         WHERE user_id = ? AND session_token_hash = ? AND visitor_digest IS NOT NULL
+         ORDER BY occurred_at DESC LIMIT 1`,
+      ).bind(userId, sessionTokenHash).first<{ visitor_digest: string }>();
+      visitorDigest = row?.visitor_digest ?? null;
+    } catch {
+      // Session termination also applies when the login history is unavailable.
+    }
+  }
+  if (visitorDigest) {
+    const revokedId = await revokeTrustedDeviceByDigest(env, userId, visitorDigest).catch(() => null);
+    if (revokedId) {
+      await insertAuditEvent(env, {
+        id: crypto.randomUUID(),
+        actor_user_id: userId,
+        target_user_id: userId,
+        event_type: "authentication.trusted_device.session_binding_revoke",
+        outcome: "success",
+        request_path: input.path,
+        event_context: { deviceId: revokedId, reason: verdict.reason },
+      }).catch(() => {});
+    }
+  }
+
+  await revokeBoundSession(env, sessionToken, userId);
   return Response.json(
     { error: "Session was terminated because the network or location changed" },
     { status: 401 },
@@ -264,6 +317,8 @@ export async function revokeBoundSession(env: Env, token: string, userId: string
       .map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE session_token = ? AND user_id = ?`).bind(token, userId)),
     env.DB.prepare('DELETE FROM "session" WHERE token = ? AND "userId" = ?').bind(token, userId),
   ]);
+  await env.DB.prepare("DELETE FROM session_adaptive_mfa_exemptions WHERE session_token = ? AND user_id = ?")
+    .bind(token, userId).run().catch(() => undefined);
 }
 
 async function evaluateSessionBinding(input: {

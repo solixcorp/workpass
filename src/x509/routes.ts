@@ -6,6 +6,7 @@ import { locationGate } from '../security/location-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { loginRequiresSecondFactor } from '../mfa/policy';
+import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { requestClientIp, consumeBudget } from '../security/rate-budget';
 import { createAuth } from '../auth/config';
 import { safePath } from '../auth/workpass-routes';
@@ -78,11 +79,14 @@ async function authenticate(c: Context<{Bindings:Env}>) {
     }
     if (!await userIsActive(c.env,userId)) return fail();
     const gate = await evaluateOpaqueLoginGate(c.env,{userId,eventId:null,request:c.req.raw,contextPath:c.req.path});
-    if (!gate.allowed || gate.action !== 'allow' || await loginRequiresSecondFactor(c.env,userId) || !(await locationGate(c.env,{request:c.req.raw,userId,path:c.req.path})).allowed) return fail();
+    const mfaContext = { request: c.req.raw, riskReasons: gate.reasons, riskAction: gate.action };
+    if (!gate.allowed || gate.action !== 'allow' || await loginRequiresSecondFactor(c.env, userId, mfaContext) || !(await locationGate(c.env,{request:c.req.raw,userId,path:c.req.path})).allowed) return fail();
     const auth = await (createAuth(c.env) as unknown as { $context:Promise<{secret:string;authCookies:{sessionToken:{name:string}};internalAdapter:{createSession:(id:string,remember:boolean,device:Record<string,string>)=>Promise<{token:string}|null>}}> }).$context;
     const session = await auth.internalAdapter.createSession(userId,false,{ipAddress:requestClientIp(c.req.raw),userAgent:(c.req.header('user-agent') ?? '').slice(0,512)}); if (!session) return fail(503);
     try {
       await bindSessionNetwork({env:c.env,sessionToken:session.token,userId,request:c.req.raw});
+      const exemption = await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext });
+      if (exemption.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption.reason);
       const now = new Date().toISOString();
       const stmt = binding ? c.env.DB.prepare('UPDATE x509_user_bindings SET last_used_at=? WHERE fingerprint_sha256=? AND user_id=?').bind(now,verified.fingerprintSha256,userId) : c.env.DB.prepare('INSERT INTO x509_user_bindings (id,user_id,anchor_id,serial_hex,fingerprint_sha256,subject_email,created_at,last_used_at) VALUES (?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),userId,anchor.id,verified.serialHex,verified.fingerprintSha256,verified.email,now,now);
       await insertAuditEvent(c.env,{id:crypto.randomUUID(),actor_user_id:userId,target_user_id:userId,event_type:'authentication.x509.login',outcome:'success',request_path:c.req.path},[stmt]);

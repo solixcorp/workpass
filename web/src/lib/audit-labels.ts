@@ -147,6 +147,8 @@ const EXACT: Record<string, string> = {
   'authentication.token_exchange.authorized': '토큰 교환 허용',
   'authentication.trusted_device.enroll': '신뢰한 기기 등록',
   'authentication.trusted_device.revoke': '신뢰한 기기 해제',
+  'authentication.trusted_device.auto_revoke': '위험 감지로 신뢰한 기기 자동 폐기',
+  'authentication.trusted_device.session_binding_revoke': '세션 위치 이탈로 신뢰한 기기 폐기',
   'claim.policy.delete': '클레임 정책 삭제',
   'claim.policy.update': '클레임 정책 저장',
   'identity.user.account_recovery': '계정 복구',

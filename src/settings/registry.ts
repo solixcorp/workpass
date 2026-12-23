@@ -191,6 +191,32 @@ export const SETTINGS: SettingDefinition[] = [
     ],
   },
   {
+    key: "mfa.exempt_corporate_network",
+    envName: "MFA_EXEMPT_CORPORATE_NETWORK",
+    group: "mfa",
+    type: "enum",
+    label: "사내 신뢰망(CIDR/ASN) 2차 인증 면제",
+    description: "허용된 사내 공인 IP 대역(Tier 0)에서 일반 사용자가 깨끗한 상태로 로그인할 때 일상 2차 인증을 건너뜁니다. 관리자·민감 앱은 항상 2차 인증을 유지합니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "허용" },
+      { value: "off", label: "사용 안 함" },
+    ],
+  },
+  {
+    key: "mfa.exempt_trusted_device",
+    envName: "MFA_EXEMPT_TRUSTED_DEVICE",
+    group: "mfa",
+    type: "enum",
+    label: "신뢰 기기 2차 인증 면제",
+    description: "일반 정상망(Tier 1)에서 등록된 신뢰 기기로 일반 사용자가 로그인할 때 30일간 일상 2차 인증을 건너뜁니다. VPN·프록시·오염 IP에서는 면제되지 않습니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "허용" },
+      { value: "off", label: "사용 안 함" },
+    ],
+  },
+  {
     key: "fingerprint.min_confidence",
     envName: "FINGERPRINT_MIN_CONFIDENCE",
     group: "device-risk",

@@ -6,6 +6,7 @@ import { safePath } from '../auth/workpass-routes';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { locationGate } from '../security/location-gate';
 import { loginRequiresSecondFactor } from '../mfa/policy';
+import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
@@ -34,8 +35,9 @@ export async function finishFederatedLogin(
   if ((!gate.allowed && gate.action !== 'step_up') ||
       !(await locationGate(c.env, { request: c.req.raw, userId, path: c.req.path })).allowed) return denied();
 
+  const mfaContext = { request: c.req.raw, riskReasons: gate.reasons, riskAction: gate.action };
   const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up'])
-    : await loginRequiresSecondFactor(c.env, userId) ? ['mfa_required'] : null;
+    : await loginRequiresSecondFactor(c.env, userId, mfaContext) ? ['mfa_required'] : null;
   if (reasons && (await usableSecondFactors(c.env, userId)).length === 0) return denied();
 
   const auth = await createAuth(c.env).$context;
@@ -48,6 +50,10 @@ export async function finishFederatedLogin(
       env: c.env, sessionToken: session.token, userId, reasons, requestPath: c.req.path,
     })) throw new Error('Could not open the federation step-up challenge');
     await bindSessionNetwork({ env: c.env, sessionToken: session.token, userId, request: c.req.raw });
+    if (!reasons) {
+      const exemption = await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext });
+      if (exemption.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption.reason);
+    }
     await markUsed();
     const audit = (eventType: string) => insertAuditEvent(c.env, {
       id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId,
