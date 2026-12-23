@@ -12,6 +12,7 @@ import { harness, hotp, ORIGIN, PASSWORD } from "../security/hardening-harness";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { createAuth } from "../../src/auth/config";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
+import { handleFingerprintRiskAuthorization } from "../../src/security/risk-auth-middleware";
 import { usableSecondFactors } from "../../src/security/step-up";
 
 const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)));
@@ -321,10 +322,13 @@ describe("the password together with the authenticator app", () => {
       expect(await login(b, MEMBER, PASSWORD, await step())).toBe(200);
       expect(await signedIn(b)).toBe(MEMBER);
       // The same verdict at the authorize address does not undo that, as long as the app's answer stands.
-      const authorize = async () => await (await b.call("/api/auth/oauth2/authorize?client_id=none&response_type=code&fingerprint_event_id=bad")).text();
-      expect(await authorize()).not.toContain("Additional device verification");
+      const cookie = [...b.jar].map(([name, value]) => `${name}=${value}`).join("; ");
+      const authorize = async () => (await handleFingerprintRiskAuthorization({
+        env, auth: createAuth(env), request: new Request(`${ORIGIN}/api/auth/oauth2/authorize?client_id=x&fingerprint_event_id=bad`, { headers: { Cookie: cookie } }),
+      }))?.status ?? "goes on";
+      expect(await authorize()).toBe("goes on");
       await h.db.prepare("DELETE FROM session_mfa_proofs WHERE session_token = ?").bind(b.token()).run();
-      expect(await authorize()).toContain("Additional device verification");
+      expect(await authorize()).toBe(403);
       await h.db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind(memberId).run();
       const gate = await evaluateOpaqueLoginGate(env, { userId: memberId, eventId: null, request: new Request(ORIGIN), contextPath: "/x", authenticator: true });
       expect([gate.allowed, gate.action]).toEqual([false, "deny"]);
