@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { eventLabel } from '@/lib/audit-labels'
 import { formatDateTime } from '@/lib/format'
+import { requestFailureOf } from '@/lib/trace-search'
 import { placeOf, type AuditEvent, type Person } from './types'
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -39,8 +40,25 @@ function prettyContext(raw: string | null): string | null {
   }
 }
 
+function Copyable({ text, label, done }: { text: string; label: string; done: string }) {
+  return (
+    <span className="flex items-center gap-2">
+      <span className="font-mono text-xs">{text}</span>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={label}
+        onClick={() => void navigator.clipboard.writeText(text).then(() => toast.success(done), () => toast.error('복사하지 못했어요.'))}
+      >
+        <CopyIcon />
+      </Button>
+    </span>
+  )
+}
+
 /** One event in full, opened from a row of the log. */
-export function AuditDetail({ event, onClose }: { event: AuditEvent | null; onClose: () => void }) {
+export function AuditDetail({ event, onClose, onTrace }: { event: AuditEvent | null; onClose: () => void; onTrace: (code: string) => void }) {
+  const failure = event?.event_type === 'system.request.failed' ? requestFailureOf(event.event_context) : null
   const context = event ? prettyContext(event.event_context) : null
   return (
     <Sheet open={event !== null} onOpenChange={(open) => !open && onClose()}>
@@ -58,6 +76,29 @@ export function AuditDetail({ event, onClose }: { event: AuditEvent | null; onCl
                   {event.outcome === 'success' ? '성공' : event.outcome === 'failure' ? '실패' : '시작'}
                 </Badge>
               </Row>
+              {failure ? (
+                <Row label="원인">
+                  <span className="flex flex-col gap-0.5 break-keep">
+                    <span className="font-medium text-danger-text">{failure.cause}</span>
+                    <span className="font-mono text-xs break-all text-ink-3">{[failure.status ? `HTTP ${failure.status}` : null, failure.errorName, failure.reason].filter(Boolean).join(' · ')}</span>
+                  </span>
+                </Row>
+              ) : null}
+              {event.traceId ? (
+                <Row label="추적 코드">
+                  <span className="flex flex-col items-start gap-1">
+                    <Copyable text={event.traceId} label="추적 코드 복사" done="추적 코드를 복사했어요." />
+                    <Button variant="outline" size="xs" onClick={() => onTrace(event.traceId!)}>
+                      같은 요청의 기록 모두 보기
+                    </Button>
+                  </span>
+                </Row>
+              ) : null}
+              {failure?.cfRay ? (
+                <Row label="Cloudflare Ray">
+                  <Copyable text={failure.cfRay} label="Cloudflare Ray ID 복사" done="Ray ID를 복사했어요." />
+                </Row>
+              ) : null}
               <Row label="행위자">
                 <PersonRow id={event.actor_user_id} person={event.actor} />
               </Row>
@@ -79,20 +120,7 @@ export function AuditDetail({ event, onClose }: { event: AuditEvent | null; onCl
                 <span className="font-mono text-xs">{event.request_path}</span>
               </Row>
               <Row label="이벤트 ID">
-                <span className="flex items-center gap-2">
-                  <span className="font-mono text-xs">{event.id}</span>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label="이벤트 ID 복사"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(event.id)
-                      toast.success('ID를 복사했어요.')
-                    }}
-                  >
-                    <CopyIcon />
-                  </Button>
-                </span>
+                <Copyable text={event.id} label="이벤트 ID 복사" done="ID를 복사했어요." />
               </Row>
               <dt className="col-span-2 mt-2 text-ink-3">기록된 상세 내용</dt>
               <dd className="col-span-2 min-w-0">

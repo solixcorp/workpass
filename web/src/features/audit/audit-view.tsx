@@ -12,6 +12,7 @@ import { Paginator } from '@/components/paginator'
 import { ApiError, apiFetch } from '@/lib/api'
 import { EVENT_FAMILIES, eventLabel } from '@/lib/audit-labels'
 import { formatDateTime } from '@/lib/format'
+import { traceCodeIn } from '@/lib/trace-search'
 import { AuditDetail } from './audit-detail'
 import { PersonPicker, type PickedPerson } from './person-picker'
 import { QueryBar } from './query-bar'
@@ -73,7 +74,9 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
       if (filters.outcome !== 'all') params.set('outcome', filters.outcome)
       const range = RANGES.find((entry) => entry.value === filters.range)
       if (range && range.ms) params.set('from', new Date(Date.now() - range.ms).toISOString())
-      if (filters.text) params.set(LOOKS_LIKE_QUERY.test(filters.text) ? 'query' : 'q', filters.text)
+      const trace = LOOKS_LIKE_QUERY.test(filters.text) ? null : traceCodeIn(filters.text)
+      if (trace) params.set('trace', trace)
+      else if (filters.text) params.set(LOOKS_LIKE_QUERY.test(filters.text) ? 'query' : 'q', filters.text)
       if (filters.person && !userId) params.set(filters.role === 'actor' ? 'actorUserId' : filters.role === 'target' ? 'targetUserId' : 'userId', filters.person.id)
       return apiFetch<AuditPage>(`/api/admin/audit-events?${params}`)
     },
@@ -141,7 +144,7 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
         ) : null}
       </div>
 
-      <QueryBar applied={filters.text} error={queryError} onApply={(text) => change({ text })} />
+      <QueryBar applied={filters.text} error={queryError} onApply={(text) => change(traceCodeIn(text) && !LOOKS_LIKE_QUERY.test(text) ? { ...NO_FILTERS, text } : { text })} />
 
       {query.error && !queryError ? (
         <Alert variant="destructive">
@@ -226,7 +229,14 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
           />
         </>
       )}
-      <AuditDetail event={open} onClose={() => setOpen(null)} />
+      <AuditDetail
+        event={open}
+        onClose={() => setOpen(null)}
+        onTrace={(code) => {
+          setOpen(null)
+          change({ ...NO_FILTERS, text: code })
+        }}
+      />
     </div>
   )
 }
