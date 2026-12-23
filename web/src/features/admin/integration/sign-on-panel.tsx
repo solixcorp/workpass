@@ -123,8 +123,9 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
   })
 
   const d = discovery.data
+  const oidcIss = d?.issuer ?? `${window.location.origin}/api/auth`
   const endpoints: Array<[string, string | undefined]> = [
-    ['발급자(Issuer)', d?.issuer],
+    ['발급자(Issuer)', oidcIss],
     ['인증 엔드포인트', d?.authorization_endpoint],
     ['토큰 엔드포인트', d?.token_endpoint],
     ['사용자 정보 엔드포인트', d?.userinfo_endpoint],
@@ -220,7 +221,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
             ))
         )}
         <SettingRow title="디스커버리 문서" description="대부분의 라이브러리는 이 주소 하나로 위 값을 자동으로 읽어요.">
-          <CopyField label="디스커버리 문서" value={`${window.location.origin}/.well-known/openid-configuration`} />
+          <CopyField label="디스커버리 문서" value={`${oidcIss}/.well-known/openid-configuration`} />
         </SettingRow>
       </Section>
 

@@ -42,7 +42,7 @@ function Capability({
         {locked ? (
           <LockIcon className="mt-0.5 size-4 shrink-0 text-ink-3" />
         ) : (
-          <Switch aria-label={title} checked={checked} onCheckedChange={onChange} />
+          onChange && <Switch aria-label={title} checked={checked} onCheckedChange={onChange} />
         )}
       </div>
       {checked && children ? <div className="flex flex-col gap-3 border-t pt-4">{children}</div> : null}
@@ -143,13 +143,11 @@ export function IntegrationWizardPage() {
             </div>
             <Capability
               title="프로비저닝"
-              description="이 시스템과 앱의 사용자 계정을 동기화해요."
-              locked="SCIM 전달은 배포 전체에 대상 하나만 설정할 수 있어서, 앱마다 켤 수 없어요."
+              description="앱을 만든 뒤 앱 상세 화면의 ‘프로비저닝’ 탭에서 사용자 계정 동기화를 설정할 수 있어요."
             />
             <Capability
               title="권한(엔타이틀먼트) 관리"
-              description="앱의 권한 수준을 여러 앱에 걸쳐 관리해요."
-              locked="아직 없는 기능이에요."
+              description="앱을 만든 뒤 앱 상세 화면의 ‘권한’ 탭에서 사용자가 받을 권한을 설정할 수 있어요."
             />
           </div>
         </div>

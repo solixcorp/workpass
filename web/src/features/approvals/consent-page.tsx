@@ -35,7 +35,8 @@ export function ConsentPage() {
     mutationFn: async (accept: boolean) => {
       const result = await apiFetch<{ redirectURI?: string; url?: string }>('/api/auth/oauth2/consent', {
         method: 'POST',
-        body: JSON.stringify({ oauth_query: oauthQuery(), accept, scopes: context.data?.scopes ?? [] }),
+        // The page shows scopes only. Omitting claims would also approve unseen UserInfo claims.
+        body: JSON.stringify({ oauth_query: oauthQuery(), accept, scope: (context.data?.scopes ?? []).join(' '), claims: {} }),
       })
       const target = result.redirectURI ?? result.url
       if (!target) throw new Error('no target')

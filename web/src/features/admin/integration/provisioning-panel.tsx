@@ -17,6 +17,7 @@ import { formatDateTime } from '@/lib/format'
 type View = {
   configured: boolean
   enabled: boolean
+  baseUrl: string | null
   baseUrlHost: string | null
   tokenSet: boolean
   lastTestAt: string | null
@@ -49,11 +50,11 @@ export function ProvisioningPanel({ slug }: { slug: string }) {
       </Alert>
     )
   }
-  return <Body key={JSON.stringify([query.data.baseUrlHost, query.data.enabled, query.data.tokenSet])} slug={slug} view={query.data} refresh={() => queryClient.invalidateQueries({ queryKey: key })} />
+  return <Body key={JSON.stringify([query.data.baseUrl, query.data.enabled, query.data.tokenSet])} slug={slug} view={query.data} refresh={() => queryClient.invalidateQueries({ queryKey: key })} />
 }
 
 function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () => Promise<unknown> }) {
-  const [baseUrl, setBaseUrl] = useState(view.baseUrlHost ? `https://${view.baseUrlHost}` : '')
+  const [baseUrl, setBaseUrl] = useState(view.baseUrl ?? '')
   const [token, setToken] = useState('')
   const [enabled, setEnabled] = useState(view.enabled)
   const [failure, setFailure] = useState<string | null>(null)
