@@ -1,138 +1,230 @@
 import { useQuery } from '@tanstack/react-query'
-import { AppWindowIcon, ExternalLinkIcon, HandHelpingIcon } from 'lucide-react'
-import { useState } from 'react'
-import { PageHeader } from '@/components/page'
+import { HandHelpingIcon, SearchIcon, XIcon } from 'lucide-react'
+import { useRef, useState, type FormEvent } from 'react'
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { RequestAppDialog } from '@/features/me/request-app-dialog'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle,
-} from '@/components/ui/item'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { RequestAppDialog } from '@/features/me/request-app-dialog'
 import { applicationsQuery, sessionQuery, type PortalApplication } from '@/lib/queries'
+import { findApplications, groupApplications, monogram, SEARCH_FROM } from './launcher'
 
-const PROTOCOL_LABELS: Record<string, string> = {
-  bookmark: '링크',
-  saml: 'SAML',
-  wsfed: 'WS-Fed',
-  oidc: 'OIDC',
-  swa: 'SWA',
-}
+/** Three tiles on a phone, then as many 136px ones as fit (six on a desktop). The tiles' own padding hangs
+    outside the column, so the icons line up with the page title. */
+const GRID = '-mx-3 grid grid-cols-3 gap-y-2 sm:grid-cols-[repeat(auto-fill,minmax(136px,1fr))] sm:gap-x-1'
+const TILE = 'flex h-full min-w-0 flex-col items-start gap-2.5 rounded-lg p-3'
 
-function groupByCategory(applications: PortalApplication[]) {
-  const groups = new Map<string, PortalApplication[]>()
-  for (const application of applications) {
-    const key = application.categoryGroup?.trim() || '앱'
-    groups.set(key, [...(groups.get(key) ?? []), application])
-  }
-  return [...groups.entries()]
-}
-
-/**
- * One app tile: Noon's resting card (hairline, 16px radius) that tints under the pointer when it opens
- * the app. The icon is a 40px square with a hairline, so a white logo keeps its edge on the white page.
- */
-function ApplicationItem({ application }: { application: PortalApplication }) {
-  const content = (
-    <>
-      <ItemMedia variant="image">
-        {application.icon ? (
-          <img src={application.icon} alt="" loading="lazy" />
-        ) : (
-          <AppWindowIcon className="size-5 text-ink-3" />
-        )}
-      </ItemMedia>
-      <ItemContent className="gap-0.5">
-        <ItemTitle>{application.name}</ItemTitle>
-        {application.description ? (
-          <ItemDescription className="text-xs text-ink-3">{application.description}</ItemDescription>
-        ) : null}
-      </ItemContent>
-      <ItemActions className="gap-1.5 text-xs text-ink-3">
-        <span>{PROTOCOL_LABELS[application.protocol] ?? application.protocol}</span>
-        {application.launchUrl ? <ExternalLinkIcon className="size-3.5" /> : null}
-      </ItemActions>
-    </>
+function AppIcon({ application }: { application: PortalApplication }) {
+  const [broken, setBroken] = useState(false)
+  return (
+    <span className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-2 text-xl font-medium text-ink-2 after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1px_var(--border)] has-[img]:bg-transparent">
+      {application.icon && !broken ? (
+        <img src={application.icon} alt="" className="size-full object-contain" onError={() => setBroken(true)} />
+      ) : (
+        <span aria-hidden="true">{monogram(application.name)}</span>
+      )}
+    </span>
   )
+}
 
+/** One app: its icon with the name under it, on nothing but the page. A faint fill comes under the pointer. */
+function AppTile({ application, next }: { application: PortalApplication; next: boolean }) {
+  const name = useRef<HTMLSpanElement>(null)
+  const [tip, setTip] = useState<string[] | null>(null)
+
+  // The tooltip has only what the tile does not show: the rest of a cut-off name, and the description.
+  function hint(open: boolean) {
+    const cut = name.current && name.current.scrollHeight > name.current.clientHeight
+    const lines = [cut ? application.name : '', application.description?.trim() ?? ''].filter(Boolean)
+    setTip(open && lines.length ? lines : null)
+  }
+
+  const label = (
+    <span ref={name} className="line-clamp-2 w-full text-[13px] leading-[1.4] font-medium sm:text-sm sm:leading-[1.4]">
+      {application.name}
+    </span>
+  )
   if (!application.launchUrl) {
-    return <Item variant="outline" className="p-4">{content}</Item>
+    return (
+      <div className={`${TILE} text-ink-3`}>
+        <span className="opacity-50">
+          <AppIcon application={application} />
+        </span>
+        <span className="flex w-full flex-col gap-0.5">
+          {label}
+          <span className="text-xs">연결 주소가 없어요</span>
+        </span>
+      </div>
+    )
   }
   return (
-    <Item variant="outline" className="p-4" asChild>
-      <a href={application.launchUrl} target="_blank" rel="noopener noreferrer">
-        {content}
-      </a>
-    </Item>
+    <Tooltip open={tip !== null} onOpenChange={hint} delayDuration={500}>
+      <TooltipTrigger asChild>
+        <a
+          href={application.launchUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-next={next || undefined}
+          className={`${TILE} text-ink transition-[background-color] duration-(--dur-fast) ease-noon hover:bg-surface-2 focus-visible:-outline-offset-2 active:bg-surface-3 group-has-[[role=search]_input:focus]/launcher:data-next:bg-surface-2`}
+        >
+          <AppIcon application={application} />
+          {label}
+        </a>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="flex-col items-start gap-1">
+        {tip?.map((line) => <span key={line}>{line}</span>)}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function AppGrid({ items, next, label }: { items: PortalApplication[]; next?: PortalApplication; label?: string }) {
+  return (
+    <ul className={GRID} aria-label={label}>
+      {items.map((application) => (
+        <li key={application.slug} className="min-w-0">
+          <AppTile application={application} next={application === next} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function LoadingGrid() {
+  return (
+    <div className={GRID} role="status" aria-label="앱을 불러오는 중">
+      {Array.from({ length: 6 }, (_, index) => (
+        <div key={index} className={TILE}>
+          <Skeleton className="size-14 rounded-lg" />
+          <Skeleton className="my-[3px] h-3 w-20 max-w-full sm:my-1" />
+        </div>
+      ))}
+    </div>
   )
 }
 
 export function PortalHomePage() {
   const { data: session } = useQuery(sessionQuery)
-  const { data: applications, isPending, error } = useQuery(applicationsQuery)
+  const { data: applications, isPending, refetch, isFetching } = useQuery(applicationsQuery)
   const [requesting, setRequesting] = useState(false)
+  const [query, setQuery] = useState('')
+  const field = useRef<HTMLInputElement>(null)
   const firstName = session?.user.name?.split(' ')[0] ?? ''
 
+  const searchable = (applications?.length ?? 0) >= SEARCH_FROM
+  const searching = searchable && query.trim() !== ''
+  const found = searching ? findApplications(applications ?? [], query) : []
+  // What Enter opens. While the field has the focus, that tile is filled as if the pointer were on it.
+  const next = found.find((application) => application.launchUrl)
+
+  function openNext(event: FormEvent) {
+    event.preventDefault()
+    if (next?.launchUrl) window.open(next.launchUrl, '_blank', 'noopener,noreferrer')
+  }
+
+  function clear() {
+    setQuery('')
+    field.current?.focus()
+  }
+
+  const request = (
+    <Button variant="outline" onClick={() => setRequesting(true)}>
+      <HandHelpingIcon data-icon="inline-start" />
+      앱 요청
+    </Button>
+  )
+  const empty = applications?.length === 0
+
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
-      <PageHeader
-        title={firstName ? `${firstName}님, 안녕하세요` : '내 앱'}
-        description="내 계정으로 쓸 수 있는 앱을 여기서 바로 열어요."
-        actions={
-          <Button variant="outline" onClick={() => setRequesting(true)}>
-            <HandHelpingIcon data-icon="inline-start" />
-            앱 요청
-          </Button>
-        }
-      />
+    <div className="group/launcher mx-auto flex w-full max-w-4xl flex-col gap-5 pt-5 sm:gap-6 sm:pt-10">
+      {/* One row; on a phone the search takes the row under it. */}
+      <header className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-4">
+        <h1 className="min-w-0 flex-1 truncate text-xl leading-[1.3] font-semibold tracking-[-0.01em] text-ink">
+          {firstName ? `${firstName}님, 안녕하세요` : '내 앱'}
+        </h1>
+        {searchable ? (
+          <form role="search" onSubmit={openNext} className="order-last w-full sm:order-none sm:w-60">
+            <InputGroup>
+              <InputGroupAddon>
+                <SearchIcon />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={field}
+                className="text-base sm:text-sm"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && !event.nativeEvent.isComposing) setQuery('')
+                }}
+                aria-label="앱 이름으로 찾기"
+                placeholder="앱 이름으로 찾기"
+                autoComplete="off"
+                spellCheck={false}
+                enterKeyHint="go"
+              />
+              {query ? (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton size="icon-xs" aria-label="지우기" onClick={clear}>
+                    <XIcon />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+            <span className="sr-only" role="status">
+              {searching ? (found.length ? `앱 ${found.length}개` : '맞는 앱이 없어요') : ''}
+            </span>
+          </form>
+        ) : null}
+        {empty ? null : request}
+      </header>
       <RequestAppDialog open={requesting} onOpenChange={setRequesting} />
 
-      {error ? (
+      {isPending ? (
+        <LoadingGrid />
+      ) : !applications ? (
         <Alert variant="destructive">
           <AlertDescription>앱 목록을 불러오지 못했어요.</AlertDescription>
+          <AlertAction>
+            <Button variant="outline" size="sm" disabled={isFetching} onClick={() => refetch()}>
+              다시 시도
+            </Button>
+          </AlertAction>
         </Alert>
-      ) : isPending ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {Array.from({ length: 4 }, (_, index) => (
-            <Skeleton key={index} className="h-[74px] rounded-lg" />
-          ))}
-        </div>
-      ) : applications.length === 0 ? (
+      ) : empty ? (
         <Empty>
           <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <AppWindowIcon />
-            </EmptyMedia>
-            <EmptyTitle>사용할 수 있는 앱이 없어요</EmptyTitle>
-            <EmptyDescription>
-              관리자가 앱을 등록하거나 접근 권한을 부여하면 여기에 표시돼요.
-            </EmptyDescription>
+            <EmptyTitle>아직 쓸 수 있는 앱이 없어요</EmptyTitle>
+            <EmptyDescription>필요한 앱을 관리자에게 요청하세요.</EmptyDescription>
           </EmptyHeader>
+          <EmptyContent>{request}</EmptyContent>
         </Empty>
+      ) : searching ? (
+        found.length ? (
+          <AppGrid items={found} next={next} label="찾은 앱" />
+        ) : (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle className="break-all">‘{query.trim()}’에 맞는 앱이 없어요</EmptyTitle>
+              <EmptyDescription>이름을 다시 확인하거나 관리자에게 앱을 요청하세요.</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button variant="outline" onClick={clear}>
+                전체 앱 보기
+              </Button>
+            </EmptyContent>
+          </Empty>
+        )
       ) : (
-        groupByCategory(applications).map(([category, items]) => (
-          <section key={category} className="flex flex-col gap-3">
-            <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">{category}</h2>
-            <ItemGroup className="grid gap-3 sm:grid-cols-2">
-              {items.map((application) => (
-                <ApplicationItem key={application.slug} application={application} />
-              ))}
-            </ItemGroup>
-          </section>
-        ))
+        <div className="flex flex-col gap-8">
+          {groupApplications(applications).map(({ heading, items }) => (
+            <section key={heading ?? ''} className="flex flex-col gap-1">
+              {heading ? <h2 className="text-[13px] font-medium text-ink-2">{heading}</h2> : null}
+              <AppGrid items={items} label={heading ?? '앱'} />
+            </section>
+          ))}
+        </div>
       )}
     </div>
   )
