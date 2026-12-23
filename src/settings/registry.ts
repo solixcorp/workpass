@@ -86,6 +86,19 @@ export const SETTINGS: SettingDefinition[] = [
     ],
   },
   {
+    key: "login.allow_keep_signed_in",
+    envName: "LOGIN_ALLOW_KEEP_SIGNED_IN",
+    group: "login",
+    type: "enum",
+    label: "로그인 상태 유지",
+    description: "로그인 화면에서 브라우저를 닫은 뒤에도 로그인 상태를 유지할 수 있게 합니다.",
+    default: "on",
+    options: [
+      { value: "on", label: "허용" },
+      { value: "off", label: "사용 안 함" },
+    ],
+  },
+  {
     key: "mfa.require",
     envName: "MFA_REQUIRE",
     group: "mfa",

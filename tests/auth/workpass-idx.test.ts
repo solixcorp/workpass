@@ -160,14 +160,14 @@ describe("WorkPass client and IDX identify", () => {
     env.FINGERPRINT_SERVER_API_KEY = "server-key-for-tests";
     const response = await call("/api/config/login", { cookies: false });
     delete (env as { FINGERPRINT_SERVER_API_KEY?: string }).FINGERPRINT_SERVER_API_KEY;
-    const body = await response.json() as { app: { name: string }; fingerprint: { publicKey: string; region: string } | null };
+    const body = await response.json() as { app: { name: string }; fingerprint: { publicKey: string; region: string } | null; login: { passkey: boolean; keepSignedIn: boolean } };
     expect(body.app.name).toBe("WorkPass Dashboard");
     expect(body.app.icon).toBe("/workpass.svg");
     expect((body.app as { signInTitle: string }).signInTitle).toBe("WorkPass Dashboard에 로그인");
     expect((body as { organization: { name: string; logo: string | null } }).organization)
       .toEqual({ name: "Solix Corporation", logo: null });
     expect(body.fingerprint).toEqual({ publicKey: "public-key-for-tests", region: "eu", endpoint: null });
-    expect(body.login).toEqual({ passkey: true });
+    expect(body.login).toEqual({ passkey: true, keepSignedIn: true });
     expect(JSON.stringify(body)).not.toContain("SERVER");
   });
 

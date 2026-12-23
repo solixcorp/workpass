@@ -86,7 +86,7 @@ Username/password login. JSON body: `username`, `password`, optional `rememberMe
 
 ### `POST /api/auth/sign-out`
 
-Invalidates the current IdP session and clears the session cookie.
+Invalidates the current IdP session and clears the session cookies, including the `dont_remember` cookie.
 
 ### `POST /api/auth/sign-up/email`
 
@@ -103,7 +103,7 @@ Passkey endpoints are implemented by Better Auth and require an authenticated se
 - `GET /api/auth/passkey/generate-register-options` — create credential options; requires a fresh session.
 - `POST /api/auth/passkey/verify-registration` — verify and store a credential; requires the same ceremony cookie/session.
 - `GET /api/auth/passkey/generate-authenticate-options` — create assertion options.
-- `POST /api/auth/passkey/verify-authentication` — verify an assertion and issue an IdP session.
+- `POST /api/auth/passkey/verify-authentication` — verify an assertion and issue an IdP session. Include `rememberMe` as an optional JSON boolean next to `response`.
 - `GET /api/auth/passkey/list-user-passkeys` — list current user's credentials.
 - `POST /api/auth/passkey/delete-passkey` and `POST /api/auth/passkey/update-passkey` — manage current user's credentials.
 
@@ -116,7 +116,13 @@ Password-free login over OPAQUE (RFC 9807) with the plaintext password never rea
 - `POST /api/opaque/register/start` — session-authenticated; body `{registrationRequest}`. The credential identity derives from the acting session's own email (never from the request body); returns `registrationResponse`, `credentialIdentifier`, `serverIdentity`.
 - `POST /api/opaque/register/finish` — session-authenticated; body `{record}` (sealed credential); returns `{registered: true}`.
 - `POST /api/opaque/auth/start` — public, rate-limited; body `{username, ke1}` where `username` is the account email (trimmed, lowercased). Opens a single-use login transcript with a strict expiry. The response is `{ke2, credentialIdentifier, serverIdentity, transcriptId}` and is shape- and value-identical for enrolled, unenrolled and unknown identifiers: `credentialIdentifier` echoes the normalized identifier the caller sent, and unknown or unenrolled identifiers get a fake record, so only the client-side proof can fail. Clients must bind the identifier they typed, never a server-supplied one.
-- `POST /api/opaque/auth/finish` — verifies the transcript and creates the session. The login runs the shared gate (banned accounts, device risk); a `step_up` risk decision issues the session with `stepUpChallenge: { required: true, methods, expiresAt }` in the response body and SSO issuance stays withheld until a second factor is verified (accounts with no enrollable factor fail closed), matching the password/passkey pipeline.
+- `POST /api/opaque/auth/finish` — verifies the transcript and creates the session. JSON body `{username, transcriptId, ke3, rememberMe?}`, with `rememberMe` an optional boolean. The login runs the shared gate (banned accounts, device risk); a `step_up` risk decision issues the session with `stepUpChallenge: { required: true, methods, expiresAt }` in the response body and SSO issuance stays withheld until a second factor is verified (accounts with no enrollable factor fail closed), matching the password/passkey pipeline.
+
+### Keep me signed in
+
+`rememberMe: true` gives the browser a persistent seven-day cookie and the IdP session a seven-day lifetime that extends with use. `false`, a missing field, or a non-boolean value gives the browser a session cookie without `Max-Age` or `Expires`. The IdP session then expires 24 hours after sign-in, even if the browser restores its cookies. Sign-in success audit events record the effective choice as `event_context.rememberMe`.
+
+The administrator setting `login.allow_keep_signed_in` defaults to `on`. When it is `off`, all new interactive sign-ins get the fixed 24-hour session. Existing sessions keep their original lifetimes.
 
 ## OIDC / OAuth 2.0
 
@@ -360,7 +366,7 @@ The sign-in screen is defined by the server. Every response carries `stateHandle
 - `POST /idp/idx/challenge` `{stateHandle, authenticator?: {id}}` picks a method; omitting `authenticator` shows the choice again.
 - `POST /idp/idx/cancel` restarts. `POST /api/v1/internal/device/nonce` returns `{nonce, expiresAt}`.
 - Offered methods are the admin policy `oidc:<WorkPass client id>` (`allowed_methods`) intersected with the account's enrolled passkeys. Unknown identifiers receive a deterministic, plausible answer (password always offered), so account existence is not observable. The password step is OPAQUE (`/api/opaque/*`) and never travels through these endpoints.
-- `GET /api/config/login` returns public sign-in configuration with `app`, `organization`, `login` and `fingerprint`. The `organization` object contains `name` and `logo`. The default name is `Solix Corporation`. The logo is a versioned same-origin path such as `/api/config/organization/logo?v=<content hash>`, or `null` if absent or its state cannot be read. The `fingerprint` object contains `publicKey`, `region` and `endpoint` when device assessment is available, or `null` otherwise.
+- `GET /api/config/login` returns public sign-in configuration with `app`, `organization`, `login` and `fingerprint`. The `organization` object contains `name` and `logo`. The default name is `Solix Corporation`. The logo is a versioned same-origin path such as `/api/config/organization/logo?v=<content hash>`, or `null` if absent or its state cannot be read. `login.passkey` and `login.keepSignedIn` are booleans indicating which options are allowed. The `fingerprint` object contains `publicKey`, `region` and `endpoint` when device assessment is available, or `null` otherwise.
 - Second-factor challenges (`stepUpChallenge` on login responses, 403 challenge bodies, `GET /api/security/step-up/challenge`) include a `ui` object with the screen copy, offered methods and messages.
 
 ### Organization logo

@@ -23,6 +23,7 @@ import { enforceSessionGeoBinding } from "../security/session-geo-binding";
 import { administratorMfaAllowed } from "../security/authorization";
 import { sessionChallengeBlocks, transferVerifiedStepUpChallenge } from "../security/step-up";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
+import { PASSKEY_LOGIN_PATH, rememberLogin } from "../auth/login-session";
 
 const auditEventTypes: Record<string, string> = {
   "POST /api/auth/sign-up/email": "identity.user.public_registration.denied",
@@ -138,8 +139,11 @@ async function lastAdminConflict(env: Env, path: string, targetUserId: string | 
 }
 
 export async function auditAuthRequest(request: Request, env: Env): Promise<Response> {
-  const auth = createAuth(env);
   const path = new URL(request.url).pathname;
+  const login = request.method === "POST" && isFingerprintRiskLogin(path);
+  const body = login ? await request.clone().json().catch(() => null) as { rememberMe?: unknown } | null : null;
+  const rememberMe = rememberLogin(env, body?.rememberMe);
+  const auth = createAuth(env, path === `/api/auth${PASSKEY_LOGIN_PATH}` && rememberMe);
   const eventType = auditEventTypes[`${request.method} ${path}`];
 
   // The phone-number plugin signs the caller in once a texted code matches.
@@ -230,7 +234,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     return denyPublicRegistration(request, env, auth, eventType!);
   }
 
-  if (request.method === "POST" && isFingerprintRiskLogin(path)) {
+  if (login) {
     let visitorDigest: string | null = null;
     const response = await handleFingerprintRiskLogin(
       request,
@@ -238,6 +242,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       auth,
       eventType ?? "authentication.login.success_or_failure",
       (digest) => { visitorDigest = digest; },
+      rememberMe,
     );
     if (response.ok) {
       try {

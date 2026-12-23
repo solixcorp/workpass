@@ -37,9 +37,9 @@ describe("current device in recent activity", () => {
       method: "POST", headers: { "User-Agent": userAgent }, body: { username: "activityadmin", password: PASSWORD },
     });
     expect(response.status).toBe(200);
-    const cookie = response.headers.getSetCookie().find((value) => value.split("=", 1)[0]!.endsWith("session_token"));
-    expect(cookie).toBeDefined();
-    return cookie!.split(";", 1)[0]!;
+    const cookies = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]!);
+    expect(cookies.some((value) => value.startsWith("better-auth.session_token="))).toBe(true);
+    return cookies.join("; ");
   }
 
   beforeAll(async () => {
@@ -77,7 +77,8 @@ describe("current device in recent activity", () => {
 
   test("stores only SHA-256 session hashes", async () => {
     for (const cookie of [cookieA, cookieB]) {
-      const token = decodeURIComponent(cookie.slice(cookie.indexOf("=") + 1)).split(".")[0]!;
+      const signedToken = cookie.split("; ").find((value) => value.startsWith("better-auth.session_token="))!;
+      const token = decodeURIComponent(signedToken.slice(signedToken.indexOf("=") + 1)).split(".")[0]!;
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
       const expected = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const row = await db.prepare("SELECT session_token_hash AS hash FROM login_history WHERE user_id = ? AND session_token_hash = ?").bind(userId, expected).first<{ hash: string }>();
