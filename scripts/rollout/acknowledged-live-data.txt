@@ -1,0 +1,20 @@
+# Live tables and columns that this tree's code does not contain, acknowledged by a person.
+# One entry per line:  name | reason | date (YYYY-MM-DD)
+# name is a table (login_method_limits) or a column (app_grant_events.visitor_digest).
+# `bun run rollout plan` and `run` refuse while production holds a table or column that is
+# neither created by code in src/ nor listed here. Acknowledging does not touch the data:
+# `compare` protects these tables and columns against loss like any other.
+account_activation_codes | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+account_security_requirements | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+invitation_places | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+invitation_user_applications | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+login_method_challenges | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+login_method_limits | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+login_method_sessions | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+mfa_disabled_methods | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+public_invitation_uses | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+public_invitations | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+user_required_security | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+account_activation_tokens.source_method | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+app_grant_events.session_token_hash | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19
+app_grant_events.visitor_digest | written by a production version (before 2026-12-18) whose source is in no commit; data retained; see the git note on a036064 | 2026-12-19

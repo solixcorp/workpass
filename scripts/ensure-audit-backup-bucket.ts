@@ -89,5 +89,8 @@ export async function main(
 
 // Invoked directly: `bun run scripts/ensure-audit-backup-bucket.ts`.
 if (import.meta.main) {
-  process.exit(await main());
+  const rollout = process.argv[2] === "--rollout";
+  process.exit(await main(DEFAULT_CONFIG_PATH, rollout
+    ? (args) => runWrangler([...args, "--config", DEFAULT_CONFIG_PATH, "--env-file", "/dev/null"])
+    : runWrangler));
 }
