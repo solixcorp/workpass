@@ -1,84 +1,261 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { KeyRoundIcon } from 'lucide-react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
-import { CopyField } from '@/features/admin/integration/parts'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { apiFetch } from '@/lib/api'
+import { formatDateTime } from '@/lib/format'
+import { ActionsHead, AddButton, AreaField, ChoiceField, FormDialog, NameCell, NameFields, RowControls, SwitchField, TextCell } from './connection-parts'
+import { connectorBody, errorText, syncSummaryText, type ConnectorDraft } from './connection-rules'
+import { ConnectDialog, ListState, SectionHeading } from './hub-parts'
+import { RadiusSection } from './radius-section'
+import { useFormSave, useItemActions } from './use-connections'
 
-type DirectoryConnector = { id: string; slug: string; name: string; kind: 'active_directory' | 'openldap'; allowed_domains: string; sync_groups: number; enabled: number }
-type RadiusClient = { id: string; name: string; nas_identifier: string; allowedIps: string[]; allowedGroupIds: string[]; requireOtp: boolean; enabled: boolean }
-const directoryPath = '/api/admin/directory-connectors'
-const radiusPath = '/api/admin/radius-clients'
-const list = (value: string) => [...new Set(value.split(/[\s,]+/).filter(Boolean))]
+/** The rows come as they are stored: lists as JSON text, switches as 0 and 1. */
+type Connector = {
+  id: string
+  slug: string
+  name: string
+  kind: ConnectorDraft['kind']
+  allowed_domains: string
+  sync_groups: number
+  enabled: number
+  last_heartbeat_at: string | null
+  last_sync_at: string | null
+  last_sync_summary: string | null
+}
 
+const connectorsPath = '/api/admin/directory-connectors'
+const connectorsKey = ['admin', 'integrations', 'directory-connectors'] as const
+const connectorPath = (connector: Connector) => `${connectorsPath}/${encodeURIComponent(connector.slug)}`
+const KINDS = [
+  { value: 'active_directory', label: 'Active Directory' },
+  { value: 'openldap', label: 'OpenLDAP' },
+] as const
+
+function domainsOf(connector: Connector): string[] {
+  try {
+    const value: unknown = JSON.parse(connector.allowed_domains)
+    return Array.isArray(value) ? value.filter((domain): domain is string => typeof domain === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** The company directory and the network gear that ask this system who somebody is. */
 export function DirectoryRadiusTab() {
-  const client = useQueryClient()
-  const directories = useQuery({ queryKey: ['admin', 'integrations', 'directory-connectors'], queryFn: () => apiFetch<{ connectors: DirectoryConnector[] }>(directoryPath) })
-  const radius = useQuery({ queryKey: ['admin', 'integrations', 'radius-clients'], queryFn: () => apiFetch<{ clients: RadiusClient[] }>(radiusPath) })
-  const [directoryEdit, setDirectoryEdit] = useState<DirectoryConnector | 'new' | null>(null)
-  const [radiusEdit, setRadiusEdit] = useState<RadiusClient | 'new' | null>(null)
-  const [deleteDirectory, setDeleteDirectory] = useState<string | null>(null)
-  const [deleteRadius, setDeleteRadius] = useState<string | null>(null)
-  const [oneTimeToken, setOneTimeToken] = useState('')
-  const refresh = () => Promise.all([client.invalidateQueries({ queryKey: ['admin', 'integrations', 'directory-connectors'] }), client.invalidateQueries({ queryKey: ['admin', 'integrations', 'radius-clients'] })])
-  const directoryToggle = useMutation({
-    mutationFn: (row: DirectoryConnector) => apiFetch(`${directoryPath}/${encodeURIComponent(row.slug)}/${row.enabled ? 'disable' : 'enable'}`, { method: 'POST' }),
-    onSuccess: () => toast.success('디렉터리 커넥터 상태를 바꿨어요.'), onError: () => toast.error('상태를 바꾸지 못했어요.'), onSettled: refresh,
-  })
-  const directoryDelete = useMutation({ mutationFn: (slug: string) => apiFetch(`${directoryPath}/${encodeURIComponent(slug)}`, { method: 'DELETE' }), onSuccess: () => { setDeleteDirectory(null); toast.success('디렉터리 커넥터를 삭제했어요.') }, onError: () => toast.error('먼저 비활성화한 뒤 삭제해 주세요.'), onSettled: refresh })
+  return (
+    <div className="flex flex-col gap-10">
+      <DirectorySection />
+      <RadiusSection />
+    </div>
+  )
+}
+
+function DirectorySection() {
+  const query = useQuery({ queryKey: connectorsKey, queryFn: () => apiFetch<{ connectors: Connector[] }>(connectorsPath) })
+  const connectors = query.data?.connectors ?? []
+  const [editing, setEditing] = useState<Connector | 'new' | null>(null)
+  const [rotating, setRotating] = useState<Connector | null>(null)
+  const [token, setToken] = useState<string | null>(null)
+  const actions = useItemActions<Connector>({ object: '디렉터리를', path: connectorPath, refresh: [connectorsKey] })
   const rotate = useMutation({
-    mutationFn: (slug: string) => apiFetch<{ agentToken: string }>(`${directoryPath}/${encodeURIComponent(slug)}/rotate-token`, { method: 'POST' }),
-    onSuccess: ({ agentToken }) => setOneTimeToken(agentToken), onError: () => toast.error('에이전트 토큰을 다시 발급하지 못했어요.'), onSettled: refresh,
+    mutationFn: (connector: Connector) => apiFetch<{ agentToken: string }>(`${connectorPath(connector)}/rotate-token`, { method: 'POST' }),
+    onSuccess: ({ agentToken }) => setToken(agentToken),
+    onError: (error) => toast.error(errorText(error, '토큰을 다시 발급하지 못했어요. 다시 시도해 주세요.')),
+    onSettled: () => setRotating(null),
   })
-  const radiusToggle = useMutation({ mutationFn: (row: RadiusClient) => apiFetch(`${radiusPath}/${row.id}/${row.enabled ? 'disable' : 'enable'}`, { method: 'POST' }), onSuccess: () => toast.success('RADIUS 클라이언트 상태를 바꿨어요.'), onError: () => toast.error('상태를 바꾸지 못했어요.'), onSettled: refresh })
-  const radiusDelete = useMutation({ mutationFn: (id: string) => apiFetch(`${radiusPath}/${id}`, { method: 'DELETE' }), onSuccess: () => { setDeleteRadius(null); toast.success('RADIUS 클라이언트를 삭제했어요.') }, onError: () => toast.error('먼저 비활성화한 뒤 삭제해 주세요.'), onSettled: refresh })
-  return <section className="flex flex-col gap-8">
-    <section className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div className="flex max-w-2xl flex-col gap-1"><h2 className="text-md font-semibold text-ink">AD / LDAP 디렉터리 커넥터</h2><p className="text-[13px] text-ink-2">디렉터리 에이전트가 사용자와 그룹을 동기화해요.</p></div><Button size="sm" onClick={() => setDirectoryEdit('new')}><PlusIcon data-icon="inline-start" />커넥터 추가</Button></div>
-      {directories.isPending ? <Skeleton className="h-40 w-full rounded-md" /> : directories.error ? <p className="text-sm text-destructive">커넥터 목록을 불러오지 못했어요.</p> : directories.data.connectors.length === 0 ? <p className="rounded-md border border-dashed p-6 text-sm text-ink-3">등록한 디렉터리 커넥터가 없어요.</p> : <div className="grid gap-4 lg:grid-cols-2">{directories.data.connectors.map(row => <Card key={row.id}><CardHeader><CardTitle>{row.name}</CardTitle><CardDescription className="font-mono">{row.slug}</CardDescription><CardAction className="flex gap-1"><Badge variant="secondary">{row.kind === 'active_directory' ? 'Active Directory' : 'OpenLDAP'}</Badge><Badge variant={row.enabled ? 'success' : 'outline'}>{row.enabled ? '사용 중' : '꺼짐'}</Badge></CardAction></CardHeader><CardContent><p className="text-sm text-ink-2">허용 도메인: {JSON.parse(row.allowed_domains || '[]').join(', ') || '제한 없음'}</p><p className="mt-2 text-sm text-ink-2">그룹 동기화: {row.sync_groups ? '사용' : '사용 안 함'}</p></CardContent><CardFooter className="gap-2"><Button size="sm" variant="outline" onClick={() => directoryToggle.mutate(row)}>{row.enabled ? '비활성화' : '활성화'}</Button><Button size="sm" variant="ghost" onClick={() => setDirectoryEdit(row)}>수정</Button><Button size="sm" variant="ghost" onClick={() => rotate.mutate(row.slug)}>토큰 다시 발급</Button><Button size="sm" variant="destructive-ghost" disabled={!!row.enabled} onClick={() => setDeleteDirectory(row.slug)}>삭제</Button></CardFooter></Card>)}</div>}
-    </section>
-    <section className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div className="flex max-w-2xl flex-col gap-1"><h2 className="text-md font-semibold text-ink">RADIUS 클라이언트 (VPN · Wi-Fi)</h2><p className="text-[13px] text-ink-2">VPN과 Wi-Fi 장비의 NAS 식별자, 허용 IP와 추가 인증을 관리해요.</p></div><Button size="sm" onClick={() => setRadiusEdit('new')}><PlusIcon data-icon="inline-start" />클라이언트 추가</Button></div>
-      {radius.isPending ? <Skeleton className="h-40 w-full rounded-md" /> : radius.error ? <p className="text-sm text-destructive">RADIUS 목록을 불러오지 못했어요.</p> : radius.data.clients.length === 0 ? <p className="rounded-md border border-dashed p-6 text-sm text-ink-3">등록한 RADIUS 클라이언트가 없어요.</p> : <div className="grid gap-4 lg:grid-cols-2">{radius.data.clients.map(row => <Card key={row.id}><CardHeader><CardTitle>{row.name}</CardTitle><CardDescription className="font-mono">{row.nas_identifier}</CardDescription><CardAction><Badge variant={row.enabled ? 'success' : 'outline'}>{row.enabled ? '사용 중' : '꺼짐'}</Badge></CardAction></CardHeader><CardContent className="flex flex-wrap gap-2"><Badge variant="secondary">{row.requireOtp ? 'OTP 필수' : 'OTP 선택 안 함'}</Badge><Badge variant="outline">허용 IP {row.allowedIps.length || '전체'}</Badge><Badge variant="outline">허용 그룹 {row.allowedGroupIds.length || '전체'}</Badge></CardContent><CardFooter className="gap-2"><Button size="sm" variant="outline" onClick={() => radiusToggle.mutate(row)}>{row.enabled ? '비활성화' : '활성화'}</Button><Button size="sm" variant="ghost" onClick={() => setRadiusEdit(row)}>수정</Button><Button size="sm" variant="destructive-ghost" disabled={row.enabled} onClick={() => setDeleteRadius(row.id)}>삭제</Button></CardFooter></Card>)}</div>}
-    </section>
-    {directoryEdit && <DirectoryDialog existing={directoryEdit === 'new' ? undefined : directoryEdit} onClose={() => setDirectoryEdit(null)} onSaved={refresh} onToken={setOneTimeToken} />}
-    {radiusEdit && <RadiusDialog existing={radiusEdit === 'new' ? undefined : radiusEdit} onClose={() => setRadiusEdit(null)} onSaved={refresh} />}
-    <ConfirmDialog open={!!deleteDirectory} title="디렉터리 커넥터를 삭제할까요?" description="비활성화된 커넥터만 삭제할 수 있어요. 연결 정보와 동기화 연결이 함께 삭제돼요." confirmLabel="삭제" pending={directoryDelete.isPending} onCancel={() => setDeleteDirectory(null)} onConfirm={() => deleteDirectory && directoryDelete.mutate(deleteDirectory)} />
-    <ConfirmDialog open={!!deleteRadius} title="RADIUS 클라이언트를 삭제할까요?" description="먼저 비활성화한 클라이언트만 삭제할 수 있어요." confirmLabel="삭제" pending={radiusDelete.isPending} onCancel={() => setDeleteRadius(null)} onConfirm={() => deleteRadius && radiusDelete.mutate(deleteRadius)} />
-    <Dialog open={!!oneTimeToken} onOpenChange={open => !open && setOneTimeToken('')}><DialogContent><DialogHeader><DialogTitle>에이전트 토큰을 안전하게 저장해 주세요</DialogTitle><DialogDescription>토큰은 지금 한 번만 표시돼요. 에이전트 설정에 복사해 주세요.</DialogDescription></DialogHeader><CopyField label="에이전트 토큰" value={oneTimeToken} /><DialogFooter><Button onClick={() => setOneTimeToken('')}>완료</Button></DialogFooter></DialogContent></Dialog>
-  </section>
+  const add = <AddButton onClick={() => setEditing('new')}>디렉터리 추가</AddButton>
+
+  return (
+    <>
+      <section className="flex flex-col gap-4">
+        <SectionHeading
+          title="사내 디렉터리 (AD · LDAP)"
+          description="사내에서 실행하는 에이전트가 디렉터리의 사용자와 그룹을 이 시스템으로 보내요. 디렉터리 비밀번호는 옮기지 않아요."
+          action={connectors.length ? add : null}
+        />
+        <ListState
+          query={query}
+          failed="디렉터리 목록을 불러오지 못했어요."
+          empty={connectors.length === 0}
+          emptyTitle="연결한 디렉터리가 없어요"
+          emptyDescription="디렉터리를 추가하면 에이전트에 넣을 토큰을 받을 수 있어요."
+          emptyAction={add}
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>디렉터리</TableHead>
+                <TableHead>종류</TableHead>
+                <TableHead>마지막 동기화</TableHead>
+                <ActionsHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {connectors.map((connector) => (
+                <TableRow key={connector.id}>
+                  <NameCell name={connector.name} enabled={connector.enabled === 1} detail={connector.slug} />
+                  <TextCell>{KINDS.find((kind) => kind.value === connector.kind)?.label}</TextCell>
+                  <LastSync connector={connector} />
+                  <RowControls
+                    name={connector.name}
+                    enabled={connector.enabled === 1}
+                    pending={actions.pending}
+                    onToggle={(enabled) => actions.toggle(connector, enabled)}
+                    onEdit={() => setEditing(connector)}
+                    onDelete={() => actions.askDelete(connector)}
+                    menu={[{ label: '에이전트 토큰 다시 발급', icon: <KeyRoundIcon />, onSelect: () => setRotating(connector) }]}
+                  />
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </ListState>
+      </section>
+
+      {editing ? (
+        <ConnectorDialog
+          existing={editing === 'new' ? undefined : editing}
+          taken={connectors.map((connector) => connector.slug)}
+          onClose={() => setEditing(null)}
+          onSaved={async ({ agentToken }) => {
+            await actions.reload()
+            setEditing(null)
+            if (agentToken) setToken(agentToken)
+          }}
+        />
+      ) : null}
+      {rotating ? (
+        <ConfirmDialog
+          open
+          title={`${rotating.name}의 에이전트 토큰을 다시 발급할까요?`}
+          description="지금 쓰는 토큰은 바로 못 쓰게 돼요. 에이전트에 새 토큰을 넣을 때까지 동기화가 멈춰요."
+          confirmLabel="다시 발급"
+          pending={rotate.isPending}
+          onCancel={() => setRotating(null)}
+          onConfirm={() => rotate.mutate(rotating)}
+        />
+      ) : null}
+      {token ? (
+        <ConnectDialog
+          once
+          title="에이전트 토큰을 저장해 주세요"
+          description="이 창을 닫으면 토큰을 다시 볼 수 없어요. 잃어버리면 다시 발급해야 해요."
+          fields={[
+            { label: '에이전트 토큰', value: token, hint: '에이전트의 DIRECTORY_AGENT_TOKEN 환경 변수에 넣어 주세요.' },
+            { label: '서버 주소', value: window.location.origin, hint: '에이전트를 실행할 때 LDIF 파일 이름 뒤에 넣어 주세요.' },
+          ]}
+          onClose={() => setToken(null)}
+        />
+      ) : null}
+      {actions.deleting ? (
+        <ConfirmDialog
+          open
+          title={`${actions.deleting.name} 디렉터리를 삭제할까요?`}
+          description="에이전트 토큰과 디렉터리 사용자의 연결 정보가 지워져요. 이미 만든 사용자 계정은 그대로 남아요."
+          confirmLabel="삭제"
+          pending={actions.removing}
+          onCancel={() => actions.askDelete(null)}
+          onConfirm={actions.remove}
+        />
+      ) : null}
+    </>
+  )
 }
 
-function DirectoryDialog({ existing, onClose, onSaved, onToken }: { existing?: DirectoryConnector; onClose: () => void; onSaved: () => Promise<unknown>; onToken: (token: string) => void }) {
-  const [name, setName] = useState(existing?.name ?? '')
-  const [slug, setSlug] = useState(existing?.slug ?? '')
-  const [kind, setKind] = useState<DirectoryConnector['kind']>(existing?.kind ?? 'active_directory')
-  const [domains, setDomains] = useState(existing ? JSON.parse(existing.allowed_domains || '[]').join(', ') as string : '')
-  const [syncGroups, setSyncGroups] = useState(existing ? existing.sync_groups === 1 : true)
-  const save = useMutation({ mutationFn: () => apiFetch<{ agentToken?: string }>(existing ? `${directoryPath}/${encodeURIComponent(existing.slug)}` : directoryPath, { method: existing ? 'PUT' : 'POST', body: JSON.stringify(existing ? { name, allowedDomains: list(domains), syncGroups } : { name, slug, kind, allowedDomains: list(domains), syncGroups }) }), onSuccess: async result => { await onSaved(); onClose(); if (result.agentToken) onToken(result.agentToken); toast.success('디렉터리 커넥터를 저장했어요.') }, onError: () => toast.error('입력한 값을 확인해 주세요.') })
-  function submit(event: FormEvent) { event.preventDefault(); save.mutate() }
-  return <Dialog open onOpenChange={open => !open && !save.isPending && onClose()}><DialogContent><DialogHeader><DialogTitle>디렉터리 커넥터 {existing ? '수정' : '추가'}</DialogTitle><DialogDescription>디렉터리와 동기화할 도메인과 그룹을 정해요.</DialogDescription></DialogHeader><form onSubmit={submit} className="flex flex-col gap-4"><FieldGroup><Field><FieldLabel htmlFor="dir-name">이름</FieldLabel><Input id="dir-name" required value={name} onChange={event => setName(event.target.value)} /></Field>{!existing && <><Field><FieldLabel htmlFor="dir-slug">식별자</FieldLabel><Input id="dir-slug" required pattern="[a-z0-9][a-z0-9-]{0,63}" value={slug} onChange={event => setSlug(event.target.value)} /></Field><Field><FieldLabel htmlFor="dir-kind">종류</FieldLabel><Select value={kind} onValueChange={value => setKind(value as DirectoryConnector['kind'])}><SelectTrigger id="dir-kind"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="active_directory">Active Directory</SelectItem><SelectItem value="openldap">OpenLDAP</SelectItem></SelectGroup></SelectContent></Select></Field></>}<Field><FieldLabel htmlFor="dir-domains">허용 이메일 도메인</FieldLabel><Textarea id="dir-domains" value={domains} onChange={event => setDomains(event.target.value)} placeholder="example.com, partner.example" /></Field><Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="dir-groups">그룹 동기화</FieldLabel><FieldDescription>커넥터가 관리하는 그룹 구성원을 동기화해요.</FieldDescription></FieldContent><Switch id="dir-groups" checked={syncGroups} onCheckedChange={setSyncGroups} /></Field></FieldGroup><DialogFooter><Button type="button" variant="outline" onClick={onClose}>취소</Button><Button disabled={save.isPending}>{existing ? '저장' : '추가'}</Button></DialogFooter></form></DialogContent></Dialog>
+function LastSync({ connector }: { connector: Connector }) {
+  const seen = connector.last_heartbeat_at
+  if (!connector.last_sync_at && !seen) return <TextCell>아직 없어요</TextCell>
+  return (
+    <TableCell className="text-ink-2">
+      <div className="flex max-w-64 flex-col">
+        <span className="tabular-nums">{connector.last_sync_at ? formatDateTime(connector.last_sync_at) : '아직 없어요'}</span>
+        <span className="truncate text-xs text-ink-3" title={syncSummaryText(connector.last_sync_summary) ?? undefined}>
+          {syncSummaryText(connector.last_sync_summary) ?? (seen ? `에이전트 연결 ${formatDateTime(seen)}` : null)}
+        </span>
+      </div>
+    </TableCell>
+  )
 }
 
-function RadiusDialog({ existing, onClose, onSaved }: { existing?: RadiusClient; onClose: () => void; onSaved: () => Promise<unknown> }) {
-  const [name, setName] = useState(existing?.name ?? '')
-  const [nas, setNas] = useState(existing?.nas_identifier ?? '')
-  const [secret, setSecret] = useState('')
-  const [ips, setIps] = useState(existing?.allowedIps.join(', ') ?? '')
-  const [groups, setGroups] = useState(existing?.allowedGroupIds.join(', ') ?? '')
-  const [requireOtp, setRequireOtp] = useState(existing?.requireOtp ?? true)
-  const save = useMutation({ mutationFn: () => apiFetch<{ sharedSecret?: string }>(existing ? `${radiusPath}/${existing.id}` : radiusPath, { method: existing ? 'PUT' : 'POST', body: JSON.stringify({ name, nasIdentifier: nas, ...(secret ? { sharedSecret: secret } : {}), allowedIps: list(ips), allowedGroupIds: list(groups), requireOtp }) }), onSuccess: async result => { await onSaved(); onClose(); if (result.sharedSecret) toast.success(`클라이언트를 만들었어요. 발급된 비밀키: ${result.sharedSecret}`); else toast.success('RADIUS 클라이언트를 저장했어요.') }, onError: () => toast.error('입력한 값을 확인해 주세요.') })
-  function submit(event: FormEvent) { event.preventDefault(); save.mutate() }
-  return <Dialog open onOpenChange={open => !open && !save.isPending && onClose()}><DialogContent><DialogHeader><DialogTitle>RADIUS 클라이언트 {existing ? '수정' : '추가'}</DialogTitle><DialogDescription>NAS 식별자와 인증 정책을 설정해요. 비밀키를 비우면 기존 값이 유지돼요.</DialogDescription></DialogHeader><form onSubmit={submit} className="flex flex-col gap-4"><FieldGroup><Field><FieldLabel htmlFor="radius-name">이름</FieldLabel><Input id="radius-name" required value={name} onChange={event => setName(event.target.value)} /></Field><Field><FieldLabel htmlFor="radius-nas">NAS Identifier</FieldLabel><Input id="radius-nas" required pattern="[\w.-]{1,128}" value={nas} onChange={event => setNas(event.target.value)} /></Field><Field><FieldLabel htmlFor="radius-secret">Shared Secret</FieldLabel><Input id="radius-secret" type="password" autoComplete="new-password" required={!existing} minLength={16} maxLength={512} value={secret} onChange={event => setSecret(event.target.value)} placeholder={existing ? '비워 두면 기존 비밀키를 유지해요' : '16자 이상 입력해요'} /></Field><Field><FieldLabel htmlFor="radius-ips">허용 IP</FieldLabel><Textarea id="radius-ips" value={ips} onChange={event => setIps(event.target.value)} placeholder="192.0.2.10, 192.0.2.0/24" /><FieldDescription>쉼표나 줄바꿈으로 구분해요.</FieldDescription></Field><Field><FieldLabel htmlFor="radius-groups">허용 그룹 ID</FieldLabel><Textarea id="radius-groups" value={groups} onChange={event => setGroups(event.target.value)} /></Field><Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="radius-otp">OTP 인증 요구</FieldLabel><FieldDescription>등록된 HOTP 또는 인증 앱 코드도 확인해요.</FieldDescription></FieldContent><Switch id="radius-otp" checked={requireOtp} onCheckedChange={setRequireOtp} /></Field></FieldGroup><DialogFooter><Button type="button" variant="outline" onClick={onClose}>취소</Button><Button disabled={save.isPending}>저장</Button></DialogFooter></form></DialogContent></Dialog>
+function ConnectorDialog({
+  existing,
+  taken,
+  onClose,
+  onSaved,
+}: {
+  existing?: Connector
+  taken: string[]
+  onClose: () => void
+  onSaved: (result: { agentToken?: string }) => unknown
+}) {
+  const [draft, setDraft] = useState<ConnectorDraft>({
+    name: existing?.name ?? '',
+    slug: existing?.slug ?? '',
+    kind: existing?.kind ?? 'active_directory',
+    domains: existing ? domainsOf(existing).join(', ') : '',
+    syncGroups: existing ? existing.sync_groups === 1 : true,
+  })
+  const change = (fields: Partial<ConnectorDraft>) => setDraft((current) => ({ ...current, ...fields }))
+  const save = useFormSave<{ agentToken?: string }>({
+    path: existing ? connectorPath(existing) : connectorsPath,
+    method: existing ? 'PUT' : 'POST',
+    done: existing ? '디렉터리를 저장했어요.' : '디렉터리를 추가했어요.',
+    fallback: '디렉터리를 저장하지 못했어요. 다시 시도해 주세요.',
+    known: { 'Invalid connector': '디렉터리를 저장하지 못했어요. 입력한 값을 다시 확인해 주세요.' },
+    onSaved,
+  })
+  const { failure } = save
+
+  return (
+    <FormDialog
+      title={existing ? `${existing.name} 편집` : '디렉터리 추가'}
+      description={existing ? '저장하면 다음 동기화부터 적용돼요.' : '추가하면 바로 켜지고, 에이전트에 넣을 토큰을 한 번 보여 드려요.'}
+      pending={save.pending}
+      failure={failure}
+      submitLabel={existing ? '저장' : '추가'}
+      onSubmit={() => save.submit(connectorBody(draft, !!existing, taken))}
+      onClose={onClose}
+    >
+      <NameFields
+        prefix="dir"
+        name={draft.name}
+        slug={draft.slug}
+        editing={!!existing}
+        slugHint="감사 로그와 설정에서 이 디렉터리를 가리키는 이름이에요. 만든 뒤에는 바꿀 수 없어요."
+        placeholder="본사 AD"
+        slugPlaceholder="hq-ad"
+        failure={failure}
+        onChange={change}
+      />
+      <ChoiceField
+        id="dir-kind"
+        label="종류"
+        description={existing ? '만든 뒤에는 바꿀 수 없어요.' : undefined}
+        failure={failure}
+        value={draft.kind}
+        options={KINDS}
+        disabled={!!existing}
+        onChange={(kind) => change({ kind })}
+      />
+      <AreaField
+        id="dir-domains"
+        label="이메일 도메인"
+        description="다른 도메인의 사용자가 섞여 있으면 그 묶음은 받지 않아요. 비워 두면 제한하지 않아요."
+        failure={failure}
+        placeholder="example.com"
+        value={draft.domains}
+        onChange={(domains) => change({ domains })}
+      />
+      <SwitchField
+        id="dir-groups"
+        label="그룹도 동기화"
+        description="디렉터리의 그룹과 구성원을 이 시스템의 그룹으로 옮겨요."
+        checked={draft.syncGroups}
+        onChange={(syncGroups) => change({ syncGroups })}
+      />
+    </FormDialog>
+  )
 }
