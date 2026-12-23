@@ -9,6 +9,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { apiFetch } from '@/lib/api'
 import { eventLabel } from '@/lib/audit-labels'
 import { formatDateTime } from '@/lib/format'
+import { canViewAdminNavPath } from '@/lib/admin-roles'
+import { sessionQuery } from '@/lib/queries'
 
 type Overview = {
   counts: { users: number; activeUsers: number; groups: number; apps: number; enabledApps: number }
@@ -41,16 +43,21 @@ function Card({ title, to, children }: { title: string; to?: string; children: R
   )
 }
 
-function Tile({ label, value, sub, to }: { label: string; value: number; sub?: string; to: string }) {
-  return (
-    <Link
-      to={to}
-      className="flex flex-col gap-1 rounded-lg border p-5 transition-colors hover:border-border-strong hover:bg-tint"
-    >
+/** A count; it leads to its page when the signed-in role can open that. */
+function Tile({ label, value, sub, to }: { label: string; value: number; sub?: string; to?: string }) {
+  const body = (
+    <>
       <span className="text-[13px] text-ink-2">{label}</span>
       <span className="text-2xl font-semibold tracking-[-0.01em] text-ink tabular-nums">{value.toLocaleString('ko-KR')}</span>
       {sub ? <span className="text-xs text-ink-3 tabular-nums">{sub}</span> : null}
+    </>
+  )
+  return to ? (
+    <Link to={to} className="flex flex-col gap-1 rounded-lg border p-5 transition-colors hover:border-border-strong hover:bg-tint">
+      {body}
     </Link>
+  ) : (
+    <div className="flex flex-col gap-1 rounded-lg border p-5">{body}</div>
   )
 }
 
@@ -90,6 +97,9 @@ const THREATS: Array<{ key: keyof Overview['security']['threats']; label: string
 ]
 
 export function AdminOverviewPage() {
+  const { data: session } = useQuery(sessionQuery)
+  /** The address when this role can open it, so nothing here leads to a page that sends it back. */
+  const reach = (path: string) => (canViewAdminNavPath(session, path) ? path : undefined)
   const { data, isPending, error } = useQuery({
     queryKey: ['admin', 'overview'],
     queryFn: () => apiFetch<Overview>('/api/admin/overview'),
@@ -121,7 +131,8 @@ export function AdminOverviewPage() {
     )
   }
 
-  const { counts, services, tasks, changes, security } = data
+  const { counts, services, changes, security } = data
+  const tasks = data.tasks.filter((task) => reach(task.to))
   const percent = security.activeUsers ? Math.round((security.protectedUsers / security.activeUsers) * 100) : 0
   const totalThreats = Object.values(security.threats).reduce((sum, n) => sum + n, 0)
 
@@ -131,9 +142,9 @@ export function AdminOverviewPage() {
 
       <div className="flex flex-col gap-4">
         <div className="grid gap-4 md:grid-cols-3">
-          <Tile label="사용자" value={counts.users} sub={`활성 ${counts.activeUsers.toLocaleString('ko-KR')}명`} to="/admin/users" />
-          <Tile label="그룹" value={counts.groups} to="/admin/groups" />
-          <Tile label="앱" value={counts.apps} sub={`켜짐 ${counts.enabledApps}개`} to="/admin/applications" />
+          <Tile label="사용자" value={counts.users} sub={`활성 ${counts.activeUsers.toLocaleString('ko-KR')}명`} to={reach('/admin/users')} />
+          <Tile label="그룹" value={counts.groups} to={reach('/admin/groups')} />
+          <Tile label="앱" value={counts.apps} sub={`켜짐 ${counts.enabledApps}개`} to={reach('/admin/applications')} />
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
@@ -168,7 +179,7 @@ export function AdminOverviewPage() {
             )}
           </Card>
 
-          <Card title="조직 변경" to="/admin/audit">
+          <Card title="조직 변경" to={reach('/admin/audit')}>
             {changes.length === 0 ? (
               <p className="py-4 text-center text-sm text-ink-2">최근 변경이 없어요.</p>
             ) : (
@@ -186,7 +197,7 @@ export function AdminOverviewPage() {
             )}
           </Card>
 
-          <Card title="보안 모니터링" to="/admin/reports">
+          <Card title="보안 모니터링" to={reach('/admin/reports')}>
             <div className="flex items-center gap-5">
               <Ring percent={percent} />
               <div className="flex flex-col gap-1">

@@ -3,7 +3,7 @@ import { LogOutIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { PickAllHead, PickRow, TargetList, usePrunePicks } from '@/components/pick'
+import { TargetList, usePrunePicks } from '@/components/pick'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -13,6 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
+import { ListPickHead, ListRow } from '../pickable'
+import { serverText } from '../people-data'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
 
 type AppSession = { clientId: string; slug: string | null; applicationName: string; activeTokens: number; lastIssuedAt: string | null; backchannelLogout: boolean }
@@ -20,8 +22,8 @@ type RevokeResult = { revokedTokens: number; apps: Array<{ clientId: string; app
 
 const STATUS = { sent: '앱에 알림', failed: '알림 실패', not_supported: '앱에 알릴 수 없음' } as const
 
-/** The apps that hold sign-in tokens for this person, and a way to sign them out of those apps. */
-export function AppSessions({ id }: { id: string }) {
+/** The apps that hold sign-in tokens for this person, and (with `canEnd`) a way to sign them out of those apps. */
+export function AppSessions({ id, canEnd }: { id: string; canEnd: boolean }) {
   const queryClient = useQueryClient()
   const query = useUserData<{ apps: AppSession[] }>(id, 'app-sessions')
   const [target, setTarget] = useState<AppSession | 'all' | null>(null)
@@ -35,9 +37,9 @@ export function AppSessions({ id }: { id: string }) {
       toast.success('앱 로그인 상태를 끝냈어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'users', 'detail', id] })
     },
-    onError: () => {
+    onError: (cause: unknown) => {
       setTarget(null)
-      toast.error('처리하지 못했어요.')
+      toast.error(serverText(cause, '앱에서 로그아웃하지 못했어요.'))
     },
   })
 
@@ -46,7 +48,7 @@ export function AppSessions({ id }: { id: string }) {
   const [bulkOpen, setBulkOpen] = useState(false)
   const loaded = query.data?.apps
   const ids = (loaded ?? []).map((app) => app.clientId)
-  useSelectAll(() => ids)
+  useSelectAll(() => (canEnd ? ids : []))
   usePrunePicks(loaded ? ids : undefined)
   useEffect(() => clearPicks, [])
   const chosen = (loaded ?? []).filter((app) => picks.has(app.clientId))
@@ -85,12 +87,18 @@ export function AppSessions({ id }: { id: string }) {
   return (
     <Panel
       title="앱 로그인 상태"
-      description="앱이 이 사용자의 이름으로 받아 둔 토큰이에요. 끝내면 토큰이 폐기되고, 앱이 로그아웃 주소를 등록해 두었다면 앱에도 알려요. SAML 앱은 앱 쪽 세션을 끝낼 방법이 없어요."
+      description={
+        canEnd
+          ? '앱이 이 사용자의 이름으로 받아 둔 토큰이에요. 끝내면 토큰이 폐기되고, 앱이 로그아웃 주소를 등록해 두었다면 앱에도 알려요. SAML 앱은 앱 쪽 세션을 끝낼 방법이 없어요.'
+          : '앱이 이 사용자의 이름으로 받아 둔 토큰이에요.'
+      }
       action={
-        <Button variant="destructive-ghost" size="sm" disabled={apps.length === 0 || busy} onClick={() => setTarget('all')}>
-          <LogOutIcon data-icon="inline-start" />
-          모든 앱에서 로그아웃
-        </Button>
+        canEnd && apps.length ? (
+          <Button variant="destructive-ghost" size="sm" disabled={busy} onClick={() => setTarget('all')}>
+            <LogOutIcon data-icon="inline-start" />
+            모든 앱에서 로그아웃
+          </Button>
+        ) : undefined
       }
     >
       {apps.length === 0 ? (
@@ -99,27 +107,29 @@ export function AppSessions({ id }: { id: string }) {
         <Table>
           <TableHeader>
             <TableRow>
-              <PickAllHead ids={ids} label="앱 모두 선택" />
+              <ListPickHead pickable={canEnd} ids={ids} label="앱 모두 선택" />
               <TableHead>앱</TableHead>
               <TableHead>유효한 토큰</TableHead>
               <TableHead>마지막 발급</TableHead>
               <TableHead>앱에 알림</TableHead>
-              <TableHead className="w-28" />
+              {canEnd ? <TableHead className="w-28" /> : null}
             </TableRow>
           </TableHeader>
           <TableBody>
             {apps.map((app) => (
-              <PickRow key={app.clientId} id={app.clientId} label={app.applicationName}>
+              <ListRow key={app.clientId} pickable={canEnd} id={app.clientId} label={app.applicationName}>
                 <TableCell className="font-medium">{app.applicationName}</TableCell>
                 <TableCell className="tabular-nums">{app.activeTokens}</TableCell>
                 <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{app.lastIssuedAt ? formatDateTime(app.lastIssuedAt) : '—'}</TableCell>
                 <TableCell>{app.backchannelLogout ? <Badge variant="secondary">가능</Badge> : <Badge variant="outline">없음</Badge>}</TableCell>
-                <TableCell className="text-right">
-                  <Button variant="destructive-ghost" size="sm" disabled={busy} onClick={() => setTarget(app)}>
-                    로그아웃
-                  </Button>
-                </TableCell>
-              </PickRow>
+                {canEnd ? (
+                  <TableCell className="text-right">
+                    <Button variant="destructive-ghost" size="sm" disabled={busy} onClick={() => setTarget(app)}>
+                      로그아웃
+                    </Button>
+                  </TableCell>
+                ) : null}
+              </ListRow>
             ))}
           </TableBody>
         </Table>

@@ -6,7 +6,6 @@ import { PageHeader } from '@/components/page'
 import { Paginator } from '@/components/paginator'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -30,11 +29,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { UserActions } from './user-actions'
 import { UsersBulkBar } from './users-bulk-bar'
 import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
-import { useSelectAll } from '@/lib/selection'
 import { UserAppsDialog, type ActivityUser } from './user-apps-dialog'
 import { UserMfaDialog, type MfaUser } from './user-mfa-dialog'
 import {
@@ -50,9 +49,12 @@ import { authClient } from '@/lib/auth-client'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { formatDateTime } from '@/lib/format'
-
-import { isSuperAdmin } from '@/lib/admin-roles'
+import { clearPicks, useSelectAll } from '@/lib/selection'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import { DelegatedAdminsSection } from './delegated-admins-section'
+import { serverText, useUrlValue } from './people-data'
+import { PeopleFinder } from './people-finder'
+import { RoleBadges, StateBadge } from './user-badges'
 
 const PAGE_SIZE = 25
 
@@ -66,9 +68,30 @@ type AdminUser = {
   createdAt: string | Date
 }
 
+/**
+ * People. The full administrator gets the whole list and the administrators' tab; an auditor or helpdesk
+ * administrator, whom the server gives no list, gets a way in through the groups.
+ */
 export function UsersPage() {
+  const { superAdmin, can } = useAdminAccess()
+  if (superAdmin) return <UserDirectory />
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader
+        title="사용자"
+        description={can('POST', '/api/admin/users/id/mfa/reset') ? '로그인과 2차 인증을 도와줄 사용자를 찾아요.' : '계정 상태와 로그인 기록을 확인할 사용자를 찾아요.'}
+      />
+      <PeopleFinder />
+    </div>
+  )
+}
+
+function UserDirectory() {
   const queryClient = useQueryClient()
   const { data: session } = useQuery(sessionQuery)
+  const [tab, setTab] = useUrlValue('tab')
+  const view = tab === 'admins' ? 'admins' : 'users'
+  const [assignOpen, setAssignOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [mfaUser, setMfaUser] = useState<MfaUser | null>(null)
   const [appsUser, setAppsUser] = useState<ActivityUser | null>(null)
@@ -101,7 +124,7 @@ export function UsersPage() {
   const users = data?.users ?? []
   const total = data?.total ?? 0
   const ids = users.map((user) => user.id)
-  useSelectAll(() => ids)
+  useSelectAll(() => (view === 'users' ? ids : []))
   usePrunePicks(data ? ids : undefined)
 
   return (
@@ -109,14 +132,32 @@ export function UsersPage() {
       <PageHeader
         title="사용자"
         description="계정을 추가하고 상태, 권한, 로그인 수단을 관리해요."
-        actions={isSuperAdmin(session) ? (
-          <Button onClick={() => setCreateOpen(true)}>
-            <PlusIcon data-icon="inline-start" />사용자 추가
-          </Button>
-        ) : undefined}
+        actions={
+          view === 'admins' ? (
+            <Button onClick={() => setAssignOpen(true)}>
+              <PlusIcon data-icon="inline-start" />관리자 추가
+            </Button>
+          ) : (
+            <Button onClick={() => setCreateOpen(true)}>
+              <PlusIcon data-icon="inline-start" />사용자 추가
+            </Button>
+          )
+        }
       />
 
-      <div className="flex flex-col gap-4">
+      <Tabs
+        value={view}
+        onValueChange={(next) => {
+          clearPicks()
+          setTab(next === 'admins' ? 'admins' : undefined)
+        }}
+        className="gap-6"
+      >
+        <TabsList>
+          <TabsTrigger value="users">모든 사용자</TabsTrigger>
+          <TabsTrigger value="admins">관리자</TabsTrigger>
+        </TabsList>
+        <TabsContent value="users" className="flex flex-col gap-4">
         <form
           className="flex w-full max-w-md items-center gap-2"
           onSubmit={(event) => {
@@ -152,7 +193,7 @@ export function UsersPage() {
         ) : users.length === 0 ? (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>사용자가 없어요</EmptyTitle>
+              <EmptyTitle>찾는 사용자가 없어요</EmptyTitle>
               <EmptyDescription>검색어를 바꿔 보세요.</EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -189,18 +230,10 @@ export function UsersPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      {user.role?.split(',').includes('admin') ? (
-                        <Badge>관리자</Badge>
-                      ) : (
-                        <Badge variant="outline">사용자</Badge>
-                      )}
+                      <RoleBadges role={user.role} />
                     </TableCell>
                     <TableCell>
-                      {user.banned ? (
-                        <Badge variant="destructive">비활성</Badge>
-                      ) : (
-                        <Badge variant="secondary">활성</Badge>
-                      )}
+                      <StateBadge active={!user.banned} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">
                       {formatDateTime(user.createdAt)}
@@ -247,8 +280,11 @@ export function UsersPage() {
             <Paginator page={page + 1} pageSize={PAGE_SIZE} total={total} onPage={(next) => setPage(next - 1)} />
           </>
         )}
-      </div>
-      {isSuperAdmin(session) ? <DelegatedAdminsSection /> : null}
+        </TabsContent>
+        <TabsContent value="admins">
+          <DelegatedAdminsSection assignOpen={assignOpen} onAssignOpenChange={setAssignOpen} />
+        </TabsContent>
+      </Tabs>
       <UsersBulkBar users={users} currentUserId={session?.user.id} />
       <UserMfaDialog user={mfaUser} onClose={() => setMfaUser(null)} />
       <UserAppsDialog user={appsUser} onClose={() => setAppsUser(null)} />
@@ -295,7 +331,7 @@ function CreateUserDialog({
       onOpenChange(false)
       onCreated({ email: result.user.email, outcome: result.activation })
     },
-    onError: (failure: Error) => setError(failure.message),
+    onError: (failure: Error) => setError(serverText(failure, '사용자를 추가하지 못했어요. 잠시 후 다시 시도하세요.')),
   })
 
   function submit(event: FormEvent<HTMLFormElement>) {

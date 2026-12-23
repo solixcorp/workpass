@@ -17,7 +17,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
+import { serverText } from './people-data'
 
 export type AttributeTarget = { type: 'user' | 'group' | 'account'; id: string; label: string }
 
@@ -109,7 +110,7 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
       await queryClient.invalidateQueries({ queryKey: key })
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
+    onError: (cause: unknown) => setFailure(serverText(cause, '저장하지 못했어요. 이름과 값을 확인하고 다시 시도하세요.')),
   })
 
   function update(index: number, patch: Partial<Row>) {
@@ -153,18 +154,21 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
           <form id="attributes" onSubmit={submit} noValidate className="flex max-h-[55vh] flex-col gap-2 overflow-y-auto pr-1">
             {rows.length === 0 ? <p className="text-sm text-ink-2">속성이 없어요.</p> : null}
             {rows.map((row, index) => (
-              <div key={index} className="flex items-center gap-2">
+              <div
+                key={index}
+                className="grid grid-cols-[minmax(0,1fr)_7rem] items-center gap-2 border-b pb-3 sm:grid-cols-[10rem_7rem_minmax(0,1fr)_auto] sm:border-0 sm:pb-0"
+              >
                 <Input
                   aria-label={`속성 ${index + 1} 이름`}
                   placeholder="이름"
                   autoComplete="off"
                   spellCheck={false}
-                  className="w-40 font-mono"
+                  className="font-mono"
                   value={row.key}
                   onChange={(event) => update(index, { key: event.target.value })}
                 />
                 <Select value={row.kind} onValueChange={(kind) => changeKind(index, kind as Kind)}>
-                  <SelectTrigger className="w-28" aria-label={`속성 ${index + 1} 종류`}>
+                  <SelectTrigger className="w-full" aria-label={`속성 ${index + 1} 종류`}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -179,7 +183,7 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
                 </Select>
                 {row.kind === 'boolean' ? (
                   <Select value={row.value} onValueChange={(value) => update(index, { value })}>
-                    <SelectTrigger className="flex-1" aria-label={`속성 ${index + 1} 값`}>
+                    <SelectTrigger className="w-full" aria-label={`속성 ${index + 1} 값`}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -190,13 +194,12 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
                     </SelectContent>
                   </Select>
                 ) : row.kind === 'null' ? (
-                  <span className="flex-1 text-sm text-ink-3">값 없음</span>
+                  <span className="text-sm text-ink-3">값 없음</span>
                 ) : (
                   <Input
                     aria-label={`속성 ${index + 1} 값`}
                     placeholder="값"
                     autoComplete="off"
-                    className="flex-1"
                     inputMode={row.kind === 'number' ? 'decimal' : undefined}
                     value={row.value}
                     onChange={(event) => update(index, { value: event.target.value })}

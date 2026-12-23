@@ -20,9 +20,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
+import { ADMIN_ROLE_DESCRIPTIONS } from '@/lib/admin-roles'
 import { sessionQuery } from '@/lib/queries'
+import { useAdminAccess } from '@/lib/use-admin-access'
+import { endAllSessions, serverText } from './people-data'
 
 export type ManagedUser = {
   id: string
@@ -51,16 +54,16 @@ const COPY: Record<Action, { title: (u: ManagedUser) => string; body: string; co
     done: '사용자를 활성화했어요.',
   },
   'grant-admin': {
-    title: (u) => `${u.email}에게 관리자 권한을 줄까요?`,
-    body: '사용자, 앱, 설정, 감사 로그를 포함한 관리 콘솔 전체에 접근할 수 있게 돼요.',
-    confirm: '관리자로 지정',
-    done: '관리자로 지정했어요.',
+    title: (u) => `${u.email}에게 최고 관리자 역할을 줄까요?`,
+    body: `${ADMIN_ROLE_DESCRIPTIONS.admin} 일부 업무만 맡기려면 사용자 화면의 관리자 탭에서 역할을 골라 주세요.`,
+    confirm: '최고 관리자로 지정',
+    done: '최고 관리자로 지정했어요.',
   },
   'revoke-admin': {
-    title: (u) => `${u.email}의 관리자 권한을 해제할까요?`,
-    body: '일반 사용자로 바뀌어 관리 콘솔에 접근할 수 없게 돼요.',
-    confirm: '권한 해제',
-    done: '관리자 권한을 해제했어요.',
+    title: (u) => `${u.email}의 최고 관리자 역할을 해제할까요?`,
+    body: '일반 사용자로 바뀌어 관리 화면을 열 수 없게 돼요. 다른 관리자 역할도 함께 사라져요.',
+    confirm: '역할 해제',
+    done: '최고 관리자 역할을 해제했어요.',
     destructive: true,
   },
   unlock: {
@@ -85,7 +88,10 @@ const COPY: Record<Action, { title: (u: ManagedUser) => string; body: string; co
   },
 }
 
-/** Row menu for one user: deactivate, role and session controls. */
+/**
+ * Everything that can be done to one account. The full administrator gets the menu; a helpdesk administrator
+ * may only end sessions here, so that is a plain button; whoever may do nothing gets nothing.
+ */
 export function UserActions({
   user,
   currentUserId,
@@ -100,11 +106,12 @@ export function UserActions({
   triggerSize?: 'icon' | 'icon-sm'
 }) {
   const queryClient = useQueryClient()
+  const { superAdmin, can, canChange } = useAdminAccess()
   const [action, setAction] = useState<Action | null>(null)
   const lockdowns = useQuery({
     queryKey: ['admin', 'lockdown', user.id],
     queryFn: () => apiFetch<{ lockdowns: Lockdown[] }>(`/api/security/account-lockdown/user/${user.id}`),
-    enabled: Boolean(user.banned),
+    enabled: superAdmin && Boolean(user.banned),
     staleTime: 10_000,
   })
   const locked = Boolean(user.banned) && Boolean(lockdowns.data?.lockdowns.some((entry) => !entry.liftedAt))
@@ -119,6 +126,10 @@ export function UserActions({
       }
       if (kind === 'devices') {
         await apiFetch(`/api/security/trusted-devices/user/${user.id}`, { method: 'DELETE' })
+        return
+      }
+      if (kind === 'sessions' && !superAdmin) {
+        await endAllSessions(user.id)
         return
       }
       const result =
@@ -139,65 +150,76 @@ export function UserActions({
       if (isSelf) await queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey })
     },
     onError: (error) => {
-      const known = (error instanceof ApiError || error instanceof Error) && /[가-힣]/.test(error.message) ? error.message : null
-      toast.error(known ?? '처리하지 못했어요.')
+      toast.error(serverText(error, '처리하지 못했어요.'))
       setAction(null)
     },
   })
 
   const copy = action ? COPY[action] : null
 
+  // Bringing a deactivated account back is not here for a helpdesk administrator: the role may call
+  // POST /api/admin/users/:id/unban, but the server has no such route yet, and the one below refuses the role.
+  const endsSessions = !isSelf && canChange(user) && can('DELETE', `/api/admin/users/${user.id}/sessions/id`)
+  if (!superAdmin && !endsSessions) return null
+
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size={triggerSize} aria-label={`${user.email} 더 보기`}>
-            <MoreHorizontalIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-52">
-          {isAdmin ? (
-            <DropdownMenuItem disabled={isSelf} onSelect={() => setAction('revoke-admin')}>
-              <ShieldCheckIcon />
-              관리자 권한 해제
+      {!superAdmin ? (
+        <Button variant="outline" onClick={() => setAction('sessions')}>
+          <LogOutIcon data-icon="inline-start" />
+          모든 세션 종료
+        </Button>
+      ) : (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size={triggerSize} aria-label={`${user.email} 더 보기`}>
+              <MoreHorizontalIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            {isAdmin ? (
+              <DropdownMenuItem disabled={isSelf} onSelect={() => setAction('revoke-admin')}>
+                <ShieldCheckIcon />
+                최고 관리자 해제
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem onSelect={() => setAction('grant-admin')}>
+                <ShieldCheckIcon />
+                최고 관리자로 지정
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem disabled={isSelf} onSelect={() => setAction('sessions')}>
+              <LogOutIcon />
+              모든 세션 종료
             </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem onSelect={() => setAction('grant-admin')}>
-              <ShieldCheckIcon />
-              관리자로 지정
+            <DropdownMenuItem onSelect={() => setAction('devices')}>
+              <LaptopMinimalIcon />
+              신뢰한 기기 해제
             </DropdownMenuItem>
-          )}
-          <DropdownMenuItem disabled={isSelf} onSelect={() => setAction('sessions')}>
-            <LogOutIcon />
-            모든 세션 종료
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setAction('devices')}>
-            <LaptopMinimalIcon />
-            신뢰한 기기 해제
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {locked ? (
-            <DropdownMenuItem onSelect={() => setAction('unlock')}>
-              <KeyRoundIcon />
-              잠금 해제
+            <DropdownMenuSeparator />
+            {locked ? (
+              <DropdownMenuItem onSelect={() => setAction('unlock')}>
+                <KeyRoundIcon />
+                잠금 해제
+              </DropdownMenuItem>
+            ) : user.banned ? (
+              <DropdownMenuItem onSelect={() => setAction('unban')}>
+                <UserCheckIcon />
+                다시 활성화
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem variant="destructive" disabled={isSelf} onSelect={() => setAction('ban')}>
+                <UserXIcon />
+                비활성화
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem variant="destructive" disabled title="계정을 지우면 연동 앱의 계정을 함께 정리해야 하는데, 중간에 실패해도 안전하게 되돌리는 방법이 아직 없어 막아 두었어요. 대신 ‘비활성화’를 쓰세요.">
+              <Trash2Icon />
+              사용자 삭제 (준비 중)
             </DropdownMenuItem>
-          ) : user.banned ? (
-            <DropdownMenuItem onSelect={() => setAction('unban')}>
-              <UserCheckIcon />
-              다시 활성화
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem variant="destructive" disabled={isSelf} onSelect={() => setAction('ban')}>
-              <UserXIcon />
-              비활성화
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem variant="destructive" disabled title="계정을 지우면 연동 앱의 계정을 함께 정리해야 하는데, 중간에 실패해도 안전하게 되돌리는 방법이 아직 없어 막아 두었어요. 대신 ‘비활성화’를 쓰세요.">
-            <Trash2Icon />
-            사용자 삭제 (준비 중)
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
       <AlertDialog open={action !== null} onOpenChange={(open) => !open && !run.isPending && setAction(null)}>
         <AlertDialogContent>

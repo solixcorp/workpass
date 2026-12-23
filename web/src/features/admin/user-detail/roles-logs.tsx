@@ -1,35 +1,46 @@
-import { ShieldCheckIcon, UserIcon } from 'lucide-react'
+import { UserCogIcon } from 'lucide-react'
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { AuditView } from '@/features/audit/audit-view'
-import { Panel } from './shared'
+import { ADMIN_ROLE_DESCRIPTIONS, ADMIN_ROLE_LABELS, parseRoles } from '@/lib/admin-roles'
+import { AdminRoleDialog, type RoleUser } from '../admin-role-dialog'
+import { Nothing, Panel } from './shared'
 
-export function RolesTab({ roles }: { roles: string[] }) {
-  const isAdmin = roles.includes('admin')
+/** The administrator roles this person holds and what each one lets them do. */
+export function RolesTab({ user, canEdit }: { user: RoleUser; canEdit: boolean }) {
+  const [editing, setEditing] = useState(false)
+  const held = parseRoles(user.role)
+  const full = held.includes('admin')
+  const roles = (Object.keys(ADMIN_ROLE_DESCRIPTIONS) as Array<keyof typeof ADMIN_ROLE_DESCRIPTIONS>).filter((role) => held.includes(role))
   return (
     <Panel
       title="관리자 역할"
-      description="이 시스템의 역할은 관리자와 일반 사용자 두 가지예요. 맞춤 역할이나 범위가 제한된 관리자는 아직 없어요. 바꾸려면 위쪽 ⋯ 메뉴를 쓰세요."
+      description={full && canEdit ? '최고 관리자 역할은 위쪽 ⋯ 메뉴에서 해제할 수 있어요.' : '이 사용자가 맡은 관리 업무예요.'}
+      action={
+        canEdit && !full ? (
+          <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+            <UserCogIcon data-icon="inline-start" />
+            {roles.length ? '역할 바꾸기' : '역할 주기'}
+          </Button>
+        ) : undefined
+      }
     >
-      <div className="flex flex-col gap-3">
-        <div className="flex items-start gap-3 rounded-lg border p-4">
-          <ShieldCheckIcon className={`mt-0.5 size-4 shrink-0 ${isAdmin ? 'text-ink' : 'text-ink-3'}`} />
-          <div className="flex flex-col gap-0.5">
-            <span className="flex items-center gap-2 text-sm font-medium text-ink">
-              관리자 {isAdmin ? <Badge>부여됨</Badge> : <Badge variant="outline">없음</Badge>}
-            </span>
-            <span className="text-[13px] text-ink-2">사용자, 그룹, 앱, 정책, 설정, 감사 로그를 포함한 관리 콘솔 전체를 다룰 수 있어요.</span>
-          </div>
-        </div>
-        <div className="flex items-start gap-3 rounded-lg border p-4">
-          <UserIcon className="mt-0.5 size-4 shrink-0 text-ink" />
-          <div className="flex flex-col gap-0.5">
-            <span className="flex items-center gap-2 text-sm font-medium text-ink">
-              사용자 <Badge variant="secondary">기본</Badge>
-            </span>
-            <span className="text-[13px] text-ink-2">할당된 앱을 열고 자신의 보안 설정을 관리해요.</span>
-          </div>
-        </div>
-      </div>
+      {roles.length ? (
+        <dl className="divide-y border-y">
+          {roles.map((role) => (
+            <div key={role} className="grid gap-1 py-3 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-6">
+              <dt>
+                <Badge variant={role === 'admin' ? 'default' : 'secondary'}>{ADMIN_ROLE_LABELS[role]}</Badge>
+              </dt>
+              <dd className="text-[13px] text-ink-2">{ADMIN_ROLE_DESCRIPTIONS[role]}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <Nothing>관리자 역할이 없는 일반 사용자예요. 할당된 앱을 열고 자신의 보안 설정만 관리할 수 있어요.</Nothing>
+      )}
+      {editing ? <AdminRoleDialog user={user} onClose={() => setEditing(false)} /> : null}
     </Panel>
   )
 }

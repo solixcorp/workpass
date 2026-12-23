@@ -39,6 +39,7 @@ import { ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } from '@/lib/accou
 import { OrganizationApplications, OrganizationAppPicker } from './organization-applications'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
+import { serverText, usePeople } from './people-data'
 import { PickAllHead, PickItem, PickRow, PickSpacer, usePrunePicks } from '@/components/pick'
 import { clearPicks, getPicked, useSelectAll } from '@/lib/selection'
 import { AccountsBulkBar, ManageBulkBar } from './accounts-admin-bulk-bar'
@@ -66,10 +67,6 @@ const INVITATION_STATUS: Record<string, { label: string; variant: BadgeVariant }
 type DirectoryUser = { id: string; name: string; email: string }
 
 const listKey = ['admin', 'accounts'] as const
-
-function reason(cause: unknown, fallback: string) {
-  return cause instanceof ApiError ? cause.message : fallback
-}
 
 type OrganizationFormError = { field: 'name' | 'displayName' | 'description' | 'form'; message: string }
 
@@ -109,7 +106,7 @@ export function AccountsAdminPage() {
     },
     onError: (cause: unknown) => {
       setPendingDelete(null)
-      toast.error(reason(cause, '조직을 삭제하지 못했어요.'))
+      toast.error(serverText(cause, '조직을 삭제하지 못했어요.'))
     },
   })
 
@@ -368,18 +365,18 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
     mutationFn: (userId: string) =>
       apiFetch(`/api/admin/accounts/${accountId}/members`, { method: 'POST', body: JSON.stringify({ userId, role: 'member' }) }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 추가하지 못했어요.')),
+    onError: (cause: unknown) => toast.error(serverText(cause, '멤버를 추가하지 못했어요.')),
   })
   const drop = useMutation({
     mutationFn: (userId: string) => apiFetch(`/api/admin/accounts/${accountId}/members/${userId}`, { method: 'DELETE' }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '멤버를 내보내지 못했어요.')),
+    onError: (cause: unknown) => toast.error(serverText(cause, '멤버를 내보내지 못했어요.')),
   })
   const setRole = useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: 'admin' | 'member' }) =>
       apiFetch(`/api/admin/accounts/${accountId}/members/${userId}`, { method: 'PATCH', body: JSON.stringify({ role }) }),
     onSuccess: refresh,
-    onError: (cause: unknown) => toast.error(reason(cause, '역할을 바꾸지 못했어요.')),
+    onError: (cause: unknown) => toast.error(serverText(cause, '역할을 바꾸지 못했어요.')),
   })
   const invite = useMutation({
     mutationFn: () => {
@@ -396,7 +393,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
       setInviteEmail('')
       await refreshInvites()
     },
-    onError: (cause: unknown) => toast.error(reason(cause, '초대를 만들지 못했어요.')),
+    onError: (cause: unknown) => toast.error(serverText(cause, '초대를 만들지 못했어요.')),
   })
   const revokeInvite = useMutation({
     mutationFn: (invitationId: string) => apiFetch(`/api/admin/accounts/${accountId}/invitations/by-id/${invitationId}`, { method: 'DELETE' }),
@@ -404,7 +401,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
       toast.success('초대를 취소했어요. 그 코드로는 더 이상 참여할 수 없어요.')
       await refreshInvites()
     },
-    onError: (cause: unknown) => toast.error(reason(cause, '초대를 취소하지 못했어요.')),
+    onError: (cause: unknown) => toast.error(serverText(cause, '초대를 취소하지 못했어요.')),
   })
   const reissue = useMutation({
     mutationFn: ({ invitationId, deliverTo }: { invitationId: string; deliverTo: string | null }) =>
@@ -417,9 +414,12 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
       toast.success(result.delivered ? '새 코드를 만들어 메일로 보냈어요.' : '새 코드를 만들었어요. 이전 코드는 쓸 수 없어요.')
       await refreshInvites()
     },
-    onError: (cause: unknown) => toast.error(reason(cause, '다시 만들지 못했어요.')),
+    onError: (cause: unknown) => toast.error(serverText(cause, '다시 만들지 못했어요.')),
   })
-  const people = new Map((users.data ?? []).map((user) => [user.id, user]))
+  // The list above holds the newest hundred (or what was searched); a member outside it is looked up alone.
+  const listed = new Set((users.data ?? []).map((user) => user.id))
+  const found = usePeople(users.isPending ? [] : (detail.data?.members ?? []).map((member) => member.userId).filter((id) => !listed.has(id)))
+  const people = new Map<string, DirectoryUser>([...(users.data ?? []).map((user) => [user.id, user] as const), ...found.people])
   const memberIds = new Set(detail.data?.members.map((member) => member.userId))
   const candidates = (users.data ?? []).filter((user) => !memberIds.has(user.id))
 
