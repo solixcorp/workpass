@@ -26,7 +26,7 @@ describe('stored secrets', () => {
   test('an unchanged secret is left out of the request, never sent empty', () => {
     expect(sent(oidcProviderBody({ ...oidc, clientSecret: '' }, { issuer: oidc.issuer }))).not.toHaveProperty('clientSecret')
     expect(sent(hookBody({ ...hook, secret: '' }, { endpointUrl: hook.endpointUrl }))).not.toHaveProperty('secret')
-    expect(sent(radiusBody({ name: 'VPN', nas: 'vpn', secret: '', ips: '', groupIds: [], requireOtp: true }))).not.toHaveProperty('sharedSecret')
+    expect(sent(radiusBody({ name: 'VPN', nas: 'vpn', secret: '', ips: '', groupIds: [] }))).not.toHaveProperty('sharedSecret')
     expect(sent(serverTargetBody({ ...target, protocol: 'rdp', port: '3389' }, { hasBastionSecret: true }))).not.toHaveProperty('bastionSecret')
   })
 
@@ -111,7 +111,11 @@ describe('directory and RADIUS', () => {
   test('only whole addresses: the server does not know ranges', () => {
     expect(['203.0.113.10', '2001:db8::1'].every(isIpAddress)).toBe(true)
     expect(['10.0.0.0/24', '300.1.1.1', 'vpn.example.com', '10.0.0'].some(isIpAddress)).toBe(false)
-    expect(refusedAt(radiusBody({ name: 'VPN', nas: 'vpn', secret: '', ips: '10.0.0.0/24', groupIds: [], requireOtp: true }))).toBe('radius-ips')
+    expect(refusedAt(radiusBody({ name: 'VPN', nas: 'vpn', secret: '', ips: '10.0.0.0/24', groupIds: [] }))).toBe('radius-ips')
+  })
+
+  test('the code is not a choice: an edit says nothing about it', () => {
+    expect(Object.keys(sent(radiusBody({ name: 'VPN', nas: 'vpn', secret: 's'.repeat(16), ips: '', groupIds: ['g1'] }))).sort()).toEqual(['allowedGroupIds', 'allowedIps', 'name', 'nasIdentifier', 'sharedSecret'])
   })
 
   test('the last run in words', () => {

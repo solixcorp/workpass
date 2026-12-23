@@ -1,13 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { TriangleAlertIcon } from 'lucide-react'
 import { useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
-import { ActionsHead, AddButton, AreaField, FormDialog, GroupsField, NameCell, RowControls, SwitchField, TextCell, TextField } from './connection-parts'
+import { ActionsHead, AddButton, AreaField, FormDialog, GroupsField, NameCell, RowControls, TextCell, TextField } from './connection-parts'
 import { radiusBody, type RadiusDraft } from './connection-rules'
 import { ConnectDialog, ListState, SectionHeading } from './hub-parts'
 import { allGroupsQuery, useFormSave, useItemActions } from './use-connections'
@@ -18,7 +15,6 @@ type RadiusClient = {
   nas_identifier: string
   allowedIps: string[]
   allowedGroupIds: string[]
-  requireOtp: boolean
   enabled: boolean
   last_auth_at: string | null
 }
@@ -44,7 +40,7 @@ export function RadiusSection() {
       <section className="flex flex-col gap-4">
         <SectionHeading
           title="VPN · Wi-Fi 로그인 (RADIUS)"
-          description="VPN이나 Wi-Fi 장비에 접속할 때 이 시스템의 사용자와 인증 앱 코드로 확인해요."
+          description="VPN이나 Wi-Fi 장비에 접속할 때 사용자를 확인해요. 비밀번호 칸에 인증 앱이나 OTP 기기의 코드를 넣어야 접속할 수 있어요."
           action={clients.length ? add : null}
         />
         <ListState
@@ -60,7 +56,6 @@ export function RadiusSection() {
               <TableRow>
                 <TableHead>장비</TableHead>
                 <TableHead>사용할 수 있는 그룹</TableHead>
-                <TableHead>인증 코드</TableHead>
                 <TableHead>마지막 로그인</TableHead>
                 <ActionsHead />
               </TableRow>
@@ -70,9 +65,6 @@ export function RadiusSection() {
                 <TableRow key={client.id}>
                   <NameCell name={client.name} enabled={client.enabled} detail={client.nas_identifier} />
                   <TextCell title={groupNames(client.allowedGroupIds)}>{groupNames(client.allowedGroupIds) || '모든 사용자'}</TextCell>
-                  <TableCell>
-                    <Badge variant={client.requireOtp ? 'outline' : 'warning'}>{client.requireOtp ? '확인해요' : '확인 안 함'}</Badge>
-                  </TableCell>
                   <TextCell>{client.last_auth_at ? formatDateTime(client.last_auth_at) : '아직 없어요'}</TextCell>
                   <RowControls
                     name={client.name}
@@ -146,7 +138,6 @@ function RadiusDialog({
     secret: '',
     ips: existing?.allowedIps.join(', ') ?? '',
     groupIds: existing?.allowedGroupIds ?? [],
-    requireOtp: existing?.requireOtp ?? true,
   })
   const change = (fields: Partial<RadiusDraft>) => setDraft((current) => ({ ...current, ...fields }))
   const save = useFormSave<{ sharedSecret?: string }>({
@@ -210,19 +201,6 @@ function RadiusDialog({
         selected={draft.groupIds}
         onChange={(groupIds) => change({ groupIds })}
       />
-      <SwitchField
-        id="radius-otp"
-        label="인증 코드 확인"
-        description="비밀번호 칸에 인증 앱이나 OTP 기기의 코드를 넣어야 접속할 수 있어요. 비밀번호는 확인하지 않아요."
-        checked={draft.requireOtp}
-        onChange={(requireOtp) => change({ requireOtp })}
-      />
-      {draft.requireOtp ? null : (
-        <Alert variant="destructive">
-          <TriangleAlertIcon />
-          <AlertDescription>인증 코드를 끄면 이메일만 알아도 접속할 수 있어요. 장비가 다른 방법으로 사용자를 확인할 때만 꺼 주세요.</AlertDescription>
-        </Alert>
-      )}
     </FormDialog>
   )
 }

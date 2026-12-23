@@ -399,7 +399,7 @@ export function isIpAddress(value: string): boolean {
   return value.includes(':') && URL.canParse(`http://[${value}]/`)
 }
 
-export type RadiusDraft = { name: string; nas: string; secret: string; ips: string; groupIds: string[]; requireOtp: boolean }
+export type RadiusDraft = { name: string; nas: string; secret: string; ips: string; groupIds: string[] }
 
 export function radiusBody(draft: RadiusDraft, taken: readonly string[] = []) {
   const name = draft.name.trim()
@@ -414,7 +414,7 @@ export function radiusBody(draft: RadiusDraft, taken: readonly string[] = []) {
   if (ips.length > 100) return reject('IP 주소는 100개까지 넣을 수 있어요.', 'radius-ips')
   return {
     ok: true as const,
-    body: { name, nasIdentifier: nas, sharedSecret: draft.secret || undefined, allowedIps: ips, allowedGroupIds: draft.groupIds, requireOtp: draft.requireOtp },
+    body: { name, nasIdentifier: nas, sharedSecret: draft.secret || undefined, allowedIps: ips, allowedGroupIds: draft.groupIds },
   }
 }
 

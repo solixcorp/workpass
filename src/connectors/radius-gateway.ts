@@ -14,8 +14,11 @@ type RadiusClient = {
 };
 const aad = (nas: string) => `workpass:radius:${nas}`;
 const jsonList = (value: string): string[] => { try { const parsed: unknown = JSON.parse(value); return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []; } catch { return []; } };
-const publicClient = ({ secret_encrypted: _secret, ...client }: RadiusClient) => ({ ...client, allowedIps: jsonList(client.allowed_ips), allowedGroupIds: jsonList(client.allowed_group_ids), requireOtp: client.require_otp === 1, enabled: client.enabled === 1 });
+const publicClient = ({ secret_encrypted: _secret, require_otp: _flag, ...client }: RadiusClient) => ({ ...client, allowedIps: jsonList(client.allowed_ips), allowedGroupIds: jsonList(client.allowed_group_ids), requireOtp: true, enabled: client.enabled === 1 });
 const validList = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 100 && value.every(item => typeof item === 'string' && item.length > 0 && item.length <= 253);
+// The password is never checked here, so the code is the only proof there is. The stored flag is ignored:
+// rows from when it could be turned off are held to the code too.
+const otpProblem = (value: unknown) => value === undefined || value === true ? null : '인증 코드 확인은 끌 수 없어요. 인증 앱이나 OTP 기기의 코드가 항상 필요해요.';
 const now = () => new Date().toISOString();
 const encoder = new TextEncoder();
 const b64url = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -58,23 +61,25 @@ radiusAdminRoutes.post('/radius-clients', async c => {
   const actor = await requireAdministrator(c); if (actor instanceof Response) return actor;
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
   if (!body || typeof body.name !== 'string' || !body.name.trim() || typeof body.nasIdentifier !== 'string' || !/^[\w.-]{1,128}$/.test(body.nasIdentifier) || (body.sharedSecret !== undefined && (typeof body.sharedSecret !== 'string' || body.sharedSecret.length < 16 || body.sharedSecret.length > 512)) || !validList(body.allowedIps ?? []) || !validList(body.allowedGroupIds ?? [])) return c.json({ error: 'Invalid RADIUS client' }, 400);
+  const problem = otpProblem(body.requireOtp); if (problem) return c.json({ error: problem }, 400);
   const name = body.name as string, nasIdentifier = body.nasIdentifier as string;
   return auditStandaloneOperation(c.env, 'radius.client.create', c.req.path, async () => {
     const id = crypto.randomUUID(), secret = typeof body.sharedSecret === 'string' && body.sharedSecret ? body.sharedSecret : secretToken(), timestamp = now();
-    await c.env.DB.prepare('INSERT INTO radius_clients (id,name,nas_identifier,secret_encrypted,allowed_ips,allowed_group_ids,require_otp,enabled,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(id, name.trim(), nasIdentifier, await encryptSecret(c.env, nasIdentifier, secret), JSON.stringify(body.allowedIps ?? []), JSON.stringify(body.allowedGroupIds ?? []), body.requireOtp === false ? 0 : 1, body.enabled === false ? 0 : 1, actor.userId, timestamp, timestamp).run();
+    await c.env.DB.prepare('INSERT INTO radius_clients (id,name,nas_identifier,secret_encrypted,allowed_ips,allowed_group_ids,require_otp,enabled,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(id, name.trim(), nasIdentifier, await encryptSecret(c.env, nasIdentifier, secret), JSON.stringify(body.allowedIps ?? []), JSON.stringify(body.allowedGroupIds ?? []), 1, body.enabled === false ? 0 : 1, actor.userId, timestamp, timestamp).run();
     return { response: c.json({ id, sharedSecret: secret }, 201), actorUserId: actor.userId };
   });
 });
 radiusAdminRoutes.put('/radius-clients/:id', async c => {
   const actor = await requireAdministrator(c); if (actor instanceof Response) return actor;
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
-  if (!body || typeof body.name !== 'string' || !body.name.trim() || typeof body.nasIdentifier !== 'string' || !/^[\w.-]{1,128}$/.test(body.nasIdentifier) || !validList(body.allowedIps) || !validList(body.allowedGroupIds) || typeof body.requireOtp !== 'boolean' || (body.sharedSecret !== undefined && (typeof body.sharedSecret !== 'string' || body.sharedSecret.length < 16 || body.sharedSecret.length > 512))) return c.json({ error: 'Invalid RADIUS client' }, 400);
+  if (!body || typeof body.name !== 'string' || !body.name.trim() || typeof body.nasIdentifier !== 'string' || !/^[\w.-]{1,128}$/.test(body.nasIdentifier) || !validList(body.allowedIps) || !validList(body.allowedGroupIds) || (body.sharedSecret !== undefined && (typeof body.sharedSecret !== 'string' || body.sharedSecret.length < 16 || body.sharedSecret.length > 512))) return c.json({ error: 'Invalid RADIUS client' }, 400);
+  const problem = otpProblem(body.requireOtp); if (problem) return c.json({ error: problem }, 400);
   const name = body.name as string, nasIdentifier = body.nasIdentifier as string;
   return auditStandaloneOperation(c.env, 'radius.client.update', c.req.path, async () => {
     const row = await c.env.DB.prepare('SELECT * FROM radius_clients WHERE id=?').bind(c.req.param('id')).first<RadiusClient>();
     if (!row) return { response: c.json({ error: 'Not found' }, 404), actorUserId: actor.userId };
     const sealed = typeof body.sharedSecret === 'string' && body.sharedSecret ? await encryptSecret(c.env, nasIdentifier, body.sharedSecret) : nasIdentifier === row.nas_identifier ? row.secret_encrypted : await encryptSecret(c.env, nasIdentifier, await decryptSecret(c.env, row));
-    const result = await c.env.DB.prepare('UPDATE radius_clients SET name=?,nas_identifier=?,secret_encrypted=?,allowed_ips=?,allowed_group_ids=?,require_otp=?,updated_at=? WHERE id=?').bind(name.trim(), nasIdentifier, sealed, JSON.stringify(body.allowedIps), JSON.stringify(body.allowedGroupIds), body.requireOtp ? 1 : 0, now(), row.id).run();
+    const result = await c.env.DB.prepare('UPDATE radius_clients SET name=?,nas_identifier=?,secret_encrypted=?,allowed_ips=?,allowed_group_ids=?,require_otp=1,updated_at=? WHERE id=?').bind(name.trim(), nasIdentifier, sealed, JSON.stringify(body.allowedIps), JSON.stringify(body.allowedGroupIds), now(), row.id).run();
     return { response: result.meta.changes ? c.json({ updated: true }) : c.json({ error: 'Not found' }, 404), actorUserId: actor.userId };
   });
 });
@@ -141,8 +146,8 @@ radiusAuthRoutes.post('/api/radius/authenticate', async c => {
       groups = (await c.env.DB.prepare('SELECT group_id FROM directory_group_members WHERE user_id=?').bind(user.id).all<{ group_id: string }>()).results.map(group => group.group_id);
       const allowedGroups = jsonList(row.allowed_group_ids), groupOk = allowedGroups.length === 0 || allowedGroups.some(group => groups.includes(group));
       const otp = passcode.includes(',') ? passcode.slice(passcode.lastIndexOf(',') + 1) : passcode;
-      let otpOk = row.require_otp !== 1;
-      if (row.require_otp === 1 && groupOk) {
+      let otpOk = false;
+      if (groupOk) {
         otpOk = (await hotpVerify(c.env, user.id, otp).catch(() => ({ verified: false, tokenId: null }))).verified;
         if (!otpOk) {
           const totp = await c.env.DB.prepare('SELECT secret FROM "twoFactor" WHERE userId=? AND COALESCE(verified,1)<>0 LIMIT 1').bind(user.id).first<{ secret: string }>().catch(() => null);

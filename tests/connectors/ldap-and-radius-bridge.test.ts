@@ -6,7 +6,8 @@ import { TestD1 } from '../helpers/test-d1';
 import type { Env } from '../../src/env';
 import { ensureConnectorsSchema } from '../../src/connectors/schema';
 import { directoryConnectorAgentRoutes } from '../../src/connectors/ldap-bridge';
-import { radiusAuthRoutes } from '../../src/connectors/radius-gateway';
+import { radiusAdminRoutes, radiusAuthRoutes } from '../../src/connectors/radius-gateway';
+import { harness } from '../security/hardening-harness';
 import { parseLdifEntries } from '../../scripts/connectors/ldap-sync-agent';
 import { parseRadiusAccessRequest, decryptRadiusPapPassword, buildRadiusResponsePacket } from '../../scripts/connectors/radius-agent';
 
@@ -92,6 +93,36 @@ test('RADIUS gateway accepts signed HOTP and rejects replays, invalid OTPs and u
   expect(await accepted.json()).toMatchObject({ decision: 'Access-Accept', userId: 'u1', email: 'alice@example.test', groups: ['staff'] });
   expect((await call(`password,${otp}`, 'nonce-accepted-001')).status).toBe(401);
   expect((await call('password,000000', 'nonce-invalidotp-001')).status).toBe(401);
+  // A row saved while the code could still be turned off is held to it as well.
+  await db.prepare('UPDATE radius_clients SET require_otp=0 WHERE id=?').bind('radius').run();
+  expect((await call('', 'nonce-emailonly-0001')).status).toBe(401);
+  expect((await call('password,000000', 'nonce-flagoff-wrong1')).status).toBe(401);
+  await db.prepare('UPDATE mfa_hotp_tokens SET counter=0').run();
+  expect((await call(`password,${otp}`, 'nonce-flagoff-right1')).status).toBe(200);
+  await db.prepare('UPDATE mfa_hotp_tokens SET counter=0').run();
   await db.prepare('UPDATE radius_clients SET allowed_group_ids=? WHERE id=?').bind('["admins"]', 'radius').run();
   expect((await call(`password,${otp}`, 'nonce-groupreject-001')).status).toBe(401);
+});
+
+test('RADIUS clients cannot be saved without the code', async () => {
+  const h = harness(); await h.setup();
+  const app = new Hono<{ Bindings: Env }>().route('/api/admin', radiusAdminRoutes);
+  const cookie = [...h.admin.jar].map(([key, value]) => `${key}=${value}`).join('; ');
+  const send = (method: string, path: string, body?: unknown) => app.request(`${h.env.AUTH_BASE_URL}/api/admin${path}`, {
+    method, headers: { cookie, origin: h.env.AUTH_BASE_URL, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }, h.env);
+  const client = { name: 'VPN', nasIdentifier: 'vpn', allowedIps: [], allowedGroupIds: [] };
+  const refused = await send('POST', '/radius-clients', { ...client, requireOtp: false });
+  expect(refused.status).toBe(400);
+  expect((await refused.json() as { error: string }).error).toContain('인증 코드');
+  expect((await send('POST', '/radius-clients', { ...client, nasIdentifier: 'vpn-2', requireOtp: true })).status).toBe(201);
+  const created = await send('POST', '/radius-clients', client);
+  expect(created.status).toBe(201);
+  const { id } = await created.json() as { id: string };
+  await h.db.prepare('UPDATE radius_clients SET require_otp=0 WHERE id=?').bind(id).run();
+  expect((await send('PUT', `/radius-clients/${id}`, { ...client, requireOtp: false })).status).toBe(400);
+  expect((await send('PUT', `/radius-clients/${id}`, { ...client, requireOtp: 'no' })).status).toBe(400);
+  expect((await send('PUT', `/radius-clients/${id}`, { ...client, requireOtp: true })).status).toBe(200);
+  expect((await send('PUT', `/radius-clients/${id}`, client)).status).toBe(200);
+  expect(await h.db.prepare('SELECT require_otp FROM radius_clients WHERE id=?').bind(id).first()).toEqual({ require_otp: 1 });
 });
