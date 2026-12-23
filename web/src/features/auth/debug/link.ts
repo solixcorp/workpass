@@ -46,6 +46,8 @@ export type DebugPage = {
   /** The step's action, as the server names it. */
   action: string | null
   account: string
+  /** The signed request this sign-in belongs to. */
+  request: string
   state: AttemptState
   open: (step: DebugStep) => void
 }

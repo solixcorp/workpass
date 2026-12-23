@@ -727,6 +727,7 @@ export function LoginPage() {
       step: destination ? 'done' : !idx || (state.key === 'load' && state.stage !== 'idle') ? 'load' : enrolling ? 'enroll' : stepUp ? 'second' : 'idx',
       action: idx?.ui.action ?? null,
       account: identifier,
+      request: oq ?? '',
       state,
       open: openStep,
     })

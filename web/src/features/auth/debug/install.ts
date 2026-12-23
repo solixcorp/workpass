@@ -42,7 +42,7 @@ export function installDebugServer(): DebugServer {
   if (kept[ONCE]) return (debugLink.server = kept[ONCE])
   const server = new DebugServer(
     () => debugLink.listeners.forEach((listener) => listener()),
-    () => new URLSearchParams(window.location.search).get('oq') ?? '',
+    () => debugLink.page?.request ?? '',
   )
   kept[ONCE] = debugLink.server = server
 

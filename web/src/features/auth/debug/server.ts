@@ -160,7 +160,7 @@ export class DebugServer {
       case '/api/federation/lookup': return json({ provider: null })
       case '/api/mfa/enrollment': return json({ ...enrollment, mustEnroll: (this.owes || this.after === 'enroll') && !this.enrolled })
       case '/api/auth/two-factor/enable':
-        return json({ totpURI: `otpauth://totp/WorkPass:${encodeURIComponent(this.account)}?secret=JBSWY3DPEHPK3PXP&issuer=WorkPass`, backupCodes: ['debug-00001', 'debug-00002', 'debug-00003', 'debug-00004'] })
+        return json({ method: 'totp', totpURI: `otpauth://totp/WorkPass:${encodeURIComponent(this.account)}?secret=JBSWY3DPEHPK3PXP&issuer=WorkPass`, backupCodes: ['debug-00001', 'debug-00002', 'debug-00003', 'debug-00004'] })
       case '/api/mfa/hotp/enroll': return json({ secretBase32: 'JBSWY3DPEHPK3PXP', tokenId: 'debug' })
       default: return path.startsWith('/api/mfa/') || path.startsWith('/idp/idx/') ? json({ ok: true }) : null
     }
