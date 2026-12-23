@@ -66,7 +66,7 @@ export function NewIntegrationDialog({ open, onOpenChange }: { open: boolean; on
                   </li>
                 ))}
               </ul>
-              <p className="text-xs text-ink-3">유니버설 로그아웃, 프로비저닝, 권한 관리는 이 시스템에 아직 없어 마법사에서 잠겨 있어요.</p>
+              <p className="text-xs text-ink-3">프로비저닝과 권한은 앱을 만든 뒤 상세 화면에서 설정해요. 유니버설 로그아웃은 아직 없어서 잠겨 있어요.</p>
             </div>
           </TabsContent>
           <TabsContent value="classic">

@@ -36,12 +36,14 @@ import {
   integrationQuery,
   normalizeSamlDraft,
   SAML_NAME_ID_LABELS,
+  samlEncryptionMessage,
   SamlDraftError,
   samlDraftFromProvider,
   type Integration,
   type OidcClient,
   type SamlProvider,
 } from '@/lib/integrations'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import {
   draftFromClient,
   OidcFields,
@@ -51,7 +53,9 @@ import {
 } from './oidc-fields'
 import { SamlFields, SecretDialog } from './new-integration-page'
 import { CopyField, Section, SettingRow } from './parts'
+import { OidcSecuritySection } from './oidc-security-section'
 import { SamlAttributesPanel } from './saml-attributes-panel'
+import { SwaVaultSection } from './swa-vault-section'
 
 function explain(error: unknown, fallback: string) {
   return error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : fallback
@@ -80,7 +84,8 @@ function ValueList({ values, empty = '없음' }: { values: string[]; empty?: str
 }
 
 /** The protocol settings of one app: what the app needs to connect, and what this system gives it. */
-export function SignOnPanel({ slug, name, protocol }: { slug: string; name: string; protocol: string }) {
+export function SignOnPanel({ slug, name, protocol, builtIn }: { slug: string; name: string; protocol: string; builtIn: boolean }) {
+  const { can } = useAdminAccess()
   const { data, isPending, error } = useQuery(integrationQuery(slug))
   if (error) {
     return (
@@ -90,16 +95,19 @@ export function SignOnPanel({ slug, name, protocol }: { slug: string; name: stri
     )
   }
   if (isPending) return <Skeleton className="h-64 rounded-lg" />
-  if (protocol === 'oidc' && data.oidc) return <OidcPanel slug={slug} client={data.oidc} />
+  if (protocol === 'oidc' && data.oidc) return <OidcPanel slug={slug} client={data.oidc} builtIn={builtIn} />
   if (protocol === 'saml') return <SamlPanel slug={slug} data={data} />
   if (protocol === 'wsfed') return <WsfedPanel slug={slug} data={data} />
-  if (protocol === 'swa' && data.swa) {
+  if (protocol === 'swa') {
     return (
-      <Section title="SWA 설정">
-        <SettingRow title="사이트 주소" description="이 사이트에서만 자동 로그인이 동작해요.">
-          <CopyField label="사이트 주소" value={data.swa.origin} />
-        </SettingRow>
-      </Section>
+      <div className="flex flex-col gap-6">
+        <Section title="SWA 설정">
+          <SettingRow title="사이트 주소" description="이 사이트에서만 자동 로그인이 동작해요.">
+            {data.swa ? <CopyField label="사이트 주소" value={data.swa.origin} /> : <span className="text-sm text-ink-2">등록 정보를 찾을 수 없어요.</span>}
+          </SettingRow>
+        </Section>
+        {data.swa && can('GET', '/api/admin/swa-applications') ? <SwaVaultSection slug={slug} origin={data.swa.origin} /> : null}
+      </div>
     )
   }
   return (
@@ -111,8 +119,11 @@ export function SignOnPanel({ slug, name, protocol }: { slug: string; name: stri
   )
 }
 
-function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
+function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient; builtIn: boolean }) {
   const queryClient = useQueryClient()
+  const { can } = useAdminAccess()
+  // WorkPass signs its own users in with the built-in client: the server refuses changes to it.
+  const editable = !builtIn && can('PATCH', `/api/admin/oidc-clients/${client.clientId}`)
   const discovery = useQuery(discoveryQuery)
   const [editing, setEditing] = useState(false)
   const [confirmRotate, setConfirmRotate] = useState(false)
@@ -124,7 +135,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
       setConfirmRotate(false)
       setRotated(result.clientSecret)
     },
-    onError: () => toast.error('비밀키를 새로 발급하지 못했어요.'),
+    onError: (cause: unknown) => toast.error(explain(cause, '비밀키를 새로 발급하지 못했어요.')),
   })
 
   const d = discovery.data
@@ -132,6 +143,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
   const endpoints: Array<[string, string | undefined]> = [
     ['발급자(Issuer)', oidcIss],
     ['인증 엔드포인트', d?.authorization_endpoint],
+    ['로그인 요청 등록 엔드포인트(PAR)', d?.pushed_authorization_request_endpoint],
     ['토큰 엔드포인트', d?.token_endpoint],
     ['사용자 정보 엔드포인트', d?.userinfo_endpoint],
     ['공개 키(JWKS)', d?.jwks_uri],
@@ -149,12 +161,16 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
           description={client.confidential ? '서버가 토큰을 받을 때 쓰는 키예요. 저장된 값은 다시 볼 수 없어요.' : undefined}
         >
           {client.confidential ? (
-            <div>
-              <Button variant="outline" size="sm" onClick={() => setConfirmRotate(true)}>
-                <RefreshCwIcon data-icon="inline-start" />
-                새로 발급
-              </Button>
-            </div>
+            editable ? (
+              <div>
+                <Button variant="outline" size="sm" onClick={() => setConfirmRotate(true)}>
+                  <RefreshCwIcon data-icon="inline-start" />
+                  새로 발급
+                </Button>
+              </div>
+            ) : (
+              <span className="text-sm text-ink-2">저장되어 있어요.</span>
+            )
           ) : (
             <span className="text-sm text-ink-2">공개 클라이언트라서 비밀키가 없어요. PKCE로 보호해요.</span>
           )}
@@ -165,10 +181,12 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
         <SettingRow title="앱 유형">
           <div className="flex items-center gap-2">
             <Badge variant="outline">{CLIENT_TYPE_LABELS[client.applicationType]}</Badge>
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-              <PencilIcon data-icon="inline-start" />
-              편집
-            </Button>
+            {editable ? (
+              <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                <PencilIcon data-icon="inline-start" />
+                편집
+              </Button>
+            ) : null}
           </div>
         </SettingRow>
         <SettingRow title="부여 방식">
@@ -210,6 +228,10 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
           </>
         )}
       </Section>
+
+      {!builtIn && can('GET', `/api/admin/oauth-client-security/${client.clientId}`) ? (
+        <OidcSecuritySection client={client} editable={can('PUT', `/api/admin/oauth-client-security/${client.clientId}`)} />
+      ) : null}
 
       <Section title="앱에 알려 줄 주소">
         {discovery.isPending ? (
@@ -350,6 +372,8 @@ function OidcEditForm({
 
 function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
   const queryClient = useQueryClient()
+  const { can } = useAdminAccess()
+  const editable = can('PUT', `/api/admin/applications/${slug}/integration`)
   const [editing, setEditing] = useState(false)
   const saml = data.saml
   const endpoints = data.endpoints ?? {}
@@ -410,13 +434,23 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
               ) : (
                 <span className="text-sm text-ink-2">등록된 인증서가 없어요.</span>
               )}
-              <div>
+            </SettingRow>
+            {saml.encryptAssertions !== undefined ? (
+              <SettingRow title="로그인 응답 암호화" description="응답에 담긴 사용자 정보를 앱만 읽을 수 있게 암호화해요.">
+                <Badge variant="secondary">{saml.encryptAssertions ? '사용' : '사용 안 함'}</Badge>
+                {saml.encryptionCertificate?.trim() ? (
+                  <Textarea aria-label="암호화 인증서" readOnly rows={4} className="max-h-48 rounded-md border-transparent bg-tint font-mono text-xs" value={saml.encryptionCertificate} />
+                ) : null}
+              </SettingRow>
+            ) : null}
+            {editable ? (
+              <div className="py-4">
                 <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                   <PencilIcon data-icon="inline-start" />
-                  편집
+                  앱의 정보 편집
                 </Button>
               </div>
-            </SettingRow>
+            ) : null}
           </>
         ) : (
           <SettingRow title="서비스 제공자">
@@ -475,7 +509,9 @@ function SamlEditDialog({
         {save.error ? (
           <Alert variant="destructive">
             <AlertDescription>
-              {save.error instanceof SamlDraftError ? save.error.message : explain(save.error, '저장하지 못했어요.')}
+              {save.error instanceof SamlDraftError
+                ? save.error.message
+                : ((save.error instanceof ApiError ? samlEncryptionMessage(save.error.message) : null) ?? explain(save.error, '저장하지 못했어요.'))}
             </AlertDescription>
           </Alert>
         ) : null}
@@ -493,6 +529,7 @@ function SamlEditDialog({
 
 function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
   const queryClient = useQueryClient()
+  const { can } = useAdminAccess()
   const [editing, setEditing] = useState(false)
   const party = data.wsfed
   const endpoints = data.endpoints ?? {}
@@ -514,12 +551,14 @@ function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
             </SettingRow>
             <SettingRow title="회신 주소">
               <CopyField label="회신 주소" value={party.replyUrl} />
-              <div>
-                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                  <PencilIcon data-icon="inline-start" />
-                  편집
-                </Button>
-              </div>
+              {can('PUT', `/api/admin/applications/${slug}/integration`) ? (
+                <div>
+                  <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                    <PencilIcon data-icon="inline-start" />
+                    편집
+                  </Button>
+                </div>
+              ) : null}
             </SettingRow>
           </>
         ) : (

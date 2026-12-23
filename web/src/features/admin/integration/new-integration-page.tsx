@@ -21,7 +21,9 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { ApiError, apiFetch } from '@/lib/api'
+import { uploadApplicationIcon } from '@/lib/application-icon'
 import {
   CLIENT_TYPES,
   CLIENT_TYPE_LABELS,
@@ -32,7 +34,9 @@ import {
   SAML_NAME_ID_FORMATS,
   SAML_NAME_ID_LABELS,
   SamlDraftError,
+  samlDraftFromMetadata,
   samlDraftFromProvider,
+  samlEncryptionMessage,
   slugify,
   type ClientType,
   type Method,
@@ -40,6 +44,8 @@ import {
   type SamlNameIdFormat,
   type SamlProvider,
 } from '@/lib/integrations'
+import { swaOrigin as parseSwaOrigin, SwaVaultError } from '@/lib/swa-vault'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import {
   defaultOidcDraft,
   OidcFields,
@@ -71,16 +77,37 @@ function title(method: Method, type: Exclude<ClientType, 'service'>): string {
 function explain(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (/[가-힣]/.test(error.message)) return error.message
+    const encryption = samlEncryptionMessage(error.message)
+    if (encryption) return encryption
     if (error.status === 409) return '같은 값으로 등록된 항목이 이미 있어요.'
   }
   return fallback
 }
 
+/** Shown to an administrator who may look at apps but not add one, when they follow a link here. */
+export function CreateNotAllowed() {
+  return (
+    <Empty className="mx-auto w-full max-w-3xl">
+      <EmptyHeader>
+        <EmptyTitle>앱을 만들 수 있는 역할이 아니에요</EmptyTitle>
+        <EmptyDescription>앱을 추가하려면 최고 관리자나 앱 관리자에게 부탁하세요.</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button asChild variant="outline">
+          <Link to="/admin/applications">앱 목록으로</Link>
+        </Button>
+      </EmptyContent>
+    </Empty>
+  )
+}
+
 /** The settings form for a new app of the chosen sign-in method. */
 export function NewIntegrationPage() {
+  const { can } = useAdminAccess()
   const search = useSearch({ strict: false }) as { method?: string; type?: string }
   const method = parseMethod(search.method)
   const type = parseClientType(search.type)
+  if (!can('POST', '/api/admin/applications')) return <CreateNotAllowed />
   if (!method) {
     return (
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6">
@@ -140,12 +167,20 @@ export function Form({
   function validate(): string | null {
     if (!name.trim() || name.trim().length > 128) return '앱 이름은 1자에서 128자 사이여야 해요.'
     if (!SLUG.test(slug)) return '식별자는 영문 소문자, 숫자, 하이픈만 쓸 수 있고 글자나 숫자로 시작해야 해요.'
-    if (usesOidc) return oidcDraftProblem(clientType, oidc)
+    const oidcProblem = usesOidc ? oidcDraftProblem(clientType, oidc) : null
+    if (oidcProblem) return oidcProblem
     if (method === 'saml' && !saml.entityId.trim()) return '서비스 제공자의 엔티티 ID를 입력해 주세요.'
     if (method === 'wsfed' && (!wsfed.realm.trim() || !wsfed.replyUrl.trim())) return 'Realm과 회신 주소를 넣으세요.'
-    if (method === 'swa' && !swaOrigin.trim()) return '로그인 화면이 있는 사이트 주소(origin)를 넣으세요.'
+    if (method === 'swa') {
+      try {
+        parseSwaOrigin(swaOrigin)
+      } catch (error) {
+        if (error instanceof SwaVaultError) return error.message
+        throw error
+      }
+    }
     if (method === 'bookmark' && !launchUrl.trim()) return '열 주소를 넣으세요.'
-    if (choice === 'groups' && selected.length === 0) return '허용할 그룹을 하나 이상 고르세요.'
+    if (method !== 'api' && choice === 'groups' && selected.length === 0) return '허용할 그룹을 하나 이상 고르세요.'
     return null
   }
 
@@ -195,7 +230,7 @@ export function Form({
       const result = await apiFetch<{ application: { id: string; origin: string } }>('/api/admin/swa-applications', {
         method: 'POST',
         // The registry keeps a plain identifier here; the display name lives on the app.
-        body: JSON.stringify({ name: slug, origin: swaOrigin.trim() }),
+        body: JSON.stringify({ name: slug, origin: parseSwaOrigin(swaOrigin) }),
       })
       return {
         binding: result.application.origin,
@@ -251,10 +286,7 @@ export function Form({
     }
 
     if (logo) {
-      const form = new FormData()
-      form.set('file', logo)
-      const uploaded = await fetch(`/api/admin/applications/${slug}/icon`, { method: 'POST', body: form, credentials: 'same-origin' }).catch(() => null)
-      if (!uploaded?.ok) toast.warning('앱은 만들었지만 로고를 올리지 못했어요. 상세 화면에서 다시 올려 보세요.')
+      await uploadApplicationIcon(slug, logo).catch(() => toast.warning('앱은 만들었지만 로고를 올리지 못했어요. 상세 화면에서 다시 올려 보세요.'))
     }
 
     let enabled = false
@@ -432,6 +464,7 @@ export function Form({
                 onChoice={setChoice}
                 groups={groups.data}
                 loading={groups.isPending}
+                failed={groups.isError}
                 selected={selected}
                 onSelected={setSelected}
                 allowLater
@@ -495,7 +528,7 @@ export function SamlFields({
     setImporting(true)
     try {
       const xml = typeof source === 'string' ? source : await source.text()
-      const result = await apiFetch<Required<SamlProvider>>('/api/admin/saml/parse-metadata', {
+      const result = await apiFetch<SamlProvider>('/api/admin/saml/parse-metadata', {
         method: 'POST',
         body: JSON.stringify({ xml }),
       })
@@ -503,7 +536,7 @@ export function SamlFields({
         toast.error('메타데이터의 엔티티 ID가 이 앱과 달라요. 앱의 메타데이터를 확인해 주세요.')
         return
       }
-      setDraft(samlDraftFromProvider(result))
+      setDraft(samlDraftFromMetadata(result, draft))
       setXml('')
       toast.success('메타데이터에서 설정을 불러왔어요.')
     } catch (error) {
@@ -644,8 +677,43 @@ export function SamlFields({
           value={draft.certificate}
           onChange={(event) => setDraft({ ...draft, certificate: event.target.value })}
         />
-        {!editing ? <FieldDescription>이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나와요.</FieldDescription> : null}
       </SettingRow>
+      {/* A server that cannot keep these settings does not send them for an existing app. */}
+      {editing && draft.encryptAssertions === undefined ? null : (
+        <SettingRow
+          title="로그인 응답 암호화"
+          description="응답(어서션)에 담긴 사용자 정보를 앱만 읽을 수 있게 암호화해요. 앱이 AES-256-GCM과 RSA-OAEP(SHA-256)로 암호화한 응답을 풀 수 있을 때만 켜세요."
+        >
+          <Switch
+            aria-label="로그인 응답 암호화"
+            disabled={disabled}
+            checked={draft.encryptAssertions === true}
+            onCheckedChange={(checked) => setDraft({ ...draft, encryptAssertions: checked })}
+          />
+          {draft.encryptAssertions || draft.encryptionCertificate?.trim() ? (
+            <Field>
+              <FieldLabel htmlFor="saml-encryption-cert">암호화 인증서</FieldLabel>
+              <Textarea
+                id="saml-encryption-cert"
+                required={draft.encryptAssertions === true}
+                rows={6}
+                spellCheck={false}
+                className="max-h-64 font-mono text-xs"
+                placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----'}
+                disabled={disabled}
+                value={draft.encryptionCertificate ?? ''}
+                onChange={(event) => setDraft({ ...draft, encryptionCertificate: event.target.value })}
+              />
+              <FieldDescription>
+                앱이 암호화용으로 준 RSA 인증서(PEM)예요. 서명 인증서와 다를 수 있고, 메타데이터를 불러와도 자동으로 채워지지 않아요.
+              </FieldDescription>
+            </Field>
+          ) : null}
+        </SettingRow>
+      )}
+      {!editing ? (
+        <p className="py-4 text-[13px] text-ink-2">이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나와요.</p>
+      ) : null}
     </>
   )
 }

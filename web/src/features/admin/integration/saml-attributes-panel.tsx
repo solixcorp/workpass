@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
 import { samlAttributesKey, samlAttributesQuery, type SamlAttributes } from '@/lib/integrations'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import { Section, SettingRow } from './parts'
 
 const MAX_MAPPINGS = 32
@@ -44,6 +45,7 @@ function failureOf(error: unknown): Failure {
 
 /** The attributes this SAML app receives besides the system's own: which user field goes out under which Name. */
 export function SamlAttributesPanel({ slug }: { slug: string }) {
+  const { can } = useAdminAccess()
   const { data, isPending, error } = useQuery(samlAttributesQuery(slug))
   if (error) {
     return (
@@ -57,6 +59,26 @@ export function SamlAttributesPanel({ slug }: { slug: string }) {
     )
   }
   if (isPending) return <Skeleton className="h-48 rounded-lg" />
+  if (!can('PUT', `/api/admin/applications/${slug}/saml-attributes`)) {
+    return (
+      <Section title="보내는 속성">
+        <SettingRow title="사용자 정보" description="이 앱의 SAML 응답에 담아 보내는 사용자 항목과 속성 이름(Name)이에요.">
+          {data.mappings.length === 0 ? (
+            <p className="text-sm text-ink-2">보내는 항목이 없어요.</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {data.mappings.map((mapping) => (
+                <li key={`${mapping.source} ${mapping.name}`} className="flex flex-wrap gap-x-2 text-sm">
+                  <span className="text-ink">{SOURCE_LABELS[mapping.source] ?? mapping.source}</span>
+                  <span className="break-all font-mono text-[13px] text-ink-2">{mapping.name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SettingRow>
+      </Section>
+    )
+  }
   return <SamlAttributesForm key={JSON.stringify(data)} slug={slug} data={data} />
 }
 

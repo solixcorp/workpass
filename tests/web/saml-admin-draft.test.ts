@@ -3,6 +3,7 @@ import {
   normalizeSamlDraft,
   normalizeSamlUrls,
   SamlDraftError,
+  samlDraftFromMetadata,
   samlDraftFromProvider,
 } from '../../web/src/lib/integrations'
 
@@ -63,5 +64,26 @@ describe('SAML provider drafts', () => {
     expect(draft.extraAcsUrls).toBe(`${acs}/2`)
     expect(draft.sloUrl).toBe('')
     expect(normalizeSamlDraft({ ...draft, certificate: ' ' })).toEqual(settings)
+  })
+
+  test('sends assertion encryption only when the server or the administrator has set it', () => {
+    const provider = { entityId: 'urn:app', acsUrl: acs, signingCertificate: 'PEM' }
+    const untouched = normalizeSamlDraft(samlDraftFromProvider(provider))
+    expect('encryptAssertions' in untouched || 'encryptionCertificate' in untouched).toBe(false)
+
+    const known = samlDraftFromProvider({ ...provider, encryptAssertions: false, encryptionCertificate: '' })
+    expect(normalizeSamlDraft(known)).toMatchObject({ encryptAssertions: false, encryptionCertificate: '' })
+    expect(() => normalizeSamlDraft({ ...known, encryptAssertions: true, encryptionCertificate: ' ' })).toThrow(SamlDraftError)
+    expect(normalizeSamlDraft({ ...known, encryptAssertions: true, encryptionCertificate: ' ENC\n' })).toMatchObject({
+      encryptAssertions: true,
+      encryptionCertificate: 'ENC',
+    })
+  })
+
+  test('keeps the encryption settings when metadata says nothing about them', () => {
+    const metadata = { entityId: 'urn:app', acsUrl: `${acs}/new`, signingCertificate: 'NEW' }
+    const draft = { ...samlDraftFromProvider(), encryptAssertions: true, encryptionCertificate: 'ENC' }
+    expect(samlDraftFromMetadata(metadata, draft)).toMatchObject({ acsUrl: `${acs}/new`, certificate: 'NEW', encryptAssertions: true, encryptionCertificate: 'ENC' })
+    expect(samlDraftFromMetadata({ ...metadata, encryptionCertificate: 'OTHER' }, draft).encryptionCertificate).toBe('OTHER')
   })
 })

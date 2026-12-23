@@ -19,6 +19,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
+import { iconErrorMessage, uploadApplicationIcon } from '@/lib/application-icon'
 
 export type EditableApplication = {
   slug: string
@@ -81,34 +82,11 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
       await refresh()
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
+    onError: (cause: unknown) => setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요. 입력한 값을 확인해 주세요.'),
   })
 
   const upload = useMutation({
-    mutationFn: async (file: File) => {
-      const form = new FormData()
-      form.set('file', file)
-      const response = await fetch(`/api/admin/applications/${app.slug}/icon`, {
-        method: 'POST',
-        body: form,
-        credentials: 'same-origin',
-      })
-      if (!response.ok) {
-        const text = await response.text()
-        let message = '아이콘을 올리지 못했어요.'
-        try {
-          const parsed = JSON.parse(text) as { error?: string }
-          if (response.status === 400 && parsed.error?.startsWith('The icon must be')) {
-            message = '아이콘 파일을 확인하세요. PNG, JPEG, WebP, GIF, SVG만 되고 1MB 이하여야 해요.'
-          } else if (response.status === 400 && !parsed.error) {
-            message = '아이콘을 올리지 못했어요.'
-          }
-        } catch {
-          /* keep the generic message */
-        }
-        throw new Error(message)
-      }
-    },
+    mutationFn: (file: File) => uploadApplicationIcon(app.slug, file),
     onSuccess: async () => {
       setHasUploadedIcon(true)
       setIconVersion(Date.now())
@@ -116,7 +94,7 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
       toast.success('아이콘을 올렸어요.')
       await refresh()
     },
-    onError: (cause: Error) => setIconFailure(cause.message),
+    onError: (cause: unknown) => setIconFailure(iconErrorMessage(cause)),
   })
 
   const removeIcon = useMutation({

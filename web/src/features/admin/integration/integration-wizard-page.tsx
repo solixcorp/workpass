@@ -5,7 +5,8 @@ import { PageHeader } from '@/components/page'
 import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field'
 import { Switch } from '@/components/ui/switch'
 import type { Method } from '@/lib/integrations'
-import { Form } from './new-integration-page'
+import { useAdminAccess } from '@/lib/use-admin-access'
+import { CreateNotAllowed, Form } from './new-integration-page'
 
 /** A capability an app integration can have: on or off, with choices inside. */
 function Capability({
@@ -83,9 +84,12 @@ function Choice({
  * shown locked, with the reason.
  */
 export function IntegrationWizardPage() {
+  const { can } = useAdminAccess()
   const [sso, setSso] = useState(false)
   const [ssoKind, setSsoKind] = useState<'oidc' | 'saml'>('oidc')
   const [api, setApi] = useState(false)
+
+  if (!can('POST', '/api/admin/applications')) return <CreateNotAllowed />
 
   const method: Method | null = api ? 'api' : sso ? ssoKind : null
 

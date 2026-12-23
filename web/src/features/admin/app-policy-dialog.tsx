@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -73,6 +74,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
   const [draft, setDraft] = useState<Policy | null>(null)
   const [ttlMinutes, setTtlMinutes] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
+  const [clearing, setClearing] = useState(false)
 
   const stored = useQuery({
     queryKey: ['admin', 'app-policy', subject],
@@ -90,12 +92,16 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
   })
 
   useEffect(() => {
-    if (!app || stored.isPending) return
-    const base = stored.data?.policy ?? DEFAULT_POLICY(subject)
+    // Without the stored policy the form would start from the defaults and save them over it.
+    if (!app || !stored.data) {
+      setDraft(null)
+      return
+    }
+    const base = stored.data.policy ?? DEFAULT_POLICY(subject)
     setDraft(base)
     setTtlMinutes(base.sessionTtlSeconds ? String(Math.round(base.sessionTtlSeconds / 60)) : '')
     setFailure(null)
-  }, [app, subject, stored.data, stored.isPending])
+  }, [app, subject, stored.data])
 
   const mfaMethods = stored.data?.methods ?? FALLBACK_MFA_METHODS
 
@@ -107,17 +113,21 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.'),
+    onError: (cause: unknown) => setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요.'),
   })
 
   const clear = useMutation({
     mutationFn: () => apiFetch(`/api/admin/app-access-policies/${encodeURIComponent(subject)}`, { method: 'DELETE' }),
     onSuccess: async () => {
+      setClearing(false)
       toast.success('접근 정책을 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
       onClose()
     },
-    onError: () => setFailure('정책을 지우지 못했어요.'),
+    onError: () => {
+      setClearing(false)
+      setFailure('정책을 지우지 못했어요.')
+    },
   })
 
   function update(patch: Partial<Policy>) {
@@ -311,8 +321,8 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
           <Button
             type="button"
             variant="destructive-ghost"
-            disabled={busy || !stored.data}
-            onClick={() => clear.mutate()}
+            disabled={busy || !stored.data?.policy}
+            onClick={() => setClearing(true)}
           >
             정책 지우기
           </Button>
@@ -326,6 +336,15 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
             </Button>
           </div>
         </DialogFooter>
+        <ConfirmDialog
+          open={clearing}
+          title={`${app?.name ?? ''} 접근 정책을 지울까요?`}
+          description="그룹, 로그인 방식, 2차 인증 조건이 모두 사라지고 로그인한 모든 사용자의 앱 목록에 보여요."
+          confirmLabel="지우기"
+          pending={clear.isPending}
+          onConfirm={() => clear.mutate()}
+          onCancel={() => setClearing(false)}
+        />
       </DialogContent>
     </Dialog>
   )

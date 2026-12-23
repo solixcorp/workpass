@@ -161,6 +161,7 @@ export function AssignmentChooser({
   onChoice,
   groups,
   loading,
+  failed = false,
   selected,
   onSelected,
   allowLater,
@@ -169,6 +170,7 @@ export function AssignmentChooser({
   onChoice: (choice: AssignChoice) => void
   groups: DirectoryGroup[] | undefined
   loading: boolean
+  failed?: boolean
   selected: string[]
   onSelected: (ids: string[]) => void
   allowLater: boolean
@@ -194,6 +196,8 @@ export function AssignmentChooser({
       {choice === 'groups' ? (
         loading ? (
           <Skeleton className="h-16 rounded-md" />
+        ) : failed ? (
+          <p className="text-sm text-danger-text">그룹을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.</p>
         ) : groups && groups.length > 0 ? (
           <FieldGroup className="gap-3 rounded-md border p-4">
             {groups.map((group) => (

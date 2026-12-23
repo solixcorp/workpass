@@ -113,6 +113,9 @@ export type SamlProvider = {
   nameIdFormat?: SamlNameIdFormat
   wantAuthnRequestsSigned?: boolean
   signingCertificate: string
+  /** Missing when the server's database has no place for it yet. */
+  encryptAssertions?: boolean
+  encryptionCertificate?: string
 }
 
 export type Integration = {
@@ -135,10 +138,22 @@ export function samlDraftFromProvider(provider?: SamlProvider) {
     nameIdFormat: provider?.nameIdFormat ?? 'emailAddress',
     wantAuthnRequestsSigned: provider?.wantAuthnRequestsSigned !== false,
     certificate: provider?.signingCertificate ?? '',
+    encryptAssertions: provider?.encryptAssertions,
+    encryptionCertificate: provider?.encryptionCertificate,
   }
 }
 
 export type SamlDraft = ReturnType<typeof samlDraftFromProvider>
+
+/** The draft after an import: what the metadata says, and the encryption settings already made where it says nothing. */
+export function samlDraftFromMetadata(provider: SamlProvider, draft: SamlDraft): SamlDraft {
+  return {
+    ...samlDraftFromProvider(provider),
+    encryptAssertions: draft.encryptAssertions,
+    encryptionCertificate: provider.encryptionCertificate || draft.encryptionCertificate,
+  }
+}
+
 export class SamlDraftError extends Error {}
 
 function validateSamlUrl(url: string, label: string) {
@@ -169,12 +184,27 @@ export function normalizeSamlDraft(draft: SamlDraft) {
   if (draft.wantAuthnRequestsSigned && !signingCertificate) {
     throw new SamlDraftError('로그인 요청 서명을 확인하려면 서명 인증서(PEM)를 입력해 주세요.')
   }
+  const encryptionCertificate = draft.encryptionCertificate?.trim() ?? ''
+  if (draft.encryptAssertions && !encryptionCertificate) {
+    throw new SamlDraftError('로그인 응답을 암호화하려면 앱의 암호화 인증서(PEM)를 입력해 주세요.')
+  }
+  const encryption = draft.encryptAssertions !== undefined || draft.encryptionCertificate !== undefined
   return {
     ...urls,
     nameIdFormat: draft.nameIdFormat,
     wantAuthnRequestsSigned: draft.wantAuthnRequestsSigned,
     signingCertificate,
+    // Left out when nobody set them, so a server without encryption still takes the rest.
+    ...(encryption ? { encryptAssertions: draft.encryptAssertions === true, encryptionCertificate } : {}),
   }
+}
+
+/** The server's English answers about assertion encryption, in the administrator's words. */
+export function samlEncryptionMessage(serverMessage: string): string | null {
+  if (serverMessage === 'Invalid SAML assertion encryption settings') return '암호화 인증서를 쓸 수 없어요. 유효 기간이 남은 2048비트 이상의 RSA 인증서(PEM)인지 확인해 주세요.'
+  if (serverMessage === 'SAML assertion encryption is unavailable') return '이 서버의 데이터베이스가 아직 응답 암호화를 지원하지 않아요. 서버를 업데이트한 뒤 다시 켜 주세요.'
+  if (serverMessage === 'SAML assertion encryption settings changed concurrently') return '그사이 다른 관리자가 암호화 설정을 바꿨어요. 창을 닫고 바뀐 내용을 확인한 뒤 다시 시도해 주세요.'
+  return null
 }
 
 export type Assignment = { mode: 'everyone' | 'groups'; groups: Array<{ id: string; name: string }> }

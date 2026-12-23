@@ -5,15 +5,19 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { Badge } from '@/components/ui/badge'
 import { ApiError, apiFetch } from '@/lib/api'
 import { assignmentKey, assignmentQuery, groupsQuery } from '@/lib/integrations'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import { AssignmentChooser, Section, SettingRow, type AssignChoice } from './parts'
 
 /** Who may open the app. Saved as one change, for the dashboard card and the sign-in gate together. */
 export function AssignmentPanel({ slug }: { slug: string }) {
   const queryClient = useQueryClient()
   const stored = useQuery(assignmentQuery(slug))
-  const groups = useQuery(groupsQuery)
+  const { can } = useAdminAccess()
+  const editable = can('PUT', `/api/admin/applications/${slug}/assignment`)
+  const groups = useQuery({ ...groupsQuery, enabled: editable })
   const [choice, setChoice] = useState<AssignChoice>('everyone')
   const [selected, setSelected] = useState<string[]>([])
   const [failure, setFailure] = useState<string | null>(null)
@@ -47,6 +51,26 @@ export function AssignmentPanel({ slug }: { slug: string }) {
   }
   if (stored.isPending) return <Skeleton className="h-48 rounded-lg" />
 
+  if (!editable) {
+    return (
+      <Section title="할당">
+        <SettingRow title="접근 허용 대상" description="이 앱을 포털에서 보고 로그인할 수 있는 사람이에요.">
+          {stored.data.mode === 'everyone' ? (
+            <span className="text-sm text-ink">조직의 모든 사용자</span>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {stored.data.groups.map((group) => (
+                <Badge key={group.id} variant="secondary">
+                  {group.name}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </SettingRow>
+      </Section>
+    )
+  }
+
   const dirty =
     choice !== stored.data.mode ||
     (choice === 'groups' &&
@@ -64,6 +88,7 @@ export function AssignmentPanel({ slug }: { slug: string }) {
             onChoice={setChoice}
             groups={groups.data}
             loading={groups.isPending}
+            failed={groups.isError}
             selected={selected}
             onSelected={setSelected}
             allowLater={false}

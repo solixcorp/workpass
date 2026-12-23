@@ -16,6 +16,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
 import { groupsQuery } from '@/lib/integrations'
+import { useAdminAccess } from '@/lib/use-admin-access'
 
 type Entitlement = { id: string; key: string; name: string; description: string | null; groups: Array<{ id: string; name: string }>; memberCount: number }
 type View = { entitlements: Entitlement[]; releaseNote: string }
@@ -25,6 +26,8 @@ const message = (error: unknown, fallback: string) => (error instanceof ApiError
 /** The permission levels an app has (for example admin, editor, viewer) and which groups hold each. */
 export function EntitlementsPanel({ slug }: { slug: string }) {
   const queryClient = useQueryClient()
+  const { can } = useAdminAccess()
+  const editable = can('POST', `/api/admin/applications/${slug}/entitlements`)
   const key = ['admin', 'application', slug, 'entitlements']
   const query = useQuery({ queryKey: key, queryFn: () => apiFetch<View>(`/api/admin/applications/${slug}/entitlements`) })
   const [editing, setEditing] = useState<Entitlement | 'new' | null>(null)
@@ -39,7 +42,7 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
       setRemoving(null)
       await refresh()
     },
-    onError: () => toast.error('지우지 못했어요.'),
+    onError: (error) => toast.error(message(error, '지우지 못했어요.')),
   })
 
   if (query.isPending) return <Skeleton className="h-48 w-full rounded-lg" />
@@ -56,10 +59,12 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-xl text-[13px] text-ink-2">앱 안에서의 권한 수준을 정의하고, 그룹에 나눠 줘요. 사람이 이 앱을 열 수 있고 권한을 가진 그룹에 속하면 그 권한이 앱에 전달돼요.</p>
-        <Button size="sm" onClick={() => setEditing('new')}>
-          <PlusIcon data-icon="inline-start" />
-          권한 추가
-        </Button>
+        {editable ? (
+          <Button size="sm" onClick={() => setEditing('new')}>
+            <PlusIcon data-icon="inline-start" />
+            권한 추가
+          </Button>
+        ) : null}
       </div>
       <Alert>
         <AlertDescription>
@@ -86,20 +91,24 @@ export function EntitlementsPanel({ slug }: { slug: string }) {
                   </div>
                   {entry.description ? <p className="text-[13px] text-ink-2">{entry.description}</p> : null}
                 </div>
-                <div className="flex items-center gap-1">
-                  <Button variant="ghost" size="icon-sm" aria-label={`${entry.name} 수정`} onClick={() => setEditing(entry)}>
-                    <PencilIcon />
-                  </Button>
-                  <Button variant="destructive-ghost" size="icon-sm" aria-label={`${entry.name} 삭제`} onClick={() => setRemoving(entry)}>
-                    <Trash2Icon />
-                  </Button>
-                </div>
+                {editable ? (
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="icon-sm" aria-label={`${entry.name} 수정`} onClick={() => setEditing(entry)}>
+                      <PencilIcon />
+                    </Button>
+                    <Button variant="destructive-ghost" size="icon-sm" aria-label={`${entry.name} 삭제`} onClick={() => setRemoving(entry)}>
+                      <Trash2Icon />
+                    </Button>
+                  </div>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {entry.groups.length ? entry.groups.map((group) => <Badge key={group.id} variant="secondary">{group.name}</Badge>) : <span className="text-xs text-ink-3">할당된 그룹이 없어요.</span>}
-                <Button variant="outline" size="xs" onClick={() => setAssigning(entry)}>
-                  그룹 지정
-                </Button>
+                {editable ? (
+                  <Button variant="outline" size="xs" onClick={() => setAssigning(entry)}>
+                    그룹 지정
+                  </Button>
+                ) : null}
                 <span className="ml-auto flex items-center gap-1 text-xs text-ink-3 tabular-nums">
                   <UsersIcon className="size-3.5" />
                   지금 {entry.memberCount.toLocaleString('ko-KR')}명이 가짐
@@ -209,7 +218,7 @@ function GroupsDialog({ slug, entry, onClose, onSaved }: { slug: string; entry: 
           <DialogDescription>이 그룹에 속하고 앱을 열 수 있는 사람이 이 권한을 가져요.</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
-          {groups.isPending ? <Skeleton className="h-20 w-full rounded-md" /> : (groups.data ?? []).length === 0 ? <p className="text-sm text-ink-2">그룹이 없어요.</p> : (groups.data ?? []).map((group) => (
+          {groups.isPending ? <Skeleton className="h-20 w-full rounded-md" /> : groups.error ? <p className="text-sm text-danger-text">그룹을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.</p> : (groups.data ?? []).length === 0 ? <p className="text-sm text-ink-2">그룹이 없어요.</p> : (groups.data ?? []).map((group) => (
             <Field key={group.id} orientation="horizontal">
               <Checkbox id={`ent-group-${group.id}`} checked={picked.includes(group.id)} onCheckedChange={(on) => setPicked(on === true ? [...picked, group.id] : picked.filter((id) => id !== group.id))} />
               <FieldLabel htmlFor={`ent-group-${group.id}`}>{group.name}</FieldLabel>
@@ -223,7 +232,7 @@ function GroupsDialog({ slug, entry, onClose, onSaved }: { slug: string; entry: 
         ) : null}
         <DialogFooter>
           <Button variant="outline" disabled={save.isPending} onClick={onClose}>취소</Button>
-          <Button disabled={save.isPending} onClick={() => { setFailure(null); save.mutate() }}>
+          <Button disabled={save.isPending || groups.isPending || groups.isError} onClick={() => { setFailure(null); save.mutate() }}>
             {save.isPending ? <Spinner data-icon="inline-start" /> : null}
             저장
           </Button>

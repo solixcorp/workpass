@@ -6,6 +6,7 @@ import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/c
 import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
 import { clearPicks, usePicked } from '@/lib/selection'
+import { TURN_OFF_FIRST } from './integration/delete-button'
 
 type BulkApplication = { slug: string; name: string; enabled: boolean; protected?: boolean }
 
@@ -14,7 +15,7 @@ const applicationsKey = ['admin', 'applications'] as const
 const switchPath = (app: BulkApplication, enabled: boolean) => `/api/admin/applications/${app.slug}/${enabled ? 'enable' : 'disable'}`
 
 /**
- * What can be done to the picked apps at once: turn them on or off, or delete them. The built-in
+ * What can be done to the picked apps at once: turn them on or off, or delete the ones that are off. The built-in
  * WorkPass app (기본 앱) can be picked with the rest but is left out of every action.
  */
 export function ApplicationsBulkBar({ applications }: { applications: readonly BulkApplication[] }) {
@@ -94,10 +95,10 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
             label="삭제"
             hotkey={DELETE_KEY}
             danger
-            note={editable.length ? builtInNote : '기본 앱은 삭제할 수 없어요'}
-            disabled={bulk.isPending || !editable.length}
+            note={off.length ? (off.length < list.length ? `꺼진 ${off.length}개만` : null) : editable.length ? TURN_OFF_FIRST : '기본 앱은 삭제할 수 없어요'}
+            disabled={bulk.isPending || !off.length}
             onClick={() => {
-              setDoomed(editable)
+              setDoomed(off)
               setConfirming(true)
             }}
           />
