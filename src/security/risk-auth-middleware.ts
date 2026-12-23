@@ -303,6 +303,7 @@ export async function handleFingerprintRiskLogin(
   auth: AuthInstance,
   eventType: string,
   onVisitorDigest?: (digest: string | null) => void,
+  rememberMe = false,
 ): Promise<Response> {
   const mode = fingerprintMode(env);
   // The verdict is still read and recorded; it only refuses or challenges when blocking is on.
@@ -610,7 +611,7 @@ export async function handleFingerprintRiskLogin(
     }
   }
 
-  const auditFinalized = await finalizeAudit(env, auditId, userId, null, "success");
+  const auditFinalized = await finalizeAudit(env, auditId, userId, null, "success", { rememberMe });
   if (!auditFinalized) {
     if (sessionToken) await revokeNewSession(env, sessionToken);
     return Response.json({ error: "Authentication audit could not be finalized" }, { status: 503 });
@@ -680,12 +681,14 @@ async function finalizeAudit(
   actorUserId: string | null,
   targetUserId: string | null,
   outcome: "success" | "failure",
+  eventContext?: Record<string, unknown>,
 ): Promise<boolean> {
   try {
     await updateAuditEvent(env, auditId, {
       actor_user_id: actorUserId,
       target_user_id: targetUserId,
       outcome,
+      event_context: eventContext,
     });
     return true;
   } catch {

@@ -33,7 +33,7 @@ describe("session and passkey location enforcement", () => {
     userId = ((await created.json()) as any).user.id;
     const login = await post("/api/auth/sign-in/username", { username: "geoadmin", password: "SelfSvc-7d9Kpw9zL2xQ" });
     expect(login.status).toBe(200);
-    cookie = login.headers.getSetCookie().find((c) => c.includes("session_token="))!.split(";")[0]!;
+    cookie = login.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
     token = (await db.prepare('SELECT token FROM "session" WHERE "userId" = ?').bind(userId).first<{ token: string }>())!.token;
   });
 

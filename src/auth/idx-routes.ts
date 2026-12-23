@@ -32,6 +32,7 @@ import { sealString, unsealString } from "../crypto/sealed";
 import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { fingerprintMode } from "../security/fingerprint";
+import { keepSignedInAllowed } from "./login-session";
 import { WORKPASS_CLIENT_NAME, WORKPASS_SCOPES, WORKPASS_SLUG, workpassClientId } from "./workpass";
 import { passkeyAllowed } from "../mfa/policy";
 import { organizationName } from "../settings/registry";
@@ -720,7 +721,7 @@ idxRoutes.get("/api/config/login", async (context) => {
       icon: (row ? iconDisplayPath(row) : null) ?? "/workpass.svg",
     },
     organization: { name: organizationName(context.env), logo },
-    login: { passkey: passkeyAllowed(context.env) },
+    login: { passkey: passkeyAllowed(context.env), keepSignedIn: keepSignedInAllowed(context.env) },
     fingerprint: mode !== "disabled" && publicKey
       ? { publicKey, region: context.env.FINGERPRINT_REGION ?? "us", endpoint: fingerprintEndpoint(context.env) }
       : null,

@@ -197,7 +197,7 @@ paths:
               properties:
                 email: { type: string, format: email }
                 password: { type: string, format: password }
-                rememberMe: { type: boolean }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
                 callbackURL: { type: string, format: uri }
       responses:
         "200":
@@ -233,7 +233,7 @@ paths:
               properties:
                 username: { type: string }
                 password: { type: string, format: password }
-                rememberMe: { type: boolean }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
                 callbackURL: { type: string, format: uri }
       responses:
         "200":
@@ -244,6 +244,46 @@ paths:
               schema: { type: string }
         "401":
           description: Invalid credentials.
+  /api/opaque/auth/finish:
+    post:
+      operationId: finishOpaqueAuthentication
+      security: []
+      summary: Complete password sign-in with OPAQUE
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, transcriptId, ke3]
+              properties:
+                username: { type: string, format: email }
+                transcriptId: { type: string }
+                ke3: { type: string, description: Base64url-encoded OPAQUE KE3 proof. }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
+      responses:
+        "200": { description: The IdP session and a step-up challenge if required. }
+        "401": { description: Authentication failed. }
+        "403": { description: Sign-in was denied. }
+  /api/auth/passkey/verify-authentication:
+    post:
+      operationId: verifyPasskeyAuthentication
+      security: []
+      summary: Verify a WebAuthn assertion and issue an IdP session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [response]
+              properties:
+                response: { type: object, description: WebAuthn authentication response. }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
+      responses:
+        "200": { description: The IdP session and a step-up challenge if required. }
+        "400": { description: Invalid WebAuthn challenge or assertion. }
+        "403": { description: Sign-in was denied. }
   /api/auth/admin/create-user:
     post:
       operationId: createEmployee
@@ -709,9 +749,10 @@ paths:
                         description: Versioned same-origin path, or null when the logo is absent or its state cannot be read.
                   login:
                     type: object
-                    required: [passkey]
+                    required: [passkey, keepSignedIn]
                     properties:
                       passkey: { type: boolean }
+                      keepSignedIn: { type: boolean, description: Whether the administrator allows persistent sign-in sessions. }
                   fingerprint:
                     type: [object, "null"]
                     required: [publicKey, region, endpoint]
@@ -954,6 +995,10 @@ components:
       type: string
       pattern: '^WP-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$'
       example: WP-0123-4567-89AB
+    RememberMe:
+      type: boolean
+      default: false
+      description: True requests a persistent seven-day session that extends with use. False, missing, or non-boolean values use a browser session cookie and a fixed 24-hour server expiry. The administrator can disable persistent sign-in with login.allow_keep_signed_in.
     AuditEvent:
       type: object
       required:
