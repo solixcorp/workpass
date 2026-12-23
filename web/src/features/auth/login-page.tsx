@@ -1,12 +1,14 @@
-import { shareLocation } from '@/lib/location'
+import { startAuthentication } from '@simplewebauthn/browser'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useSearch } from '@tanstack/react-router'
-import { ChevronRightIcon, EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
-import { AuthShell, AuthWait, type AuthMotion } from '@/components/auth-shell'
+import { Link, useSearch } from '@tanstack/react-router'
+import { EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
+import { BrandMark } from '@/components/brand-mark'
+import { AuthWait, SignInShell, type AuthMotion } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
   InputGroup,
@@ -20,15 +22,28 @@ import {
   ItemContent,
   ItemDescription,
   ItemGroup,
-  ItemMedia,
   ItemTitle,
 } from '@/components/ui/item'
-import { Spinner } from '@/components/ui/spinner'
 import { EnrollmentDialogs } from '@/features/security/mfa-section'
-import { enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
 import { ApiError, apiFetch } from '@/lib/api'
-import { authClient } from '@/lib/auth-client'
-import { fingerprintEventId, loginConfigQuery } from '@/lib/fingerprint'
+import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
+import { Abandoned, isBusy, Refusal, SLOW_AFTER, type Attempt, type Outcome, type Task } from '@/lib/attempt'
+import type { AuthSession } from '@/lib/auth-client'
+import {
+  consumeStashedLoginError,
+  federationStartAddress,
+  fetchFederationProviders,
+  fetchSamlFederationProviders,
+  fetchSmartCardStatus,
+  fetchPublicRegistrationStatus,
+  lookupSamlFederationProvider,
+  type PublicSamlFederationProvider,
+  loginRedirectErrorMessage,
+  lookupFederationProvider,
+  type PublicFederationProvider,
+} from '@/lib/federation'
+import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
+import { authorizeAddress, freshSignedRequest, signInAgain } from '@/lib/fresh-request'
 import {
   idxChallenge,
   idxIdentify,
@@ -38,11 +53,21 @@ import {
   type IdxState,
   type IdxUiAlternative,
   type IdxUiField,
+  type IdxUiMessages,
 } from '@/lib/idx'
-import { normalizeIdentifier, opaqueSignIn, type OpaqueSignInResult } from '@/lib/opaque'
-import { sessionQuery } from '@/lib/queries'
+import { currentPosition, positionOutcome, sendPosition } from '@/lib/location'
+import { enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
+import { normalizeIdentifier, opaqueSignIn } from '@/lib/opaque'
+import { passkeyWorkedHere, recommendedMethod, rememberPasskeyWorked, type MethodKind } from '@/lib/recommend'
 import type { StepUpUi } from '@/lib/step-up'
+import { useAttempts } from '@/lib/use-attempts'
+import { ActionButton, ALERT_ID, AttemptStatus, MethodList, methodName, SignedInList } from './attempt-controls'
+import { APP_METHOD, appPreviewOn } from './app-preview/app-method'
 import { TwoFactorForm } from './two-factor-form'
+
+/** Screens for a WorkPass app that does not exist yet; never part of a production build (app-preview/app-method.ts). */
+const appPreview = import.meta.env.DEV && appPreviewOn()
+const AppPreview = import.meta.env.DEV ? lazy(() => import('./app-preview/app-preview')) : null
 
 const ICONS: Record<IdxIcon, ReactNode> = {
   password: <RectangleEllipsisIcon />,
@@ -55,294 +80,564 @@ function appChallenge(body: unknown): StepUpUi | null {
   return ui && Array.isArray(ui.methods) && ui.methods.length > 0 ? ui : null
 }
 
-/** The first step's title; every later step is named by the server. */
-const FIRST_TITLE = '로그인'
+const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속' }
 
 const CHECKING_DEVICE = '기기를 확인하는 중이에요…'
+const STARTED_OVER = '시간이 지나 처음부터 다시 시작했어요.'
+const TYPE_AGAIN = '안전을 위해 비밀번호를 지웠어요. 다시 입력해 주세요.'
 
+/** How long a typed password is kept for its retry. After that the person types it again. */
+const SECRET_KEPT_MS = 60_000
+/** The first page load shows its card only when it takes longer than this. */
+const QUIET_MS = 400
+
+/** Requests that change nothing on the server, so a slow one may be sent a second time by itself. */
+const REPEAT = { repeat: true }
+
+type Direction = Exclude<AuthMotion, 'enter'>
+
+/**
+ * The sign-in. The whole screen is `idx.ui`, defined by the server; this page runs what each control
+ * does. Every operation is a task on one clock (lib/attempt.ts), so its slowness, its retry and its
+ * failure look the same everywhere, and nothing here may depend on whether the address has an account.
+ */
 export function LoginPage() {
   const queryClient = useQueryClient()
-  const { oq } = useSearch({ from: '/login' })
-  const { data: loginConfig } = useQuery(loginConfigQuery)
+  const search = useSearch({ from: '/login' })
+  const { oq: routeRequest } = search
+  // Replaced in place when it expires while the page is open.
+  const [oq, setOq] = useState(routeRequest)
+  const [state, attempts] = useAttempts()
+  // Both are read by the first load, on its clock.
+  const { data: loginConfig } = useQuery({ ...loginConfigQuery, enabled: false })
+  const { data: app } = useQuery({ ...appBrandQuery(routeRequest ?? ''), enabled: false })
   const fingerprintConfig = loginConfig?.fingerprint ?? null
-  const { data: existingSession } = useQuery(sessionQuery)
 
-  // The whole screen is `idx.ui`, defined by the server.
   const [idx, setIdx] = useState<IdxState | null>(null)
+  const [federationProviders, setFederationProviders] = useState<Array<PublicFederationProvider | PublicSamlFederationProvider>>([])
+  const [smartCardEnabled, setSmartCardEnabled] = useState(false)
+  const [registrationEnabled, setRegistrationEnabled] = useState(false)
+  const [redirectNotice, setRedirectNotice] = useState<string | null>(null)
   const [stepUp, setStepUp] = useState<StepUpUi | null>(null)
-  const [values, setValues] = useState<Record<string, string>>({})
-  const [identifier, setIdentifier] = useState('')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [fatal, setFatal] = useState(false)
-  const [finishing, setFinishing] = useState(false)
-  const continued = useRef(false)
   const [enrolling, setEnrolling] = useState(false)
   const [enrollKind, setEnrollKind] = useState<'totp' | 'otp' | 'hotp' | null>(null)
   const enrollment = useQuery({ ...enrollmentQuery, enabled: enrolling })
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [identifier, setIdentifier] = useState('')
+  // Asked on the first step, sent with the proof. Off on every visit, and kept in this page only.
+  const [keepSignedIn, setKeepSignedIn] = useState(false)
+  const rememberMe = loginConfig?.login.keepSignedIn === true ? keepSignedIn : undefined
 
   // Each step shown gets a new number, so the shell can bring it in from the side the person is heading.
-  const [screen, setScreen] = useState<{ step: number; direction: Exclude<AuthMotion, 'enter'> }>({
-    step: 0,
-    direction: 'forward',
-  })
+  const [screen, setScreen] = useState<{ step: number; direction: Direction }>({ step: 0, direction: 'forward' })
+  const messages = useRef<IdxUiMessages | null>(null)
+  // What proved the person so far, for the last screen; and what was tried or left in this sign-in, for the list.
+  const [proof, setProof] = useState<string[]>([])
+  /** Who a passkey or an earlier session turned out to be: no address was typed for those. */
+  const [recognized, setRecognized] = useState('')
+  const [passedOver, setPassedOver] = useState<ReadonlySet<MethodKind>>(new Set())
+  const [passkeyWorked, setPasskeyWorked] = useState(passkeyWorkedHere)
+  /** Set once the server has confirmed the whole sign-in: the address it answered with. */
+  const [destination, setDestination] = useState<string | null>(null)
+  const [appOpen, setAppOpen] = useState(false)
+  /** This browser holds a session (it came with one, or signed in here), so starting over must end it. */
+  const signedIn = useRef(false)
+  /** The person proved who they are on this page, so a request for yet another sign-in is the end of it. */
+  const proven = useRef(false)
 
-  /** Show the next step right away (nothing waits for an animation); nothing from the last step carries over. */
-  function show(update: () => void, direction: Exclude<AuthMotion, 'enter'> = 'forward') {
-    setNotice(null)
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), QUIET_MS)
+    return () => clearTimeout(timer)
+  }, [])
+
+  /** Show another step. Nothing typed in the last one carries over. */
+  function show(update: () => void, direction: Direction = 'forward') {
+    setValues({})
+    setStepUp(null)
+    setEnrolling(false)
+    setAppOpen(false)
     update()
     setScreen((current) => ({ step: current.step + 1, direction }))
   }
 
-  /** Back to the first step: after a cancel, or forward once the location has been shared. */
-  async function start(direction: Exclude<AuthMotion, 'enter'> = 'back') {
-    const state = await idxIntrospect(oq)
-    show(() => {
-      setValues({})
-      setError(null)
-      setIdx(state)
-    }, direction)
+  const passOver = (method: MethodKind) => setPassedOver((current) => new Set(current).add(method))
+
+  /** Another person, or the same one from the beginning. */
+  function forget() {
+    proven.current = false
+    setIdentifier('')
+    setRecognized('')
+    setProof([])
+    setPassedOver(new Set())
+  }
+
+  function showIdx(next: IdxState, direction?: Direction) {
+    messages.current = next.ui.messages
+    show(() => setIdx(next), direction)
+  }
+
+  // ── What an answer that says no means ────────────────────────────────────────────────────────────
+
+  /** Turns an answer below 500 into what the person reads; a failed request goes on to the clock. */
+  function refuse(cause: unknown, fallback: string | undefined): never {
+    if (!(cause instanceof ApiError) || cause.status >= 500) throw cause
+    const own = /[가-힣]/.test(cause.message) ? cause.message : null
+    if (cause.status === 429) throw new Refusal({ text: messages.current?.rate_limited ?? own ?? '', place: 'box', wait: cause.retryAfter })
+    throw new Refusal({ text: own ?? fallback ?? '지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.', place: 'box' })
+  }
+
+  /** An idx answer. A 401 means the transaction is over (they last ten minutes): begin a new one. */
+  async function idxStep(attempt: Attempt, send: (signal: AbortSignal) => Promise<IdxState>, email = identifier): Promise<Outcome> {
+    let next: IdxState
+    try {
+      next = await attempt.request(send, REPEAT)
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401) return startOver(attempt, email)
+      return refuse(cause, messages.current?.unavailable)
+    }
+    await attempt.answered()
+    showIdx(next)
+  }
+
+  // ── Starting ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** First load: who is asked to sign in, to what, and whether this browser already is. */
+  const load: Task = async (attempt) => {
+    const began = Date.now()
+    const read = async <T,>(send: (signal: AbortSignal) => Promise<T>): Promise<T> => attempt.request(send, REPEAT)
+    const [, , first, session, providers, samlProviders, smartCard, registration] = await Promise.all([
+      read((signal) => apiFetch<LoginConfig>('/api/config/login', { signal })).then((config) => {
+        if (!config?.organization) throw new Error('The server sent no configuration')
+        queryClient.setQueryData(loginConfigQuery.queryKey, config)
+      }),
+      read((signal) => apiFetch<{ app: AppBrand | null }>('/api/config/login/app', { method: 'POST', body: JSON.stringify({ oq }), signal })).then((body) => {
+        queryClient.setQueryData(appBrandQuery(routeRequest ?? '').queryKey, body?.app ?? null)
+      }),
+      read((signal) => idxIntrospect(oq, { signal })),
+      read((signal) => apiFetch<AuthSession | null>('/api/auth/get-session', { signal })).catch((cause: unknown) => {
+        // Not being able to tell is not a reason to keep anyone from signing in.
+        if (cause instanceof ApiError) return null
+        throw cause
+      }),
+      fetchFederationProviders(AbortSignal.any([attempt.signal, AbortSignal.timeout(SLOW_AFTER)])).catch(() => []),
+      fetchSamlFederationProviders(AbortSignal.any([attempt.signal, AbortSignal.timeout(SLOW_AFTER)])).catch(() => []),
+      fetchSmartCardStatus(AbortSignal.any([attempt.signal, AbortSignal.timeout(SLOW_AFTER)])).catch(() => false),
+      fetchPublicRegistrationStatus(AbortSignal.any([attempt.signal, AbortSignal.timeout(SLOW_AFTER)])).catch(() => false),
+    ]).catch((cause: unknown) => refuse(cause, undefined))
+    if (attempt.signal.aborted) throw new Abandoned()
+    messages.current = first.ui.messages
+    if (!session && Date.now() - began >= QUIET_MS) await attempt.answered()
+    setFederationProviders([...providers, ...samlProviders])
+    setSmartCardEnabled(smartCard)
+    setRegistrationEnabled(registration)
+    const stashedError = consumeStashedLoginError()
+    const error = search.error ?? stashedError
+    setRedirectNotice(!session && error ? loginRedirectErrorMessage(error) : null)
+    if (session) {
+      // A browser that already holds a session only needs to resume the request.
+      signedIn.current = true
+      setRecognized(session.user?.email ?? '')
+      return attempt.next(finish)
+    }
+    showIdx(first)
   }
 
   useEffect(() => {
-    let active = true
-    idxIntrospect(oq)
-      .then((state) => active && setIdx(state))
-      .catch(() => active && setFatal(true))
-    return () => {
-      active = false
+    attempts.start('load', load)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeRequest, search.error])
+
+  // A page brought back from the browser's memory holds a request that is already used: read it again.
+  useEffect(() => {
+    const back = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload()
     }
-  }, [oq])
+    window.addEventListener('pageshow', back)
+    return () => window.removeEventListener('pageshow', back)
+  }, [])
 
-  const messages = idx?.ui.messages
+  /** Back to the first step: after a cancel, or forward once the location has been shared. */
+  async function first(attempt: Attempt, direction: Direction = 'back'): Promise<void> {
+    const next = await attempt
+      .request((signal) => idxIntrospect(oq, { signal }), REPEAT)
+      .catch((cause: unknown) => refuse(cause, messages.current?.unavailable))
+    await attempt.answered()
+    showIdx(next, direction)
+  }
 
-  /** Sign-in is complete: resume the signed authorization request (WorkPass code flow). */
-  async function finish() {
-    // Sign-in success and the session query can both land here; the signed
-    // request is single use, so only the first call may continue it.
-    if (continued.current) return
-    continued.current = true
-    setFinishing(true)
-    await queryClient.invalidateQueries({ queryKey: ['session'] })
+  async function signOut(attempt: Attempt): Promise<void> {
+    if (!signedIn.current) return
+    await attempt
+      .request((signal) => apiFetch('/api/auth/sign-out', { method: 'POST', body: '{}', signal }))
+      .catch((cause: unknown) => {
+        // Refused because there is no session any more: that is what was asked for.
+        if (!(cause instanceof ApiError) || cause.status >= 500) throw cause
+      })
+    signedIn.current = false
+  }
+
+  /**
+   * The request this page was opened with has expired, so nothing can be finished with it. Take a new
+   * one and go back to a clean first step, keeping the email and the choice to stay signed in. A session
+   * is ended first: with one, the new request would leave for the app or an error page instead.
+   */
+  async function startOver(attempt: Attempt, email: string): Promise<{ note: string }> {
+    await signOut(attempt)
+    const request = await attempt.request((signal) => freshSignedRequest(oq ?? '', signal))
+    if (!request) {
+      window.location.assign(authorizeAddress(oq ?? ''))
+      return attempt.hold()
+    }
+    const next = await attempt
+      .request((signal) => idxIntrospect(request, { signal }))
+      .catch((cause: unknown) => refuse(cause, messages.current?.unavailable))
+    await attempt.answered()
+    setOq(request)
+    showIdx(next, 'back')
+    forget()
+    setValues({ identifier: email })
+    return { note: STARTED_OVER }
+  }
+
+  // ── Finishing ────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The credential is proven: resume the signed authorization request (WorkPass code flow). It can be
+   * sent again as often as needed: the server only checks its signature and its ten minutes, and gives
+   * out a new code each time. When those are over, `startOver` ends in a clean first step.
+   */
+  const finish: Task = async (attempt) => {
+    let url: string | undefined
     try {
-      const result = await apiFetch<{ redirect?: boolean; url?: string }>(
-        '/api/auth/oauth2/continue',
-        { method: 'POST', body: JSON.stringify({ postLogin: true, oauth_query: oq }) },
+      const result = await attempt.request((signal) =>
+        apiFetch<{ url?: string } | null>('/api/auth/oauth2/continue', {
+          method: 'POST',
+          body: JSON.stringify({ postLogin: true, oauth_query: oq }),
+          signal,
+        }),
       )
-      if (!result.url) throw new Error('missing redirect')
-      window.location.assign(result.url)
-    } catch (failure) {
-      continued.current = false
-      setFinishing(false)
+      url = result?.url
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+      if (cause.status !== 403) return startOver(attempt, identifier)
       // The app asks for a second factor this session has not shown yet: offer exactly those.
-      const challenge = failure instanceof ApiError && failure.status === 403 ? appChallenge(failure.body) : null
+      const challenge = appChallenge(cause.body)
       if (challenge) {
+        await attempt.answered()
         show(() => setStepUp(challenge))
         return
       }
-      setStepUp(null)
-      await start().catch(() => setFatal(true))
-      setError(
-        failure instanceof ApiError && failure.status === 403
-          ? (messages?.forbidden_app ?? null)
-          : (messages?.incomplete ?? null),
-      )
+      // Not allowed: say so on the first step, where another account can be used.
+      const next = await attempt
+        .request((signal) => idxIntrospect(oq, { signal }), REPEAT)
+        .catch((failure: unknown) => refuse(failure, messages.current?.unavailable))
+      showIdx(next, 'back')
+      forget()
+      throw new Refusal({ text: next.ui.messages.forbidden_app, place: 'box', code: 'access_denied', trace: cause.trace })
     }
+    if (!url) throw new Error('The server sent no address to go on to')
+    // The application wants a new sign-in, so this one does not count. Following the address would come
+    // back here, find the same session and go round without end: show the first step instead.
+    const again = signInAgain(url)
+    if (again) {
+      const next = await attempt
+        .request((signal) => idxIntrospect(again, { signal }), REPEAT)
+        .catch((failure: unknown) => refuse(failure, messages.current?.unavailable))
+      const asked = proven.current
+      setOq(again)
+      showIdx(next, 'back')
+      forget()
+      if (asked) throw new Refusal({ text: next.ui.messages.incomplete, place: 'box' })
+      return
+    }
+    const to = url
+    window.location.assign(to)
+    return attempt.leaving(() => show(() => setDestination(to)))
   }
 
   /** A signed-in user whose required second factor is not set up yet gets the setup card first. */
-  async function afterSignIn() {
-    const view = await queryClient.fetchQuery({ ...enrollmentQuery, staleTime: 0 }).catch(() => null)
+  const afterSignIn: Task = async (attempt) => {
+    const view = await attempt
+      .request((signal) => apiFetch<EnrollmentView>('/api/mfa/enrollment', { signal }))
+      .catch((cause: unknown) => {
+        if (cause instanceof ApiError && cause.status < 500) return null
+        throw cause
+      })
     if (view?.mustEnroll) {
+      queryClient.setQueryData(enrollmentQuery.queryKey, view)
+      await attempt.answered()
       show(() => setEnrolling(true))
       return
     }
-    await finish()
+    return attempt.next(finish)
   }
 
   // Setting a method up completes the requirement: carry on with the sign-in.
   useEffect(() => {
     if (enrolling && enrollment.data && !enrollment.data.mustEnroll) {
-      setEnrolling(false)
-      void finish()
+      show(() => setIdx(null))
+      attempts.start('load', finish)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enrolling, enrollment.data])
 
-  // A browser that already holds a session only needs to resume the request.
-  useEffect(() => {
-    if (existingSession) void finish()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [existingSession])
+  // ── The steps ────────────────────────────────────────────────────────────────────────────────────
 
-  async function signInWithPasskey() {
-    if (!idx) return
-    setError(null)
-    setPending(true)
-    if (fingerprintConfig) setNotice(CHECKING_DEVICE)
-    const eventId = await fingerprintEventId(fingerprintConfig, 'login.passkey')
-    setNotice(null)
-    const result = await authClient.signIn.passkey(
-      undefined,
-      eventId
-        ? {
-            onRequest: (context) => {
-              try {
-                const body = typeof context.body === 'string' ? JSON.parse(context.body) : {}
-                return { ...context, body: JSON.stringify({ ...body, fingerprint: { event_id: eventId } }) }
-              } catch {
-                return context
-              }
-            },
-          }
-        : undefined,
+  /** The device's event id, single use: every try needs its own. It has its own limit, so it is not timed. */
+  function deviceEvent(attempt: Attempt, action: string, email?: string) {
+    return attempt.untimed(() => fingerprintEventId(fingerprintConfig, action, email), fingerprintConfig ? CHECKING_DEVICE : null)
+  }
+
+  const passkey: Task = async (attempt) => {
+    const failed = messages.current?.passkey_failed
+    const eventId = await deviceEvent(attempt, 'login.passkey')
+    const optionsJSON = await attempt
+      .request((signal) => apiFetch<Parameters<typeof startAuthentication>[0]['optionsJSON']>('/api/auth/passkey/generate-authenticate-options', { signal }))
+      .catch((cause: unknown) => refusePasskey(cause))
+    // The time in the browser's dialog is the person's.
+    const { clientExtensionResults: _, ...response } = await attempt.untimed(() => startAuthentication({ optionsJSON })).catch((cause: unknown) => {
+      if (cause instanceof Abandoned) throw cause
+      passOver('passkey')
+      throw new Refusal({ text: failed ?? '', place: 'box' })
+    })
+    const verified = await attempt
+      .request((signal) =>
+        apiFetch<{ user?: { email?: string } } | null>('/api/auth/passkey/verify-authentication', {
+          method: 'POST',
+          signal,
+          body: JSON.stringify({
+            response,
+            ...(eventId ? { fingerprint: { event_id: eventId } } : {}),
+            ...(rememberMe === undefined ? {} : { rememberMe }),
+          }),
+        }),
+      )
+      .catch((cause: unknown) => refusePasskey(cause))
+    signedIn.current = true
+    proven.current = true
+    setRecognized(verified?.user?.email ?? '')
+    rememberPasskeyWorked()
+    setPasskeyWorked(true)
+    setProof([idx?.ui.options.find((option) => option.icon === 'passkey')?.label ?? '패스키'])
+    return attempt.next(afterSignIn)
+  }
+
+  function refusePasskey(cause: unknown): never {
+    if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+    passOver('passkey')
+    const byPlace = (cause.body as { code?: unknown } | null)?.code === 'location_denied' || cause.message.includes('location')
+    throw new Refusal(
+      byPlace
+        ? { text: messages.current?.location_denied ?? '', place: 'box', code: 'location_denied', trace: cause.trace }
+        : { text: messages.current?.passkey_failed ?? '', place: 'box' },
     )
-    setPending(false)
-    if (result?.error) {
-      const refusal = result.error as { code?: unknown; message?: unknown }
-      const byPlace = refusal.code === 'location_denied' || String(refusal.message ?? '').includes('location')
-      setError(
-        result.error.status === 429
-          ? idx.ui.messages.rate_limited
-          : byPlace
-            ? idx.ui.messages.location_denied
-            : idx.ui.messages.passkey_failed,
-      )
-      return
-    }
-    await afterSignIn()
   }
 
-  async function run<T>(task: () => Promise<T>): Promise<T | undefined> {
-    setError(null)
-    setPending(true)
-    try {
-      return await task()
-    } catch (failure) {
-      setError(
-        failure instanceof ApiError && failure.status === 429
-          ? (messages?.rate_limited ?? null)
-          : (messages?.unavailable ?? null),
-      )
-      return undefined
-    } finally {
-      setPending(false)
-    }
+  const shareLocation: Task = async (attempt) => {
+    const position = await attempt.untimed(currentPosition).catch((cause: unknown) => {
+      if (cause instanceof Abandoned) throw cause
+      return positionOutcome(cause)
+    })
+    const outcome = typeof position === 'string' ? position : await attempt.request((signal) => sendPosition(position, signal))
+    if (outcome === 'ok') return first(attempt, 'forward')
+    const key = { outside: 'location_outside', inaccurate: 'location_inaccurate', blocked: 'location_blocked', rate_limited: 'rate_limited', unavailable: 'unavailable' } as const
+    throw new Refusal({ text: messages.current?.[key[outcome]] ?? '', place: 'box' })
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  /** The primary button of the step, or Enter in its field. */
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!idx) return
-    const { action } = idx.ui
-
-    if (action === 'identify') {
-      const email = normalizeIdentifier(values.identifier ?? '')
-      if (!email) return
-      setIdentifier(email)
-      const next = await run(async () =>
-        idxIdentify(idx.stateHandle, email, oq),
-      )
-      if (next) {
-        show(() => {
-          setValues({})
-          setIdx(next)
+    setRedirectNotice(null)
+    if (!idx || (missing && !(state.key === 'submit' && (state.stage === 'waiting' || state.stage === 'failed')))) return
+    const { stateHandle, ui: { action } } = idx
+    attempts.press('submit', () => {
+      if (action === 'identify') {
+        const email = normalizeIdentifier(values.identifier ?? '')
+        setIdentifier(email)
+        const identify = async (signal: AbortSignal) => {
+          const next = await idxIdentify(stateHandle, email, signal)
+          // With one method the server skips the list; the preview needs it for its row.
+          return import.meta.env.DEV && appPreview && next.ui.options.length === 0 ? idxChallenge(next.stateHandle, undefined, signal) : next
+        }
+        attempts.start('submit', async (attempt) => {
+          const oidcMatch = await attempt.request((signal) => lookupFederationProvider(email, signal), REPEAT).catch(() => null)
+          if (attempt.signal.aborted) throw new Abandoned()
+          const matched = oidcMatch ?? await attempt.request((signal) => lookupSamlFederationProvider(email, signal), REPEAT).catch(() => null)
+          if (attempt.signal.aborted) throw new Abandoned()
+          if (matched) {
+            window.location.assign(federationStartAddress(matched.loginUrl, oq))
+            return attempt.hold()
+          }
+          return idxStep(attempt, identify, email)
         })
+      } else if (action === 'passkey') {
+        attempts.start('submit', passkey)
+      } else if (action === 'share-location') {
+        attempts.start('submit', shareLocation)
+      } else if (action === 'opaque-password') {
+        // The form is emptied before the device agent first loads: it is third-party code in this
+        // origin and must not find the password in the page. It is never put back; until the server
+        // has answered, a retry finds it here, for a minute at most.
+        let secret: string | null = values.passcode ?? ''
+        setValues({})
+        const forget = () => {
+          secret = null
+          clearTimeout(timer)
+        }
+        const timer = setTimeout(forget, SECRET_KEPT_MS)
+        attempts.start('submit', async (attempt) => {
+          if (!secret) throw new Refusal({ text: TYPE_AGAIN, place: 'note', focus: true })
+          const eventId = await attempt.untimed(
+            () => fingerprintEventId(fingerprintConfig, 'login.password', identifier),
+            fingerprintConfig ? CHECKING_DEVICE : null,
+          )
+          if (!secret) throw new Refusal({ text: TYPE_AGAIN, place: 'note', focus: true })
+          const result = await opaqueSignIn(identifier, secret, {
+            send: (request) => attempt.request(request),
+            fingerprintEventId: eventId,
+            rememberMe,
+          })
+          if (result.status !== 'ok') {
+            passOver('password')
+            throw new Refusal({
+              text: messages.current?.[result.status] ?? '',
+              place: 'box',
+              focus: true,
+              wait: result.status === 'rate_limited' ? result.retryAfter : null,
+              ...('trace' in result ? { code: result.status === 'denied' ? 'access_denied' : 'location_denied', trace: result.trace } : {}),
+            })
+          }
+          signedIn.current = true
+          proven.current = true
+          setProof(['비밀번호'])
+          if (result.stepUp) {
+            const challenge = result.stepUp.ui
+            await attempt.answered()
+            show(() => setStepUp(challenge))
+            return
+          }
+          return attempt.next(afterSignIn)
+        }, forget)
       }
-      return
-    }
-
-    if (action === 'passkey') {
-      await signInWithPasskey()
-      return
-    }
-
-    if (action === 'share-location') {
-      setError(null)
-      setPending(true)
-      const outcome = await shareLocation()
-      setPending(false)
-      if (outcome === 'ok') {
-        await start('forward').catch(() => setFatal(true))
-        return
-      }
-      const key = { outside: 'location_outside', inaccurate: 'location_inaccurate', blocked: 'location_blocked', rate_limited: 'rate_limited', unavailable: 'unavailable' } as const
-      setError(idx.ui.messages[key[outcome]])
-      return
-    }
-
-    if (action === 'opaque-password') {
-      const secret = values.passcode ?? ''
-      if (!secret) return
-      // The form is emptied before the device agent first loads: it is third-party code in
-      // this origin and must not find the password in the page.
-      setValues({})
-      setError(null)
-      setPending(true)
-      if (fingerprintConfig) setNotice(CHECKING_DEVICE)
-      const eventId = await fingerprintEventId(fingerprintConfig, 'login.password', identifier)
-      setNotice(null)
-      const result: OpaqueSignInResult = await opaqueSignIn(identifier, secret, eventId)
-      setPending(false)
-      if (result.status !== 'ok') {
-        setError(idx.ui.messages[result.status])
-        return
-      }
-      if (result.stepUp) {
-        const challenge = result.stepUp.ui
-        show(() => setStepUp(challenge))
-        return
-      }
-      await afterSignIn()
-    }
+    })
   }
 
-  async function chooseOption(id: string) {
+  function runAlternative(alternative: Pick<IdxUiAlternative, 'action'>) {
+    setRedirectNotice(null)
     if (!idx) return
-    const next = await run(() => idxChallenge(idx.stateHandle, id))
-    if (next) show(() => setIdx(next))
-  }
-
-  async function runAlternative(alternative: IdxUiAlternative) {
-    if (!idx) return
-    if (alternative.action === 'passkey') {
-      await signInWithPasskey()
-    } else if (alternative.action === 'request-link') {
-      setError(null)
-      setNotice(null)
-      setPending(true)
-      try {
-        await idxRequestLink(idx.stateHandle)
-        setNotice(idx.ui.messages.link_sent)
-      } catch (failure) {
-        setError(failure instanceof ApiError && failure.status === 429 ? idx.ui.messages.rate_limited : idx.ui.messages.link_unavailable)
-      } finally {
-        setPending(false)
+    const { stateHandle } = idx
+    const { action } = alternative
+    attempts.start(action, async (attempt) => {
+      if (action === 'passkey') return passkey(attempt)
+      if (action === 'request-link') {
+        try {
+          await attempt.request((signal) => idxRequestLink(stateHandle, signal))
+        } catch (cause) {
+          if (cause instanceof ApiError && cause.status === 401) return startOver(attempt, identifier)
+          return refuse(cause, messages.current?.link_unavailable)
+        }
+        await attempt.answered()
+        return { note: messages.current?.link_sent ?? '' }
       }
-    } else if (alternative.action === 'skip-location') {
       // An exempt account can sign in from anywhere; the server decides at the end.
-      const next = await run(() => idxIntrospect(oq, { skipLocation: true }))
-      if (next) show(() => setIdx(next))
-    } else if (alternative.action === 'switch-method') {
-      const next = await run(() => idxChallenge(idx.stateHandle))
-      if (next) show(() => setIdx(next))
-    } else {
-      setIdentifier('')
-      setStepUp(null)
-      await start().catch(() => setFatal(true))
-    }
+      if (action === 'skip-location') return idxStep(attempt, (signal) => idxIntrospect(oq, { skipLocation: true, signal }))
+      // Going another way: the list then recommends the next method.
+      if (action === 'switch-method') {
+        if (idx.ui.badge) passOver(idx.ui.badge)
+        return idxStep(attempt, (signal) => idxChallenge(stateHandle, undefined, signal))
+      }
+      return leave(attempt)
+    })
   }
 
-  if (fatal) {
+  /** Back to the first step to use another account. */
+  const leave: Task = async (attempt) => {
+    await signOut(attempt)
+    await first(attempt)
+    forget()
+  }
+
+  // The wrong details are gone from the field; the cursor goes back there.
+  const { refusal } = state
+  useEffect(() => {
+    if (refusal?.focus) document.querySelector<HTMLElement>('.auth-step input:not([type=hidden])')?.focus()
+  }, [refusal])
+
+  // ── The screen ───────────────────────────────────────────────────────────────────────────────────
+
+  const controls = { state, attempts }
+  const busy = isBusy(state)
+  const organization = loginConfig?.organization
+  const shell = {
+    organization,
+    app,
+    state,
+    step: screen.step,
+    direction: screen.direction,
+    entered: screen.step > 1,
+    status: <AttemptStatus state={state} />,
+  }
+  const signInTitle = app?.signInTitle ?? '로그인'
+  /** The pill's way to another account; `control` sits where the server's own way back would. */
+  const change = (control: string, task: Task) => (
+    <ActionButton
+      {...controls}
+      name={control}
+      label="변경"
+      type="button"
+      variant="link"
+      size="sm"
+      // Always underlined here (Noon's link shows its line on hover), with a larger area to touch than its two letters.
+      className="relative shrink-0 text-[13px] text-ink-2 decoration-current! after:absolute after:-inset-2.5 hover:text-ink focus-visible:shadow-(--focus-ring)!"
+      aria-label={state.key === control && state.stage !== 'idle' ? undefined : '계정 변경'}
+      onPress={() => {
+        setRedirectNotice(null)
+        attempts.start(control, task)
+      }}
+    />
+  )
+
+  if (destination && (late || screen.step > 1)) {
+    const name = app?.name ?? '앱'
     return (
-      <AuthShell title={FIRST_TITLE} showApp>
-        <Alert variant="destructive">
-          <AlertDescription>지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.</AlertDescription>
-        </Alert>
-      </AuthShell>
+      <SignInShell
+        {...shell}
+        title="확인했어요"
+        // Worded without a particle after the name: which one is right cannot be told for a name in Latin letters.
+        description={`${name} 화면이 곧 열려요`}
+        status={
+          <p role="status" className="text-center text-[13px] text-ink-2">
+            {state.stage === 'stuck' ? (
+              <span className="auth-say inline-block">
+                화면이 넘어가지 않나요?{' '}
+                <Button type="button" variant="link" size="sm" className="relative h-auto px-0 text-[13px] text-ink decoration-current! after:absolute after:-inset-2.5" onClick={() => window.location.assign(destination)}>
+                  직접 열기
+                </Button>
+              </span>
+            ) : null}
+          </p>
+        }
+      >
+        <SignedInList account={recognized || identifier || undefined} proof={proof} last={{ title: `${name} 여는 중`, text: '잠시만 기다려 주세요', spinner: true }} />
+      </SignInShell>
     )
   }
-  if (!idx) return <AuthWait />
+
+  // The first load, and finishing where no control was pressed: nothing to press but a retry.
+  if (!idx || (state.key === 'load' && state.stage !== 'idle')) {
+    if (!late && !stepUp && !enrolling && state.stage !== 'failed') return <AuthWait />
+    return (
+      <SignInShell {...shell} title={signInTitle} description={state.stage === 'idle' || organization === undefined ? undefined : `${organization.name} 계정을 사용하세요`}>
+        {state.retried || !busy ? (
+          <ActionButton {...controls} name="load" label="다시 시도하기" type="button" size="lg" className="mt-2 w-full" onPress={() => attempts.start('load', load)} />
+        ) : null}
+      </SignInShell>
+    )
+  }
+
+  // Sentences of their own from the server, so the destination stands in front of them as one too.
+  const goingTo = app ? `${app.name}에 로그인하고 있어요.` : undefined
 
   if (enrolling) {
     const view: EnrollmentView | undefined = enrollment.data
@@ -350,20 +645,12 @@ export function LoginPage() {
       (method) => method.state === 'available' && (method.key === 'totp' || method.key === 'otp' || method.key === 'hotp'),
     )
     return (
-      <AuthShell
-        steady
-        pending={!view || finishing}
-        title={view?.signIn.title}
-        description={view?.signIn.description}
-        account={identifier ? { identifier } : undefined}
-        step={screen.step}
-        direction={screen.direction}
-      >
+      <SignInShell {...shell} title={view?.signIn.title} destination={goingTo} description={view?.signIn.description} account={identifier ? { identifier } : undefined}>
         {view ? (
           <>
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5">
-                <h3 className="text-sm font-medium text-ink">{view.signIn.requiredHeading}</h3>
+                <h2 className="text-sm font-medium text-ink">{view.signIn.requiredHeading}</h2>
                 <p className="text-[13px] text-ink-2 break-keep">{view.signIn.hint}</p>
               </div>
               <ItemGroup className="grid auto-rows-fr gap-2">
@@ -374,7 +661,7 @@ export function LoginPage() {
                       <ItemDescription className="line-clamp-none">{method.description}</ItemDescription>
                     </ItemContent>
                     <ItemActions>
-                      <Button variant="outline" size="sm" onClick={() => setEnrollKind(method.key as 'totp' | 'otp' | 'hotp')}>
+                      <Button variant="outline" size="sm" disabled={busy} onClick={() => setEnrollKind(method.key as 'totp' | 'otp' | 'hotp')}>
                         {view.signIn.setup}
                       </Button>
                     </ItemActions>
@@ -388,53 +675,54 @@ export function LoginPage() {
               ) : null}
             </div>
             <AuthLinks>
-              <AuthLink
-                onClick={async () => {
-                  await authClient.signOut()
-                  setEnrolling(false)
-                  setIdentifier('')
-                  await start().catch(() => setFatal(true))
-                }}
-              >
-                {view.signIn.back}
-              </AuthLink>
+              <AuthLink {...controls} name="leave" label={view.signIn.back} onPress={() => attempts.start('leave', leave)} />
             </AuthLinks>
             <EnrollmentDialogs view={view} kind={enrollKind} onClose={() => setEnrollKind(null)} />
           </>
         ) : null}
-      </AuthShell>
+      </SignInShell>
     )
   }
 
   if (stepUp) {
-    const leave = async () => {
-      await authClient.signOut()
-      await runAlternative({ label: '', action: 'cancel', placement: 'after', variant: 'link' })
-    }
     const cancel = stepUp.alternatives.find((alternative) => alternative.action === 'cancel')
     // A passkey sign-in never asked for an address: without the pill, the way back stays a link.
-    const links = identifier ? stepUp.alternatives.filter((alternative) => alternative !== cancel) : stepUp.alternatives
+    const links = identifier ? [] : stepUp.alternatives
+    const clientId = new URLSearchParams(oq ?? '').get('client_id')
     return (
-      <AuthShell
-        steady
-        pending={finishing}
+      <SignInShell
+        {...shell}
         title={stepUp.title}
+        destination={goingTo}
         description={stepUp.description}
-        account={identifier ? { identifier, onChange: cancel ? () => void leave() : undefined } : undefined}
-        step={screen.step}
-        direction={screen.direction}
+        account={identifier ? { identifier, action: cancel ? change('leave', leave) : undefined } : undefined}
       >
-        <TwoFactorForm ui={stepUp} onVerified={finish} />
+        <TwoFactorForm
+          ui={stepUp}
+          onVerified={(attempt, method) => {
+            setProof((current) => [...current, method])
+            return finish(attempt)
+          }}
+          shared={[state, attempts]}
+          alreadyDone={async (signal) => {
+            // The account's own challenge first, then what this application asks for.
+            const open = (subject: string) => apiFetch<{ required: boolean }>(`/api/security/step-up/challenge${subject}`, { signal })
+            try {
+              return !(await open('')).required && !(await open(`?subject=${encodeURIComponent(`oidc:${clientId}`)}`)).required
+            } catch (cause) {
+              if (cause instanceof ApiError && cause.status < 500) return false
+              throw cause
+            }
+          }}
+        />
         {links.length > 0 ? (
           <AuthLinks>
             {links.map((alternative) => (
-              <AuthLink key={alternative.action} onClick={leave}>
-                {alternative.label}
-              </AuthLink>
+              <AuthLink {...controls} key={alternative.action} name="leave" label={alternative.label} onPress={() => attempts.start('leave', leave)} />
             ))}
           </AuthLinks>
         ) : null}
-      </AuthShell>
+      </SignInShell>
     )
   }
 
@@ -445,53 +733,97 @@ export function LoginPage() {
   const alternatives = ui.alternatives.filter((alternative) => alternative !== cancel)
   const before = alternatives.filter((alternative) => alternative.placement === 'before')
   const after = alternatives.filter((alternative) => alternative.placement === 'after')
-  const afterButtons = after.filter((alternative) => alternative.variant !== 'link')
-  const afterLinks = after.filter((alternative) => alternative.variant === 'link')
-  // The first step says which application is being opened; later steps name themselves.
-  const titled = ui.action !== 'identify'
+  // The first step says which application is being opened; later steps name themselves and keep it in the line under.
+  const later = ui.action !== 'identify'
+  const showFederation = !later && federationProviders.length > 0
+  const missing = ui.fields.some((field) => field.required && !(values[field.name] ?? '').trim())
+  const button = (alternative: IdxUiAlternative) => (
+    <ActionButton
+      {...controls}
+      key={alternative.action}
+      name={alternative.action}
+      icon={alternative.icon ? ICONS[alternative.icon] : undefined}
+      label={alternative.label}
+      type="button"
+      variant="outline"
+      size="lg"
+      className="w-full"
+      onPress={() => runAlternative(alternative)}
+    />
+  )
+  if (import.meta.env.DEV && AppPreview && appOpen) {
+    return (
+      <Suspense fallback={<AuthWait />}>
+        <AppPreview
+          shell={{ organization, app, step: screen.step }}
+          account={account ? { identifier: account, action: cancel ? change('cancel', leave) : undefined } : undefined}
+          state={state}
+          onLeave={(failed) => {
+            attempts.abandon()
+            if (failed) passOver('app')
+            show(() => undefined, 'back')
+          }}
+        />
+      </Suspense>
+    )
+  }
+
+  const offered = ui.options.map((option) => ({
+    ...option,
+    kind: option.icon,
+    icon: ICONS[option.icon],
+    proceed: PROCEED[option.icon],
+    onPress: () => attempts.start(methodName(option.id), (attempt) => idxStep(attempt, (signal) => idxChallenge(idx.stateHandle, option.id, signal))),
+  }))
+  const methods =
+    import.meta.env.DEV && appPreview && offered.length > 0
+      ? [{ ...APP_METHOD, icon: <BrandMark className="h-auto w-5.5" />, onPress: () => { attempts.abandon(); show(() => setAppOpen(true)) } }, ...offered]
+      : offered
+  const recommended = recommendedMethod<(typeof offered)[number] | (typeof methods)[number]>(methods, { passkeyWorked, passedOver })
+  const links = after.filter((alternative) => alternative.variant === 'link')
 
   return (
-    <AuthShell
-      steady
-      pending={finishing}
-      title={titled ? ui.title : FIRST_TITLE}
-      description={titled ? ui.description : undefined}
-      showApp={!titled}
-      account={
-        account
-          ? { identifier: account, disabled: pending, onChange: cancel ? () => void runAlternative(cancel) : undefined }
-          : undefined
-      }
-      step={screen.step}
-      direction={screen.direction}
+    <SignInShell
+      {...shell}
+      shortStatus={Boolean(recommended)}
+      title={later ? ui.title : signInTitle}
+      destination={later && app ? `${app.name}에 로그인하려면` : undefined}
+      description={later ? ui.description : organization ? `${organization.name} 계정을 사용하세요` : undefined}
+      account={account ? { identifier: account, action: cancel ? change('cancel', leave) : undefined } : undefined}
     >
-      {before.map((alternative) => (
-        <AlternativeButton
-          key={alternative.action}
-          alternative={alternative}
-          disabled={pending}
-          pending={pending}
-          onRun={runAlternative}
-        />
-      ))}
-      {error && !ui.submit ? <FieldError>{error}</FieldError> : null}
-      {notice && !error && !ui.submit ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
-      {ui.separator ? <FieldSeparator>{ui.separator}</FieldSeparator> : null}
-
-      {ui.options.length > 0 ? (
-        <ItemGroup className="grid auto-rows-fr gap-2">
-          {ui.options.map((option) => (
-            <MethodItem
-              key={option.id}
-              icon={ICONS[option.icon]}
-              title={option.label}
-              description={option.description}
-              disabled={pending}
-              onSelect={() => void chooseOption(option.id)}
-            />
-          ))}
-        </ItemGroup>
+      {!later && redirectNotice && !state.refusal ? (
+        <Alert variant="destructive"><AlertDescription>{redirectNotice}</AlertDescription></Alert>
       ) : null}
+      {before.map(button)}
+      {showFederation ? federationProviders.map((provider) => {
+        const name = `federation-${provider.kind}-${provider.slug}`
+        return (
+          <ActionButton
+            {...controls}
+            key={`${provider.kind}-${provider.slug}`}
+            name={name}
+            label={`${provider.name} 계정으로 계속`}
+            type="button"
+            variant="outline"
+            size="lg"
+            className="w-full"
+            onPress={() => {
+              setRedirectNotice(null)
+              attempts.start(name, async (attempt) => {
+                window.location.assign(federationStartAddress(provider.loginUrl, oq))
+                return attempt.hold()
+              })
+            }}
+          />
+        )
+      }) : null}
+      {!later && smartCardEnabled ? <ActionButton {...controls} name="smart-card" label="스마트카드 · 인증서로 로그인" type="button" variant="outline" size="lg" className="w-full" onPress={() => attempts.start('smart-card', async (attempt) => {
+        window.location.assign(`/auth/x509/start?redirect=${encodeURIComponent(authorizeAddress(oq ?? ''))}`)
+        return attempt.hold()
+      })} /> : null}
+      {ui.separator || showFederation || (!later && smartCardEnabled) ? <FieldSeparator>{ui.separator ?? '또는'}</FieldSeparator> : null}
+
+      {recommended ? <MethodList {...controls} methods={methods} recommended={recommended.id} /> : null}
 
       {ui.submit ? (
         <form onSubmit={submit} noValidate>
@@ -504,52 +836,54 @@ export function LoginPage() {
               <ServerField
                 key={field.name}
                 field={field}
-                // One field under the step's own title ("비밀번호로 확인") needs no second visible label.
-                quietLabel={titled && ui.fields.length === 1}
+                // One field under the step's own title ("비밀번호 입력") needs no second visible label.
+                quietLabel={later && ui.fields.length === 1}
                 value={values[field.name] ?? ''}
-                invalid={Boolean(error)}
-                disabled={pending}
-                onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
+                describedBy={refusal?.place === 'box' ? ALERT_ID : undefined}
+                locked={busy}
+                onChange={(value) => {
+                  // Other details than the ones on their way: their answer no longer counts.
+                  attempts.abandon()
+                  setRedirectNotice(null)
+                  setValues((current) => ({ ...current, [field.name]: value }))
+                }}
               />
             ))}
-            {error ? <FieldError>{error}</FieldError> : null}
-            {notice && !error ? <p className="text-sm text-ink-2" role="status">{notice}</p> : null}
+            {!later && rememberMe !== undefined ? (
+              <label data-slot="keep-signed-in" className="flex w-fit cursor-pointer items-center gap-2.5 pl-1.5 text-sm text-ink">
+                <Checkbox
+                  checked={keepSignedIn}
+                  aria-disabled={busy || undefined}
+                  aria-describedby="keep-signed-in-hint"
+                  onCheckedChange={(checked) => {
+                    if (busy) return
+                    // A passkey still on its way carries the old choice.
+                    if (state.key === 'passkey') attempts.abandon()
+                    setRedirectNotice(null)
+                    setKeepSignedIn(checked === true)
+                  }}
+                />
+                로그인 상태 유지
+                <span id="keep-signed-in-hint" className="sr-only" aria-hidden="true">공용 기기에서는 선택하지 마세요.</span>
+              </label>
+            ) : null}
             <Field>
-              <Button
-                type="submit"
-                size="lg"
-                className="w-full"
-                disabled={
-                  pending || ui.fields.some((field) => field.required && !(values[field.name] ?? '').trim())
-                }
-              >
-                {pending ? <Spinner data-icon="inline-start" /> : null}
-                {ui.submit.label}
-              </Button>
+              <ActionButton {...controls} name="submit" label={ui.submit.label} type="submit" size="lg" className="w-full" empty={missing} />
             </Field>
           </FieldGroup>
         </form>
       ) : null}
 
-      {afterButtons.map((alternative) => (
-        <AlternativeButton
-          key={alternative.action}
-          alternative={alternative}
-          disabled={pending}
-          pending={false}
-          onRun={runAlternative}
-        />
-      ))}
-      {afterLinks.length > 0 ? (
+      {after.filter((alternative) => alternative.variant !== 'link').map(button)}
+      {links.length > 0 || (!later && registrationEnabled) ? (
         <AuthLinks>
-          {afterLinks.map((alternative) => (
-            <AuthLink key={alternative.action} disabled={pending} onClick={() => void runAlternative(alternative)}>
-              {alternative.label}
-            </AuthLink>
+          {!later && registrationEnabled ? <Link to="/register" className="text-[13px] text-ink-2 hover:text-ink">계정 만들기</Link> : null}
+          {links.map((alternative) => (
+            <AuthLink {...controls} key={alternative.action} name={alternative.action} label={alternative.label} onPress={() => runAlternative(alternative)} />
           ))}
         </AuthLinks>
       ) : null}
-    </AuthShell>
+    </SignInShell>
   )
 }
 
@@ -558,79 +892,48 @@ function AuthLinks({ children }: { children: ReactNode }) {
   return <div className="flex flex-col items-center gap-0.5">{children}</div>
 }
 
-function AuthLink({ children, ...props }: Omit<ComponentProps<typeof Button>, 'variant' | 'size'>) {
-  return (
-    <Button type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" {...props}>
-      {children}
-    </Button>
-  )
-}
-
-function AlternativeButton({
-  alternative,
-  disabled,
-  pending,
-  onRun,
-}: {
-  alternative: IdxUiAlternative
-  disabled: boolean
-  pending: boolean
-  onRun: (alternative: IdxUiAlternative) => void
-}) {
-  const link = alternative.variant === 'link'
-  return (
-    <Button
-      variant={alternative.variant}
-      size={link ? 'default' : 'lg'}
-      className={link ? 'self-start px-0 text-ink-2' : 'w-full'}
-      disabled={disabled}
-      onClick={() => onRun(alternative)}
-    >
-      {alternative.icon ? (
-        pending ? <Spinner data-icon="inline-start" /> : <span data-icon="inline-start">{ICONS[alternative.icon]}</span>
-      ) : null}
-      {alternative.label}
-    </Button>
-  )
+function AuthLink(props: Omit<ComponentProps<typeof ActionButton>, 'variant' | 'size' | 'type'>) {
+  return <ActionButton type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" {...props} />
 }
 
 function ServerField({
   field,
   quietLabel,
   value,
-  invalid,
-  disabled,
+  describedBy,
+  locked,
   onChange,
 }: {
   field: IdxUiField
   quietLabel: boolean
   value: string
-  invalid: boolean
-  disabled: boolean
+  describedBy?: string
+  /** Read-only while a request runs: unlike `disabled`, that keeps the focus where it is. */
+  locked: boolean
   onChange: (value: string) => void
 }) {
   const [visible, setVisible] = useState(false)
   const id = `field-${field.name}`
+  const password = field.kind === 'password'
+  const common = {
+    id,
+    autoComplete: field.autocomplete,
+    autoFocus: true,
+    required: field.required,
+    readOnly: locked,
+    'aria-describedby': describedBy,
+    value,
+    onChange: (event: { target: { value: string } }) => onChange(event.target.value),
+  }
 
-  if (field.kind === 'password') {
-    return (
-      <Field data-invalid={invalid ? true : undefined}>
-        <FieldLabel htmlFor={id} className={quietLabel ? 'sr-only' : undefined}>
-          {field.label}
-        </FieldLabel>
+  return (
+    <Field>
+      <FieldLabel htmlFor={id} className={quietLabel ? 'sr-only' : undefined}>
+        {field.label}
+      </FieldLabel>
+      {password ? (
         <InputGroup>
-          <InputGroupInput
-            id={id}
-            type={visible ? 'text' : 'password'}
-            autoComplete={field.autocomplete}
-            autoFocus
-            placeholder={quietLabel ? field.label : undefined}
-            required={field.required}
-            aria-invalid={invalid ? true : undefined}
-            value={value}
-            disabled={disabled}
-            onChange={(event) => onChange(event.target.value)}
-          />
+          <InputGroupInput {...common} type={visible ? 'text' : 'password'} placeholder={quietLabel ? field.label : undefined} />
           <InputGroupAddon align="inline-end">
             <InputGroupButton
               size="icon-sm"
@@ -643,59 +946,9 @@ function ServerField({
             </InputGroupButton>
           </InputGroupAddon>
         </InputGroup>
-      </Field>
-    )
-  }
-
-  return (
-    <Field data-invalid={invalid ? true : undefined}>
-      <FieldLabel htmlFor={id} className={quietLabel ? 'sr-only' : undefined}>
-          {field.label}
-        </FieldLabel>
-      <Input
-        id={id}
-        type="email"
-        aria-invalid={invalid ? true : undefined}
-        inputMode="email"
-        autoComplete={field.autocomplete}
-        autoCapitalize="off"
-        spellCheck={false}
-        placeholder="name@example.com"
-        autoFocus
-        required={field.required}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-      />
+      ) : (
+        <Input {...common} type="email" inputMode="email" autoCapitalize="off" spellCheck={false} placeholder="name@example.com" />
+      )}
     </Field>
-  )
-}
-
-function MethodItem({
-  icon,
-  title,
-  description,
-  disabled,
-  onSelect,
-}: {
-  icon: ReactNode
-  title: string
-  description?: string
-  disabled?: boolean
-  onSelect: () => void
-}) {
-  return (
-    <Item variant="outline" asChild>
-      <button type="button" className="group/method min-h-[66px] flex-nowrap text-left" disabled={disabled} onClick={onSelect}>
-        <ItemMedia variant="icon" className="translate-y-0! self-center! text-ink">{icon}</ItemMedia>
-        <ItemContent className="gap-0">
-          <ItemTitle className="text-md">{title}</ItemTitle>
-          {description ? <ItemDescription>{description}</ItemDescription> : null}
-        </ItemContent>
-        <ItemActions>
-          <ChevronRightIcon className="text-ink-3 transition-[color,translate] duration-(--dur-fast) ease-noon group-hover/method:translate-x-0.5 group-hover/method:text-ink" />
-        </ItemActions>
-      </button>
-    </Item>
   )
 }

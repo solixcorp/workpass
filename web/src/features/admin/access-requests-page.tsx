@@ -24,12 +24,14 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { formatDuration, STATUS_LABELS, subjectLabel } from '@/lib/access-requests'
 import { formatDateTime } from '@/lib/format'
 import { PickAllHead, PickItem, PickRow, usePrunePicks, useSelectAllOf } from '@/components/pick'
 import { AccessRequestsBulkBar } from './access-requests-bulk-bar'
+import { IgaCampaignsSection, IgaWorkflowsSection } from './iga-governance-section'
 
 export type Rule = { id: string; name: string; minReviewers: number; minReviewersPerGroup: boolean; notifyMode: 'all' | 'random'; reviewerUsers: string[]; reviewerGroups: string[] }
 export type Binding = {
@@ -60,6 +62,26 @@ function message(cause: unknown, fallback: string) {
 }
 
 export function AccessRequestsAdminPage() {
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+      <PageHeader title="접근 요청 관리" description="검토 규칙을 정하고, 요청을 받을 앱을 연결하고, 들어온 요청을 살펴봐요." />
+      <Tabs defaultValue="requests" className="gap-6">
+        <div className="overflow-x-auto">
+          <TabsList aria-label="접근 요청 관리" className="max-w-none whitespace-nowrap">
+            <TabsTrigger value="requests">접근 요청 · 규칙</TabsTrigger>
+            <TabsTrigger value="workflows">다단계 결재 · ChatOps</TabsTrigger>
+            <TabsTrigger value="certifications">정기 권한 감사 캠페인</TabsTrigger>
+          </TabsList>
+        </div>
+        <TabsContent value="requests"><AccessRequestsSections /></TabsContent>
+        <TabsContent value="workflows"><IgaWorkflowsSection /></TabsContent>
+        <TabsContent value="certifications"><IgaCampaignsSection /></TabsContent>
+      </Tabs>
+    </div>
+  )
+}
+
+function AccessRequestsSections() {
   const queryClient = useQueryClient()
   const rules = useRules()
   const bindings = useBindings()
@@ -72,8 +94,7 @@ export function AccessRequestsAdminPage() {
   usePrunePicks(!rules.isPending && !bindings.isPending && !requests.isPending ? lists.flat() : undefined)
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
-      <PageHeader title="접근 요청 관리" description="검토 규칙을 정하고, 요청을 받을 앱을 연결하고, 들어온 요청을 살펴봐요." />
+    <div className="flex flex-col gap-8">
       <RulesSection />
       <BindingsSection />
       <RequestsSection />

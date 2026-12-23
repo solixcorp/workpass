@@ -33,6 +33,7 @@ import {
 import { formatDateTime } from '@/lib/format'
 import { PickItem, PickSpacer, usePrunePicks, useSelectAllOf } from '@/components/pick'
 import { RequestsBulkBar } from './requests-bulk-bar'
+import { CertificationReviewsSection, StagedRequestsSection } from './certification-reviews-section'
 
 const requestableKey = ['access', 'requestable'] as const
 const mineKey = ['access', 'mine'] as const
@@ -62,6 +63,8 @@ export function RequestsPage() {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="접근 요청" description="필요한 앱에 접근을 요청하고, 요청이 어떻게 처리되는지 확인해요." />
       <ReviewSection />
+      <CertificationReviewsSection />
+      <StagedRequestsSection />
       <RequestableSection />
       <MineSection />
       <RequestsBulkBar reviews={reviews.data ?? []} mine={waiting} onDone={() => refreshAll(queryClient)} />

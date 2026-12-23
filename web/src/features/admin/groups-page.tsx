@@ -40,6 +40,8 @@ import { formatDateTime } from '@/lib/format'
 import { PickAllHead, PickCheckbox, PickRow, usePickRow, usePrunePicks } from '@/components/pick'
 import { clearPicks, enterScope, getPicked, setPicked, unpick, usePicked, useSelectAll } from '@/lib/selection'
 import { GroupsBulkBar, MembersBulkBar, type BulkMember } from './groups-bulk-bar'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { GroupRulesSection } from './group-rules-section'
 
 type Group = { id: string; name: string; description: string; createdAt: string }
 type GroupDetail = {
@@ -103,6 +105,12 @@ export function GroupsPage() {
         }
       />
 
+      <Tabs defaultValue="groups" className="gap-6">
+        <TabsList>
+          <TabsTrigger value="groups">그룹 목록</TabsTrigger>
+          <TabsTrigger value="rules">자동 배정 규칙</TabsTrigger>
+        </TabsList>
+        <TabsContent value="groups" className="flex flex-col gap-8">
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>그룹 목록을 불러오지 못했어요.</AlertDescription>
@@ -195,6 +203,11 @@ export function GroupsPage() {
       </AlertDialog>
 
       <GroupsBulkBar groups={groups} />
+        </TabsContent>
+        <TabsContent value="rules">
+          <GroupRulesSection />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

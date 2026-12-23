@@ -220,6 +220,12 @@ export function MyAccountPage() {
 
       <ConnectedApps />
 
+      <Card title="앱 로그인 확장 프로그램">
+        <Row label="브라우저 확장 프로그램" action={<div className="flex flex-wrap gap-2"><Button asChild variant="outline" size="sm"><a href="/api/swa/extension/manifest.json" download>manifest.json 받기</a></Button><Button asChild variant="outline" size="sm"><a href="/api/swa/extension/content-script.js" download>content-script.js 받기</a></Button></div>}>
+          앱 로그인에 필요한 확장 프로그램 파일을 받아요.
+        </Row>
+      </Card>
+
       <Card title="세션">
         <Row
           label="로그인한 모든 기기"

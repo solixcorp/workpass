@@ -70,3 +70,24 @@ export type UnpolicedApp = {
 }
 
 export type Paged<K extends string, T> = { [key in K]: T[] } & { total: number; page: number; limit: number }
+
+export type ExternalIdpKind = 'google' | 'microsoft' | 'okta' | 'oidc'
+
+export interface ExternalIdentityProvider {
+  id: string
+  slug: string
+  name: string
+  kind: ExternalIdpKind
+  issuer: string
+  clientId: string
+  hasClientSecret: boolean
+  scopes: string[]
+  emailDomains: string[]
+  jitProvisioning: boolean
+  autoLinkByEmail: boolean
+  enabled: boolean
+  callbackUrl: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}

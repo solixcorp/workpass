@@ -51,6 +51,9 @@ import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { formatDateTime } from '@/lib/format'
 
+import { isSuperAdmin } from '@/lib/admin-roles'
+import { DelegatedAdminsSection } from './delegated-admins-section'
+
 const PAGE_SIZE = 25
 
 type AdminUser = {
@@ -106,11 +109,11 @@ export function UsersPage() {
       <PageHeader
         title="사용자"
         description="계정을 추가하고 상태, 권한, 로그인 수단을 관리해요."
-        actions={
+        actions={isSuperAdmin(session) ? (
           <Button onClick={() => setCreateOpen(true)}>
             <PlusIcon data-icon="inline-start" />사용자 추가
           </Button>
-        }
+        ) : undefined}
       />
 
       <div className="flex flex-col gap-4">
@@ -245,6 +248,7 @@ export function UsersPage() {
           </>
         )}
       </div>
+      {isSuperAdmin(session) ? <DelegatedAdminsSection /> : null}
       <UsersBulkBar users={users} currentUserId={session?.user.id} />
       <UserMfaDialog user={mfaUser} onClose={() => setMfaUser(null)} />
       <UserAppsDialog user={appsUser} onClose={() => setAppsUser(null)} />

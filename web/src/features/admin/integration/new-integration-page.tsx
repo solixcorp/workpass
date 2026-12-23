@@ -18,17 +18,27 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
 import {
   CLIENT_TYPES,
   CLIENT_TYPE_LABELS,
   groupsQuery,
+  normalizeSamlDraft,
   parseClientType,
   parseMethod,
+  SAML_NAME_ID_FORMATS,
+  SAML_NAME_ID_LABELS,
+  SamlDraftError,
+  samlDraftFromProvider,
   slugify,
   type ClientType,
   type Method,
+  type SamlDraft,
+  type SamlNameIdFormat,
+  type SamlProvider,
 } from '@/lib/integrations'
 import {
   defaultOidcDraft,
@@ -114,7 +124,8 @@ export function Form({
   const [slugTouched, setSlugTouched] = useState(false)
   const [launchUrl, setLaunchUrl] = useState('')
   const [oidc, setOidc] = useState<OidcDraft>(() => defaultOidcDraft(clientType))
-  const [saml, setSaml] = useState({ entityId: '', acsUrl: '', certificate: '' })
+  const [saml, setSaml] = useState(() => samlDraftFromProvider())
+  const [importing, setImporting] = useState(false)
   const [wsfed, setWsfed] = useState({ realm: '', replyUrl: '' })
   const [swaOrigin, setSwaOrigin] = useState('')
   const [choice, setChoice] = useState<AssignChoice>('everyone')
@@ -130,11 +141,7 @@ export function Form({
     if (!name.trim() || name.trim().length > 128) return '앱 이름은 1자에서 128자 사이여야 해요.'
     if (!SLUG.test(slug)) return '식별자는 영문 소문자, 숫자, 하이픈만 쓸 수 있고 글자나 숫자로 시작해야 해요.'
     if (usesOidc) return oidcDraftProblem(clientType, oidc)
-    if (method === 'saml') {
-      if (!saml.entityId.trim()) return '서비스 제공자의 엔티티 ID를 넣으세요.'
-      if (!saml.acsUrl.trim()) return 'ACS(어서션 소비자) 주소를 넣으세요.'
-      if (!saml.certificate.trim()) return '서명 인증서(PEM)를 넣으세요.'
-    }
+    if (method === 'saml' && !saml.entityId.trim()) return '서비스 제공자의 엔티티 ID를 입력해 주세요.'
     if (method === 'wsfed' && (!wsfed.realm.trim() || !wsfed.replyUrl.trim())) return 'Realm과 회신 주소를 넣으세요.'
     if (method === 'swa' && !swaOrigin.trim()) return '로그인 화면이 있는 사이트 주소(origin)를 넣으세요.'
     if (method === 'bookmark' && !launchUrl.trim()) return '열 주소를 넣으세요.'
@@ -159,7 +166,11 @@ export function Form({
     if (method === 'saml') {
       const result = await apiFetch<{ provider: { id: string; entityId: string } }>('/api/admin/saml-service-providers', {
         method: 'POST',
-        body: JSON.stringify({ entityId: saml.entityId.trim(), acsUrl: saml.acsUrl.trim(), signingCertificate: saml.certificate.trim(), verifyCertificate: true }),
+        body: JSON.stringify({
+          entityId: saml.entityId.trim(),
+          ...normalizeSamlDraft(saml),
+          verifyCertificate: true,
+        }),
       })
       return {
         binding: result.provider.entityId,
@@ -198,6 +209,7 @@ export function Form({
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (method === 'saml' && importing) return
     setFailure(null)
     const problem = validate()
     if (problem) {
@@ -210,7 +222,7 @@ export function Form({
       provider = await createProvider()
     } catch (error) {
       setPending(false)
-      setFailure(explain(error, '연동 정보를 만들지 못했어요. 입력한 주소와 값을 확인하세요.'))
+      setFailure(error instanceof SamlDraftError ? error.message : explain(error, '연동 정보를 만들지 못했어요. 입력한 주소와 값을 확인하세요.'))
       return
     }
     try {
@@ -348,7 +360,9 @@ export function Form({
                   ? '포털에서 이 앱을 누르면 열리는 주소예요.'
                   : method === 'oidc'
                     ? '포털에서 이 앱을 누르면 이 주소로 이동하며, 발급자(iss) 값이 함께 붙어요. 앱이 이 주소에서 로그인 요청을 시작하면 비밀번호 입력 없이 바로 들어가요. 비워 두면 타일을 눌러도 아무 데도 가지 않아요.'
-                    : '포털에서 이 앱을 누르면 열리는 주소예요. 선택 사항이에요.'
+                    : method === 'saml'
+                      ? '비워 두면 포털에서 앱 카드를 누를 때 /saml/login/{식별자} 주소로 자동 로그인을 시작해요(IdP-Initiated SSO).'
+                      : '포털에서 이 앱을 누르면 열리는 주소예요. 선택 사항이에요.'
               }
             >
               <Input id="new-app-launch" aria-label={method === 'oidc' ? '로그인 시작 주소' : '실행 주소'} type="url" autoComplete="off" spellCheck={false} placeholder="https://" value={launchUrl} onChange={(event) => setLaunchUrl(event.target.value)} />
@@ -387,16 +401,7 @@ export function Form({
 
         {method === 'saml' ? (
           <Section title="SAML 설정">
-            <SettingRow title="엔티티 ID" description="서비스 제공자(앱)가 자신을 부르는 이름이에요.">
-              <Input id="saml-entity" aria-label="엔티티 ID" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/saml/metadata" value={saml.entityId} onChange={(event) => setSaml({ ...saml, entityId: event.target.value })} />
-            </SettingRow>
-            <SettingRow title="ACS 주소" description="로그인 결과(어서션)를 받는 주소예요. https여야 해요.">
-              <Input id="saml-acs" aria-label="ACS 주소" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/saml/acs" value={saml.acsUrl} onChange={(event) => setSaml({ ...saml, acsUrl: event.target.value })} />
-            </SettingRow>
-            <SettingRow title="서명 인증서" description="앱이 로그인 요청에 서명할 때 쓰는 RSA 인증서(PEM)예요.">
-              <Textarea id="saml-cert" aria-label="서명 인증서" rows={6} spellCheck={false} className="font-mono text-xs" placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----'} value={saml.certificate} onChange={(event) => setSaml({ ...saml, certificate: event.target.value })} />
-              <FieldDescription>이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나와요.</FieldDescription>
-            </SettingRow>
+            <SamlFields draft={saml} setDraft={setSaml} pending={pending} importing={importing} setImporting={setImporting} />
           </Section>
         ) : null}
 
@@ -445,7 +450,7 @@ export function Form({
           </Alert>
         ) : null}
         <div className="flex items-center gap-2">
-          <Button type="submit" disabled={pending}>
+          <Button type="submit" disabled={pending || (method === 'saml' && importing)}>
             {pending ? <Spinner data-icon="inline-start" /> : null}
             저장
           </Button>
@@ -464,6 +469,184 @@ export function Form({
         }}
       />
     </div>
+  )
+}
+
+export function SamlFields({
+  draft,
+  setDraft,
+  pending,
+  importing,
+  setImporting,
+  editing = false,
+}: {
+  draft: SamlDraft
+  setDraft: (draft: SamlDraft) => void
+  pending: boolean
+  importing: boolean
+  setImporting: (importing: boolean) => void
+  editing?: boolean
+}) {
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [xml, setXml] = useState('')
+  const disabled = pending || importing
+
+  async function importMetadata(source: string | File) {
+    setImporting(true)
+    try {
+      const xml = typeof source === 'string' ? source : await source.text()
+      const result = await apiFetch<Required<SamlProvider>>('/api/admin/saml/parse-metadata', {
+        method: 'POST',
+        body: JSON.stringify({ xml }),
+      })
+      if (editing && result.entityId !== draft.entityId) {
+        toast.error('메타데이터의 엔티티 ID가 이 앱과 달라요. 앱의 메타데이터를 확인해 주세요.')
+        return
+      }
+      setDraft(samlDraftFromProvider(result))
+      setXml('')
+      toast.success('메타데이터에서 설정을 불러왔어요.')
+    } catch (error) {
+      toast.error(explain(error, '메타데이터를 읽지 못했어요.'))
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  return (
+    <>
+      <SettingRow title="SP 메타데이터 XML 불러오기" description="앱에서 받은 XML 파일을 선택하거나 내용을 붙여 넣으면 아래 설정을 채울 수 있어요.">
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".xml,application/xml,text/xml"
+          hidden
+          aria-label="SP 메타데이터 XML 파일"
+          disabled={disabled}
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) void importMetadata(file)
+          }}
+        />
+        <Textarea
+          aria-label="SP 메타데이터 XML"
+          rows={3}
+          spellCheck={false}
+          className="max-h-48 font-mono text-xs"
+          placeholder="<EntityDescriptor …>"
+          value={xml}
+          disabled={disabled}
+          onChange={(event) => setXml(event.target.value)}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => fileInput.current?.click()}>
+            <UploadIcon data-icon="inline-start" />
+            XML 파일 선택
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={disabled || !xml.trim()} onClick={() => importMetadata(xml)}>
+            붙여 넣은 XML 불러오기
+          </Button>
+          {importing ? <Spinner /> : null}
+        </div>
+      </SettingRow>
+      <SettingRow title="엔티티 ID" description={editing ? '앱을 만든 뒤에는 바꿀 수 없어요.' : '서비스 제공자(앱)를 구분하는 값이에요.'}>
+        {editing ? (
+          <CopyField label="엔티티 ID" value={draft.entityId} />
+        ) : (
+          <Input
+            id="saml-entity"
+            aria-label="엔티티 ID"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://app.example.com/saml/metadata"
+            disabled={disabled}
+            value={draft.entityId}
+            onChange={(event) => setDraft({ ...draft, entityId: event.target.value })}
+          />
+        )}
+      </SettingRow>
+      <SettingRow title="기본 ACS 주소" description="앱에서 로그인 결과(어서션)를 받는 HTTPS 주소예요.">
+        <Input
+          id="saml-acs"
+          aria-label="기본 ACS 주소"
+          type="url"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="https://app.example.com/saml/acs"
+          disabled={disabled}
+          value={draft.acsUrl}
+          onChange={(event) => setDraft({ ...draft, acsUrl: event.target.value })}
+        />
+      </SettingRow>
+      <SettingRow title="추가 ACS 주소" description="로그인 결과를 받는 다른 HTTPS 주소가 있다면 한 줄에 하나씩 최대 9개까지 입력할 수 있어요.">
+        <Textarea
+          aria-label="추가 ACS 주소"
+          rows={3}
+          spellCheck={false}
+          placeholder="https://app.example.com/saml/acs/2"
+          disabled={disabled}
+          value={draft.extraAcsUrls}
+          onChange={(event) => setDraft({ ...draft, extraAcsUrls: event.target.value })}
+        />
+      </SettingRow>
+      <SettingRow title="로그아웃 주소" description="앱이 통합 로그아웃(SLO)을 지원하면 입력해 주세요. 선택 사항이에요.">
+        <Input
+          aria-label="로그아웃 주소"
+          type="url"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="https://app.example.com/saml/slo"
+          disabled={disabled}
+          value={draft.sloUrl}
+          onChange={(event) => setDraft({ ...draft, sloUrl: event.target.value })}
+        />
+      </SettingRow>
+      <SettingRow title="NameID 형식" description="앱에 보내는 사용자 식별자의 형식이에요.">
+        <Select
+          value={draft.nameIdFormat}
+          disabled={disabled}
+          onValueChange={(value) => setDraft({ ...draft, nameIdFormat: value as SamlNameIdFormat })}
+        >
+          <SelectTrigger aria-label="NameID 형식" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {SAML_NAME_ID_FORMATS.map((format) => (
+                <SelectItem key={format} value={format}>{SAML_NAME_ID_LABELS[format]}</SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      <SettingRow title="로그인 요청 서명 확인" description="켜면 앱이 서명한 로그인 요청만 받아요. 끄면 서명 없는 요청도 허용해요.">
+        <Switch
+          aria-label="로그인 요청 서명 확인"
+          disabled={disabled}
+          checked={draft.wantAuthnRequestsSigned}
+          onCheckedChange={(checked) => setDraft({ ...draft, wantAuthnRequestsSigned: checked })}
+        />
+      </SettingRow>
+      <SettingRow
+        title="서명 인증서"
+        description={draft.wantAuthnRequestsSigned ? '로그인 요청 서명을 확인하려면 앱의 RSA 인증서(PEM)가 필요해요.' : '앱의 RSA 인증서(PEM)예요. 선택 사항이에요.'}
+      >
+        <Textarea
+          id="saml-cert"
+          aria-label="서명 인증서"
+          required={draft.wantAuthnRequestsSigned}
+          rows={6}
+          spellCheck={false}
+          className="max-h-64 font-mono text-xs"
+          placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----'}
+          disabled={disabled}
+          value={draft.certificate}
+          onChange={(event) => setDraft({ ...draft, certificate: event.target.value })}
+        />
+        {!editing ? <FieldDescription>이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나와요.</FieldDescription> : null}
+      </SettingRow>
+    </>
   )
 }
 

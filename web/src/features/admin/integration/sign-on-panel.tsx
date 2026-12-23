@@ -34,8 +34,13 @@ import {
   GRANT_LABELS,
   integrationKey,
   integrationQuery,
+  normalizeSamlDraft,
+  SAML_NAME_ID_LABELS,
+  SamlDraftError,
+  samlDraftFromProvider,
   type Integration,
   type OidcClient,
+  type SamlProvider,
 } from '@/lib/integrations'
 import {
   draftFromClient,
@@ -44,7 +49,7 @@ import {
   oidcDraftProblem,
   type OidcDraft,
 } from './oidc-fields'
-import { SecretDialog } from './new-integration-page'
+import { SamlFields, SecretDialog } from './new-integration-page'
 import { CopyField, Section, SettingRow } from './parts'
 import { SamlAttributesPanel } from './saml-attributes-panel'
 
@@ -123,8 +128,9 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
   })
 
   const d = discovery.data
+  const oidcIss = d?.issuer ?? `${window.location.origin}/api/auth`
   const endpoints: Array<[string, string | undefined]> = [
-    ['발급자(Issuer)', d?.issuer],
+    ['발급자(Issuer)', oidcIss],
     ['인증 엔드포인트', d?.authorization_endpoint],
     ['토큰 엔드포인트', d?.token_endpoint],
     ['사용자 정보 엔드포인트', d?.userinfo_endpoint],
@@ -220,7 +226,7 @@ function OidcPanel({ slug, client }: { slug: string; client: OidcClient }) {
             ))
         )}
         <SettingRow title="디스커버리 문서" description="대부분의 라이브러리는 이 주소 하나로 위 값을 자동으로 읽어요.">
-          <CopyField label="디스커버리 문서" value={`${window.location.origin}/.well-known/openid-configuration`} />
+          <CopyField label="디스커버리 문서" value={`${oidcIss}/.well-known/openid-configuration`} />
         </SettingRow>
       </Section>
 
@@ -362,8 +368,18 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
           </div>
         </SettingRow>
         <SettingRow title="로그인 주소 (SSO)">
-          <CopyField label="로그인 주소" value={endpoints.sso ?? ''} />
+          <CopyField label="로그인 주소 (SSO)" value={endpoints.sso ?? ''} />
         </SettingRow>
+        {endpoints.slo ? (
+          <SettingRow title="로그아웃 주소 (SLO)">
+            <CopyField label="로그아웃 주소 (SLO)" value={endpoints.slo} />
+          </SettingRow>
+        ) : null}
+        {endpoints.login ? (
+          <SettingRow title="포털 시작 로그인 주소" description="포털에서 이 앱의 로그인을 시작하는 주소예요.">
+            <CopyField label="포털 시작 로그인 주소" value={endpoints.login} />
+          </SettingRow>
+        ) : null}
       </Section>
       <Section title="앱의 정보">
         {saml ? (
@@ -371,11 +387,29 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
             <SettingRow title="엔티티 ID">
               <CopyField label="엔티티 ID" value={saml.entityId} />
             </SettingRow>
-            <SettingRow title="ACS 주소">
-              <CopyField label="ACS 주소" value={saml.acsUrl} />
+            <SettingRow title="기본 ACS 주소">
+              <CopyField label="기본 ACS 주소" value={saml.acsUrl} />
+            </SettingRow>
+            {saml.acsUrls && saml.acsUrls.length > 1 ? (
+              <SettingRow title="추가 ACS 주소">
+                <ValueList values={saml.acsUrls.filter((url) => url !== saml.acsUrl)} />
+              </SettingRow>
+            ) : null}
+            <SettingRow title="로그아웃 주소">
+              {saml.sloUrl ? <CopyField label="로그아웃 주소" value={saml.sloUrl} /> : <span className="text-sm text-ink-2">없음</span>}
+            </SettingRow>
+            <SettingRow title="NameID 형식">
+              <Badge variant="outline">{SAML_NAME_ID_LABELS[saml.nameIdFormat ?? 'emailAddress']}</Badge>
+            </SettingRow>
+            <SettingRow title="로그인 요청 서명 확인">
+              <Badge variant="secondary">{saml.wantAuthnRequestsSigned !== false ? '요청 서명 필수' : '서명 없는 요청 허용'}</Badge>
             </SettingRow>
             <SettingRow title="서명 인증서">
-              <Textarea aria-label="서명 인증서" readOnly rows={4} className="rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
+              {saml.signingCertificate.trim() ? (
+                <Textarea aria-label="서명 인증서" readOnly rows={4} className="max-h-48 rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
+              ) : (
+                <span className="text-sm text-ink-2">등록된 인증서가 없어요.</span>
+              )}
               <div>
                 <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                   <PencilIcon data-icon="inline-start" />
@@ -391,20 +425,69 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
         )}
       </Section>
       {saml ? <SamlAttributesPanel slug={slug} /> : null}
-      {saml ? (
-        <ProviderEditDialog
-          open={editing}
-          onOpenChange={setEditing}
+      {saml && editing ? (
+        <SamlEditDialog
           slug={slug}
-          title="SAML 설정 편집"
-          fields={[
-            { key: 'acsUrl', label: 'ACS 주소', value: saml.acsUrl },
-            { key: 'signingCertificate', label: '서명 인증서', value: saml.signingCertificate, multiline: true },
-          ]}
+          provider={saml}
+          onClose={() => setEditing(false)}
           onSaved={() => queryClient.invalidateQueries({ queryKey: integrationKey(slug) })}
         />
       ) : null}
     </div>
+  )
+}
+
+function SamlEditDialog({
+  slug,
+  provider,
+  onClose,
+  onSaved,
+}: {
+  slug: string
+  provider: SamlProvider
+  onClose: () => void
+  onSaved: () => unknown
+}) {
+  const [draft, setDraft] = useState(() => samlDraftFromProvider(provider))
+  const [importing, setImporting] = useState(false)
+  const save = useMutation({
+    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, {
+      method: 'PUT',
+      body: JSON.stringify(normalizeSamlDraft(draft)),
+    }),
+    onSuccess: async () => {
+      toast.success('SAML 설정을 저장했어요.')
+      await onSaved()
+      onClose()
+    },
+  })
+  const busy = importing || save.isPending
+  return (
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>SAML 설정 편집</DialogTitle>
+          <DialogDescription>앱의 메타데이터를 불러오거나 설정을 직접 수정할 수 있어요.</DialogDescription>
+        </DialogHeader>
+        <div className="divide-y">
+          <SamlFields draft={draft} setDraft={setDraft} pending={save.isPending} importing={importing} setImporting={setImporting} editing />
+        </div>
+        {save.error ? (
+          <Alert variant="destructive">
+            <AlertDescription>
+              {save.error instanceof SamlDraftError ? save.error.message : explain(save.error, '저장하지 못했어요.')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={busy}>취소</Button>
+          <Button disabled={busy} onClick={() => save.mutate()}>
+            {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+            저장
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

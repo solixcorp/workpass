@@ -96,15 +96,85 @@ export type OidcClient = {
   backchannelLogoutSessionRequired?: boolean
 }
 
+export const SAML_NAME_ID_FORMATS = ['emailAddress', 'persistent', 'transient', 'unspecified'] as const
+export type SamlNameIdFormat = (typeof SAML_NAME_ID_FORMATS)[number]
+export const SAML_NAME_ID_LABELS: Record<SamlNameIdFormat, string> = {
+  emailAddress: '이메일 주소',
+  persistent: '고유 식별자 (Persistent)',
+  transient: '일회성 식별자 (Transient)',
+  unspecified: '형식 지정 안 함',
+}
+
+export type SamlProvider = {
+  entityId: string
+  acsUrl: string
+  acsUrls?: string[]
+  sloUrl?: string | null
+  nameIdFormat?: SamlNameIdFormat
+  wantAuthnRequestsSigned?: boolean
+  signingCertificate: string
+}
+
 export type Integration = {
   protocol: string
   binding: string | null
   issuer: string
   oidc?: OidcClient | null
-  saml?: { entityId: string; acsUrl: string; signingCertificate: string } | null
+  saml?: SamlProvider | null
   wsfed?: { realm: string; replyUrl: string } | null
   swa?: { name: string; origin: string } | null
   endpoints?: Record<string, string>
+}
+
+export function samlDraftFromProvider(provider?: SamlProvider) {
+  return {
+    entityId: provider?.entityId ?? '',
+    acsUrl: provider?.acsUrl ?? '',
+    extraAcsUrls: provider?.acsUrls?.filter((url) => url !== provider.acsUrl).join('\n') ?? '',
+    sloUrl: provider?.sloUrl ?? '',
+    nameIdFormat: provider?.nameIdFormat ?? 'emailAddress',
+    wantAuthnRequestsSigned: provider?.wantAuthnRequestsSigned !== false,
+    certificate: provider?.signingCertificate ?? '',
+  }
+}
+
+export type SamlDraft = ReturnType<typeof samlDraftFromProvider>
+export class SamlDraftError extends Error {}
+
+function validateSamlUrl(url: string, label: string) {
+  const authority = /^https:\/\/([^/?#]+)/.exec(url)?.[1]
+  if (!authority || /[\s\\]/.test(url) || !URL.canParse(url)) {
+    throw new SamlDraftError(`${label}에 https://로 시작하는 올바른 주소를 입력해 주세요.`)
+  }
+  if (authority.includes('@')) throw new SamlDraftError(`${label}에 사용자 이름이나 비밀번호를 넣을 수 없어요.`)
+  if (url.includes('#')) throw new SamlDraftError(`${label}에서 #과 그 뒤의 내용을 지워 주세요.`)
+}
+
+export function normalizeSamlUrls(primaryAcsUrl: string, extraAcsUrlsText: string, sloUrlText: string) {
+  const acsUrl = primaryAcsUrl.trim()
+  validateSamlUrl(acsUrl, '기본 ACS 주소')
+  const extra = extraAcsUrlsText.split(/[\r\n,]/).map((url) => url.trim()).filter(Boolean)
+  const acsUrls = [...new Set([acsUrl, ...extra])]
+  if (acsUrls.length > 10) throw new SamlDraftError('기본 주소를 포함해 ACS 주소를 최대 10개까지 등록할 수 있어요.')
+  for (const url of acsUrls.slice(1)) validateSamlUrl(url, '추가 ACS 주소')
+  const sloUrl = sloUrlText.trim() || null
+  if (sloUrl) validateSamlUrl(sloUrl, '로그아웃 주소')
+  return { acsUrl, acsUrls, sloUrl }
+}
+
+/** Shared by create and edit. Only creation can set the provider's entity ID. */
+export function normalizeSamlDraft(draft: SamlDraft) {
+  const urls = normalizeSamlUrls(draft.acsUrl, draft.extraAcsUrls, draft.sloUrl)
+  const signingCertificate = draft.certificate.trim()
+  if (draft.wantAuthnRequestsSigned && !signingCertificate) {
+    throw new SamlDraftError('로그인 요청 서명을 확인하려면 서명 인증서(PEM)를 입력해 주세요.')
+  }
+  return {
+    ...urls,
+    nameIdFormat: draft.nameIdFormat,
+    wantAuthnRequestsSigned: draft.wantAuthnRequestsSigned,
+    signingCertificate,
+  }
 }
 
 export type Assignment = { mode: 'everyone' | 'groups'; groups: Array<{ id: string; name: string }> }

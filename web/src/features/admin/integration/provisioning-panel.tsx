@@ -17,13 +17,22 @@ import { formatDateTime } from '@/lib/format'
 type View = {
   configured: boolean
   enabled: boolean
+  baseUrl: string | null
   baseUrlHost: string | null
   tokenSet: boolean
+  authMode: 'bearer' | 'oauth2'
+  oauthTokenUrl: string | null
+  oauthClientId: string | null
+  oauthSecretSet: boolean
+  oauthScope: string | null
   lastTestAt: string | null
   lastTestOk: boolean | null
   counts: { pending: number; in_progress: number; succeeded: number; failed: number; outcome_unknown: number }
   lastSyncAt: string | null
+  syncRunning: boolean
   canStoreSecrets: boolean
+  syncGroups: boolean
+  groupCount: number
 }
 
 const COUNT_LABELS: Array<[keyof View['counts'], string]> = [
@@ -49,22 +58,39 @@ export function ProvisioningPanel({ slug }: { slug: string }) {
       </Alert>
     )
   }
-  return <Body key={JSON.stringify([query.data.baseUrlHost, query.data.enabled, query.data.tokenSet])} slug={slug} view={query.data} refresh={() => queryClient.invalidateQueries({ queryKey: key })} />
+  return <Body key={JSON.stringify([query.data.baseUrl, query.data.enabled, query.data.tokenSet, query.data.syncGroups, query.data.authMode, query.data.oauthTokenUrl, query.data.oauthClientId, query.data.oauthScope])} slug={slug} view={query.data} refresh={() => queryClient.invalidateQueries({ queryKey: key })} />
 }
 
 function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () => Promise<unknown> }) {
-  const [baseUrl, setBaseUrl] = useState(view.baseUrlHost ? `https://${view.baseUrlHost}` : '')
+  const [baseUrl, setBaseUrl] = useState(view.baseUrl ?? '')
   const [token, setToken] = useState('')
+  const [authMode, setAuthMode] = useState<'bearer' | 'oauth2'>(view.authMode ?? 'bearer')
+  const [oauthTokenUrl, setOauthTokenUrl] = useState(view.oauthTokenUrl ?? '')
+  const [oauthClientId, setOauthClientId] = useState(view.oauthClientId ?? '')
+  const [clientSecret, setClientSecret] = useState('')
+  const [oauthScope, setOauthScope] = useState(view.oauthScope ?? '')
   const [enabled, setEnabled] = useState(view.enabled)
+  const [syncGroups, setSyncGroups] = useState(view.syncGroups)
   const [failure, setFailure] = useState<string | null>(null)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [removing, setRemoving] = useState(false)
+  let originChanged = false
+  if (view.configured && view.baseUrl) {
+    try {
+      originChanged = new URL(baseUrl.trim()).origin !== new URL(view.baseUrl).origin
+    } catch {
+      // Invalid URLs are handled by the server when saving.
+    }
+  }
 
+  let tokenOriginChanged = false
+  if (view.oauthTokenUrl) { try { tokenOriginChanged = new URL(oauthTokenUrl.trim()).origin !== new URL(view.oauthTokenUrl).origin } catch { /* server validates */ } }
   const save = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/provisioning`, { method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim(), ...(token ? { bearerToken: token } : {}), enabled }) }),
+    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/provisioning`, { method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim(), authMode, ...(authMode === 'bearer' ? (token.trim() ? { bearerToken: token.trim() } : {}) : { oauthTokenUrl: oauthTokenUrl.trim(), oauthClientId: oauthClientId.trim(), oauthScope: oauthScope.trim(), ...(clientSecret ? { clientSecret } : {}) }), enabled, syncGroups }) }),
     onSuccess: async () => {
       setFailure(null)
       setToken('')
+      setClientSecret('')
       toast.success('저장했어요.')
       await refresh()
     },
@@ -79,11 +105,11 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
     onError: (error) => setResult({ ok: false, text: message(error, '연결하지 못했어요.') }),
   })
   const sync = useMutation({
-    mutationFn: () => apiFetch<{ processed: number; succeeded: number; failed: number; remaining: number }>(`/api/admin/applications/${slug}/provisioning/sync`, { method: 'POST', body: '{}' }),
+    mutationFn: () => apiFetch<{ processed: number; succeeded: number; failed: number; remaining: number; groupsSynced: number; groupsFailed: number }>(`/api/admin/applications/${slug}/provisioning/sync`, { method: 'POST', body: '{}' }),
     onSuccess: async (outcome) => {
       setResult({
-        ok: outcome.failed === 0,
-        text: `${outcome.processed}명 처리: 성공 ${outcome.succeeded}, 실패 ${outcome.failed}.${outcome.remaining ? ` 아직 ${outcome.remaining}명이 남았어요. 다시 누르세요.` : ''}`,
+        ok: outcome.failed === 0 && (outcome.groupsFailed ?? 0) === 0,
+        text: `${view.syncGroups || (outcome.groupsSynced ?? 0) > 0 || (outcome.groupsFailed ?? 0) > 0 ? `사용자 ${outcome.processed}명 처리: 성공 ${outcome.succeeded}, 실패 ${outcome.failed} · 그룹 성공 ${outcome.groupsSynced ?? 0}, 실패 ${outcome.groupsFailed ?? 0}` : `${outcome.processed}명 처리: 성공 ${outcome.succeeded}, 실패 ${outcome.failed}`}.${outcome.remaining ? ` 아직 ${outcome.remaining}명이 남았어요. 다시 누르세요.` : ''}`,
       })
       await refresh()
     },
@@ -106,6 +132,7 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
         <div className="flex items-center gap-2">
           <Badge variant={view.configured ? (view.enabled ? 'success' : 'secondary') : 'outline'}>{view.configured ? (view.enabled ? '사용 중' : '꺼짐') : '연결 안 됨'}</Badge>
           {view.lastTestAt ? <Badge variant={view.lastTestOk ? 'success' : 'destructive'}>테스트 {view.lastTestOk ? '성공' : '실패'}</Badge> : null}
+          {view.syncRunning ? <Badge variant="secondary">동기화 진행 중</Badge> : null}
         </div>
       </div>
 
@@ -122,12 +149,31 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
           <FieldDescription>https 주소만 쓸 수 있어요. 내부망 주소는 받지 않아요.</FieldDescription>
         </Field>
         <Field>
+          <FieldLabel htmlFor="prov-auth">인증 방식</FieldLabel>
+          <select id="prov-auth" value={authMode} onChange={(event) => setAuthMode(event.target.value as 'bearer' | 'oauth2')} className="rounded-md border bg-background p-2 text-sm">
+            <option value="bearer">Bearer 토큰</option><option value="oauth2">OAuth 2.0 클라이언트 자격 증명</option>
+          </select>
+        </Field>
+        {authMode === 'bearer' ? <Field>
           <FieldLabel htmlFor="prov-token">Bearer 토큰</FieldLabel>
           <Input id="prov-token" type="password" autoComplete="new-password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={view.tokenSet ? '저장되어 있어요. 바꾸려면 새 값을 입력하세요' : 'SCIM 서버가 준 토큰'} />
-        </Field>
+          {originChanged && !token.trim() ? <FieldDescription>주소의 서버가 바뀌면 Bearer 토큰을 다시 입력해야 해요.</FieldDescription> : null}
+        </Field> : <>
+          <Field><FieldLabel htmlFor="prov-oauth-url">Token URL</FieldLabel><Input id="prov-oauth-url" value={oauthTokenUrl} onChange={(event) => setOauthTokenUrl(event.target.value)} /></Field>
+          <Field><FieldLabel htmlFor="prov-oauth-id">Client ID</FieldLabel><Input id="prov-oauth-id" value={oauthClientId} onChange={(event) => setOauthClientId(event.target.value)} /></Field>
+          <Field><FieldLabel htmlFor="prov-oauth-secret">Client Secret</FieldLabel><Input id="prov-oauth-secret" type="password" autoComplete="new-password" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} placeholder={view.oauthSecretSet ? '저장되어 있어요. 바꾸려면 새 값을 입력하세요' : ''} />{(originChanged || tokenOriginChanged) && !clientSecret ? <FieldDescription>서버가 바뀌면 비밀값을 다시 입력해야 해요.</FieldDescription> : null}</Field>
+          <Field><FieldLabel htmlFor="prov-oauth-scope">Scope (선택)</FieldLabel><Input id="prov-oauth-scope" value={oauthScope} onChange={(event) => setOauthScope(event.target.value)} /></Field>
+        </>}
         <Field orientation="horizontal">
           <Switch id="prov-enabled" checked={enabled} onCheckedChange={setEnabled} />
           <FieldLabel htmlFor="prov-enabled">사용</FieldLabel>
+        </Field>
+        <Field orientation="horizontal">
+          <Switch id="prov-sync-groups" checked={syncGroups} onCheckedChange={setSyncGroups} />
+          <div>
+            <FieldLabel htmlFor="prov-sync-groups">그룹 동기화 (/Groups)</FieldLabel>
+            <FieldDescription>이 앱에 연결된 디렉터리 그룹과 구성원도 함께 전달해요.</FieldDescription>
+          </div>
         </Field>
         {failure ? (
           <Alert variant="destructive">
@@ -135,7 +181,7 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
           </Alert>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={save.isPending || !baseUrl.trim() || (!view.tokenSet && !token)} onClick={() => { setFailure(null); save.mutate() }}>
+          <Button disabled={save.isPending || !baseUrl.trim() || (authMode === 'bearer' ? ((!view.tokenSet || view.authMode !== 'bearer' || originChanged) && !token.trim()) : (!oauthTokenUrl.trim() || !oauthClientId.trim() || ((!view.oauthSecretSet || view.authMode !== 'oauth2' || originChanged || tokenOriginChanged) && !clientSecret)))} onClick={() => { setFailure(null); save.mutate() }}>
             {save.isPending ? <Spinner data-icon="inline-start" /> : null}
             저장
           </Button>
@@ -155,7 +201,7 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
               {test.isPending ? <Spinner data-icon="inline-start" /> : null}
               연결 테스트
             </Button>
-            <Button variant="outline" disabled={sync.isPending || !view.enabled} title={view.enabled ? undefined : '먼저 사용을 켜고 저장하세요'} onClick={() => { setResult(null); sync.mutate() }}>
+            <Button variant="outline" disabled={sync.isPending || !view.enabled || view.syncRunning} title={view.enabled ? undefined : '먼저 사용을 켜고 저장하세요'} onClick={() => { setResult(null); sync.mutate() }}>
               {sync.isPending ? <Spinner data-icon="inline-start" /> : null}
               지금 동기화
             </Button>
@@ -171,6 +217,7 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
                 {label} {view.counts[countKey]}
               </span>
             ))}
+            {view.syncGroups || view.groupCount > 0 ? <span>동기화된 그룹 {view.groupCount}개</span> : null}
           </div>
           <p className="text-xs text-ink-3">
             {view.lastTestAt ? `마지막 테스트 ${formatDateTime(view.lastTestAt)}. ` : ''}

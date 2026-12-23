@@ -19,6 +19,8 @@ const MAX_MAPPINGS = 32
 const SOURCE_LABELS: Record<string, string> = {
   name: '이름',
   email: '이메일',
+  groups: '그룹',
+  userId: '사용자 ID',
   phoneNumber: '휴대전화 번호 (+82 형식)',
   telegramUsername: '텔레그램 사용자 이름',
   picture: '프로필 사진 (주소)',

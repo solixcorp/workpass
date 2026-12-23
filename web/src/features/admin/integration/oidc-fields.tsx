@@ -1,6 +1,7 @@
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { ClientType, GrantKey, OidcClient } from '@/lib/integrations'
 import { GrantsField, SettingRow, UriListField } from './parts'
 
@@ -9,6 +10,8 @@ export type OidcDraft = {
   redirectUris: string[]
   postLogoutRedirectUris: string[]
   scopes: string[]
+  tokenEndpointAuthMethod?: 'client_secret_basic' | 'client_secret_post'
+  resources: string[]
   requirePkce: boolean
   dpop: boolean
   backchannelLogoutUri: string
@@ -28,6 +31,8 @@ export function defaultOidcDraft(type: ClientType): OidcDraft {
     redirectUris: [''],
     postLogoutRedirectUris: [],
     scopes: type === 'service' ? [''] : ['profile', 'email'],
+    tokenEndpointAuthMethod: 'client_secret_basic',
+    resources: [],
     requirePkce: true,
     dpop: false,
     backchannelLogoutUri: '',
@@ -35,12 +40,16 @@ export function defaultOidcDraft(type: ClientType): OidcDraft {
   }
 }
 
-export function draftFromClient(client: OidcClient): OidcDraft {
+export function draftFromClient(client: OidcClient & { tokenEndpointAuthMethod?: string; resources?: string[] }): OidcDraft {
   const user = client.applicationType !== 'service'
+  const method = client.tokenEndpointAuthMethod
   return {
     grants: client.grants,
     redirectUris: client.redirectUris.length ? client.redirectUris : [''],
     postLogoutRedirectUris: client.postLogoutRedirectUris,
+    // Preserve clients provisioned with a different method, such as private_key_jwt.
+    tokenEndpointAuthMethod: method === 'client_secret_post' || method === 'client_secret_basic' ? method : undefined,
+    resources: client.resources ?? [],
     scopes: user ? client.scopes.filter((scope) => scope !== 'openid' && scope !== 'offline_access') : client.scopes.length ? client.scopes : [''],
     requirePkce: client.requirePkce,
     dpop: client.dpop,
@@ -57,6 +66,8 @@ export function oidcBody(type: ClientType, draft: OidcDraft) {
     redirectUris: type === 'service' ? [] : clean(draft.redirectUris),
     postLogoutRedirectUris: type === 'service' ? [] : clean(draft.postLogoutRedirectUris),
     scopes: clean(draft.scopes),
+    tokenEndpointAuthMethod: type === 'service' || type === 'web' ? draft.tokenEndpointAuthMethod : undefined,
+    resources: clean(draft.resources),
     requirePkce: draft.requirePkce,
     dpop: draft.dpop,
     backchannelLogoutUri: type === 'service' ? null : draft.backchannelLogoutUri.trim() || null,
@@ -104,6 +115,25 @@ export function OidcFields({
         ) : null}
       </SettingRow>
 
+      {(service || type === 'web') && draft.tokenEndpointAuthMethod ? (
+        <SettingRow title="클라이언트 인증 방식" description="앱이 토큰을 요청할 때 비밀키를 보내는 방법이에요.">
+          <Select value={draft.tokenEndpointAuthMethod} onValueChange={(value) => {
+            if (value === 'client_secret_basic' || value === 'client_secret_post') patch({ tokenEndpointAuthMethod: value })
+          }}>
+            <SelectTrigger aria-label="클라이언트 인증 방식"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="client_secret_basic">인증 헤더 (client_secret_basic)</SelectItem>
+                <SelectItem value="client_secret_post">요청 본문 (client_secret_post)</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+      ) : null}
+      <SettingRow title="리소스 주소" description="앱이 토큰을 요청할 수 있는 API의 등록된 리소스 주소를 넣으세요. 선택 사항이에요.">
+        <UriListField label="리소스 주소" placeholder="https://api.example.com" allowEmpty max={100}
+          values={draft.resources} onChange={(resources) => patch({ resources })} />
+      </SettingRow>
       <SettingRow title="토큰 보호" description="토큰이 유출돼도 다른 곳에서 쓰지 못하게 하는 설정이에요.">
         <FieldGroup className="gap-3">
           {service ? null : (

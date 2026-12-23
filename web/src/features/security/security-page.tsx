@@ -26,6 +26,9 @@ import { PickItem, PickSpacer } from '@/components/pick'
 import { authClient } from '@/lib/auth-client'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { PushDevicesSection } from './push-devices-section'
+import { DbscSection } from './dbsc-section'
+import { PamAccessSection } from './pam-access-section'
 import { TrustedDevicesSection } from './devices-section'
 import { endSession, placeOf, sessionPick, sessionsQuery, type DeviceSession } from './lists'
 import { LockdownSection } from './lockdown-section'
@@ -483,6 +486,9 @@ export function SecurityPage() {
       <PageHeader title="보안" description="로그인 방법과 로그인된 기기를 관리해요." />
       <MfaSection />
       <PasskeysGate />
+      <PushDevicesSection />
+      <DbscSection />
+      <PamAccessSection />
       <SessionsSection />
       <TrustedDevicesSection />
       <LockdownSection />

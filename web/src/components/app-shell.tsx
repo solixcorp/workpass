@@ -55,7 +55,9 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
-import { authClient, isAdministrator } from '@/lib/auth-client'
+import { authClient } from '@/lib/auth-client'
+import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
+import { ProgressiveProfileBannerOrDialog } from '@/features/me/progressive-profile-dialog'
 import { apiFetch } from '@/lib/api'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
@@ -146,7 +148,7 @@ export function AppShell() {
   const { data: profile } = useQuery(myProfileQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const admin = isAdministrator(session)
+  const admin = canOpenAdminConsole(session)
   const user = session?.user
   const themeChoice = useThemeChoice()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -160,7 +162,7 @@ export function AppShell() {
   const overview = useQuery({
     queryKey: ['admin', 'overview'],
     queryFn: () => apiFetch<{ tasks: Array<{ count: number; to: string; severity: 'high' | 'normal' }> }>('/api/admin/overview'),
-    enabled: admin,
+    enabled: canViewAdminNavPath(session, '/admin'),
     staleTime: 30_000,
   })
   const portalCounts: NavCounts = reviews.data?.length ? { '/requests': { count: reviews.data.length } } : {}
@@ -205,7 +207,7 @@ export function AppShell() {
         </SidebarHeader>
         <SidebarContent>
           <NavGroup label="포털" items={PORTAL_NAV} counts={portalCounts} />
-          {admin ? <NavGroup label="관리" items={ADMIN_NAV} counts={adminCounts} /> : null}
+          {admin ? <NavGroup label="관리" items={ADMIN_NAV.filter((item) => canViewAdminNavPath(session, item.to))} counts={adminCounts} /> : null}
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
@@ -265,6 +267,7 @@ export function AppShell() {
         </header>
         <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
+          <ProgressiveProfileBannerOrDialog />
           {/* Keyed by the path so each page fades and rises in on navigation, as in Obelisk. */}
           <div key={pathname} className="route-in flex min-w-0 flex-1 flex-col">
             <Outlet />

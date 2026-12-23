@@ -1,3 +1,14 @@
+import { SamlIdpTab } from './saml-idp-tab'
+import { X509Tab } from './x509-tab'
+import { AuthServersTab } from './auth-servers-tab'
+import { CrossAppTab } from './cross-app-tab'
+import { DirectoryRadiusTab } from './directory-radius-tab'
+import { OppAgentsTab } from './opp-agents-tab'
+import { DevicePostureTab } from './device-posture-tab'
+import { HooksWorkflowsTab } from './hooks-workflows-tab'
+import { SiemStreamsTab } from './siem-streams-tab'
+import { AccessGatewayTab } from './access-gateway-tab'
+import { PamTab } from './pam-tab'
 import { useQuery } from '@tanstack/react-query'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -8,6 +19,7 @@ import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { ApprovalsTab } from './approvals-tab'
 import { ClaimsTab } from './claims-tab'
+import { IdentityProvidersTab } from './identity-providers-tab'
 import { ProvisioningTab } from './provisioning-tab'
 import { SignalsTab } from './signals-tab'
 import type { Status } from './types'
@@ -101,16 +113,40 @@ function Overview() {
 export function IntegrationsPage() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
-      <PageHeader title="연동" description="외부 시스템과의 사용자 동기화, 보안 이벤트 교환, 앱에 내보내는 정보를 확인해요." />
+      <PageHeader title="연동" description="외부 로그인과 사용자 동기화, 보안 이벤트 교환, 앱에 내보내는 정보를 관리해요." />
       <Tabs defaultValue="overview" className="gap-6">
-        <TabsList>
+        <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="overview">현황</TabsTrigger>
+          <TabsTrigger value="identity-providers">외부 OIDC IdP</TabsTrigger>
+          <TabsTrigger value="saml-idp">외부 SAML IdP</TabsTrigger>
+          <TabsTrigger value="x509">스마트카드 · X.509</TabsTrigger>
+          <TabsTrigger value="auth-servers">커스텀 인가 서버</TabsTrigger>
+          <TabsTrigger value="cross-app">앱 간 위임 (ID-JAG)</TabsTrigger>
+          <TabsTrigger value="directory-radius">AD/LDAP · RADIUS</TabsTrigger>
+          <TabsTrigger value="opp-agents">온프레미스 에이전트</TabsTrigger>
+          <TabsTrigger value="device-posture">기기 보안 태세</TabsTrigger>
+          <TabsTrigger value="hooks-workflows">인라인 훅 · 워크플로</TabsTrigger>
+          <TabsTrigger value="siem-streams">SIEM 스트리밍</TabsTrigger>
+          <TabsTrigger value="access-gateway">리버스 프록시</TabsTrigger>
+          <TabsTrigger value="pam">특권 서버 접근</TabsTrigger>
           <TabsTrigger value="provisioning">프로비저닝 기록</TabsTrigger>
           <TabsTrigger value="signals">보안 이벤트</TabsTrigger>
           <TabsTrigger value="claims">클레임 발급</TabsTrigger>
           <TabsTrigger value="approvals">로그아웃 주소 승인</TabsTrigger>
         </TabsList>
         <TabsContent value="overview"><Overview /></TabsContent>
+        <TabsContent value="identity-providers"><IdentityProvidersTab /></TabsContent>
+        <TabsContent value="saml-idp"><SamlIdpTab /></TabsContent>
+        <TabsContent value="x509"><X509Tab /></TabsContent>
+        <TabsContent value="auth-servers"><AuthServersTab /></TabsContent>
+        <TabsContent value="cross-app"><CrossAppTab /></TabsContent>
+        <TabsContent value="directory-radius"><DirectoryRadiusTab /></TabsContent>
+        <TabsContent value="opp-agents"><OppAgentsTab /></TabsContent>
+        <TabsContent value="device-posture"><DevicePostureTab /></TabsContent>
+        <TabsContent value="hooks-workflows"><HooksWorkflowsTab /></TabsContent>
+        <TabsContent value="siem-streams"><SiemStreamsTab /></TabsContent>
+        <TabsContent value="access-gateway"><AccessGatewayTab /></TabsContent>
+        <TabsContent value="pam"><PamTab /></TabsContent>
         <TabsContent value="provisioning"><ProvisioningTab /></TabsContent>
         <TabsContent value="signals"><SignalsTab /></TabsContent>
         <TabsContent value="claims"><ClaimsTab /></TabsContent>

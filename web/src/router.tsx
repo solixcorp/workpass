@@ -36,19 +36,24 @@ import { AdminOverviewPage } from '@/features/admin/overview-page'
 import { UsersPage } from '@/features/admin/users-page'
 import { ActivationPage } from '@/features/auth/activation-page'
 import { LoggedOutPage, LogoutConfirmPage } from '@/features/auth/logout-pages'
+import { ErrorPage } from '@/features/auth/error-page'
+import { errorKind, type ErrorKind } from '@/lib/error-kind'
 import { LoginPage } from '@/features/auth/login-page'
 import { VerifyDevicePage } from '@/features/auth/verify-device-page'
 import { PortalHomePage } from '@/features/portal/home-page'
 import { RequestsPage } from '@/features/requests/requests-page'
 import { SecurityPage } from '@/features/security/security-page'
-import { isAdministrator } from '@/lib/auth-client'
+import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
+import { RegisterPage } from '@/features/auth/register-page'
 import {
   AUTHORIZE_PATH,
   authorizeSearchFromSignedQuery,
   recallSignedQuery,
   rememberSignedQuery,
 } from '@/lib/authorize-url'
+import { stashLoginError, type LoginRedirectError } from '@/lib/federation'
 import { sessionQuery } from '@/lib/queries'
+import { traceFrom } from '@/lib/trace'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -91,7 +96,7 @@ const loginRoute = createRoute({
   path: '/login',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { redirect?: string; oq?: string; error?: string } => {
+  ): { redirect?: string; oq?: string; error?: LoginRedirectError } => {
     const target = safeRedirect(search.redirect)
     // `oq` is the signed OIDC request handed over by /sign-in; the backend
     // re-verifies its signature when it is resumed, so it is passed through.
@@ -99,17 +104,26 @@ const loginRoute = createRoute({
     return {
       ...(target ? { redirect: target } : {}),
       ...(oq ? { oq } : {}),
-      ...(search.error === 'oauth' ? { error: 'oauth' } : {}),
+      ...(search.error === 'oauth' || search.error === 'denied' ? { error: search.error } : {}),
     }
   },
   beforeLoad: async ({ search }) => {
     // The sign-in screen only exists inside an authorization request. A bare
     // visit starts the fixed WorkPass OAuth2 flow, which comes back here
     // with the signed request attached.
-    if (!search.oq) await startWorkpassLogin(search.redirect)
+    if (!search.oq) {
+      if (search.error) stashLoginError(search.error)
+      await startWorkpassLogin(search.redirect)
+    }
   },
   pendingComponent: LoadingScreen,
   component: LoginPage,
+})
+
+const registerRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/register',
+  component: RegisterPage,
 })
 
 const logoutRoute = createRoute({
@@ -127,6 +141,18 @@ const loggedOutRoute = createRoute({
     ...(search.redirect === 'invalid' ? { redirect: 'invalid' } : {}),
   }),
   component: LoggedOutPage,
+})
+
+const errorRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/error',
+  // Nothing from the address reaches the page as it is: the code picks one of four texts and the trace
+  // code has to have its exact form. Everything else is dropped.
+  validateSearch: (search: Record<string, unknown>): { code: ErrorKind; trace?: string } => {
+    const trace = traceFrom(search.trace)
+    return { code: errorKind(search.code), ...(trace ? { trace } : {}) }
+  },
+  component: ErrorPage,
 })
 
 const verifyDeviceRoute = createRoute({
@@ -236,8 +262,9 @@ const activityRoute = createRoute({
 const adminRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/admin',
-  beforeLoad: ({ context }) => {
-    if (!isAdministrator(context.session)) throw redirect({ to: '/' })
+  beforeLoad: ({ context, location }) => {
+    if (!canOpenAdminConsole(context.session)) throw redirect({ to: '/' })
+    if (location.pathname.startsWith('/admin/') && !canViewAdminNavPath(context.session, location.pathname)) throw redirect({ to: '/admin' })
   },
   component: Outlet,
 })
@@ -350,12 +377,14 @@ const adminAuditRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   loginRoute,
+  registerRoute,
   activateRoute,
   consentRoute,
   locationRoute,
   verifyDeviceRoute,
   logoutRoute,
   loggedOutRoute,
+  errorRoute,
   authenticatedRoute.addChildren([
     homeRoute,
     securityRoute,

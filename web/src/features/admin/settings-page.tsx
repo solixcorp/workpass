@@ -29,6 +29,8 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { formatDateTime } from '@/lib/format'
 
+import { RegistrationProfilingSection } from './registration-profiling-section'
+
 type SettingEntry = {
   key: string
   group: string
@@ -203,6 +205,7 @@ export function SettingsPage() {
         })
       )}
       <PasswordRulesCard />
+      <RegistrationProfilingSection />
     </div>
   )
 }
