@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { toast } from 'sonner'
 import { setTheme, useThemeChoice, type ThemeChoice } from '@/lib/theme'
 import {
   ActivityIcon,
@@ -55,13 +56,13 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
-import { authClient } from '@/lib/auth-client'
 import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
 import { ProgressiveProfileBannerOrDialog } from '@/features/me/progressive-profile-dialog'
 import { apiFetch } from '@/lib/api'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
+import { signOutEverywhere, signOutSteps } from '@/lib/sign-out'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
@@ -178,8 +179,22 @@ export function AppShell() {
     document.title = title ? `${title} · WorkPass` : 'WorkPass'
   }, [pathname])
 
+  const leaving = useRef(false)
   async function signOut() {
-    await authClient.signOut()
+    if (leaving.current) return
+    leaving.current = true
+    // Usually too quick to need a word; the apps that are told as well can take a moment.
+    const slow = setTimeout(() => toast('로그아웃하고 있어요.', { id: 'sign-out', duration: Infinity }), 800)
+    try {
+      await signOutEverywhere(signOutSteps(queryClient))
+    } catch {
+      toast.error('로그아웃하지 못했어요. 연결을 확인하고 다시 시도하세요.', { id: 'sign-out', duration: 6000 })
+      return
+    } finally {
+      clearTimeout(slow)
+      leaving.current = false
+    }
+    toast.dismiss('sign-out')
     queryClient.clear()
     await navigate({ to: '/login', replace: true })
   }
