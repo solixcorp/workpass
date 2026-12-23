@@ -30,6 +30,9 @@ import { PolicyDialog } from './policy-dialog'
 import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
 import { getPicked, useSelectAll, visibleRowIds } from '@/lib/selection'
 import { BindingsBulkBar, PoliciesBulkBar } from './policies-bulk-bar'
+import { DeleteButton } from '@/features/integrations/hub-parts'
+import { koreanText } from '@/lib/governance'
+import { useAdminAccess } from '@/lib/use-admin-access'
 
 const policiesKey = ['admin', 'policies'] as const
 const bindingsKey = ['admin', 'policy-bindings'] as const
@@ -43,6 +46,16 @@ function bindingPolicy(binding: Binding) {
 }
 
 export function PoliciesPage() {
+  const { can } = useAdminAccess()
+  // An auditor reads the policies only: the connections, the notification rules and every change are the full administrator's.
+  if (!can('GET', '/api/admin/policy-bindings')) {
+    return (
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+        <PageHeader title="정책" description="로그인과 앱에 적용할 수 있는 판정 규칙이에요. 어디에 연결됐는지는 최고 관리자만 볼 수 있어요." />
+        <PolicyReadList />
+      </div>
+    )
+  }
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       <PageHeader title="정책" description="판정 규칙을 만들고 로그인, 앱, 알림 규칙에 연결해요." />
@@ -54,8 +67,56 @@ export function PoliciesPage() {
   )
 }
 
+function PolicyName({ policy }: { policy: Policy }) {
+  return (
+    <TableCell className="font-medium">
+      {policy.name}
+      {policy.name === 'workpass-password-rules' ? <span className="block text-xs font-normal text-ink-3">설정 화면의 비밀번호 규칙이 관리해요</span> : null}
+    </TableCell>
+  )
+}
+
+function PolicyReadList() {
+  const { data, isPending, error } = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
+  if (error) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>정책을 불러오지 못했어요.</AlertDescription>
+      </Alert>
+    )
+  }
+  if (isPending) return <Skeleton className="h-24 rounded-lg" />
+  if (data.length === 0) return <p className="py-8 text-center text-sm text-ink-2">정책이 없어요.</p>
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>이름</TableHead>
+          <TableHead>유형</TableHead>
+          <TableHead>내용</TableHead>
+          <TableHead>상태</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {data.map((policy) => (
+          <TableRow key={policy.id}>
+            <PolicyName policy={policy} />
+            <TableCell>
+              <Badge variant="outline">{TYPE_INFO[policy.type]?.label ?? policy.type}</Badge>
+            </TableCell>
+            <TableCell className="max-w-sm whitespace-normal text-ink-2">{summarize(policy)}</TableCell>
+            <TableCell className="whitespace-nowrap text-ink-2">{policy.enabled ? '켜짐' : '꺼짐'}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+}
+
 function PolicyList() {
   const queryClient = useQueryClient()
+  const bindings = useQuery({ queryKey: bindingsKey, queryFn: fetchBindings })
+  const bound = useMemo(() => new Set(bindings.data?.map((binding) => binding.policyId).filter(Boolean)), [bindings.data])
   const { data, isPending, error } = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
   const ids = useMemo(() => data?.map((policy) => policy.id) ?? [], [data])
   const [dialog, setDialog] = useState<{ policy: Policy | null } | null>(null)
@@ -65,7 +126,7 @@ function PolicyList() {
     mutationFn: ({ policy, enabled }: { policy: Policy; enabled: boolean }) =>
       apiFetch(`/api/admin/policies/${policy.id}`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: policiesKey }),
-    onError: () => toast.error('상태를 바꾸지 못했어요.'),
+    onError: (cause: unknown) => toast.error(koreanText(cause, '상태를 바꾸지 못했어요.')),
   })
 
   const remove = useMutation({
@@ -77,7 +138,7 @@ function PolicyList() {
     },
     onError: (cause: unknown) => {
       setPendingDelete(null)
-      toast.error(cause instanceof ApiError && cause.status === 409 ? '아직 연결된 정책이라 삭제할 수 없어요. 먼저 연결을 해제하세요.' : '정책을 삭제하지 못했어요.')
+      toast.error(cause instanceof ApiError && cause.status === 409 ? '아직 연결된 정책이라 삭제할 수 없어요. 먼저 연결을 해제하세요.' : koreanText(cause, '정책을 삭제하지 못했어요.'))
     },
   })
 
@@ -119,12 +180,7 @@ function PolicyList() {
           <TableBody>
             {data!.map((policy) => (
               <PickRow key={policy.id} id={policy.id} label={policy.name}>
-                <TableCell className="font-medium">
-                  {policy.name}
-                  {policy.name === 'workpass-password-rules' ? (
-                    <span className="block text-xs font-normal text-ink-3">설정 화면의 비밀번호 규칙이 관리해요</span>
-                  ) : null}
-                </TableCell>
+                <PolicyName policy={policy} />
                 <TableCell>
                   <Badge variant="outline">{TYPE_INFO[policy.type]?.label ?? policy.type}</Badge>
                 </TableCell>
@@ -137,12 +193,15 @@ function PolicyList() {
                       disabled={toggle.isPending}
                       onCheckedChange={(enabled) => toggle.mutate({ policy, enabled })}
                     />
-                    <Button variant="outline" size="sm" onClick={() => setDialog({ policy })}>
+                    <Button variant="outline" size="sm" aria-label={`${policy.name} 편집`} onClick={() => setDialog({ policy })}>
                       편집
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={`${policy.name} 삭제`} onClick={() => setPendingDelete(policy)}>
-                      <Trash2Icon />
-                    </Button>
+                    <DeleteButton
+                      label={`${policy.name} 삭제`}
+                      blocked={bound.has(policy.id) ? '먼저 아래에서 연결을 해제해야 삭제할 수 있어요.' : null}
+                      disabled={remove.isPending}
+                      onClick={() => setPendingDelete(policy)}
+                    />
                   </div>
                 </TableCell>
               </PickRow>
@@ -155,7 +214,7 @@ function PolicyList() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{pendingDelete?.name} 정책을 삭제할까요?</AlertDialogTitle>
-            <AlertDialogDescription>연결된 곳이 있으면 삭제되지 않아요. 먼저 연결을 해제하세요.</AlertDialogDescription>
+            <AlertDialogDescription>되돌릴 수 없어요. 다시 쓰려면 새로 만들어야 해요.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
@@ -189,7 +248,7 @@ function BindingList() {
     mutationFn: ({ binding, enabled }: { binding: Binding; enabled: boolean }) =>
       apiFetch(`/api/admin/policy-bindings/${binding.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: bindingsKey }),
-    onError: () => toast.error('상태를 바꾸지 못했어요.'),
+    onError: (cause: unknown) => toast.error(koreanText(cause, '상태를 바꾸지 못했어요.')),
   })
 
   const remove = useMutation({
@@ -198,7 +257,7 @@ function BindingList() {
       toast.success('연결을 해제했어요.')
       await queryClient.invalidateQueries({ queryKey: bindingsKey })
     },
-    onError: () => toast.error('해제하지 못했어요.'),
+    onError: (cause: unknown) => toast.error(koreanText(cause, '해제하지 못했어요.')),
   })
 
   return (
@@ -255,7 +314,7 @@ function BindingList() {
                 <TableCell className="whitespace-nowrap sticky right-0 bg-background">
                   <div className="flex items-center justify-end gap-2">
                     <Switch
-                      aria-label="연결 사용"
+                      aria-label={`${TARGET_INFO[binding.target]?.label ?? binding.target} ${bindingPolicy(binding)} 연결 사용`}
                       checked={binding.enabled}
                       disabled={toggle.isPending}
                       onCheckedChange={(enabled) => toggle.mutate({ binding, enabled })}

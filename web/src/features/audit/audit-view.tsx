@@ -1,6 +1,6 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { XIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,10 +12,11 @@ import { Paginator } from '@/components/paginator'
 import { ApiError, apiFetch } from '@/lib/api'
 import { EVENT_FAMILIES, eventLabel } from '@/lib/audit-labels'
 import { formatDateTime } from '@/lib/format'
+import { useAdminAccess } from '@/lib/use-admin-access'
 import { AuditDetail } from './audit-detail'
 import { PersonPicker, type PickedPerson } from './person-picker'
 import { QueryBar } from './query-bar'
-import { placeOf, type AuditEvent, type AuditPage } from './types'
+import { peopleOf, placeOf, type AuditEvent, type AuditPage } from './types'
 
 const RANGES = [
   { value: 'all', label: '전체 기간', ms: 0 },
@@ -62,6 +63,8 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
   const [open, setOpen] = useState<AuditEvent | null>(null)
+  const { superAdmin } = useAdminAccess()
+  const queryClient = useQueryClient()
 
   const query = useQuery({
     queryKey: [keyPrefix, 'audit', userId ?? null, filters, page, pageSize],
@@ -91,6 +94,12 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
       ? { message: query.error.message, position: typeof (query.error.body as { position?: unknown } | null)?.position === 'number' ? ((query.error.body as { position: number }).position) : null }
       : null
   const events = query.data?.events ?? []
+  // Only the full administrator may search all accounts. The others pick among the people in the pages they have seen.
+  const candidates = useMemo(
+    () => (superAdmin || userId ? undefined : peopleOf(queryClient.getQueriesData<AuditPage>({ queryKey: [keyPrefix, 'audit'] }).flatMap(([, seen]) => seen?.events ?? []))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new page in the cache is a new query.data
+    [superAdmin, userId, queryClient, keyPrefix, query.data],
+  )
   const total = query.data?.total ?? 0
 
   return (
@@ -119,7 +128,7 @@ export function AuditView({ userId, keyPrefix }: { userId?: string; keyPrefix: s
         </Pick>
         {!userId ? (
           <div className="flex items-center gap-2">
-            <PersonPicker value={filters.person} onChange={(person) => change({ person })} placeholder="사용자로 거르기" />
+            <PersonPicker value={filters.person} candidates={candidates} onChange={(person) => change({ person })} placeholder={candidates ? '기록에 나온 사용자' : '사용자로 거르기'} />
             {filters.person ? (
               <Pick label="사용자 역할" value={filters.role} onChange={(value) => change({ role: value as Role })}>
                 <SelectItem value="any">행위자 또는 대상</SelectItem>

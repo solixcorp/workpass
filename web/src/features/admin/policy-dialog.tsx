@@ -18,6 +18,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
+import { koreanText, nameProblem } from '@/lib/governance'
 import { TYPE_INFO, type Policy, type PolicyType } from '@/lib/policies'
 
 type Draft = Record<string, string | boolean>
@@ -133,7 +134,7 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
     },
     onError: (cause: unknown) => {
       if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 정책이 이미 있어요.')
-      else setFailure(cause instanceof ApiError ? cause.message : '저장하지 못했어요.')
+      else setFailure(koreanText(cause, '저장하지 못했어요. 값을 확인해 주세요.'))
     },
   })
 
@@ -149,7 +150,9 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    setFailure(null)
+    const wrongName = editing ? null : nameProblem(name)
+    setFailure(wrongName)
+    if (wrongName) return
     let config: Record<string, unknown>
     try {
       config = toConfig(type, draft, editing?.config ?? {})

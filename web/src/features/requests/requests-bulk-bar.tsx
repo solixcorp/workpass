@@ -10,27 +10,38 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
-import { formatDuration, subjectLabel, type AccessRequest } from '@/lib/access-requests'
+import { subjectLabel, type AccessRequest } from '@/lib/access-requests'
 import { clearPicks, usePicked } from '@/lib/selection'
+import { sendReview, type Review, type ReviewDecision } from './reviews'
 
-type Review = { decision: 'approved' | 'denied'; items: AccessRequest[] }
+type Job = { decision: ReviewDecision; items: Review[] }
 
 /**
  * The request page's bar, for whichever list holds the picks: approve or deny the requests waiting
  * for my review (one optional note for all, as the single review asks), or cancel my own waiting requests.
  */
-export function RequestsBulkBar({ reviews, mine, onDone }: { reviews: readonly AccessRequest[]; mine: readonly AccessRequest[]; onDone: () => Promise<unknown> }) {
+export function RequestsBulkBar({
+  reviews,
+  mine,
+  requesterName,
+  onDone,
+}: {
+  reviews: readonly Review[]
+  mine: readonly AccessRequest[]
+  requesterName: (id: string) => string
+  onDone: () => Promise<unknown>
+}) {
   const picked = usePicked()
   const pickedReviews = reviews.filter((request) => picked.has(request.id))
   const pickedMine = mine.filter((request) => picked.has(request.id))
 
   // What each dialog asks about, kept as asked while it closes.
-  const [review, setReview] = useState<Review | null>(null)
+  const [review, setReview] = useState<Job | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [cancelling, setCancelling] = useState<AccessRequest[]>([])
   const [cancelOpen, setCancelOpen] = useState(false)
 
-  const startReview = (decision: Review['decision']) => {
+  const startReview = (decision: ReviewDecision) => {
     setReview({ decision, items: pickedReviews })
     setReviewOpen(true)
   }
@@ -76,7 +87,7 @@ export function RequestsBulkBar({ reviews, mine, onDone }: { reviews: readonly A
   return (
     <>
       <SelectionDock count={count}>{bar}</SelectionDock>
-      <BulkReviewDialog review={review} open={reviewOpen} onClose={() => setReviewOpen(false)} onDone={onDone} />
+      <BulkReviewDialog review={review} open={reviewOpen} requesterName={requesterName} onClose={() => setReviewOpen(false)} onDone={onDone} />
       <ConfirmDialog
         open={cancelOpen}
         title={`접근 요청 ${cancelling.length}건을 취소할까요?`}
@@ -97,21 +108,28 @@ export function RequestsBulkBar({ reviews, mine, onDone }: { reviews: readonly A
 }
 
 /** Approves or denies the picked requests with one optional note, as the single review dialog does for one. */
-function BulkReviewDialog({ review, open, onClose, onDone }: { review: Review | null; open: boolean; onClose: () => void; onDone: () => Promise<unknown> }) {
+function BulkReviewDialog({
+  review,
+  open,
+  requesterName,
+  onClose,
+  onDone,
+}: {
+  review: Job | null
+  open: boolean
+  requesterName: (id: string) => string
+  onClose: () => void
+  onDone: () => Promise<unknown>
+}) {
   const [note, setNote] = useState('')
 
   const submit = useMutation({
-    mutationFn: async (job: Review) => {
-      const text = note.trim() || undefined
+    mutationFn: async (job: Job) => {
       let applied = 0
       return runBulk(
         job.items,
         async (request) => {
-          const result = await apiFetch<{ statusApplied: string | null }>(`/api/access-requests/${request.id}/review`, {
-            method: 'POST',
-            body: JSON.stringify({ decision: job.decision, note: text }),
-          })
-          if (result.statusApplied) applied += 1
+          if (await sendReview(request, job.decision, note)) applied += 1
         },
         job.decision === 'denied'
           ? {
@@ -158,7 +176,7 @@ function BulkReviewDialog({ review, open, onClose, onDone }: { review: Review | 
           </DialogTitle>
           <DialogDescription>
             {approving
-              ? '승인하면 요청한 기간 동안 사용자가 앱을 열 수 있어요. 승인이 더 필요한 요청은 내 승인만 기록돼요.'
+              ? '승인하면 정해진 기간 동안 접근이 열려요. 승인이 더 필요한 요청은 내 승인만 기록돼요.'
               : '거절하면 요청이 바로 닫혀요.'}
           </DialogDescription>
         </DialogHeader>
@@ -168,8 +186,8 @@ function BulkReviewDialog({ review, open, onClose, onDone }: { review: Review | 
               unit="건"
               items={review.items.map((request) => ({
                 key: request.id,
-                label: subjectLabel(request.subject, request.displayName),
-                hint: `요청 기간 ${formatDuration(request.requestedExpirySeconds)}`,
+                label: request.title,
+                hint: requesterName(request.requesterId),
               }))}
             />
           </div>
