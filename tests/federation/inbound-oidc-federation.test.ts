@@ -100,6 +100,19 @@ describe('inbound OIDC federation', () => {
     await db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind('existing').run();
     expect((await flow({sub:'existing-sub',email:'existing@partner.com'})).headers.get('location')).toBe('/login?error=denied');
   });
+  test('an email never claims a delegated administrator, and a link made before stays', async () => {
+    const now = new Date().toISOString();
+    for (const role of ['auditor','helpdesk','app_admin','user,auditor']) {
+      const id = `delegated-${role}`;
+      await db.prepare('INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)').bind(id,id,`${id.replace(',','-')}@partner.com`,1,role,0,now,now).run();
+      expect((await flow({sub:id,email:`${id.replace(',','-')}@partner.com`})).headers.get('location')).toBe('/login?error=denied');
+      expect(await db.prepare('SELECT 1 FROM federated_identities WHERE user_id = ?').bind(id).first()).toBeNull();
+    }
+    await db.prepare('INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)').bind('promoted','P','promoted@partner.com',1,'user',0,now,now).run();
+    expect((await flow({sub:'promoted-sub',email:'promoted@partner.com'})).headers.get('location')).toBe(origin+'/dashboard');
+    await db.prepare(`UPDATE "user" SET role = 'helpdesk' WHERE id = 'promoted'`).run();
+    expect((await flow({sub:'promoted-sub',email:'promoted@partner.com'})).headers.get('location')).toBe(origin+'/dashboard');
+  });
   test('requires disabling before deletion', async () => {
     expect((await admin('/test-idp/disable','POST')).status).toBe(200);
     expect((await admin('/test-idp','DELETE')).status).toBe(200);

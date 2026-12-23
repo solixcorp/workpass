@@ -47,6 +47,21 @@ describe('X.509 smart card', () => {
     const login = await call('/auth/x509/start?redirect=%2Fdashboard',{headers:await proxy(leafPem)}); expect(login.status).toBe(302); expect(login.headers.get('location')).toBe('/dashboard');
     const cookie = login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; '); const session = await call('/api/auth/get-session',{headers:{cookie}}); expect(((await session.json()) as any).user.email).toBe('alice@partner.com');
   });
+  test('a card seen for the first time never opens a delegated administrator account', async () => {
+    const start = async () => (await call('/auth/x509/start',{headers:await proxy(leafPem)})).status;
+    for (const role of ['auditor','helpdesk','app_admin']) {
+      await db.prepare('DELETE FROM x509_user_bindings').run();
+      await db.prepare(`UPDATE "user" SET role = ? WHERE id = 'alice'`).bind(role).run();
+      expect(await start()).toBe(401);
+      expect(await db.prepare('SELECT 1 FROM x509_user_bindings').first()).toBeNull();
+    }
+    // A card bound before keeps working when its holder is given a role.
+    await db.prepare(`UPDATE "user" SET role = 'user' WHERE id = 'alice'`).run();
+    expect(await start()).toBe(302);
+    await db.prepare(`UPDATE "user" SET role = 'auditor' WHERE id = 'alice'`).run();
+    expect(await start()).toBe(302);
+    await db.prepare(`UPDATE "user" SET role = 'user' WHERE id = 'alice'`).run();
+  });
   test('rejects revoked, expired, untrusted, and forged certificates', async () => {
     expect((await call('/auth/x509/start',{headers:await proxy(leafPem,false)})).status).toBe(401);
     expect((await call('/auth/x509/start',{headers:await proxy(expiredPem)})).status).toBe(401);

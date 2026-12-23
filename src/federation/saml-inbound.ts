@@ -7,6 +7,7 @@ import { importSamlServiceProviderTrustedKey } from '../saml/certificates';
 import { escapeSamlAttribute, escapeSamlText } from '../saml/request-binding';
 import { parseSamlXml } from '../saml/sp-metadata-parser';
 import { requireAdministrator } from '../security/authorization';
+import { hasPrivilegedMfaRole } from '../security/pre-auth-network-gate';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
 import { finishFederatedLogin } from './protocol-routes';
 
@@ -609,7 +610,7 @@ async function linkIdentity(env: Env, provider: Provider, identity: { nameId: st
   const existing = await env.DB.prepare('SELECT id, role, banned FROM "user" WHERE lower(email) = ? LIMIT 1')
     .bind(identity.email).first<{ id: string; role: string | null; banned: number | null }>();
   if (existing && (!provider.auto_link_by_email || Number(existing.banned ?? 0) !== 0 ||
-      existing.role?.split(',').some(role => role.trim().toLowerCase() === 'admin'))) return null;
+      hasPrivilegedMfaRole(existing.role?.toLowerCase()))) return null;
   if (!existing && !provider.jit_provisioning) return null;
 
   const userId = existing?.id ?? crypto.randomUUID();

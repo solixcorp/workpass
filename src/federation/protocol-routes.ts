@@ -6,7 +6,7 @@ import { safePath } from '../auth/workpass-routes';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { locationGate } from '../security/location-gate';
 import { loginRequiresSecondFactor } from '../mfa/policy';
-import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
+import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
@@ -170,8 +170,8 @@ federationProtocolRoutes.get('/auth/federation/:slug/callback', async c => {
     let userId = linked?.user_id;
     if (!userId) {
       const existing = await c.env.DB.prepare('SELECT id, role, banned FROM "user" WHERE lower(email) = lower(?) LIMIT 1').bind(email).first<{id:string;role:string|null;banned:number|null}>();
-      // A verified external email can never claim a platform administrator account.
-      if (existing && (!p.auto_link_by_email || (existing.role ?? '').split(',').some(r => r.trim().toLowerCase() === 'admin') || Number(existing.banned ?? 0) !== 0)) return denied();
+      // A verified external email can never claim an administrator's account, a delegated one's included.
+      if (existing && (!p.auto_link_by_email || hasPrivilegedMfaRole(existing.role?.toLowerCase()) || Number(existing.banned ?? 0) !== 0)) return denied();
       if (!existing && !p.jit_provisioning) return denied();
       userId = existing?.id ?? crypto.randomUUID();
       const now = new Date().toISOString();

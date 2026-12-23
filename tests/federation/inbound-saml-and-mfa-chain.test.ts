@@ -156,6 +156,22 @@ describe('inbound SAML federation', () => {
     expect(app.sqlite.query('SELECT id FROM federated_saml_identities WHERE user_id = ?').get(app.adminId)).toBeNull();
   });
 
+  test('denies automatic linking to a delegated administrator, and keeps a link made before', async () => {
+    const now = new Date().toISOString();
+    const add = (id: string, role: string) => app.sqlite.query(`INSERT INTO "user" (id, name, email, emailVerified, role, banned, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, 0, ?, ?)`).run(id, id, `${id}@partner.test`, role, now, now);
+    const sign = async (id: string) => { const flow = await samlFlow(); return submitSaml(await samlResponse(flow.id, `${id}@partner.test`), flow.cookie); };
+    for (const role of ['auditor', 'helpdesk', 'app_admin']) {
+      const id = `saml-${role.replace('_', '-')}`;
+      add(id, role);
+      expect((await sign(id)).headers.get('location')).toBe('/login?error=denied');
+      expect(app.sqlite.query('SELECT id FROM federated_saml_identities WHERE user_id = ?').get(id)).toBeNull();
+    }
+    add('saml-promoted', 'user');
+    expect((await sign('saml-promoted')).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
+    app.sqlite.query(`UPDATE "user" SET role = 'auditor' WHERE id = 'saml-promoted'`).run();
+    expect((await sign('saml-promoted')).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
+  });
+
   test('opens a local MFA challenge when a SAML user has an enrolled factor', async () => {
     const email = 'saml-mfa@partner.test';
     const now = new Date().toISOString();

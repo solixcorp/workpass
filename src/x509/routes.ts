@@ -6,7 +6,7 @@ import { locationGate } from '../security/location-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { loginRequiresSecondFactor } from '../mfa/policy';
-import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
+import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { requestClientIp, consumeBudget } from '../security/rate-budget';
 import { createAuth } from '../auth/config';
 import { safePath } from '../auth/workpass-routes';
@@ -74,7 +74,7 @@ async function authenticate(c: Context<{Bindings:Env}>) {
     if (binding && binding.anchor_id !== anchor.id) return fail();
     if (!userId) {
       const user = await c.env.DB.prepare('SELECT id,role,banned FROM "user" WHERE lower(email)=lower(?) LIMIT 1').bind(verified.email).first<{id:string;role:string|null;banned:number|null}>();
-      if (!user || Number(user.banned ?? 0) || (user.role ?? '').split(',').some(r=>r.trim().toLowerCase() === 'admin')) return fail();
+      if (!user || Number(user.banned ?? 0) || hasPrivilegedMfaRole(user.role?.toLowerCase())) return fail();
       userId = user.id;
     }
     if (!await userIsActive(c.env,userId)) return fail();
