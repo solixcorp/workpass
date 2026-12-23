@@ -12,10 +12,10 @@ import { RequestAppDialog } from '@/features/me/request-app-dialog'
 import { applicationsQuery, type PortalApplication } from '@/lib/queries'
 import { findApplications, groupApplications, monogram, SEARCH_FROM } from './launcher'
 
-/** Three tiles on a phone, then as many 120px ones as fit (seven on a desktop). The tiles' own padding hangs
-    outside the column, so the icons line up with the category names. */
-const GRID = '-mx-3 grid grid-cols-3 gap-y-2 sm:grid-cols-[repeat(auto-fill,minmax(120px,1fr))]'
-const TILE = 'flex h-full min-w-0 flex-col items-start gap-2.5 rounded-lg p-3'
+/** Three tiles on a phone, then as many 120px ones as fit (seven on a desktop). A tile's icon and name stand in its
+    middle; the grid hangs outside the column, so on a desktop the first icon still starts under the category name. */
+const GRID = '-mx-3 grid grid-cols-3 gap-y-2 sm:-mx-6 sm:grid-cols-[repeat(auto-fill,minmax(120px,1fr))] lg:-mx-[37px]'
+const TILE = 'flex h-full min-w-0 flex-col items-center gap-2.5 rounded-lg p-3 text-center'
 /** The category names, and the page title where there are none: the strongest text on the page. */
 const HEADING = 'text-[22px] leading-[1.25] font-semibold tracking-[-0.02em] text-ink sm:text-display'
 /** The tab that shows every category. No category has an empty name. */
