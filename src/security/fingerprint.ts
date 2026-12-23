@@ -81,7 +81,7 @@ export function fingerprintMode(env: Env): FingerprintMode {
  */
 export function fingerprintBlocksSignIn(env: Env): boolean {
   return fingerprintMode(env) !== "disabled" &&
-    (env as Env & { FINGERPRINT_BLOCK_SIGN_IN?: string }).FINGERPRINT_BLOCK_SIGN_IN === "true";
+    env.FINGERPRINT_BLOCK_SIGN_IN === "true";
 }
 
 /**

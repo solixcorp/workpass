@@ -67,16 +67,21 @@ const CATALOG: Record<AuthenticatorKey, AuthenticatorDefinition> = {
   webauthn: { key: "webauthn", type: "security_key", displayName: "패스키", description: "기기 잠금 또는 보안 키 사용", icon: "passkey", id: "autWebauthnWorkPass0002", methodType: "webauthn" },
 };
 
-/** Copy for outcomes that resolve on other endpoints (OPAQUE, WebAuthn). */
+/**
+ * Copy for outcomes that resolve on other endpoints (OPAQUE, WebAuthn).
+ * An unknown address reaches the same steps as a known one, so nothing shown
+ * before a proven credential may say that an account exists, or that only the
+ * password was wrong.
+ */
 const OUTCOME_MESSAGES = {
-  invalid_credentials: "비밀번호가 맞지 않아요.",
+  invalid_credentials: "로그인 정보가 맞지 않아요. 이메일과 비밀번호를 다시 확인해 주세요.",
   passkey_failed: "패스키 확인이 취소됐거나 실패했어요.",
   rate_limited: "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
   denied: "이 계정으로는 로그인할 수 없어요. 관리자에게 문의하세요.",
   unavailable: "지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.",
   forbidden_app: "이 앱을 쓸 권한이 없어요. 관리자에게 문의하세요.",
   incomplete: "로그인을 끝내지 못했어요. 다시 시도하세요.",
-  link_sent: "계정이 있다면 비밀번호를 설정할 수 있는 링크를 메일로 보냈어요. 메일함을 확인하세요.",
+  link_sent: "이 이메일로 등록된 계정이 있으면 비밀번호를 설정할 수 있는 링크를 보냈어요. 메일함을 확인하세요.",
   link_unavailable: "지금은 링크를 보낼 수 없어요. 잠시 후 다시 시도하세요.",
   location_denied: "허용된 장소 밖에서는 로그인할 수 없어요. 지정된 장소 근처에서 다시 시도하세요.",
   // One sentence for "outside" and "inaccurate": telling them apart lets a
@@ -351,7 +356,8 @@ async function locationResponse(env: Env, handle: string, expiresAt: string, req
         accepts: ACCEPTS,
         ui: ui({
           title: "위치를 확인하세요",
-          description: "이 조직은 지정된 장소 근처에서만 로그인할 수 있어요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요.",
+          // Read after "<app>에 로그인하려면", as every later step is.
+          description: "지정된 장소 근처에 있어야 해요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요.",
           action: "share-location",
           submit: { label: "내 위치 공유" },
           alternatives: [{ label: "지금은 건너뛰기", action: "skip-location", placement: "after", variant: "link" }],
@@ -389,6 +395,7 @@ function challengeRemediation(
       ],
       ui: ui({
         title: "패스키로 확인",
+        description: "등록한 패스키를 사용하세요",
         badge: "passkey",
         action: "passkey",
         submit: { label: "패스키 사용" },
@@ -409,7 +416,7 @@ function challengeRemediation(
     ],
     ui: ui({
       title: "비밀번호 입력",
-      description: "계정 비밀번호로 본인을 확인하세요",
+      description: "계정 비밀번호를 입력하세요",
       badge: "password",
       action: "opaque-password",
       fields: [{ name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true }],

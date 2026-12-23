@@ -25,7 +25,7 @@ export async function cachedProtocolDocument(url: URL): Promise<Response | null>
     // the edge may serve the cached document, but the client must not keep it.
     const body = await stored.text();
     const headers = new Headers(stored.headers);
-    headers.set("Cache-Control", "public, max-age=60");
+    headers.set("Cache-Control", "no-store");
     return new Response(body, { status: stored.status, headers });
   } catch {
     return null;

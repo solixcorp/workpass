@@ -6,7 +6,8 @@ export type LoginConfig = {
   app: { id: string; name: string; signInTitle: string; icon: string | null }
   /** `logo` is the image's address, or null when the organization has none. */
   organization: { name: string; logo?: string | null }
-  login: { passkey: boolean }
+  /** `keepSignedIn`: the server can keep a sign-in on this device; absent until it does. */
+  login: { passkey: boolean; keepSignedIn?: boolean }
   fingerprint: { publicKey: string; region: 'us' | 'eu' | 'ap'; endpoint: string | null } | null
 }
 

@@ -1,4 +1,4 @@
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 
 /**
  * What the server says the sign-in screen is. The client renders this and owns
@@ -82,7 +82,7 @@ export type IdxState = {
 }
 
 function toState(body: IdxEnvelope): IdxState {
-  const remediation = body.remediation?.value?.[0]
+  const remediation = body?.remediation?.value?.[0]
   if (!remediation?.ui) throw new Error('The server sent no screen definition')
   return {
     stateHandle: body.stateHandle,
@@ -93,44 +93,31 @@ function toState(body: IdxEnvelope): IdxState {
   }
 }
 
-function post(path: string, body: unknown): Promise<IdxEnvelope> {
-  return apiFetch<IdxEnvelope>(path, { method: 'POST', body: JSON.stringify(body) })
+function post(path: string, body: unknown, signal?: AbortSignal): Promise<IdxEnvelope> {
+  return apiFetch<IdxEnvelope>(path, { method: 'POST', body: JSON.stringify(body), signal })
 }
 
 /** Begin (or restart) a transaction for a signed authorization request. */
-export async function idxIntrospect(oauthQuery?: string, options?: { skipLocation?: boolean }): Promise<IdxState> {
-  return toState(await post('/idp/idx/introspect', { ...(oauthQuery ? { oauthQuery } : {}), ...(options?.skipLocation ? { skipLocation: true } : {}) }))
+export async function idxIntrospect(
+  oauthQuery?: string,
+  options: { skipLocation?: boolean; signal?: AbortSignal } = {},
+): Promise<IdxState> {
+  const body = { ...(oauthQuery ? { oauthQuery } : {}), ...(options.skipLocation ? { skipLocation: true } : {}) }
+  return toState(await post('/idp/idx/introspect', body, options.signal))
 }
 
 /** Ask for a set-password link. The answer is the same for every address, so nothing is learned from it. */
-export async function idxRequestLink(handle: string): Promise<void> {
-  await post('/idp/idx/request-link', { stateHandle: handle })
+export async function idxRequestLink(handle: string, signal?: AbortSignal): Promise<void> {
+  await post('/idp/idx/request-link', { stateHandle: handle }, signal)
 }
 
-/** Submit the email. Unknown addresses get a plausible answer, never an error. */
-export async function idxIdentify(
-  handle: string,
-  identifier: string,
-  oauthQuery?: string,
-): Promise<IdxState> {
-  try {
-    return toState(await post('/idp/idx/identify', { identifier, stateHandle: handle }))
-  } catch (error) {
-    // An expired handle restarts the transaction once, transparently.
-    if (error instanceof ApiError && error.status === 401) {
-      const fresh = await idxIntrospect(oauthQuery)
-      return toState(await post('/idp/idx/identify', { identifier, stateHandle: fresh.stateHandle }))
-    }
-    throw error
-  }
+/** Submit the email. Unknown addresses get a plausible answer, never an error. A 401 is an expired handle. */
+export async function idxIdentify(handle: string, identifier: string, signal?: AbortSignal): Promise<IdxState> {
+  return toState(await post('/idp/idx/identify', { identifier, stateHandle: handle }, signal))
 }
 
 /** Pick an authenticator, or omit the id to be shown the choice again. */
-export async function idxChallenge(handle: string, authenticatorId?: string): Promise<IdxState> {
-  return toState(
-    await post('/idp/idx/challenge', {
-      stateHandle: handle,
-      ...(authenticatorId ? { authenticator: { id: authenticatorId } } : {}),
-    }),
-  )
+export async function idxChallenge(handle: string, authenticatorId?: string, signal?: AbortSignal): Promise<IdxState> {
+  const body = { stateHandle: handle, ...(authenticatorId ? { authenticator: { id: authenticatorId } } : {}) }
+  return toState(await post('/idp/idx/challenge', body, signal))
 }
