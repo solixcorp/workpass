@@ -385,33 +385,24 @@
       }
     },
     "location": {
-      "name": "identify",
+      "name": "verify-location",
       "ui": {
-        "fields": [
-          {
-            "name": "identifier",
-            "kind": "email",
-            "label": "이메일",
-            "autocomplete": "username webauthn",
-            "required": true
-          }
-        ],
+        "fields": [],
         "options": [],
         "alternatives": [
           {
-            "label": "패스키로 로그인",
-            "icon": "passkey",
-            "action": "passkey",
-            "placement": "before",
-            "variant": "outline"
+            "label": "지금은 건너뛰기",
+            "action": "skip-location",
+            "placement": "after",
+            "variant": "link"
           }
         ],
-        "title": "이메일을 입력하세요",
-        "action": "identify",
+        "title": "위치를 확인하세요",
+        "description": "지정된 장소 근처에 있어야 해요. 위치는 저장하지 않고, 허용된 장소 안인지만 확인해요.",
+        "action": "share-location",
         "submit": {
-          "label": "다음"
-        },
-        "separator": "또는"
+          "label": "내 위치 공유"
+        }
       }
     }
   },

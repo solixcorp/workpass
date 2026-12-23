@@ -85,6 +85,8 @@ export class DebugServer {
   left: string | null = null
   private account = ''
   private enrolled = false
+  /** The enrolment was opened by hand, whatever is chosen for after a sign-in. */
+  private owes = false
   private afterDone = false
   private readonly changed: () => void
   private readonly signedQuery: () => string
@@ -100,9 +102,10 @@ export class DebugServer {
   }
 
   /** A step is opened by hand: from here on nothing is real, and nothing of the last run counts. */
-  begin(account: string): void {
+  begin(account: string, owes = false): void {
     this.simulated = true
     this.account = account
+    this.owes = owes
     this.enrolled = false
     this.afterDone = false
     this.set({ armed: null, left: null })
@@ -155,7 +158,7 @@ export class DebugServer {
       // Asked before a retry whether the first try had counted.
       case '/api/security/step-up/challenge': return says('No session', 401)
       case '/api/federation/lookup': return json({ provider: null })
-      case '/api/mfa/enrollment': return json({ ...enrollment, mustEnroll: this.after === 'enroll' && !this.enrolled })
+      case '/api/mfa/enrollment': return json({ ...enrollment, mustEnroll: (this.owes || this.after === 'enroll') && !this.enrolled })
       case '/api/auth/two-factor/enable':
         return json({ totpURI: `otpauth://totp/WorkPass:${encodeURIComponent(this.account)}?secret=JBSWY3DPEHPK3PXP&issuer=WorkPass`, backupCodes: ['debug-00001', 'debug-00002', 'debug-00003', 'debug-00004'] })
       case '/api/mfa/hotp/enroll': return json({ secretBase32: 'JBSWY3DPEHPK3PXP', tokenId: 'debug' })
@@ -181,7 +184,7 @@ export class DebugServer {
   /** A credential was right. */
   private proven(): { stepUpChallenge?: unknown; user: { email: string } } {
     this.simulated = true
-    this.enrolled = false
+    this.enrolled = this.owes = false
     this.afterDone = false
     const user = { email: this.account }
     return this.after === 'second' ? { user, stepUpChallenge: { required: true, methods: [], expiresAt: null, ui: second } } : { user }

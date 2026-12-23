@@ -88,13 +88,14 @@ export default function DebugPanel() {
     if (runs) await press(document, control)
   }
 
-  async function jump({ step, press: next }: Jump) {
+  async function jump(to: Jump) {
     setSaid(null)
-    server.begin(account)
-    page?.open(step(account))
-    if (!next) return
+    const step = to.step(account)
+    server.begin(account, step.enroll)
+    page?.open(step)
+    if (!to.press) return
     await new Promise((resolve) => setTimeout(resolve, 80))
-    const [control, op] = next
+    const [control, op] = to.press
     server.set({ armed: { op, outcome: 'ok' } })
     await press(document, control, op === 'second-send' && control.includes('email') ? account : undefined)
   }

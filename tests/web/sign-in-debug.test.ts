@@ -48,6 +48,7 @@ describe("recorded screens", () => {
     await h.db.prepare("DELETE FROM passkey").run();
     answers.passwordOnly = await post("/idp/idx/identify", { stateHandle: first.stateHandle, identifier: EMAIL });
     await saveLocationPolicy(h.env, { mode: "enforce", signal: "browser", networkMarginKm: 1, maxAccuracyM: 100, exemptGroups: [] } as any, h.adminId());
+    await h.db.prepare("INSERT INTO location_places (id, name, latitude, longitude, radius_m, enabled, created_by, created_at, updated_at) VALUES ('p', 'Office', 37.5, 127, 300, 1, ?, ?, ?)").bind(h.adminId(), "2026-01-01", "2026-01-01").run();
     answers.location = await post("/idp/idx/introspect", {});
 
     const { messages } = answers.first.remediation.value[0].ui;
@@ -56,6 +57,10 @@ describe("recorded screens", () => {
       expect(same).toEqual(messages);
       return [key, { name, ui }];
     }));
+    expect(Object.fromEntries(Object.entries(screens).map(([key, { ui }]) => [key, ui.action]))).toEqual({
+      first: "identify", list: "select-authenticator", password: "opaque-password", passwordOnly: "opaque-password", passkey: "passkey", sms: "send-code", email: "send-code",
+      otp: "authenticator-code", smsCode: "verify-code", emailCode: "verify-code", location: "share-location",
+    });
     const enrollment = await (await h.admin.call("/api/mfa/enrollment")).json() as any;
     const now = JSON.parse(JSON.stringify({
       messages, screens,
@@ -155,6 +160,9 @@ describe("its answers", () => {
     expect(await must()).toBeTrue();
     server.answer(PATHS.second, {});
     expect(await must()).toBeFalse();
+    server.set({ after: "done" });
+    server.begin(EMAIL, true);
+    expect(await must()).toBeTrue();
     expect(server.holds("/")).toBeTrue();
   });
 
