@@ -232,8 +232,8 @@ export class DebugServer {
         this.simulated = this.enrolled = true
         return json({ ok: true })
       case 'second-send':
-        if (outcome === 'mismatch') return says(String(body.confirm).includes('@') ? '이 계정의 이메일과 달라요.' : '등록된 번호와 달라요.', 400, 'destination_mismatch')
-        if (outcome === 'undeliverable') return says('지금은 코드를 보낼 수 없어요. 다른 방법으로 확인하세요.', 409, 'delivery_unavailable')
+        if (outcome === 'mismatch') return says(String(body.confirm).includes('@') ? '이 계정의 이메일과 맞지 않아요.' : '등록된 번호의 뒷자리와 맞지 않아요.', 400, 'destination_mismatch')
+        if (outcome === 'undeliverable') return says('지금은 코드를 보낼 수 없어요. 다른 방법으로 확인해 주세요.', 409, 'delivery_unavailable')
         this.simulated = true
         return json({ ok: true })
       case 'push':
