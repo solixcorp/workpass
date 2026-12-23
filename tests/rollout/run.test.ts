@@ -68,12 +68,17 @@ describe("snapshot, compare and plan cannot write", () => {
     expect(snapshot.active.versionId).toBe(FAKE_BEFORE_VERSION);
     expect(Object.keys(snapshot.active.plainTextVars)).toContain("ENABLE_MIGRATIONS");
     expect(snapshot.active.bindings.map((binding: { name: string }) => binding.name)).toContain("DB");
+    expect(snapshot.active.bindings).toContainEqual({ name: "PROFILE_PICTURES", type: "r2_bucket", detail: { bucket_name: "internal-auth-profile-pictures" } });
     expect(snapshot.active.bindings.map((binding: { name: string }) => binding.name)).not.toContain("ENABLE_MIGRATIONS");
     expect(snapshot.rollbackTargets.map((target: { id: string }) => target.id)).toEqual(["d985ef6a-7891-4bb2-b270-4c1d9323adc1"]);
     expect(snapshot.d1.bookmark).toMatch(/^0000/);
     expect(snapshot.schema.tables.user).toContain("email");
     expect(snapshot.rows.audit_events).toBe(3262);
-    expect(snapshot.buckets.map((bucket: { exists: boolean }) => bucket.exists)).toEqual([true, true]);
+    expect(snapshot.buckets).toEqual([
+      { binding: "AUDIT_BACKUP", name: "internal-auth-audit-backup", exists: true },
+      { binding: "APPLICATION_ICONS", name: "internal-auth-application-icons", exists: true },
+      { binding: "PROFILE_PICTURES", name: "internal-auth-profile-pictures", exists: true },
+    ]);
     expect(snapshot.probes.map((probe: { status: number }) => probe.status)).toEqual([200, 200, 200, 200]);
     expect(snapshot.probes[3].certificates).toHaveLength(1);
     expect(snapshot.probes[3].entityId).toBe(`${ORIGIN}/saml/metadata`);
@@ -127,7 +132,7 @@ describe("snapshot and plan, other cases", () => {
     const s = await make();
     s.fake.buckets = [];
     expect(await s.run(["plan"])).toBe(0);
-    expect(s.out.join("\n")).toContain("creates internal-auth-audit-backup, internal-auth-application-icons");
+    expect(s.out).toContain("plan: 3. bun run scripts/ensure-audit-backup-bucket.ts (3 bucket(s); creates internal-auth-audit-backup, internal-auth-application-icons, internal-auth-profile-pictures)");
     expect(s.fake.writes).toEqual([]);
   });
 
@@ -142,6 +147,28 @@ describe("snapshot and plan, other cases", () => {
 });
 
 describe("whether a migration is needed is computed", () => {
+  test("plan detects the security migration's missing schema and skips migration once applied", async () => {
+    // The schema from before the account-lifecycle, audit and grant-expiry changes.
+    const s = await make({ missing: [
+      { table: "audit_checkpoints" },
+      { table: "scim_deactivations" },
+      { table: "unconfirmed_email_changes" },
+      { column: ["app_temporal_grants", "access_withdrawn_at"] },
+      { column: ["location_proofs", "user_id"] },
+      { index: "audit_events_started_idx" },
+      { trigger: "scim_deactivation_ownership" },
+      { trigger: "user_ban_ends_sign_in_state" },
+    ] });
+    expect(await s.run(["plan"])).toBe(0);
+    expect(s.out).toContain("plan: migration NEEDED: production lacks 3 tables (audit_checkpoints, scim_deactivations, unconfirmed_email_changes), 2 columns (app_temporal_grants.access_withdrawn_at, location_proofs.user_id), 1 index (audit_events_started_idx), 2 triggers (scim_deactivation_ownership, user_ban_ends_sign_in_state)");
+    expect(s.fake.writes).toEqual([]);
+    expect(await s.run(["run"])).toBe(0);
+    expect(s.fake.migrationRuns).toBe(1);
+    s.out.length = 0;
+    expect(await s.run(["plan"])).toBe(0);
+    expect(s.out.join("\n")).toContain("plan: migration not needed");
+  });
+
   test("a live schema missing a table, a column and an index needs it, and the run fixes exactly that", async () => {
     const s = await needing();
     expect(await s.run(["run"])).toBe(0);

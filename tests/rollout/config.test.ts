@@ -19,7 +19,11 @@ describe("wrangler.jsonc", () => {
     expect(config.d1Name).toBe("internal-auth");
     expect(config.origin).toBe("https://auth.solixllc.com");
     expect(config.vars.ENABLE_MIGRATIONS).toBe("false");
-    expect(config.buckets.map((bucket) => bucket.name)).toEqual(["internal-auth-audit-backup", "internal-auth-application-icons"]);
+    expect(config.buckets).toEqual([
+      { binding: "AUDIT_BACKUP", name: "internal-auth-audit-backup" },
+      { binding: "APPLICATION_ICONS", name: "internal-auth-application-icons" },
+      { binding: "PROFILE_PICTURES", name: "internal-auth-profile-pictures" },
+    ]);
   });
 
   test("a config without a database, origin or worker name is refused", () => {

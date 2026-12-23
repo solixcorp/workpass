@@ -41,6 +41,7 @@ export interface Missing {
   table?: string;
   column?: [table: string, column: string];
   index?: string;
+  trigger?: string;
 }
 
 export interface Setup {
@@ -73,6 +74,7 @@ export async function setup(options: { missing?: Missing[]; lag?: number; acknow
     if (missing.table) delete live.tables[missing.table];
     if (missing.column) live.tables[missing.column[0]] = live.tables[missing.column[0]]!.filter((column) => column !== missing.column![1]);
     if (missing.index) delete live.indexes[missing.index];
+    if (missing.trigger) delete live.triggers[missing.trigger];
   }
   const fake = new FakeProduction({ cwd, schema: live, migrated: expected, lag: options.lag ?? 0 });
   const out: string[] = [];

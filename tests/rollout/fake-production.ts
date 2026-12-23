@@ -86,7 +86,7 @@ export class FakeProduction implements Backend {
   rows: Record<string, number>;
   token: string | null = null;
   migrationRuns = 0;
-  buckets = ["internal-auth-audit-backup", "internal-auth-application-icons"];
+  buckets = ["internal-auth-audit-backup", "internal-auth-application-icons", "internal-auth-profile-pictures"];
 
   // scenario switches
   dirty = false;
@@ -378,6 +378,7 @@ export class FakeProduction implements Backend {
           { name: "DB", type: "d1", database_id: this.d1Uuid, id: this.d1Uuid },
           { name: "AUDIT_BACKUP", type: "r2_bucket", bucket_name: "internal-auth-audit-backup" },
           { name: "APPLICATION_ICONS", type: "r2_bucket", bucket_name: "internal-auth-application-icons" },
+          { name: "PROFILE_PICTURES", type: "r2_bucket", bucket_name: "internal-auth-profile-pictures" },
           ...Object.entries(vars).map(([name, text]) => ({ name, type: "plain_text", text })),
         ],
       },

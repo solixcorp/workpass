@@ -129,6 +129,19 @@ describe("compare: the volatile list", () => {
     expect(comparison.notes.map((note) => `${note.kind}:${note.subject}`)).toContain("volatile-decreased:session");
   });
 
+  test("scheduled OAuth expiry is noted without excusing loss of durable rows", () => {
+    const expiring = ["oauth1_access_tokens", "oauthAccessToken", "oauthRefreshToken", "oauthConsent"];
+    const before = after((s) => {
+      for (const table of expiring) s.rows[table] = 2;
+    });
+    const next = structuredClone(before);
+    for (const table of expiring) next.rows[table] = 1;
+    next.rows.audit_events = before.rows.audit_events! - 1;
+    const comparison = compareSnapshots(before, next);
+    expect(comparison.notes).toEqual(expiring.map((subject) => ({ kind: "volatile-decreased", subject, detail: "2 -> 1" })));
+    expect(comparison.failures).toEqual([{ kind: "rows-decreased", subject: "audit_events", detail: "3262 -> 3261" }]);
+  });
+
   test("a decrease in a table the list has never heard of fails, whether or not the schema knows it", () => {
     const comparison = compareSnapshots(
       after((s) => { s.rows.brand_new_table = 10; }),
@@ -138,7 +151,7 @@ describe("compare: the volatile list", () => {
   });
 
   test("tables that hold administrators' and users' data are not volatile", () => {
-    for (const table of ["user", "account", "audit_events", "applications", "saml_service_providers", "user_profiles", "object_attributes", "app_settings", "directory_groups", "policies", "oauthClient", "oauthConsent", "twoFactor", "passkey", "opaque_credential_records"]) {
+    for (const table of ["user", "account", "audit_events", "audit_checkpoints", "applications", "app_temporal_grants", "saml_service_providers", "user_profiles", "object_attributes", "app_settings", "directory_groups", "policies", "oauthClient", "twoFactor", "passkey", "opaque_credential_records", "scim_deactivations", "unconfirmed_email_changes"]) {
       expect(VOLATILE_TABLES[table]).toBeUndefined();
     }
   });
@@ -175,8 +188,8 @@ describe("compare: the volatile list", () => {
 
   test("tables the migration creates and the volatile list names exist in the expected schema, except those created lazily", async () => {
     const expected = await computeExpectedSchema();
-    // These four are created on first use by their own modules (src/oauth1, src/ssf), not by the migration route.
-    const lazy = new Set(["oauth1_temporary_tokens", "oauth1_nonce_claims", "ssf_inbox", "ssf_deliveries"]);
+    // These tables are created on first use by their modules (src/oauth1, src/ssf).
+    const lazy = new Set(["oauth1_temporary_tokens", "oauth1_access_tokens", "oauth1_nonce_claims", "ssf_inbox", "ssf_deliveries"]);
     const absent = Object.keys(VOLATILE_TABLES).filter((table) => !(table in expected.tables) && !lazy.has(table));
     // A name here is a typo or a table that moved: check it before extending `lazy`.
     expect(absent).toEqual([]);
