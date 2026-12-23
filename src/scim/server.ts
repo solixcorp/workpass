@@ -23,7 +23,8 @@ import {
   setObjectAttributes,
   type AttributeValue,
 } from "../objects/attributes";
-import { scheduleScimAttributeSync } from "./executor";
+import { scheduleScimAttributeSync, scheduleScimDeactivation } from "./executor";
+import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
 import { emitAttributeChangedEvent } from "../ssf/attribute-events";
 
 export const inboundScimRoutes = new Hono<{ Bindings: Env }>();
@@ -55,11 +56,10 @@ function scimConfig(env: Env): { ok: boolean } {
   };
 }
 
-function unauthorized(context: Context<{ Bindings: Env }>): Response {
-  context.header("WWW-Authenticate", 'Bearer realm="scim"');
+function unauthorized(): Response {
   return Response.json(
     { schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], status: "401", detail: "Authentication required" },
-    { status: 401 },
+    { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="scim"', "Content-Type": "application/scim+json; charset=utf-8" } },
   );
 }
 
@@ -67,7 +67,7 @@ async function requireScimToken(context: Context<{ Bindings: Env }>): Promise<Re
   const authorization = context.req.header("authorization") ?? "";
   const provided = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : "";
   if (!provided || !constantTimeTokenMatches(provided, context.env.INBOUND_SCIM_BEARER_TOKEN!)) {
-    return unauthorized(context);
+    return unauthorized();
   }
   return null;
 }
@@ -149,6 +149,7 @@ function administratorRefusal(): Response {
  * another path stays owned by that path.
  */
 async function scimDeactivate(env: Env, userId: string, now: string): Promise<void> {
+  const snapshot = await appSessionSnapshot(env, userId).catch(() => null);
   const banned = await env.DB.prepare(
     `UPDATE "user" SET banned = 1, updatedAt = ? WHERE id = ? AND COALESCE(banned, 0) = 0`,
   ).bind(now, userId).run();
@@ -157,6 +158,9 @@ async function scimDeactivate(env: Env, userId: string, now: string): Promise<vo
     await env.DB.prepare(
       "INSERT INTO scim_deactivations (user_id, deactivated_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET deactivated_at = excluded.deactivated_at",
     ).bind(userId, now).run();
+    if (snapshot) await logoutUserFromApps(env, userId, { reason: "SCIM deactivation", snapshot });
+    await env.DB.prepare("DELETE FROM oauth1_access_tokens WHERE user_id = ?").bind(userId).run().catch(() => undefined);
+    await scheduleScimDeactivation(env, userId).catch((error) => console.error("SCIM deactivation scheduling failed", error));
   }
 }
 
@@ -227,7 +231,8 @@ inboundScimRoutes.use(`${SCIM_PATH}/*`, async (context, next) => {
     if (denied) return denied;
   }
   context.header("Cache-Control", "no-store");
-  return next();
+  await next();
+  if (context.res.status !== 204) context.res.headers.set("Content-Type", "application/scim+json; charset=utf-8");
 });
 
 inboundScimRoutes.get(`${SCIM_PATH}/ServiceProviderConfig`, (context) =>
@@ -242,22 +247,20 @@ inboundScimRoutes.get(`${SCIM_PATH}/ServiceProviderConfig`, (context) =>
 inboundScimRoutes.get(`${SCIM_PATH}/Users`, async (context) => {
   const url = new URL(context.req.url);
   const filter = url.searchParams.get("filter") ?? "";
-  const eqMatch = /^userName\s+eq\s+"([^"]+)"$/.exec(filter.trim()) ?? /^emails?\s+eq\s+"([^"]+)"$/.exec(filter.trim());
+  const eqMatch = /^(userName|emails(?:\.value)?)\s+eq\s+"([^"]+)"$/i.exec(filter.trim());
+  const activeMatch = /^active\s+eq\s+(true|false)$/i.exec(filter.trim());
+  if (filter.trim() && !eqMatch && !activeMatch) {
+    return Response.json({ schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], status: "400", scimType: "invalidFilter", detail: "Unsupported filter" }, { status: 400 });
+  }
   const startIndex = Math.max(1, Number(url.searchParams.get("startIndex") ?? "1") || 1);
   const count = Math.min(200, Math.max(1, Number(url.searchParams.get("count") ?? "100") || 100));
-  const rows = eqMatch
-    ? await context.env.DB.prepare(
-      `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active
-       FROM "user" WHERE lower(username) = lower(?) OR lower(email) = lower(?)
-       ORDER BY createdAt ASC LIMIT ? OFFSET ?`,
-    ).bind(eqMatch[1]!, eqMatch[1]!, count, startIndex - 1).all<ScimUserRow>()
-    : await context.env.DB.prepare(
-      `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active
-       FROM "user" ORDER BY createdAt ASC LIMIT ? OFFSET ?`,
-    ).bind(count, startIndex - 1).all<ScimUserRow>();
+  const where = eqMatch ? (eqMatch[1]!.toLowerCase() === "username" ? " WHERE lower(COALESCE(username, email)) = lower(?)" : " WHERE lower(email) = lower(?)") : activeMatch ? " WHERE (banned IS NULL OR banned = 0) = ?" : "";
+  const params: (string | number)[] = eqMatch ? [eqMatch[2]!] : activeMatch ? [activeMatch[1]!.toLowerCase() === "true" ? 1 : 0] : [];
+  const rows = await context.env.DB.prepare(`SELECT id, name, email, username, role, (banned IS NULL OR banned = 0) AS active FROM "user"${where} ORDER BY createdAt ASC LIMIT ? OFFSET ?`).bind(...params, count, startIndex - 1).all<ScimUserRow>();
+  const total = await context.env.DB.prepare(`SELECT COUNT(*) AS count FROM "user"${where}`).bind(...params).first<{ count: number }>();
   return context.json({
     schemas: LIST_SCHEMAS,
-    totalResults: rows.results.length,
+    totalResults: total?.count ?? 0,
     startIndex,
     itemsPerPage: count,
     Resources: await Promise.all(rows.results.map(async (row) => {
@@ -329,10 +332,8 @@ inboundScimRoutes.put(`${SCIM_PATH}/Users/:id`, async (context) => {
   return audit(context, "scim.inbound.user.put", `${SCIM_PATH}/Users/${context.req.param("id")}`, async () => {
     const row = await loadUser(context.env, context.req.param("id"));
     if (!row) return { response: scimError("404", "User not found") };
+    if (isAdministrator(row)) return { response: administratorRefusal() };
     const newEmail = parsed !== null && parsed.email.toLowerCase() !== row.email.toLowerCase() ? parsed.email : null;
-    const emailChanged = newEmail !== null;
-    const activeChanged = active !== null && active !== (row.active === 1);
-    if (isAdministrator(row) && (emailChanged || activeChanged)) return { response: administratorRefusal() };
     if (newEmail !== null) {
       const clash = await findUserByEmail(context.env, newEmail);
       if (clash) return { response: scimError("409", "A user with this email already exists") };
@@ -370,10 +371,30 @@ inboundScimRoutes.patch(`${SCIM_PATH}/Users/:id`, async (context) => {
   return audit(context, "scim.inbound.user.patch", `${SCIM_PATH}/Users/${context.req.param("id")}`, async () => {
     const row = await loadUser(context.env, context.req.param("id"));
     if (!row) return { response: scimError("404", "User not found") };
+    if (isAdministrator(row)) return { response: administratorRefusal() };
     let active: boolean | null = null;
+    let name = row.name;
+    let username = row.username;
+    let email = row.email;
+    let profileChanged = false;
     let attributesPatch: Record<string, AttributeValue> | null | undefined = undefined;
     for (const operation of body.Operations ?? []) {
       if (operation.op !== "replace" && operation.op !== "Replace" && operation.op !== "remove" && operation.op !== "Remove") continue;
+      if (operation.op.toLowerCase() === "replace") {
+        const fields: Record<string, unknown> = operation.path == null && operation.value && typeof operation.value === "object" && !Array.isArray(operation.value)
+          ? operation.value as Record<string, unknown> : { [String(operation.path)]: operation.value };
+        for (const [path, value] of Object.entries(fields)) {
+          const key = path.toLowerCase();
+          const formatted = key === "name" && value && typeof value === "object" ? (value as { formatted?: unknown }).formatted : value;
+          if ((key === "name" || key === "name.formatted" || key === "displayname") && typeof formatted === "string" && formatted.trim()) { name = formatted.trim(); profileChanged = true; }
+          if (key === "username" && typeof value === "string" && value.trim()) { username = value.trim(); profileChanged = true; }
+          if (key === "emails" && Array.isArray(value)) {
+            const candidate = value.find((entry) => entry && typeof entry.value === "string")?.value;
+            if (typeof candidate !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate.trim())) return { response: scimError("400", "Invalid email") };
+            email = candidate.trim(); profileChanged = true;
+          }
+        }
+      }
       if (operation.path === "active" && typeof operation.value === "boolean") {
         active = operation.value;
       } else if ((operation.path === undefined || operation.path === null) &&
@@ -390,13 +411,15 @@ inboundScimRoutes.patch(`${SCIM_PATH}/Users/:id`, async (context) => {
         }
       }
     }
-    if (active === null && attributesPatch === undefined) {
+    if (active === null && attributesPatch === undefined && !profileChanged) {
       return { response: scimError("400", "Only active replacement is supported") };
     }
-    if (active !== null && active !== (row.active === 1) && isAdministrator(row)) {
-      return { response: administratorRefusal() };
-    }
     const now = new Date().toISOString();
+    if (profileChanged) {
+      if (email.toLowerCase() !== row.email.toLowerCase() && await findUserByEmail(context.env, email)) return { response: scimError("409", "A user with this email already exists") };
+      await context.env.DB.prepare('UPDATE "user" SET name = ?, username = ?, email = ?, updatedAt = ? WHERE id = ?').bind(name, username, email, now, row.id).run();
+      if (email.toLowerCase() !== row.email.toLowerCase()) await recordScimEmailChange(context.env, row.id, email, now);
+    }
     if (active === false) await scimDeactivate(context.env, row.id, now);
     else if (active === true && row.active !== 1) await scimReactivate(context.env, row.id, now);
     if (attributesPatch !== undefined && attributesPatch !== null) {
@@ -419,3 +442,94 @@ inboundScimRoutes.delete(`${SCIM_PATH}/Users/:id`, async (context) => {
     return { response: new Response(null, { status: 204 }), targetUserId: row.id };
   });
 });
+
+const GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
+type GroupRow = { id: string; name: string };
+async function groupResource(env: Env, group: GroupRow) {
+  const members = await env.DB.prepare('SELECT m.user_id AS id, u.name FROM directory_group_members m JOIN "user" u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.user_id').bind(group.id).all<{ id: string; name: string }>();
+  return { schemas: [GROUP_SCHEMA], id: group.id, displayName: group.name, members: members.results.map((member) => ({ value: member.id, display: member.name, type: "User" })), meta: { resourceType: "Group" } };
+}
+async function getGroup(env: Env, id: string) {
+  return env.DB.prepare("SELECT id, name FROM directory_groups WHERE id = ?").bind(id).first<GroupRow>();
+}
+function memberIds(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 500) return null;
+  const ids = value.map((member) => member && typeof member === "object" ? (member as { value?: unknown }).value : null);
+  return ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256) ? [...new Set(ids as string[])] : null;
+}
+function withdrawGroupMembers(env: Env, groupId: string, userId?: string): D1PreparedStatement[] {
+  return ["oauthAccessToken", "oauthRefreshToken", "oauthConsent"].map((table) => env.DB.prepare(
+    `DELETE FROM "${table}" WHERE "userId" ${userId ? "= ?" : "IN (SELECT user_id FROM directory_group_members WHERE group_id = ?)"}
+     AND "clientId" IN (SELECT substr(subject, 6) FROM app_policy_groups WHERE group_id = ? AND substr(subject, 1, 5) = 'oidc:')`,
+  ).bind(userId ?? groupId, groupId));
+}
+
+inboundScimRoutes.get(`${SCIM_PATH}/Groups`, async (c) => {
+  if (new URL(c.req.url).searchParams.get("filter")?.trim()) return scimError("400", "Unsupported group filter");
+  const url = new URL(c.req.url);
+  const startIndex = Math.max(1, Number(url.searchParams.get("startIndex")) || 1);
+  const count = Math.min(200, Math.max(1, Number(url.searchParams.get("count")) || 100));
+  const rows = await c.env.DB.prepare("SELECT id, name FROM directory_groups ORDER BY name LIMIT ? OFFSET ?").bind(count, startIndex - 1).all<GroupRow>();
+  const total = await c.env.DB.prepare("SELECT COUNT(*) AS count FROM directory_groups").first<{ count: number }>();
+  return c.json({ schemas: LIST_SCHEMAS, totalResults: total?.count ?? 0, startIndex, itemsPerPage: rows.results.length, Resources: await Promise.all(rows.results.map((row) => groupResource(c.env, row))) });
+});
+inboundScimRoutes.get(`${SCIM_PATH}/Groups/:id`, async (c) => {
+  const group = await getGroup(c.env, c.req.param("id"));
+  return group ? c.json(await groupResource(c.env, group)) : scimError("404", "Group not found");
+});
+inboundScimRoutes.post(`${SCIM_PATH}/Groups`, async (c) => {
+  const body = await c.req.json().catch(() => null) as { displayName?: unknown; members?: unknown } | null;
+  const name = typeof body?.displayName === "string" ? body.displayName.trim() : "";
+  const ids = memberIds(body?.members ?? []);
+  if (!name || name.length > 128 || !ids) return scimError("400", "Invalid group");
+  for (const id of ids) if (!await loadUser(c.env, id)) return scimError("400", "Member not found");
+  return audit(c, "scim.inbound.group.create", c.req.path, async () => {
+    const id = crypto.randomUUID(); const now = new Date().toISOString();
+    try {
+      await c.env.DB.batch([
+        c.env.DB.prepare("INSERT INTO directory_groups (id, name, description, created_by, created_at, updated_at) VALUES (?, ?, '', 'scim', ?, ?)").bind(id, name, now, now),
+        ...ids.map((userId) => c.env.DB.prepare("INSERT INTO directory_group_members (group_id, user_id, granted_by, granted_at) VALUES (?, ?, 'scim', ?)").bind(id, userId, now)),
+      ]);
+    } catch (error) { if (error instanceof Error && error.message.includes("UNIQUE")) return { response: scimError("409", "Group already exists") }; throw error; }
+    return { response: Response.json(await groupResource(c.env, { id, name }), { status: 201 }), targetUserId: id };
+  });
+});
+inboundScimRoutes.patch(`${SCIM_PATH}/Groups/:id`, async (c) => {
+  const group = await getGroup(c.env, c.req.param("id"));
+  if (!group) return scimError("404", "Group not found");
+  const body = await c.req.json().catch(() => null) as { Operations?: Array<{ op?: unknown; path?: unknown; value?: unknown }> } | null;
+  if (!Array.isArray(body?.Operations) || !body.Operations.length) return scimError("400", "Invalid PatchOp");
+  const statements: D1PreparedStatement[] = []; const now = new Date().toISOString();
+  for (const op of body.Operations) {
+    const action = typeof op.op === "string" ? op.op.toLowerCase() : "";
+    const path = typeof op.path === "string" ? op.path : "";
+    if (path.toLowerCase() === "displayname" && action === "replace" && typeof op.value === "string" && op.value.trim() && op.value.trim().length <= 128) {
+      statements.push(c.env.DB.prepare("UPDATE directory_groups SET name = ?, updated_at = ? WHERE id = ?").bind(op.value.trim(), now, group.id));
+      continue;
+    }
+    const filtered = /^members\[value\s+eq\s+"([^"]+)"\]$/i.exec(path);
+    if (path.toLowerCase() !== "members" && !filtered) return scimError("400", "Unsupported group patch");
+    const ids = filtered ? [filtered[1]!] : memberIds(op.value);
+    if (!ids || !["add", "remove", "replace"].includes(action)) return scimError("400", "Invalid members");
+    if (action !== "remove") for (const id of ids) if (!await loadUser(c.env, id)) return scimError("400", "Member not found");
+    if (action === "replace") statements.push(...withdrawGroupMembers(c.env, group.id), c.env.DB.prepare("DELETE FROM directory_group_members WHERE group_id = ?").bind(group.id));
+    for (const id of ids) {
+      if (action === "remove") statements.push(...withdrawGroupMembers(c.env, group.id, id), c.env.DB.prepare("DELETE FROM directory_group_members WHERE group_id = ? AND user_id = ?").bind(group.id, id));
+      else statements.push(c.env.DB.prepare("INSERT OR IGNORE INTO directory_group_members (group_id, user_id, granted_by, granted_at) VALUES (?, ?, 'scim', ?)").bind(group.id, id, now));
+    }
+  }
+  return audit(c, "scim.inbound.group.patch", c.req.path, async () => {
+    await c.env.DB.batch(statements);
+    return { response: Response.json(await groupResource(c.env, (await getGroup(c.env, group.id))!)), targetUserId: group.id };
+  });
+});
+inboundScimRoutes.delete(`${SCIM_PATH}/Groups/:id`, async (c) => {
+  const group = await getGroup(c.env, c.req.param("id"));
+  if (!group) return scimError("404", "Group not found");
+  return audit(c, "scim.inbound.group.delete", c.req.path, async () => {
+    await c.env.DB.batch([...withdrawGroupMembers(c.env, group.id), c.env.DB.prepare("DELETE FROM directory_group_members WHERE group_id = ?").bind(group.id), c.env.DB.prepare("DELETE FROM object_attributes WHERE object_type = 'group' AND object_id = ?").bind(group.id), c.env.DB.prepare("DELETE FROM directory_groups WHERE id = ?").bind(group.id)]);
+    return { response: new Response(null, { status: 204 }), targetUserId: group.id };
+  });
+});
+inboundScimRoutes.get(`${SCIM_PATH}/Schemas`, (c) => c.json({ schemas: LIST_SCHEMAS, totalResults: 2, startIndex: 1, itemsPerPage: 2, Resources: [{ id: USER_SCHEMAS[0], name: "User", schemas: ["urn:ietf:params:scim:schemas:core:2.0:Schema"], attributes: [] }, { id: GROUP_SCHEMA, name: "Group", schemas: ["urn:ietf:params:scim:schemas:core:2.0:Schema"], attributes: [] }] }));
+inboundScimRoutes.get(`${SCIM_PATH}/ResourceTypes`, (c) => c.json({ schemas: LIST_SCHEMAS, totalResults: 2, startIndex: 1, itemsPerPage: 2, Resources: [{ schemas: ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"], id: "User", name: "User", endpoint: "/Users", schema: USER_SCHEMAS[0] }, { schemas: ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"], id: "Group", name: "Group", endpoint: "/Groups", schema: GROUP_SCHEMA }] }));

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { auditStandaloneOperation } from "../audit/store";
 import { requireAdministrator } from "../security/authorization";
-import { createScimUser, patchScimUser } from "./client";
+import { createScimUser, patchScimUser, validScimTargetUrl } from "./client";
 import { getScimUserMapping } from "./mappings";
 import { claimScimOperation, completeScimCreate, createScimOperation, finishScimOperation, getScimOperation, type ScimOperationType } from "./operations";
 import { getObjectAttributes } from "../objects/attributes";
@@ -37,11 +37,7 @@ scimAdminRoutes.post("/scim-operations", async (context) => {
   // accepted solely so the transport can be verified against a local mock.
   const allowLoopbackHttp = context.env.SCIM_DEV_LOOPBACK_TARGET === "true";
   try {
-    const url = new URL(baseUrl);
-    const protocolOk = url.protocol === "https:" ||
-      (allowLoopbackHttp && url.protocol === "http:" &&
-        (url.hostname === "127.0.0.1" || url.hostname === "localhost"));
-    if (!protocolOk || url.username || url.password || url.search || url.hash ||
+    if (!validScimTargetUrl(baseUrl, allowLoopbackHttp) ||
         !bearerToken.trim() || !/^[A-Za-z0-9_-]{1,128}$/.test(targetId)) {
       return context.json({ error: "SCIM target configuration is invalid" }, 503);
     }
