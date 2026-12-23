@@ -204,7 +204,7 @@
     width: 44px;
     height: 48px;
 }
-.auth-form [data-slot='field']:has(.cn-input-otp) {
+.auth-form [data-slot='field']:has(.cn-input-otp), .auth-form [data-slot='field']:has(.cn-input-otp) > :is([data-slot='field-description'], [data-slot='field-error']) {
     text-align: center;
 }
 .auth-form [data-slot='field']:has(.cn-input-otp) > [data-slot='field-label'] {

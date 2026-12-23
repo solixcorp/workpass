@@ -203,7 +203,7 @@ export const ENTERING = { title: '기기를 인증하고 있어요', description
 
 export function EnteringSpinner() {
   return (
-    <div aria-hidden="true" className="flex justify-center pt-10 text-ink-2">
+    <div aria-hidden="true" className="flex justify-center pt-16 text-ink-2">
       <Spinner className="size-7" />
     </div>
   )
