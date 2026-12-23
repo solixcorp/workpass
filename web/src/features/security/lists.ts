@@ -3,9 +3,9 @@ import { apiFetch } from '@/lib/api'
 
 /** The security page's two pickable lists: where you are signed in, and the browsers you trust. */
 
+/** A signed-in session, named by id; the server never sends its token. */
 export type DeviceSession = {
   id: string
-  token: string
   createdAt: string
   updatedAt: string | null
   expiresAt: string | null
@@ -21,6 +21,11 @@ export type DeviceSession = {
     trusted: boolean
     canTrust: boolean
   }
+}
+
+/** End one of your own sessions by its id. */
+export function endSession(id: string) {
+  return apiFetch(`/api/security/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export const sessionsQuery = queryOptions({

@@ -14,6 +14,7 @@ import { hashPassword } from "../auth/password";
  * - sets an unusable password for the credential account,
  * - removes the OPAQUE credential record (the password-less login equivalent),
  * - revokes every trusted device,
+ * - burns open activation/reset links and SCIM's claim on the ban,
  * - records the lockdown with its reason in `account_lockdowns`.
  *
  * Passkeys and TOTP/HOTP enrollments are deliberately kept: re-verifying them
@@ -68,6 +69,14 @@ export async function performAccountLockdown(input: {
   const lockdownId = crypto.randomUUID();
   const bannedGuard = "EXISTS (SELECT 1 FROM \"user\" WHERE id = ? AND COALESCE(banned, 0) = 1)";
 
+  // The ban trigger (src/db/account-lifecycle.ts) already ends sessions and
+  // trusted devices inside the ban statement, leaving nothing for the explicit
+  // statements below to count; read the numbers first for the report.
+  const before = await db.prepare(
+    `SELECT (SELECT COUNT(*) FROM "session" WHERE "userId" = ?) AS sessions,
+            (SELECT COUNT(*) FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL) AS devices`,
+  ).bind(input.userId, input.userId).first<{ sessions: number; devices: number }>().catch(() => null);
+
   const statement = (sql: string, ...params: unknown[]) => db.prepare(sql).bind(...params);
   // One atomic batch: the ban update gates the destructive side effects, so a
   // concurrent ban can never leave the account half-locked-down.
@@ -116,6 +125,17 @@ export async function performAccountLockdown(input: {
       input.userId,
       input.userId,
     ),
+    // An open activation or reset link would let the holder set a new
+    // password on the locked account.
+    statement(
+      `UPDATE account_activation_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL AND ${bannedGuard}`,
+      now,
+      input.userId,
+      input.userId,
+    ),
+    // The lockdown decides now: a ban SCIM applied earlier must not let SCIM
+    // reactivate the account behind the lockdown.
+    statement("DELETE FROM scim_deactivations WHERE user_id = ?", input.userId),
   ]);
 
   const banApplied = (results[0]?.meta.changes ?? 0) >= 1;
@@ -131,10 +151,10 @@ export async function performAccountLockdown(input: {
   return {
     status: lockdownRow ? "performed" : "already_locked",
     lockdownId: lockdownRow,
-    revokedSessions: results[1]?.meta.changes ?? 0,
+    revokedSessions: Math.max(results[1]?.meta.changes ?? 0, Number(before?.sessions ?? 0)),
     disabledCredentialPassword: results[2]?.meta.changes ?? 0,
     removedOpaqueCredentials: results[3]?.meta.changes ?? 0,
-    revokedTrustedDevices: results[4]?.meta.changes ?? 0,
+    revokedTrustedDevices: Math.max(results[4]?.meta.changes ?? 0, Number(before?.devices ?? 0)),
   };
 }
 

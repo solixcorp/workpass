@@ -31,6 +31,29 @@ export function validProvisioningUrl(value: string): boolean {
   } catch { return false; }
 }
 
+/**
+ * The bearer token is sealed for one slug AND one destination origin, so a
+ * stored token can only ever be opened for the server it was entered for.
+ * Rows sealed before the origin was bound open under the slug-only AAD and
+ * are re-sealed on the next write.
+ */
+const tokenAad = (slug: string, baseUrl: string) => `provisioning:${slug}:${new URL(baseUrl).origin}`;
+
+async function openToken(env: Env, slug: string, target: Pick<Target, "base_url" | "sealed_token">): Promise<{ token: string; legacy: boolean }> {
+  try {
+    return { token: await unsealString(env, target.sealed_token, tokenAad(slug, target.base_url)), legacy: false };
+  } catch {
+    return { token: await unsealString(env, target.sealed_token, `provisioning:${slug}`), legacy: true };
+  }
+}
+
+/** Upgrade a legacy envelope in place; best effort, the next write retries. */
+async function resealLegacy(env: Env, slug: string, target: Pick<Target, "base_url" | "sealed_token">, token: string): Promise<void> {
+  const sealed = await sealString(env, token, tokenAad(slug, target.base_url));
+  await env.DB.prepare("UPDATE app_provisioning_targets SET sealed_token = ? WHERE slug = ? AND sealed_token = ? AND base_url = ?")
+    .bind(sealed, slug, target.sealed_token, target.base_url).run();
+}
+
 async function view(env: Env, slug: string) {
   const [target, rows] = await Promise.all([
     load(env, slug),
@@ -53,8 +76,24 @@ provisioningRoutes.put("/applications/:slug/provisioning", async (c) => {
   const body = await c.req.json().catch(() => null) as { baseUrl?: unknown; bearerToken?: unknown; enabled?: unknown } | null;
   const previous = await load(c.env, slug);
   if (typeof body?.baseUrl !== "string" || body.baseUrl.length > 2048 || !validProvisioningUrl(body.baseUrl) || typeof body.enabled !== "boolean" || (body.bearerToken !== undefined && (typeof body.bearerToken !== "string" || !body.bearerToken.trim() || body.bearerToken.length > 4096 || /[\u0000-\u0020\u007f]/.test(body.bearerToken))) || (!previous && body.bearerToken === undefined)) return c.json({ error: "설정을 확인해 주세요." }, 400);
+  // Keeping the stored token while pointing it somewhere else would hand the
+  // token to the new server; a new destination needs its own token.
+  if (body.bearerToken === undefined && previous && new URL(previous.base_url).origin !== new URL(body.baseUrl).origin) {
+    return c.json({ error: "주소의 서버가 바뀌면 베어러 토큰을 다시 입력해야 해요." }, 400);
+  }
   if (body.bearerToken !== undefined && !c.env.AEAD_SEALING_KEY) return c.json({ error: "서버에 AEAD_SEALING_KEY가 설정되어 있지 않아 비밀값을 저장할 수 없습니다. 배포 설정에 키를 먼저 넣으세요." }, 409);
-  const sealed = typeof body.bearerToken === "string" ? await sealString(c.env, body.bearerToken, `provisioning:${slug}`) : previous!.sealed_token;
+  let sealed: string;
+  if (typeof body.bearerToken === "string") {
+    sealed = await sealString(c.env, body.bearerToken, tokenAad(slug, body.baseUrl));
+  } else {
+    // Same origin (checked above): carry the token over, re-sealed for the
+    // new URL's origin so a legacy envelope is upgraded on this write.
+    try {
+      sealed = await sealString(c.env, (await openToken(c.env, slug, previous!)).token, tokenAad(slug, body.baseUrl));
+    } catch {
+      sealed = previous!.sealed_token;
+    }
+  }
   return auditStandaloneOperation(c.env, "app.provisioning.update", c.req.path, async () => {
     const now = new Date().toISOString();
     await c.env.DB.prepare(`INSERT INTO app_provisioning_targets (slug, base_url, sealed_token, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(slug) DO UPDATE SET base_url=excluded.base_url, sealed_token=excluded.sealed_token, enabled=excluded.enabled, updated_at=excluded.updated_at, last_test_at=NULL, last_test_ok=NULL`).bind(slug, body.baseUrl, sealed, body.enabled ? 1 : 0, now, now).run();
@@ -77,7 +116,9 @@ provisioningRoutes.post("/applications/:slug/provisioning/test", async (c) => {
   return auditStandaloneOperation(c.env, "app.provisioning.test", c.req.path, async () => {
     let outcome: { ok: boolean; httpStatus?: number; error?: string };
     try {
-      const token = await unsealString(c.env, target.sealed_token, `provisioning:${slug}`);
+      const opened = await openToken(c.env, slug, target);
+      if (opened.legacy) await resealLegacy(c.env, slug, target, opened.token).catch(() => undefined);
+      const token = opened.token;
       const url = new URL(target.base_url); url.pathname = `${url.pathname.replace(/\/+$/, "")}/ServiceProviderConfig`;
       const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/scim+json" }, redirect: "manual", signal: AbortSignal.timeout(8000) });
       outcome = response.ok ? { ok: true, httpStatus: response.status } : { ok: false, httpStatus: response.status, error: "SCIM 서버가 요청을 거부했습니다." };
@@ -108,7 +149,9 @@ provisioningRoutes.post("/applications/:slug/provisioning/sync", async (c) => {
       };
       await expireScimLeases(c.env, { targetId: `app:${slug}` });
       const fresh = await load(c.env, slug); if (!fresh) throw new Error("Target removed");
-      const token = await unsealString(c.env, fresh.sealed_token, `provisioning:${slug}`);
+      const opened = await openToken(c.env, slug, fresh);
+      if (opened.legacy) await resealLegacy(c.env, slug, fresh, opened.token).catch(() => undefined);
+      const token = opened.token;
       const targetId = `app:${slug}`;
       const users = await c.env.DB.prepare('SELECT id, banned FROM "user" WHERE id > ? ORDER BY id LIMIT 50').bind(fresh.sync_cursor ?? "").all<{ id: string; banned: number | null }>();
       let succeeded = 0; let failed = 0;

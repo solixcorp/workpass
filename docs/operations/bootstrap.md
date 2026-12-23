@@ -61,7 +61,9 @@ post-deployment smokes for it SKIP. Nothing else degrades.
    `{"<client_id>": ["https://api.example.com/delegated", …]}`. Missing client or resource = deny.
 4. Register the confidential client (`token_endpoint_auth_method: "client_secret_basic"`,
    `grant_types` including the exchange URN) via DCR or direct insert; link it to its resources.
-5. Verify: `bun run scripts/token-exchange-smoke.ts --base <url> --dcr-token <t>`
+5. Verify on a local or staging worker: `bun run scripts/token-exchange-smoke.ts --base <url> --dcr-token <t>`
+   (a non-loopback `--base` also needs `--allow-remote`; never point it at production, see
+   `docs/operations/production-checklist.md` step 4).
 
 Profile guarantees (enforced server-side): same-client confidential auth only, scope narrowing
 only, no `openid`/`offline_access` output, `actor_token` and sender-constrained (`cnf`) subjects
@@ -83,7 +85,11 @@ rejected, session-bound subjects only, banned accounts rejected, audit-then-issu
    not in the runner yet (feature test is the current gate).
 
 Notes: temporary credentials expire in 10 minutes; nonces are consumed atomically (replay
-protection); `POST /api/oauth1/token/revoke` revokes an access token;
+protection); access tokens expire after 30 days (rows from before expiry existed count from
+their creation); `POST /api/oauth1/token/revoke` revokes an access token and must be an
+HMAC-SHA1 signed request carrying that token (consumer and token secrets), not a bare
+identifier; approval and issuance refuse banned accounts and external organization members
+(consumers are not applications, so no organization has them assigned);
 the auth audit middleware calls `revokeOAuth1UserTokens` after an administrator bans a user,
 removing that user's access and approved temporary tokens. Administrator deletion is currently
 disabled and does not call it.
@@ -140,8 +146,13 @@ disabled and does not call it.
 
 ## 7. Post-deployment verification
 
-- `bun run smoke --base <url> --migrate-token <t> --admin-token <t>` runs the protocol smokes;
-  feature-flagged smokes (token exchange) SKIP with a clear line when their flags are off.
+- `bun run smoke --base <url> --migrate-token <t> --admin-token <t>` runs the protocol smokes
+  against a local or staging worker built from the same commit; feature-flagged smokes (token
+  exchange) SKIP with a clear line when their flags are off. A non-loopback `--base` is refused
+  unless `--allow-remote` is given with every credential named (`scripts/smoke-guard.ts`). The
+  wave creates users and clients and needs plaintext sign-in, so it never runs against
+  production: there, follow the sign-in-only check in `docs/operations/production-checklist.md`
+  step 4.
 - `bun run build:check` before deploying (`wrangler deploy --dry-run`).
 - `bun run typecheck` and `bun test tests/` locally — CI parity.
 - Watch for `Unhandled Worker request error` log lines after each deploy.

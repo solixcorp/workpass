@@ -24,6 +24,50 @@ export interface PasswordEntryRuntime {
   context?: Record<string, unknown>;
   requestPath?: string;
   geo?: PolicyEvaluationContext["geo"];
+  /**
+   * The credential that proved the login. The unusable-password check only
+   * applies to password proofs: a passkey sign-in never presents the password.
+   */
+  method?: "password" | "passkey";
+}
+
+/** The edge-derived position Cloudflare attaches to the request, for geoip policies. */
+export function geoFromRequest(request: Request | undefined): NonNullable<PolicyEvaluationContext["geo"]> | undefined {
+  const cf = (request as (Request & { cf?: Record<string, unknown> }) | undefined)?.cf;
+  if (!cf || typeof cf !== "object") return undefined;
+  const geo: Record<string, unknown> = {};
+  if (typeof cf.country === "string") geo.country = cf.country;
+  if (typeof cf.city === "string") geo.city = cf.city;
+  if (typeof cf.latitude === "number") geo.lat = cf.latitude;
+  if (typeof cf.longitude === "number") geo.long = cf.longitude;
+  if (typeof cf.asn === "number") geo.asn = cf.asn;
+  if (typeof cf.asOrganization === "string") geo.asOrg = cf.asOrganization;
+  return Object.keys(geo).length > 0 ? (geo as NonNullable<PolicyEvaluationContext["geo"]>) : undefined;
+}
+
+/**
+ * The client IP that policies and the reputation ledger see. Only the edge
+ * header counts: X-Forwarded-For is caller-controlled behind Cloudflare.
+ */
+export function policyClientIp(request: Request | Headers | undefined): string | null {
+  const headers = request instanceof Request ? request.headers : request;
+  const value = headers?.get("cf-connecting-ip")?.trim();
+  return value && value.length <= 64 ? value : null;
+}
+
+/** Runtime for the login surface, built from the request that is about to get a session. */
+export function loginRuntimeFromRequest(
+  request: Request,
+  requestPath: string,
+  method: "password" | "passkey",
+): PasswordEntryRuntime {
+  return {
+    clientIp: policyClientIp(request),
+    requestPath,
+    geo: geoFromRequest(request),
+    method,
+    context: { auth_method: method },
+  };
 }
 
 /**
@@ -71,7 +115,7 @@ export async function evaluateLoginSurface(
   userId: string,
   runtime: PasswordEntryRuntime = {},
 ): Promise<{ passing: boolean; messages: string[] }> {
-  const meta = userId ? await getPasswordMeta(env, userId) : null;
+  const meta = userId && runtime.method !== "passkey" ? await getPasswordMeta(env, userId) : null;
   if (meta?.unusable) {
     return { passing: false, messages: ["the password is unusable; set a new one before signing in"] };
   }

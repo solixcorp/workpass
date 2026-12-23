@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { ShieldCheckIcon, ShieldAlertIcon } from 'lucide-react'
+import { HourglassIcon, ShieldCheckIcon, ShieldAlertIcon } from 'lucide-react'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -7,22 +8,49 @@ import { Spinner } from '@/components/ui/spinner'
 import { AuditView } from '@/features/audit/audit-view'
 import { apiFetch } from '@/lib/api'
 
-type Verification = { verified: boolean; entries: number; legacyEntries: number; firstProblem: unknown }
+/** The newer fields are optional so an older server's answer still reads correctly. */
+type Verification = {
+  verified: boolean
+  entries: number
+  legacyEntries: number
+  firstProblem: unknown
+  complete?: boolean
+  checkedThrough?: number
+  nextAfter?: number | null
+  totalEntries?: number
+  unsealedEntries?: number
+}
 
-/** Re-computes the hash chain of every recorded event; any edit or deletion in the past would break it. */
+const count = (value: number) => value.toLocaleString('ko-KR')
+
+/**
+ * Re-checks every recorded event. A large log is checked in passes: each pass
+ * says how far it got, and only a finished pass with nothing out of place is
+ * reported as intact.
+ */
 function ChainCheck() {
+  // Rows checked across the passes of the current run.
+  const [checked, setChecked] = useState(0)
   const check = useMutation({
-    mutationFn: async () => (await apiFetch<{ verification: Verification }>('/api/admin/audit-events/verify')).verification,
+    mutationFn: async (after: number) => {
+      const query = after > 0 ? `?after=${after}` : ''
+      return { after, verification: (await apiFetch<{ verification: Verification }>(`/api/admin/audit-events/verify${query}`)).verification }
+    },
+    onSuccess: ({ after, verification }) => setChecked((previous) => (after > 0 ? previous : 0) + verification.entries),
   })
-  const result = check.data
+  const result = check.data?.verification
+  // A pass that stopped on its budget names where to continue; a real problem does not.
+  const unfinished = result && !result.verified && typeof result.nextAfter === 'number'
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate()}>
+        <Button variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate(0)}>
           {check.isPending ? <Spinner data-icon="inline-start" /> : <ShieldCheckIcon data-icon="inline-start" />}
           기록이 바뀌지 않았는지 확인
         </Button>
-        <span className="text-xs text-ink-3">기록마다 이전 기록의 지문을 이어 붙여 두어서, 과거 기록을 고치거나 지우면 여기서 드러나요.</span>
+        <span className="text-xs text-ink-3">
+          기록마다 내용의 지문을 남기고, 하루 한 번 그때까지의 기록을 서버만 아는 키로 서명해 묶어 두어요. 서명된 기록을 고치거나 지우면 여기서 드러나요. 마지막 서명 뒤에 쌓인 기록은 다음 서명 전까지 지문으로만 확인해요.
+        </span>
       </div>
       {check.isError ? (
         <Alert variant="destructive">
@@ -34,8 +62,24 @@ function ChainCheck() {
             <ShieldCheckIcon />
             <AlertTitle>기록이 그대로예요</AlertTitle>
             <AlertDescription>
-              {result.entries.toLocaleString('ko-KR')}건을 모두 확인했고 어긋난 곳이 없어요.
-              {result.legacyEntries > 0 ? ` 지문을 이어 붙이기 전에 쌓인 ${result.legacyEntries.toLocaleString('ko-KR')}건은 확인 대상이 아니에요.` : ''}
+              {count(checked)}건을 모두 확인했고 어긋난 곳이 없어요.
+              {result.unsealedEntries ? ` 그중 마지막 서명 뒤에 쌓인 ${count(result.unsealedEntries)}건은 아직 서명 전이라 지문으로만 확인했어요.` : ''}
+              {result.legacyEntries > 0 ? ` 지문을 남기기 전에 쌓인 ${count(result.legacyEntries)}건은 확인 대상이 아니에요.` : ''}
+            </AlertDescription>
+          </Alert>
+        ) : unfinished ? (
+          <Alert>
+            <HourglassIcon />
+            <AlertTitle>아직 다 확인하지 못했어요</AlertTitle>
+            <AlertDescription className="flex flex-col items-start gap-3">
+              <span>
+                기록이 많아서 나눠서 확인하고 있어요. {count(result.checkedThrough ?? 0)}번째 기록까지 {count(checked)}건을 확인했고, 지금까지 어긋난 곳은 없어요.
+                {result.totalEntries ? ` 전체는 ${count(result.totalEntries)}건이에요.` : ''}
+              </span>
+              <Button variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate(result.nextAfter as number)}>
+                {check.isPending ? <Spinner data-icon="inline-start" /> : null}
+                이어서 확인하기
+              </Button>
             </AlertDescription>
           </Alert>
         ) : (
@@ -43,7 +87,7 @@ function ChainCheck() {
             <ShieldAlertIcon />
             <AlertTitle>기록이 바뀐 흔적이 있어요</AlertTitle>
             <AlertDescription>
-              {result.entries.toLocaleString('ko-KR')}건 중 어긋난 곳이 있어요. 데이터베이스에 직접 접근한 기록이 있는지 확인하고, 백업과 비교하세요.
+              {count(checked)}건을 확인하다 어긋난 곳을 찾았어요. 데이터베이스에 직접 접근한 기록이 있는지 확인하고, 백업과 비교하세요.
               {result.firstProblem ? ` 처음 어긋난 곳: ${typeof result.firstProblem === 'string' ? result.firstProblem : JSON.stringify(result.firstProblem)}` : ''}
             </AlertDescription>
           </Alert>

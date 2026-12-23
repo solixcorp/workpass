@@ -1,5 +1,7 @@
 # Copy to .dev.vars and replace AUTH_SECRET with a unique random value.
 AUTH_SECRET=replace-with-a-random-secret-of-at-least-32-characters
+# Optional: audit checkpoint HMAC key (defaults to AUTH_SECRET); set before rotating AUTH_SECRET.
+AUDIT_CHAIN_SECRET=
 AUTH_BASE_URL=http://localhost:8787
 OIDC_EMAIL_DOMAIN=
 FINGERPRINT_MODE=disabled

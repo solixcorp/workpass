@@ -14,6 +14,8 @@
 
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { oidcAccessWithdrawalStatements } from "../db/oidc-offboarding";
+import { assertOutboundHttpsUrl } from "../delivery/outbound";
 
 export const REQUEST_RULE_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 export const SUBJECT_PATTERN = /^(saml|oidc|wsfed|swa|app):[A-Za-z0-9_.:\/-]{1,2000}$/;
@@ -627,12 +629,38 @@ export async function reviewAccessRequest(
   return { request: { ...request, status: "approved", grantedExpiresAt }, newStatus: "approved" };
 }
 
+/** OIDC clients a grant subject reaches: "oidc:<client>" itself, "app:<slug>" through its binding. */
+async function oidcClientsForSubject(env: Env, subject: string): Promise<string[]> {
+  if (subject.startsWith("oidc:")) return [subject.slice(5)];
+  if (!subject.startsWith("app:")) return [];
+  const rows = await env.DB.prepare(
+    "SELECT binding FROM applications WHERE slug = ? AND protocol = 'oidc' AND binding IS NOT NULL",
+  ).bind(subject.slice(4)).all<{ binding: string }>();
+  return rows.results.map((row) => row.binding);
+}
+
 /** Administrator early revocation of an active grant. */
 export async function revokeAccessRequest(env: Env, requestId: string, revokedBy: string): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `UPDATE app_temporal_grants SET revoked_at = ? WHERE request_id = ? AND revoked_at IS NULL AND expires_at > ?`,
-  ).bind(nowIso(), requestId, nowIso()).run();
-  if (result.meta.changes !== 1) return false;
+  const revokedAt = nowIso();
+  const grant = await env.DB.prepare(
+    "SELECT subject, user_id AS userId FROM app_temporal_grants WHERE request_id = ? AND revoked_at IS NULL AND expires_at > ?",
+  ).bind(requestId, revokedAt).first<{ subject: string; userId: string }>();
+  if (!grant) return false;
+  // Tokens and stored consent issued under the grant go in the same batch,
+  // guarded so they are dropped only when the grant was revoked at this
+  // instant (a concurrent revocation of the same grant at least loses
+  // nothing it should keep). Conservative: a group membership that still
+  // grants access is not considered.
+  const guard = { sql: "EXISTS (SELECT 1 FROM app_temporal_grants WHERE request_id = ? AND revoked_at = ?)", args: [requestId, revokedAt] };
+  const clients = await oidcClientsForSubject(env, grant.subject);
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE app_temporal_grants SET revoked_at = ?, access_withdrawn_at = ?
+       WHERE request_id = ? AND revoked_at IS NULL AND expires_at > ?`,
+    ).bind(revokedAt, revokedAt, requestId, revokedAt),
+    ...clients.flatMap((clientId) => oidcAccessWithdrawalStatements(env, clientId, grant.userId, guard)),
+  ]);
+  if (results[0]!.meta.changes !== 1) return false;
   await env.DB.prepare(
     `UPDATE access_requests SET status = 'revoked', decided_at = ?, decided_by = ?
      WHERE id = ? AND status = 'approved'`,
@@ -661,12 +689,45 @@ export async function hasActiveTemporalGrant(env: Env, subject: string, userId: 
 // Maintenance and notification
 // ---------------------------------------------------------------------------
 
-/** Finalize pending requests whose pending expiry passed. Scheduled cleanup. */
+/**
+ * Finalize pending requests whose pending expiry passed, and withdraw the
+ * OIDC tokens and stored consent of grants that ran out. Scheduled cleanup.
+ */
 export async function cleanupAccessRequests(env: Env, atMs: number): Promise<void> {
   const cutoff = new Date(atMs).toISOString();
   await env.DB.prepare(
     `UPDATE access_requests SET status = 'lapsed', decided_at = ? WHERE status = 'pending' AND pending_expires_at <= ?`,
   ).bind(cutoff, cutoff).run();
+  await withdrawExpiredGrantAccess(env, cutoff);
+}
+
+const EXPIRED_GRANT_BATCH = 100;
+
+/**
+ * Expiry is checked by comparison, so access ends on time at every gate. What
+ * the grant left behind does not: a stored consent lets the provider hand out
+ * a code without asking, and access tokens live on until they expire. A user
+ * who still has access another way (a group, a newer grant) keeps both.
+ */
+async function withdrawExpiredGrantAccess(env: Env, cutoff: string): Promise<void> {
+  const expired = await env.DB.prepare(
+    `SELECT request_id AS requestId, subject, user_id AS userId FROM app_temporal_grants
+     WHERE revoked_at IS NULL AND access_withdrawn_at IS NULL AND expires_at <= ?
+     ORDER BY expires_at ASC LIMIT ${EXPIRED_GRANT_BATCH}`,
+  ).bind(cutoff).all<{ requestId: string; subject: string; userId: string }>();
+  const { userMayUseOidcClient } = await import("./policies");
+  for (const grant of expired.results) {
+    const statements: D1PreparedStatement[] = [];
+    for (const clientId of await oidcClientsForSubject(env, grant.subject)) {
+      // A policy read failure withdraws: the user signs in again at worst.
+      const stillAllowed = await userMayUseOidcClient(env, grant.userId, clientId).catch(() => false);
+      if (!stillAllowed) statements.push(...oidcAccessWithdrawalStatements(env, clientId, grant.userId));
+    }
+    statements.push(env.DB.prepare(
+      "UPDATE app_temporal_grants SET access_withdrawn_at = ? WHERE request_id = ?",
+    ).bind(cutoff, grant.requestId));
+    await env.DB.batch(statements);
+  }
 }
 
 const WEBHOOK_TIMEOUT_MS = 5_000;
@@ -690,10 +751,14 @@ export async function notifyAccessRequestEvent(
   const url = env.ACCESS_REQUEST_WEBHOOK_URL;
   if (!url || url.length === 0) return;
   try {
-    const response = await fetch(url, {
+    // The webhook carries request justifications: never to an internal host,
+    // and a redirect counts as a failed delivery rather than a new destination.
+    const destination = assertOutboundHttpsUrl(url, "ACCESS_REQUEST_WEBHOOK_URL");
+    const response = await fetch(destination, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...event, occurredAt: nowIso() }),
+      redirect: "manual",
       signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     });
     if (!response.ok) {

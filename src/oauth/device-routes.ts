@@ -16,7 +16,8 @@ import { checkOidcAccess } from "../access/oidc-gate";
 import {
   createDeviceGrant, decideDeviceGrant, loadDeviceGrantByUserCode, normalizeUserCode,
 } from "./device-flow";
-import { clientAllowsGrant, loadRegisteredClient } from "./client-registry";
+import { authenticateClientSecret, clientAllowsGrant, loadRegisteredClient, readClientCredentials } from "./client-registry";
+import { clientAddress, consumeBudget, firstRefusal, type Budget } from "./rate-limit";
 
 type FormBody = Record<string, string | File>;
 
@@ -41,17 +42,52 @@ async function audit(env: Env, event: Omit<Parameters<typeof insertAuditEvent>[1
   await insertAuditEvent(env, { id: crypto.randomUUID(), ...event });
 }
 
-/** RFC 8628 §3.1: the device posts client_id (+ optionally credentials here
- * unsupported — only public clients are admitted, confidential ones must go
- * through an authenticated variant). */
+/** Requests per client address, and per client, in one window. */
+const DEVICE_WINDOW_SECONDS = 600;
+const DEVICE_LIMIT_PER_ADDRESS = 30;
+const DEVICE_LIMIT_PER_CLIENT = 120;
+/** Code lookups and decisions by one signed-in user in one window. */
+const DEVICE_LIMIT_PER_USER = 30;
+
+/**
+ * Count one request; answer 429 past the limit (503 when the counter cannot be
+ * read). Only the first refusal in a window is audited, so a flood cannot
+ * write one audit row per request.
+ */
+async function overBudget(
+  context: Context<{ Bindings: Env }>, key: string, limit: number, requestPath: string, actor: string | null,
+): Promise<Response | null> {
+  let budget: Budget;
+  try {
+    budget = await consumeBudget(context.env, key, limit, DEVICE_WINDOW_SECONDS);
+  } catch {
+    return context.json({ error: "temporarily_unavailable" }, 503, FORM_HEADERS);
+  }
+  if (budget.allowed) return null;
+  if (firstRefusal(budget, limit)) {
+    await audit(context.env, { actor_user_id: actor, target_user_id: actor,
+      event_type: "authentication.device_flow.rate_limited", outcome: "failure", request_path: requestPath });
+  }
+  return context.json({ error: "slow_down", error_description: "Too many requests" }, 429,
+    { ...FORM_HEADERS, "Retry-After": String(budget.retryAfterSeconds) });
+}
+
+/** RFC 8628 §3.1. Public clients send client_id alone; a confidential client
+ * authenticates exactly as at the token endpoint, so its client_id alone
+ * cannot start (or crowd out) device grants. */
 deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   const env = context.env;
   if (!enabled(env)) return context.notFound();
+  const path = "/api/auth/oauth2/device/authorize";
+  const limited = await overBudget(context, `device-authorize:address:${clientAddress(context.req.raw)}`, DEVICE_LIMIT_PER_ADDRESS, path, null);
+  if (limited) return limited;
   const form = (await formBody(context)) as FormBody;
-  const clientId = typeof form.client_id === "string" ? form.client_id : "";
+  const credentials = readClientCredentials(context.req.header("authorization"), form);
+  const clientId = credentials.clientId;
   const scope = typeof form.scope === "string" ? form.scope : "";
   if (!clientId || clientId.length > 200) {
-    return context.json({ error: "invalid_client" }, 400, FORM_HEADERS);
+    // RFC 6749 §5.2: 401 when the client tried to authenticate with the header.
+    return context.json({ error: "invalid_client" }, context.req.header("authorization") ? 401 : 400, FORM_HEADERS);
   }
   if (!scope || scope.length > 512) {
     return context.json({ error: "invalid_scope", error_description: "scope is required" }, 400, FORM_HEADERS);
@@ -60,6 +96,13 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   if (!client || client.disabled || !clientAllowsGrant(client.grantTypes, "urn:ietf:params:oauth:grant-type:device_code")) {
     return context.json({ error: "unauthorized_client" }, 400, FORM_HEADERS);
   }
+  if (client.tokenEndpointAuthMethod !== "none" && !(await authenticateClientSecret(client, credentials))) {
+    await audit(env, { actor_user_id: null, target_user_id: null,
+      event_type: "authentication.device_flow.client_auth_failed", outcome: "failure", request_path: path });
+    return context.json({ error: "invalid_client" }, 401, FORM_HEADERS);
+  }
+  const clientLimited = await overBudget(context, `device-authorize:client:${clientId}`, DEVICE_LIMIT_PER_CLIENT, path, null);
+  if (clientLimited) return clientLimited;
   const requestedScopes = scope.split(" ").filter((entry) => entry.length > 0);
   const allowedScopes = client.scopes;
   if (allowedScopes && allowedScopes.length > 0 && requestedScopes.some((entry: string) => !allowedScopes.includes(entry))) {
@@ -67,8 +110,8 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   }
   const issuance = await createDeviceGrant(env, clientId, requestedScopes).catch(() => null);
   if (!issuance) {
-    // The cap rejects hoarding clients; a storage failure is transient.
-    return context.json({ error: "invalid_request", error_description: "Device registration is temporarily unavailable" }, 429, FORM_HEADERS);
+    // A storage failure (or an eviction race lost three times) is transient.
+    return context.json({ error: "temporarily_unavailable", error_description: "Device registration is temporarily unavailable" }, 503, FORM_HEADERS);
   }
   const verificationUri = `${new URL(env.AUTH_BASE_URL).origin}/device`;
   await audit(env, { actor_user_id: null, target_user_id: null,
@@ -92,6 +135,10 @@ deviceFlowRoutes.post("/api/device/flow/verify", async (context) => {
   const auth = createAuth(env);
   const session = await auth.api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: "unauthorized" }, 401);
+  // Codes are guessable in bulk only by asking often: one budget per user
+  // covers lookups and decisions.
+  const limited = await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, "/api/device/flow/verify", session.user.id);
+  if (limited) return limited;
   const form = (await formBody(context).catch(() => ({}))) as Record<string, unknown>;
   const userCodeRaw = form.user_code as string | undefined;
   const userCode = typeof userCodeRaw === "string" ? normalizeUserCode(userCodeRaw) : "";
@@ -123,6 +170,8 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
   const auth = createAuth(env);
   const session = await auth.api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: "unauthorized" }, 401);
+  const limited = await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, "/api/device/flow/approve", session.user.id);
+  if (limited) return limited;
   const form = (await formBody(context).catch(() => ({}))) as Record<string, unknown>;
   const userCodeRaw = form.user_code as string | undefined;
   const userCode = typeof userCodeRaw === "string" ? normalizeUserCode(userCodeRaw) : "";

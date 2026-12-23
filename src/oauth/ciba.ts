@@ -15,9 +15,15 @@ export const CIBA_GRANT = "urn:openid:params:grant-type:ciba";
 /** Backchannel requests are short: the user must act within minutes. */
 export const CIBA_REQUEST_TTL_SECONDS = 300;
 export const CIBA_POLL_INTERVAL_SECONDS = 5;
-/** A user cannot drown in pending approvals; a client cannot hoard them. */
+/**
+ * One client cannot drown a user in pending approvals, nor hoard them across
+ * users. The user cap is per (client, user): counted across clients, one
+ * noisy client could keep a user from approving any other.
+ */
 export const MAX_PENDING_CIBA_PER_USER = 5;
 const MAX_PENDING_CIBA_PER_CLIENT = 20;
+/** The approval page lists at most this many pending requests. */
+const MAX_LISTED_PENDING = 50;
 const MAX_BINDING_MESSAGE_LENGTH = 128;
 
 export interface CibaRequest {
@@ -45,9 +51,15 @@ function randomToken(length: number): string {
   }).join("");
 }
 
-/** The binding message is shown to the user verbatim: strip control chars. */
+/**
+ * The binding message is client-supplied text shown to the user: strip
+ * control characters, including C1, bidirectional overrides and line
+ * separators, so it cannot fake layout or reorder what the user reads.
+ */
 export function normalizeBindingMessage(input: string | undefined): string {
-  const value = (input ?? "").trim().replace(/[\u0000-\u001f\u007f]/g, "");
+  const value = (input ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, "")
+    .trim();
   return value.slice(0, MAX_BINDING_MESSAGE_LENGTH);
 }
 
@@ -74,18 +86,18 @@ export async function createCibaRequest(
         interval_seconds, last_poll_at, created_at, expires_at)
      SELECT ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?
      WHERE (SELECT COUNT(*) FROM oauth_ciba_requests
-            WHERE user_id = ? AND status = 'pending' AND expires_at > ?) < ?
+            WHERE client_id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?) < ?
        AND (SELECT COUNT(*) FROM oauth_ciba_requests
             WHERE client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
   ).bind(await sha256Hex(authReqId), input.clientId, input.userId, JSON.stringify(input.scopes),
     input.bindingMessage, CIBA_POLL_INTERVAL_SECONDS, now, now + CIBA_REQUEST_TTL_SECONDS * 1000,
-    input.userId, now, MAX_PENDING_CIBA_PER_USER, input.clientId, now, MAX_PENDING_CIBA_PER_CLIENT).run();
+    input.clientId, input.userId, now, MAX_PENDING_CIBA_PER_USER, input.clientId, now, MAX_PENDING_CIBA_PER_CLIENT).run();
   if (!result.success || typeof result.meta?.changes !== "number") throw new Error("CIBA request storage failed");
   if (result.meta.changes !== 1) {
     // Diagnostic only: the INSERT above already refused issuance atomically.
     const pendingForUser = await env.DB.prepare(
-      "SELECT COUNT(*) AS count FROM oauth_ciba_requests WHERE user_id = ? AND status = 'pending' AND expires_at > ?",
-    ).bind(input.userId, now).first<{ count: number }>();
+      "SELECT COUNT(*) AS count FROM oauth_ciba_requests WHERE client_id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?",
+    ).bind(input.clientId, input.userId, now).first<{ count: number }>();
     throw new Error((pendingForUser?.count ?? 0) >= MAX_PENDING_CIBA_PER_USER ? "ciba_user_cap_reached" : "ciba_client_cap_reached");
   }
   return { authReqId, expiresInSeconds: CIBA_REQUEST_TTL_SECONDS, intervalSeconds: CIBA_POLL_INTERVAL_SECONDS };
@@ -129,7 +141,7 @@ export async function listPendingCibaRequests(env: Env, userId: string): Promise
   const result = await env.DB.prepare(
     `SELECT auth_req_id_hash, ${CIBA_COLUMNS} FROM oauth_ciba_requests
      WHERE user_id = ? AND status = 'pending' AND expires_at > ?
-     ORDER BY created_at ASC LIMIT ${MAX_PENDING_CIBA_PER_USER}`,
+     ORDER BY created_at ASC LIMIT ${MAX_LISTED_PENDING}`,
   ).bind(userId, Date.now()).all<CibaRow & { auth_req_id_hash: string }>();
   return result.results.map((row) => ({ ...rowToRequest(row), id: row.auth_req_id_hash }));
 }

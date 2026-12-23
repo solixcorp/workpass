@@ -38,6 +38,12 @@ export const PROFILE_FIELDS: ProfileField[] = [
 
 const KEYS = new Set(PROFILE_FIELDS.map((field) => field.key));
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
+/**
+ * A name is one line shown in lists, mail headers and audit views: no control
+ * characters at all (tab and line feed included), and no bidirectional
+ * overrides, which can make a name read as someone else's.
+ */
+const NAME_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
 export async function readProfile(env: Env, userId: string): Promise<Record<string, string>> {
   try {
@@ -132,9 +138,10 @@ export function validateProfile(body: unknown): ProfileUpdate | { error: string 
   const value = body as Record<string, unknown>;
   const out: ProfileUpdate = {};
   if (value.name !== undefined) {
-    if (typeof value.name !== "string" || !value.name.trim() || value.name.trim().length > 128 || CONTROL.test(value.name)) {
+    if (typeof value.name !== "string" || !value.name.trim() || value.name.trim().length > 128) {
       return { error: "이름은 1자에서 128자 사이여야 합니다." };
     }
+    if (NAME_FORBIDDEN.test(value.name)) return { error: "이름에는 줄바꿈이나 제어 문자를 쓸 수 없어요." };
     out.name = normalizeName(value.name);
   }
   if (value.phoneNumber !== undefined) {

@@ -4,6 +4,8 @@ import { updateAuditEvent, insertAuditEvent } from "../audit/store";
 import { getSessionMfaProof } from "../mfa/second-factor";
 import { stepUpUi } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
+import { evaluateLoginSurface, loginRuntimeFromRequest, policyClientIp } from "../policies/password-entry";
+import { recordReputationOutcome } from "../policies/reputation";
 import {
   getStepUpChallenge,
   openStepUpChallenge,
@@ -20,6 +22,8 @@ import {
   recordFingerprintObservation,
   verifyFingerprintEvent,
 } from "./fingerprint";
+
+const PASSKEY_LOGIN_PATH = "/api/auth/passkey/verify-authentication";
 
 const riskLoginPaths = new Set([
   "/api/auth/sign-in/email",
@@ -423,6 +427,11 @@ export async function handleFingerprintRiskLogin(
     (authResponse.status >= 300 && authResponse.status < 400);
   if (!authSucceeded) {
     await finalizeAudit(env, auditId, null, null, "failure");
+    // Plaintext logins are counted by the better-auth after-hook; a failed
+    // passkey assertion names no account, so only the source IP moves.
+    if (path === PASSKEY_LOGIN_PATH) {
+      await recordReputationOutcome(env, policyClientIp(request), null, false).catch(() => undefined);
+    }
     if (mode !== "disabled" && signalError) {
       await writeRiskDecision(env, null, eventId, "observe", [signalError], path);
     }
@@ -488,6 +497,17 @@ export async function handleFingerprintRiskLogin(
     if (denied) {
       await finalizeAudit(env, auditId, userId, null, "failure");
       return denied;
+    }
+    // `login` policy bindings (docs/design/authentik-policies.md) apply to
+    // every sign-in, not only the plaintext one better-auth hooks see. The
+    // session already exists, so a denial revokes it; the caller learns only
+    // that sign-in failed. An evaluation error fails closed.
+    const surface = await evaluateLoginSurface(env, userId, loginRuntimeFromRequest(request, path, "passkey"))
+      .catch(() => ({ passing: false, messages: [] as string[] }));
+    if (!surface.passing) {
+      await revokeNewSession(env, sessionToken).catch(() => undefined);
+      await finalizeAudit(env, auditId, userId, null, "failure");
+      return Response.json({ error: "Authentication could not be completed" }, { status: 403 });
     }
   }
 
@@ -583,6 +603,9 @@ export async function handleFingerprintRiskLogin(
   if (!auditFinalized) {
     if (sessionToken) await revokeNewSession(env, sessionToken);
     return Response.json({ error: "Authentication audit could not be finalized" }, { status: 503 });
+  }
+  if (path === PASSKEY_LOGIN_PATH && userId) {
+    await recordReputationOutcome(env, policyClientIp(request), userId, true).catch(() => undefined);
   }
   if (pendingStepUpAnnotation) {
     return annotateStepUpChallenge(authResponse, pendingStepUpAnnotation);

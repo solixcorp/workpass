@@ -8,7 +8,7 @@ import { shareLocation, type ShareOutcome } from '@/lib/location'
 import { ApprovalCard } from '@/features/approvals/approval-card'
 
 const FAILURES: Record<Exclude<ShareOutcome, 'ok'>, string> = {
-  outside: '지금 위치는 허용된 장소 근처가 아니에요. 지정된 장소 가까이에서 다시 시도하세요.',
+  outside: '허용된 장소 안이라는 걸 확인하지 못했어요. 위치 서비스를 켜고 지정된 장소 가까이에서 다시 시도하세요.',
   inaccurate: '위치가 충분히 정확하지 않아요. 위치 서비스를 켜고 다시 시도하세요.',
   blocked: '브라우저가 위치 공유를 허용하지 않았어요. 주소창의 위치 권한을 허용한 뒤 다시 시도하세요.',
   rate_limited: '시도가 너무 많아요. 잠시 후 다시 시도하세요.',

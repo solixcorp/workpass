@@ -54,7 +54,11 @@ export async function shareLocation(): Promise<ShareOutcome> {
     })
     const body = (await response.json().catch(() => ({}))) as { ok?: boolean; reason?: string }
     if (body.ok) return 'ok'
-    if (body.reason === 'outside' || body.reason === 'inaccurate' || body.reason === 'rate_limited') return body.reason
+    // The server answers every refused position the same way (outside, too
+    // imprecise, or not matching the network), so it cannot be used to map
+    // where the places are. It reads as "not inside an allowed place".
+    if (body.reason === 'not_verified') return 'outside'
+    if (body.reason === 'rate_limited') return body.reason
     return 'unavailable'
   } catch {
     return 'unavailable'

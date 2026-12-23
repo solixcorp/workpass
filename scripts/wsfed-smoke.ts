@@ -10,6 +10,7 @@
 
 import { buildTbsCertificateDer, finalizeCertificateDer, fromBase64Url } from "../tests/saml/saml-x509";
 import { importSamlServiceProviderTrustedKey } from "../src/saml/certificates";
+import { guardSmoke, smokeOption } from "./smoke-guard";
 
 interface Options {
   base: string;
@@ -23,12 +24,13 @@ interface Options {
 
 const rawArgs = Bun.argv.slice(2);
 function readOption(key: string): string | null {
-  const index = rawArgs.indexOf(`--${key}`);
-  return index >= 0 && index + 1 < rawArgs.length ? rawArgs[index + 1]! : null;
+  return smokeOption(rawArgs, key);
 }
 
+// Loopback only by default; a shared instance needs --allow-remote and explicit credentials.
+const target = guardSmoke(rawArgs, { credentials: ["username", "password"] });
 const options: Options = {
-  base: readOption("base") ?? "http://127.0.0.1:8787",
+  base: target.base,
   username: readOption("username") ?? "benchadmin",
   password: readOption("password") ?? "BenchOnly-7d9Kpw9zL2",
   email: readOption("email") ?? "bench-admin@example.com",

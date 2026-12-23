@@ -17,6 +17,10 @@ import { readTelegramUsername, validateProfile, writeUserColumns } from "./profi
 import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { LOCKED_FIELD_MESSAGES, lockedChange, locksFromEnv, selfEditLocks, type ProfileLocks } from "./profile-lock";
 import { hashSessionToken } from "./login-history";
+import { sessionChallengeBlocks, usableSecondFactors } from "../security/step-up";
+import { mayEnrollFactor } from "../mfa/second-factor";
+import { heldSecondFactors } from "../mfa/policy";
+import { consumeBudget } from "../security/rate-budget";
 
 export const meRoutes = new Hono<{ Bindings: Env }>();
 
@@ -33,8 +37,56 @@ async function requireMe(context: { env: Env; req: { raw: { headers: Headers }; 
   if (context.req.method !== "GET" && context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
     return Response.json({ error: "요청을 처리할 수 없습니다." }, { status: 403 });
   }
+  // A session that still owes its second factor was issued for the password
+  // alone; it can look, but changing the account (deleting a security notice,
+  // swapping the phone that receives codes) waits until the challenge is met.
+  if (context.req.method !== "GET" && await sessionChallengeBlocks(context.env, session.session.token)) {
+    return Response.json({ error: "추가 인증을 마친 뒤 다시 시도하세요.", code: "step_up_required" }, { status: 403 });
+  }
   return { userId: session.user.id, name: session.user.name, email: session.user.email, sessionToken: session.session.token };
 }
+
+/**
+ * The verified phone receives second-factor codes (it is chosen before the
+ * account email) and answers app policies that ask for SMS. Once the account
+ * holds any factor, changing or verifying the number is changing a factor, so
+ * it takes the same fresh password and second check as adding one. A verified
+ * number counts as a factor when it is being replaced, not when the number in
+ * question is the one being proved. Returns a rejection, or null to continue.
+ */
+async function phoneChangeGate(env: Env, me: Me, countPhone: boolean): Promise<Response | null> {
+  try {
+    if (!(await accountHoldsFactor(env, me.userId, countPhone))) return null;
+    if (await mayEnrollFactor(env, { user: { id: me.userId }, session: { token: me.sessionToken } })) return null;
+  } catch {
+    return Response.json({ error: "확인 상태를 불러오지 못했어요. 잠시 후 다시 시도하세요." }, { status: 503 });
+  }
+  return Response.json({ error: "휴대전화 번호를 바꾸려면 본인 확인이 필요해요.", code: "verification_required" }, { status: 403 });
+}
+
+async function accountHoldsFactor(env: Env, userId: string, countPhone: boolean): Promise<boolean> {
+  if (heldSecondFactors(await usableSecondFactors(env, userId)).length > 0) return true;
+  const row = await env.DB.prepare(
+    `SELECT "twoFactorEnabled" AS enabled, "phoneNumberVerified" AS phoneVerified,
+            EXISTS (SELECT 1 FROM "passkey" WHERE "userId" = "user".id) AS passkey,
+            EXISTS (SELECT 1 FROM mfa_hotp_tokens WHERE user_id = "user".id AND verified = 1) AS hotp
+     FROM "user" WHERE id = ?`,
+  ).bind(userId).first<{ enabled: number | null; phoneVerified: number | null; passkey: number; hotp: number }>();
+  if (!row) throw new Error("Missing user");
+  return Boolean(row.enabled) || (countPhone && row.phoneVerified === 1) || Boolean(row.passkey) || Boolean(row.hotp);
+}
+
+/** Per-person hourly cap on messages that land in administrators' inboxes. */
+async function messageBudget(env: Env, me: Me, kind: string): Promise<Response | null> {
+  const budget = await consumeBudget(env, `me_${kind}:${me.userId}`, MESSAGES_PER_HOUR, 60 * 60 * 1000);
+  if (!budget) return Response.json({ error: "요청을 처리할 수 없어요. 잠시 후 다시 시도하세요." }, { status: 503 });
+  if (!budget.allowed) {
+    return Response.json({ error: "요청이 너무 많아요. 잠시 후 다시 시도하세요." }, { status: 429, headers: { "Retry-After": String(budget.retryAfter) } });
+  }
+  return null;
+}
+
+const MESSAGES_PER_HOUR = 10;
 
 const rows = async <T>(promise: Promise<{ results: T[] }>): Promise<T[]> => promise.then((r) => r.results).catch(() => []);
 
@@ -181,6 +233,10 @@ meRoutes.put("/api/me/profile", async (context) => {
     }
     const checked = validateProfile(change.update);
     if ("error" in checked) return { response: Response.json({ error: checked.error }, { status: 400 }), ...audit };
+    if (checked.phoneNumber !== undefined && checked.phoneNumber !== (row?.phoneNumber ?? null)) {
+      const refused = await phoneChangeGate(context.env, me, true);
+      if (refused) return { response: refused, ...audit };
+    }
     if (await writeUserColumns(context.env, me.userId, checked) === "phone_conflict") {
       return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), ...audit };
     }
@@ -238,6 +294,8 @@ meRoutes.delete("/api/me/picture", async (context) => {
 meRoutes.post("/api/me/phone/send-code", async (context) => {
   const me = await requireMe(context);
   if (me instanceof Response) return me;
+  const refused = await phoneChangeGate(context.env, me, false);
+  if (refused) return refused;
   return auditStandaloneOperation(context.env, "identity.user.phone_code_sent", context.req.path, async () => {
     const outcome = await sendPhoneCode(context.env, me.userId);
     const audit = { actorUserId: me.userId, targetUserId: me.userId };
@@ -261,6 +319,8 @@ meRoutes.post("/api/me/phone/verify", async (context) => {
   if (me instanceof Response) return me;
   const body = (await context.req.json().catch(() => null)) as { code?: unknown } | null;
   const code = typeof body?.code === "string" ? body.code.trim() : "";
+  const refused = await phoneChangeGate(context.env, me, false);
+  if (refused) return refused;
   return auditStandaloneOperation(context.env, "identity.user.phone_verify", context.req.path, async () => {
     const outcome = await verifyPhoneCode(context.env, me.userId, code);
     const audit = { actorUserId: me.userId, targetUserId: me.userId };
@@ -377,6 +437,8 @@ meRoutes.post("/api/me/suspicious-reports", async (context) => {
   const open = await db.prepare("SELECT 1 AS n FROM suspicious_reports WHERE user_id = ? AND status = 'open' AND COALESCE(login_id, '') = ?")
     .bind(me.userId, loginId ?? "").first().catch(() => null);
   if (open) return context.json({ error: "이미 신고했고 관리자가 확인 중입니다." }, 409);
+  const limited = await messageBudget(context.env, me, "suspicious_report");
+  if (limited) return limited;
   const id = crypto.randomUUID();
   return auditStandaloneOperation(context.env, "security.suspicious_report", context.req.path, async () => {
     await db.prepare("INSERT INTO suspicious_reports (id, user_id, login_id, summary, created_at) VALUES (?, ?, ?, ?, ?)")
@@ -405,6 +467,8 @@ meRoutes.post("/api/me/app-requests", async (context) => {
     if (!app) return context.json({ error: "앱을 찾을 수 없습니다." }, 404);
     appName = app.name;
   }
+  const limited = await messageBudget(context.env, me, "app_request");
+  if (limited) return limited;
   return auditStandaloneOperation(context.env, "app.access_request_message", context.req.path, async () => {
     await notifyAdmins(context.env, {
       kind: "app_request", title: appName ? `앱 접근 요청: ${appName}` : "앱 접근 요청",

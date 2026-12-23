@@ -64,7 +64,7 @@ describe("audit backup export", () => {
     expect(await backupAuditEvents(env, at)).toEqual({ exported: 3, watermark: 4, backup: true });
     const lines = bucket.store.get(`${AUDIT_BACKUP_PREFIX}2026-11-10.jsonl`)!.trim().split("\n").map((line) => JSON.parse(line));
     expect(lines[2]).toMatchObject({ id: "pending", outcome: "failure", actor_user_id: "actor-final", target_user_id: "target-final" });
-    expect(await verifyAuditBackup(env)).toEqual({ rows: 4, verified: true, firstProblem: null, manifest: "present", lastLogPos: 4 });
+    expect(await verifyAuditBackup(env)).toEqual({ rows: 4, verified: true, firstProblem: null, manifest: "present", lastLogPos: 4, checkpoints: 0, checkpointsVerifiedThrough: 0 });
   });
   test("exports new rows into a dated object keyed by log position", async () => {
     const { env, db, bucket } = stub();

@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
+import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 
 /** The Telegram username field, the phone reset rule, the admin write order and the closed update-user route. */
 
@@ -167,6 +168,9 @@ describe("telegram username and profile writes", () => {
     await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 1 WHERE id = ?').bind(adminId).run();
     expect((await selfPut({ phoneNumber: "010 7777 8888", telegramUsername: "self_again" })).status).toBe(200);
     expect(await stored(adminId)).toMatchObject({ phoneNumber: "01077778888", verified: 1, telegram: "self_again" });
+    // Replacing a verified number replaces a factor: refused until the session re-proves itself.
+    expect((await selfPut({ phoneNumber: "01077779999" })).status).toBe(403);
+    await grantEnrollGate(db);
     expect((await selfPut({ phoneNumber: "01077779999" })).status).toBe(200);
     expect((await stored(adminId))!.verified).toBe(0);
     await selfPut({ phoneNumber: null, telegramUsername: null });

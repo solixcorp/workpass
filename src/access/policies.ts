@@ -250,6 +250,31 @@ export async function evaluateAppAccess(
   return { allowed: false, observedOnly: false, reason: "the user does not belong to a required group" };
 }
 
+/**
+ * Non-interactive issuance check for one OIDC client (refresh, token exchange,
+ * backchannel requests): the external organization gate and the client's
+ * access policy. MFA is bound to an interactive session and is not re-proved
+ * here. With `requireRegistration`, a client that no application is bound to
+ * is refused as well, as the interactive gate does.
+ */
+export async function userMayUseOidcClient(
+  env: Env,
+  userId: string,
+  clientId: string,
+  options: { requireRegistration?: boolean } = {},
+): Promise<boolean> {
+  if (!userId || !clientId) return false;
+  if (options.requireRegistration) {
+    const registered = await env.DB.prepare(
+      "SELECT 1 AS ok FROM applications WHERE protocol = 'oidc' AND binding = ? LIMIT 1",
+    ).bind(clientId).first<{ ok: number }>();
+    if (!registered) return false;
+  }
+  if (!(await externalOrganizationAllows(env, userId, `oidc:${clientId}`))) return false;
+  const policy = await loadAppAccessPolicy(env, `oidc:${clientId}`);
+  return !policy || (await evaluateAppAccess(env, policy, userId)).allowed;
+}
+
 /** Record a successful issuance for the prior-success bypass and the activity views. */
 export async function recordAppIssuance(env: Env, subject: string, userId: string, method: string, enforcementMode: string): Promise<void> {
   await env.DB.prepare(

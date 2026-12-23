@@ -86,7 +86,14 @@ recorded in the tamper-evident audit stream.
   `revoked`), `requested_expiry_seconds`, `granted_expires_at`, `pending_expires_at`,
   decided_by/at, decision_note.
 - `access_request_approvals` — (request, reviewer) decisions with notes.
-- `app_temporal_grants` — one row per approved request; `revoked_at` for early revocation.
+- `app_temporal_grants` — one row per approved request; `revoked_at` for early revocation;
+  `access_withdrawn_at` once the grant's OIDC leftovers were dropped. Access ends at expiry by
+  comparison, but what the grant left behind does not: a stored `oauthConsent` row lets the
+  provider issue a new code without asking, and access tokens live until they expire. Early
+  revocation deletes that user's tokens and consent for the client(s) the subject reaches
+  (`oidc:<client>`, or the OIDC binding of `app:<slug>`) in the same batch as the revocation;
+  the scheduled cleanup does the same for expired grants, unless the user still has access
+  another way (a group or a newer grant).
 
 ## API surface
 

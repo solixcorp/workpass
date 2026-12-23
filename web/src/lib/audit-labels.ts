@@ -189,6 +189,17 @@ const EXACT: Record<string, string> = {
   'wsfed.relying_party.enable': 'WS-Fed 신뢰 당사자 켜기',
   'wsfed.relying_party.update': 'WS-Fed 신뢰 당사자 수정',
   'wsfed.token.issue': 'WS-Fed 토큰 발급',
+  'authentication.opaque.throttled': '로그인 실패가 많아 잠시 막음',
+  'authentication.device_flow.rate_limited': '기기 로그인 요청이 많아 막음',
+  'authentication.device_flow.client_auth_failed': '기기 로그인: 클라이언트 인증 실패',
+  'authentication.ciba.rate_limited': '백채널 로그인 요청이 많아 막음',
+  'identity.user.impersonate.success_or_failure': '관리자가 사용자로 로그인',
+  'identity.user.impersonate_stop.success_or_failure': '관리자 대리 로그인 종료',
+  'identity.user.self_session_revoke': '내 세션 종료',
+  'mfa.two_factor.disable': '2차 인증 끄기',
+  'oauth1.authorize.approved': 'OAuth 1.0 앱 승인',
+  'oauth1.access.revoke': 'OAuth 1.0 토큰 폐기',
+  'wsfed.signout': 'WS-Fed 로그아웃',
 }
 
 /** The families the log can be narrowed to; `prefix` is what the server matches. */

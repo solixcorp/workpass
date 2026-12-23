@@ -21,7 +21,8 @@ import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
 import { revokeOAuth1UserTokens } from "../oauth1/store";
 import { enforceSessionGeoBinding } from "../security/session-geo-binding";
 import { administratorMfaAllowed } from "../security/authorization";
-import { transferVerifiedStepUpChallenge } from "../security/step-up";
+import { sessionChallengeBlocks, transferVerifiedStepUpChallenge } from "../security/step-up";
+import { consumeBudget, requestClientIp } from "../security/rate-budget";
 
 const auditEventTypes: Record<string, string> = {
   "POST /api/auth/sign-up/email": "identity.user.public_registration.denied",
@@ -48,7 +49,55 @@ const auditEventTypes: Record<string, string> = {
   "POST /api/auth/revoke-sessions": "identity.user.sessions_revoke.success_or_failure",
   "POST /api/auth/admin/revoke-user-session": "identity.user.session_revoke.success_or_failure",
   "POST /api/auth/oauth2/register": "oauth.client.register.success_or_failure",
+  "POST /api/auth/admin/impersonate-user": "identity.user.impersonate.success_or_failure",
+  "POST /api/auth/admin/stop-impersonating": "identity.user.impersonate_stop.success_or_failure",
+  "POST /api/auth/two-factor/disable": "mfa.two_factor.disable",
 };
+
+/**
+ * What a session still owing a second factor may call on the Better Auth
+ * surface: the endpoints that answer the challenge (or sign in afresh with a
+ * passkey) and nothing that reads, adds or removes factor material.
+ */
+const challengeAnswerPaths = new Set([
+  "/api/auth/two-factor/verify-totp",
+  "/api/auth/two-factor/verify-otp",
+  "/api/auth/two-factor/send-otp",
+  "/api/auth/two-factor/verify-backup-code",
+  "/api/auth/passkey/generate-authenticate-options",
+  "/api/auth/passkey/verify-authentication",
+  "/api/auth/passkey/authenticate",
+]);
+
+/** Account changes that a password-only session must not make while its challenge is open. */
+const challengeBlockedAccountPaths = new Set([
+  "/api/auth/update-user",
+  "/api/auth/change-email",
+  "/api/auth/change-password",
+  "/api/auth/set-password",
+  "/api/auth/delete-user",
+  "/api/auth/revoke-session",
+  "/api/auth/revoke-sessions",
+  "/api/auth/revoke-other-sessions",
+  "/api/auth/link-social",
+  "/api/auth/unlink-account",
+]);
+
+const SEND_OTP_PER_HOUR = 10;
+const SIGN_UP_AUDIT_PER_HOUR = 20;
+const HOUR_MS = 60 * 60 * 1000;
+
+const impersonationNotice = {
+  kind: "security_account",
+  title: "관리자가 내 계정으로 로그인했어요",
+  body: "관리자가 지원을 위해 내 계정으로 대신 로그인했어요. 모르는 일이라면 관리자에게 알려 주세요.",
+  link: "/security",
+};
+
+function impersonatorOf(session: { session?: unknown } | null | undefined): string | null {
+  const value = (session?.session as { impersonatedBy?: unknown } | undefined)?.impersonatedBy;
+  return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : null;
+}
 
 /**
  * The Better Auth endpoints whose success IS a passed second factor. A
@@ -104,10 +153,18 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const bindingRejection = await enforceSessionGeoBinding({ request, env, auth });
   if (bindingRejection) return bindingRejection;
 
+  const impersonationPath = path === "/api/auth/admin/impersonate-user" || path === "/api/auth/admin/stop-impersonating";
+  if (impersonationPath && request.method === "POST" && request.headers.get("origin") !== new URL(env.AUTH_BASE_URL).origin) {
+    return Response.json({ error: "잘못된 요청 출처입니다." }, { status: 403 });
+  }
+
   if (path.startsWith("/api/auth/admin/")) {
     const actor = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (!actor) return Response.json({ error: "Unauthorized" }, { status: 401 });
-    if (!await administratorMfaAllowed(env, actor)) {
+    // Leaving an impersonated session only gives the administrator's own
+    // session back; it runs as the impersonated user, whose proofs it lacks.
+    const leaving = path === "/api/auth/admin/stop-impersonating" && impersonatorOf(actor) !== null;
+    if (!leaving && !await administratorMfaAllowed(env, actor)) {
       return Response.json({ error: "Additional verification is required" }, { status: 403 });
     }
   }
@@ -115,11 +172,34 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const policyRejection = await enforceOidcPolicy(request, env, auth);
   if (policyRejection) return policyRejection;
 
+  if (request.method === "POST" && challengeBlockedAccountPaths.has(path)) {
+    const actor = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    if (actor && await sessionChallengeBlocks(env, actor.session.token)) {
+      return Response.json({ error: "추가 인증을 마친 뒤 다시 시도하세요.", code: "step_up_required" }, { status: 403 });
+    }
+  }
+
   if ((request.method === "POST" && (path.startsWith("/api/auth/two-factor/") || path.startsWith("/api/auth/passkey/"))) ||
       (request.method === "GET" && path === "/api/auth/passkey/generate-register-options")) {
     const actor = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    // A password-only session holding an open challenge may answer it and do
+    // nothing else here: reading the authenticator key, minting backup codes
+    // or turning the factor off would each let it skip the challenge.
+    if (actor && !challengeAnswerPaths.has(path) && await sessionChallengeBlocks(env, actor.session.token)) {
+      return Response.json({ error: "추가 인증을 마친 뒤 다시 시도하세요.", code: "step_up_required" }, { status: 403 });
+    }
     const mfaRejection = await enforceMfaPolicy(request, env, actor);
     if (mfaRejection) return mfaRejection;
+    if (request.method === "POST" && path === "/api/auth/two-factor/send-otp") {
+      // Every code is a text or a mail someone pays for and a guess window;
+      // without a session the sign-in continuation is keyed by address.
+      const key = actor ? `two_factor_send:user:${actor.user.id}` : `two_factor_send:ip:${requestClientIp(request)}`;
+      const budget = await consumeBudget(env, key, SEND_OTP_PER_HOUR, HOUR_MS);
+      if (!budget) return Response.json({ error: "요청을 처리할 수 없어요." }, { status: 503 });
+      if (!budget.allowed) {
+        return Response.json({ error: "코드를 너무 많이 요청했어요. 잠시 후 다시 시도하세요." }, { status: 429, headers: { "Retry-After": String(budget.retryAfter) } });
+      }
+    }
     if (actor) {
       try {
         let enrollment = path === "/api/auth/passkey/generate-register-options" || path === "/api/auth/passkey/verify-registration";
@@ -188,7 +268,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const grantCopy = path.startsWith("/api/auth/oauth2/") ? request.clone() : null;
 
   if (!eventType) {
-    const removal = request.method === "POST" && ["/api/auth/two-factor/disable", "/api/auth/passkey/delete-passkey"].includes(path);
+    const removal = request.method === "POST" && path === "/api/auth/passkey/delete-passkey";
     const removalSession = removal ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
     const answer = await auth.handler(request);
     if (answer.ok && removalSession) await notifySecurity(env, removalSession.user.id, mfaRemovedNotice);
@@ -211,11 +291,19 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   }
 
   let actorUserId: string | null = null;
+  // An administrator acting through an impersonated session is the real actor;
+  // every event it causes names them, not only the impersonation itself.
+  let impersonatedBy: string | null = null;
   try {
     const session = await auth.api.getSession({ headers: request.headers });
     actorUserId = session?.user.id ?? null;
+    impersonatedBy = impersonatorOf(session);
   } catch {
     // Continue so the auth endpoint returns its normal authentication error.
+  }
+  if (path === "/api/auth/admin/stop-impersonating" && impersonatedBy) {
+    targetUserId = actorUserId;
+    actorUserId = impersonatedBy;
   }
 
   // These checks must run before Better Auth mutates anything. In particular,
@@ -338,7 +426,13 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       return Response.json({ error: "Trusted-device revocation failed", eventId }, { status: 503 });
     }
   }
-  if (response.ok) {
+  if (response.ok && path === "/api/auth/admin/impersonate-user" && targetUserId) {
+    await notifySecurity(env, targetUserId, impersonationNotice);
+  }
+  if (response.ok && path === "/api/auth/two-factor/disable" && actorUserId) {
+    await notifySecurity(env, actorUserId, mfaRemovedNotice);
+  }
+  if (response.ok && path !== "/api/auth/admin/stop-impersonating") {
     try {
       const responseUserId = getResponseUserId(await response.clone().json());
       targetUserId = responseUserId ?? targetUserId;
@@ -362,7 +456,10 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       outcome: response.ok || (response.status >= 300 && response.status < 400)
         ? "success"
         : "failure",
-      event_context: sessionCount === undefined ? undefined : { sessionCount },
+      event_context: sessionCount === undefined && !impersonatedBy ? undefined : {
+        ...(sessionCount === undefined ? {} : { sessionCount }),
+        ...(impersonatedBy ? { impersonatedBy } : {}),
+      },
     });
   } catch {
     return Response.json({ error: "Operation audit finalization failed", eventId }, { status: 503 });
@@ -390,10 +487,15 @@ async function auditTwoFactorVerification(request: Request, env: Env, auth: Auth
   const path = new URL(request.url).pathname;
   const factor = path.endsWith("verify-totp") ? "totp" : path.endsWith("verify-backup-code") ? "backup_code" : "otp";
   const prior = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  const impersonatedBy = impersonatorOf(prior);
   return auditStandaloneOperation(env, `mfa.${factor}.verify`, path, async () => {
     const result = await performTwoFactorVerification(request, env, auth);
-    return { response: result.response, actorUserId: result.userId ?? prior?.user.id, eventContext: { method: result.method ?? factor } };
-  }, { method: factor });
+    return {
+      response: result.response,
+      actorUserId: result.userId ?? prior?.user.id,
+      eventContext: { method: result.method ?? factor, ...(impersonatedBy ? { impersonatedBy } : {}) },
+    };
+  }, { method: factor, ...(impersonatedBy ? { impersonatedBy } : {}) });
 }
 
 async function performTwoFactorVerification(request: Request, env: Env, auth: AuthInstance): Promise<{ response: Response; userId?: string; method?: string }> {
@@ -550,6 +652,14 @@ async function denyPublicRegistration(
   auth: AuthInstance,
   eventType: string,
 ): Promise<Response> {
+  // Unauthenticated callers reach this; one audit row per attempt would let
+  // anyone grow the audit log without limit. Past the per-address budget the
+  // attempt is refused unrecorded, as the budget row itself already counts it.
+  const budget = await consumeBudget(env, `sign_up_denied:${requestClientIp(request)}`, SIGN_UP_AUDIT_PER_HOUR, HOUR_MS);
+  if (!budget?.allowed) {
+    return Response.json({ error: "Too many requests" }, { status: 429, headers: { "Retry-After": String(budget?.retryAfter ?? 60) } });
+  }
+
   let actorUserId: string | null = null;
   try {
     const session = await auth.api.getSession({ headers: request.headers });

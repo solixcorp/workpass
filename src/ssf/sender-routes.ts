@@ -81,6 +81,11 @@ ssfSenderRoutes.post("/api/ssf/streams", async (context) => {
     if (error instanceof Error && error.message.startsWith("Recipient endpoint")) {
       return context.json({ error: error.message }, 400);
     }
+    if (error instanceof TypeError) return context.json({ error: "Recipient endpoint must be a valid URL" }, 400);
+    // The delivery token is stored sealed only; without the key it is refused.
+    if (error instanceof Error && error.message.includes("AEAD_SEALING_KEY")) {
+      return context.json({ error: "Sealed storage is not configured" }, 503);
+    }
     return context.json({ error: "Recipient registration failed" }, 500);
   }
 });

@@ -74,12 +74,28 @@ describe("device grant store", () => {
     expect(await deviceGrantPollIntervalViolated(e, issued.deviceCode, 5)).toBe(true);
   });
 
-  test("caps active grants per client", async () => {
+  test("caps active grants per client by evicting the oldest pending one", async () => {
+    // Refusing at the cap let anyone holding a public client_id lock out every
+    // device of that client; the oldest pending grant makes room instead.
     const e = await env();
+    const issued = [];
     for (let index = 0; index < 20; index += 1) {
-      await createDeviceGrant(e, "cli-1", ["openid"]);
+      issued.push(await createDeviceGrant(e, "cli-1", ["openid"]));
+      await e.DB.prepare("UPDATE oauth_device_grants SET created_at = ? WHERE user_code = ?").bind(index, issued[index]!.userCode).run();
     }
-    await expect(createDeviceGrant(e, "cli-1", ["openid"])).rejects.toThrow("cap_reached");
+    const approved = issued[1]!;
+    expect(await decideDeviceGrant(e, approved.userCode, true, "u1", "sess-1")).toBe(true);
+    // 19 pending: room for one more without evicting.
+    await createDeviceGrant(e, "cli-1", ["openid"]);
+    expect(await loadDeviceGrantByUserCode(e, issued[0]!.userCode)).not.toBeNull();
+    const newest = await createDeviceGrant(e, "cli-1", ["openid"]);
+    expect(await loadDeviceGrantByUserCode(e, newest.userCode)).not.toBeNull();
+    expect(await loadDeviceGrantByUserCode(e, issued[0]!.userCode)).toBeNull();
+    // Only pending grants are evicted; a decided one stays redeemable.
+    await createDeviceGrant(e, "cli-1", ["openid"]);
+    expect((await loadDeviceGrantByUserCode(e, approved.userCode))?.status).toBe("approved");
+    expect(await loadDeviceGrantByUserCode(e, issued[2]!.userCode)).toBeNull();
+    expect(await e.DB.prepare("SELECT COUNT(*) AS c FROM oauth_device_grants WHERE client_id = 'cli-1' AND status = 'pending'").first("c")).toBe(20);
     // Other clients are unaffected.
     await expect(createDeviceGrant(e, "cli-2", ["openid"])).resolves.toBeDefined();
   });
@@ -87,8 +103,7 @@ describe("device grant store", () => {
   test("concurrent issuance cannot exceed the client cap", async () => {
     const e = await env();
     const results = await Promise.allSettled(Array.from({ length: 30 }, () => createDeviceGrant(e, "cli-race", ["openid"])));
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(20);
-    expect(results.filter((r) => r.status === "rejected")).toHaveLength(10);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(30);
     expect(await e.DB.prepare("SELECT COUNT(*) AS c FROM oauth_device_grants WHERE client_id = 'cli-race'").first("c")).toBe(20);
   });
 

@@ -18,14 +18,18 @@ provider.
    the grant `urn:openid:params:grant-type:ciba`.
    - `scope` (required; subset of the client's registered scopes),
    - `login_hint` (required; exact case-sensitive email or username — exactly
-     one account must match, otherwise `unknown_user_id` and nothing is
-     created; banned accounts fail closed the same way),
-   - `binding_message` (optional, ≤ 128 chars, control characters stripped —
-     shown to the user verbatim on the approval page),
+     one account must match, it must not be banned, and the user must be
+     allowed to use the client: an application is bound to it, the external
+     organization gate and the client's access policy pass. Otherwise
+     `unknown_user_id`, identical for every case, and nothing is created or
+     emailed),
+   - `binding_message` (optional, ≤ 128 chars, control, bidirectional and
+     line-separator characters stripped — shown to the user on the approval
+     page and quoted in the email as text the client wrote),
    - response: `{ auth_req_id, expires_in: 300, interval: 5 }`
      (`Cache-Control: no-store`).
-2. Notification is best-effort email (`sendTransactionEmail`) pointing at
-   `/ciba`; a delivery failure is logged, never fatal — the approval page
+2. Notification is best-effort email (`sendTransactionEmail`) naming the
+   application and pointing at `/ciba`; a delivery failure is logged, never fatal — the approval page
    always lists the pending requests, so the notification is an accelerator,
    not a dependency.
 3. The user signs in through the organization's portal (the approval page
@@ -48,8 +52,14 @@ provider.
 - `auth_req_id` is a 43-character random token stored **only as a SHA-256
   digest**. The approval surface only ever sees the digest (`request.id`), so
   the bearer value never crosses from the client to the user page.
-- Caps: at most 5 pending requests per user and 20 per client; past a cap the
-  endpoint answers 429, not another request.
+- Caps: at most 5 pending requests per (client, user) and 20 per client;
+  past a cap the endpoint answers 429, not another request. The user cap is
+  per client so one noisy client cannot keep a user from approving others.
+- Rate limits (10-minute fixed windows): 120 requests per client address
+  (before client authentication), 120 per client, 20 per user and 10 per
+  (client, user); past one the endpoint answers 429 `slow_down` with
+  `Retry-After`, and only the first refusal in a window is audited.
+- A `Basic` header that does not decode is `invalid_client` (401).
 - Approved tokens bind `sessionId` from the approving browser session
   (offboarding-safe), and the user's ban state is re-checked at the token
   moment (`invalid_grant` when banned).
@@ -68,8 +78,8 @@ provider.
   authenticate at the token endpoint through the provider, but the backchannel
   endpoint does not verify client JWT assertions yet — treat that as future
   work if FAPI-grade assertions are actually needed.
-- `unknown_user_id` is answered for unknown, ambiguous, and banned identities
-  alike — the endpoint does not disclose which.
+- `unknown_user_id` is answered for unknown, ambiguous, banned and
+  unassigned identities alike — the endpoint does not disclose which.
 
 ## Auditing
 

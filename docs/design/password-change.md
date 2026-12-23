@@ -17,7 +17,7 @@ Successful replacement revokes all other IdP sessions and all OAuth access and r
 
 ## Accepted password-policy limitation
 
-OPAQUE hides the password from the server by design. The server cannot check password complexity, breach-list membership, or equality with the old password using these messages. Browser-only policy checks are explicitly accepted and can be bypassed by direct API callers. The returned rules match activation's browser rules; `checkHibp` is an instruction/indicator, not proof that HIBP was checked. Activation's existing `checkPassword` checks complexity but not HIBP or all server policy features. Do not represent these checks as server-enforced. OPAQUE cannot enforce password reuse history either.
+OPAQUE hides the password from the server by design. The server cannot check password complexity, breach-list membership, or equality with the old password using these messages. Browser-only policy checks are explicitly accepted and can be bypassed by direct API callers. The returned rules match activation's browser rules. `checkHibp` and `checkStrength` are enforced by the browser libraries before registration (`newPasswordProblem` / `registerNewPassword` here, `checkActivationPassword` / `activateAccount` for activation): the breach check sends only a five-hex-digit SHA-1 prefix to `GET /api/password/breach-range/:prefix`, which proxies the HIBP range API, and the strength estimator mirrors the server's (see `docs/design/authentik-policies.md`). Do not represent these checks as server-enforced. OPAQUE cannot enforce password reuse history either.
 
 ## Other password paths
 

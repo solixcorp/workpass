@@ -140,7 +140,10 @@ describe("security regressions", () => {
           ? proof
           : sql.includes("FROM app_temporal_grants")
             ? null
-            : { count: member },
+            // The account holds no hardware token of its own (that would ask for a proof regardless of policy).
+            : sql.includes("FROM mfa_hotp_tokens")
+              ? { count: 0 }
+              : { count: member },
       all: async () => ({ results: [{ group_id: "group" }] }),
     }) }) } } as unknown as Env;
     const request = new Request("https://idp.test/api/auth/oauth2/authorize?client_id=client");
@@ -247,6 +250,8 @@ describe("security regressions", () => {
     const input = { userId: "u1", eventId: null, request: new Request("https://idp.test/api/opaque/auth/finish", { method: "POST" }), contextPath: "/api/opaque/auth/finish" };
     const db = (decisions: string[]) => ({ prepare: (sql: string) => ({ bind: () => ({
       first: async () => sql.includes('banned FROM "user"') ? { banned: 0 } : null,
+      // The gate now also reads `login` policy bindings; none are bound here.
+      all: async () => ({ results: [] }),
       run: async () => { if (sql.includes("INSERT INTO fingerprint_risk_decisions")) decisions.push(sql); return { meta: { changes: 1 } }; },
     }) }) });
     // No server key: there is nothing to assess with.

@@ -74,17 +74,25 @@ check("X-Content-Type-Options is nosniff", header("x-content-type-options").toLo
 check("Referrer-Policy is no-referrer", header("referrer-policy").toLowerCase() === "no-referrer", header("referrer-policy"));
 check("HSTS is set", /max-age=\d{7,}/.test(header("strict-transport-security")), header("strict-transport-security"));
 check("Permissions-Policy is set", header("permissions-policy").includes("camera=()"), header("permissions-policy"));
+// Location-restricted sign-in reads the browser position, which geolocation=() would forbid outright.
+check("Permissions-Policy lets the app itself ask for the location", header("permissions-policy").includes("geolocation=(self)"), header("permissions-policy"));
 check("index.html is revalidated, not immutable", !header("cache-control").includes("immutable"), header("cache-control"));
 
 const fingerprintHost = await configuredFingerprintHost();
 if (fingerprintHost) {
-  const wildcard = fingerprintHost.replace(/^[^.]+\./, "*.");
-  const allowed = csp.includes(fingerprintHost) || csp.includes(wildcard);
-  check(
-    `CSP allows the Fingerprint host ${fingerprintHost}`,
-    allowed,
-    allowed ? "" : "update script-src and connect-src in web/public/_headers",
-  );
+  // The agent runs on the sign-in page, so the policy names this one host and no sibling subdomain.
+  const directive = (name: string) => csp.match(new RegExp(`(?:^|;)\\s*${name}([^;]*)`))?.[1]?.trim().split(/\s+/) ?? [];
+  const origin = `https://${fingerprintHost}`;
+  for (const name of ["script-src", "connect-src"]) {
+    const sources = directive(name);
+    const exact = sources.includes(origin);
+    const wildcard = sources.some((source) => source.includes("*"));
+    check(
+      `CSP ${name} allows exactly the Fingerprint host ${fingerprintHost}`,
+      exact && !wildcard,
+      exact ? `wildcard source in ${name}: ${sources.join(" ")}` : "update script-src and connect-src in web/public/_headers",
+    );
+  }
 }
 
 // 3. Hashed assets and fonts are cached for a year.

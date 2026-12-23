@@ -270,6 +270,9 @@ activationRoutes.post("/api/admin/users/:id/activation-link", async (context) =>
     if (!user) {
       return { response: context.json({ error: "사용자를 찾을 수 없습니다." }, 404), actorUserId: actor.userId };
     }
+    // An administrator sending the link to the address on file is the
+    // re-confirmation that lets self-service links reach it again.
+    await context.env.DB.prepare("DELETE FROM unconfirmed_email_changes WHERE user_id = ?").bind(user.id).run();
     const issued = await issueAndDeliver(context, actor.userId, user, body.sendEmail !== false);
     return { response: context.json({ activation: issued }), actorUserId: actor.userId, targetUserId: userId };
   });

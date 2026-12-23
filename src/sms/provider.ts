@@ -4,6 +4,7 @@
  * only has MFA_SMS_WEBHOOK_URL keeps working as a webhook. Fails closed.
  */
 
+import { assertOutboundHttpsUrl } from "../delivery/outbound";
 import type { Env } from "../env";
 
 export const SMS_PROVIDER_IDS = ["twilio", "solapi", "webhook"] as const;
@@ -81,8 +82,12 @@ async function sendSolapi(env: Env, to: string, text: string): Promise<void> {
 }
 
 async function sendWebhook(env: Env, to: string, text: string, code: string | null): Promise<void> {
+  // Judged per send: MFA_SMS_WEBHOOK_URL may come from the environment, not
+  // the console. A redirect is a failure, never a second destination.
+  assertOutboundHttpsUrl(env.MFA_SMS_WEBHOOK_URL, "The SMS webhook URL");
   const response = await fetch(env.MFA_SMS_WEBHOOK_URL!, {
     method: "POST",
+    redirect: "manual",
     headers: { "Content-Type": "application/json", ...(env.SMS_WEBHOOK_TOKEN ? { Authorization: `Bearer ${env.SMS_WEBHOOK_TOKEN}` } : {}) },
     body: JSON.stringify({ to, ...(code ? { code } : {}), text, sentAt: new Date().toISOString() }),
   });

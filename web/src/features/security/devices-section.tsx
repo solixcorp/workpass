@@ -21,6 +21,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { runBulk } from '@/components/selection-bar'
 import { PickItem } from '@/components/pick'
 import { ApiError, apiFetch } from '@/lib/api'
+import { opaqueConfirmPassword } from '@/lib/opaque'
 import { formatDateTime } from '@/lib/format'
 import { devicePick, isActiveDevice, trustedDevicesQuery } from './lists'
 
@@ -86,6 +87,8 @@ export function TrustedDevicesSection() {
   )
 }
 
+class RevokeFailure extends Error {}
+
 /** Which trust to take back: some devices by id, or every one (`ids: null`). `names` lists them for a bulk revoke. */
 export type RevokeTarget = { ids: string[] | null; label: string; names?: string[] }
 
@@ -110,11 +113,16 @@ export function RevokeDialog({
   const revoke = useMutation({
     mutationFn: async (): Promise<{ bulk: boolean; done: string[] | null }> => {
       const ids = target?.ids ?? null
+      // The password is proved over OPAQUE first, so it never reaches the server; the proof is
+      // bound to this session for a few minutes and covers every request below. Only an account
+      // with no OPAQUE record yet still sends it, for the server's legacy check.
+      const proof = await opaqueConfirmPassword(password)
+      if (proof === 'invalid') throw new RevokeFailure('비밀번호가 올바르지 않아요.')
+      if (proof === 'rate_limited') throw new RevokeFailure('시도가 너무 많아요. 잠시 후 다시 시도하세요.')
+      if (proof === 'unavailable') throw new RevokeFailure('비밀번호를 확인하지 못했어요. 잠시 후 다시 시도하세요.')
+      const body = JSON.stringify(proof === 'no_password' ? { password } : {})
       const send = (id: string | null) =>
-        apiFetch(`/api/security/trusted-devices${id ? `/${id}` : ''}`, {
-          method: 'DELETE',
-          body: JSON.stringify({ password }),
-        })
+        apiFetch(`/api/security/trusted-devices${id ? `/${id}` : ''}`, { method: 'DELETE', body })
       if (ids === null) {
         await send(null)
         return { bulk: false, done: null }
@@ -139,7 +147,9 @@ export function RevokeDialog({
       await queryClient.invalidateQueries({ queryKey: trustedDevicesQuery.queryKey })
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) {
+      if (cause instanceof RevokeFailure) {
+        setFailure(cause.message)
+      } else if (cause instanceof ApiError && cause.status === 409) {
         setFailure('이 계정은 비밀번호 확인을 쓸 수 없어요. 관리자에게 신뢰한 기기 해제를 요청하세요.')
       } else if (cause instanceof ApiError && (cause.status === 400 || cause.status === 401 || cause.status === 403)) {
         setFailure('비밀번호가 올바르지 않아요.')

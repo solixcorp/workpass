@@ -98,8 +98,32 @@ export async function enforceMfaPolicy(
   if (path === "/api/auth/two-factor/disable" && session && userMustUseMfa(env, session.user)) {
     return deny("2차 인증이 필수라서 끌 수 없습니다.");
   }
+  if (session && FACTOR_MATERIAL_PATHS.has(path)) {
+    // OPAQUE accounts have no server-side password, so Better Auth skips its
+    // own password check on these: the reverification is the only gate.
+    if (path === "/api/auth/two-factor/get-totp-uri") {
+      const factor = await env.DB.prepare('SELECT verified FROM "twoFactor" WHERE "userId" = ? LIMIT 1')
+        .bind(session.user.id).first<{ verified: number | boolean | null }>().catch(() => undefined);
+      if (factor === undefined) return Response.json({ error: "Factor state could not be checked" }, { status: 503 });
+      // A confirmed authenticator's key is never shown again: anyone who could
+      // read it could answer every later challenge.
+      if (factor && factor.verified !== 0 && factor.verified !== false) {
+        return deny("등록을 마친 인증 앱의 키는 다시 볼 수 없어요.");
+      }
+    }
+    if (!(await (await import("./second-factor")).mayEnrollFactor(env, session))) {
+      return Response.json({ error: "추가 인증이 필요해요.", code: "verification_required" }, { status: 403 });
+    }
+  }
   return null;
 }
+
+/** Endpoints that hand out or remove factor material; they need the same reverification as adding a factor. */
+const FACTOR_MATERIAL_PATHS = new Set([
+  "/api/auth/two-factor/get-totp-uri",
+  "/api/auth/two-factor/generate-backup-codes",
+  "/api/auth/two-factor/disable",
+]);
 
 /**
  * Must this user pass a second factor to sign in to WorkPass itself? True for
@@ -112,11 +136,29 @@ export async function workpassMfaRequired(env: Env, user: { role?: unknown }): P
   return policy?.requireMfa === true;
 }
 
-/** A required second factor the account can already complete: ask for it at sign-in. */
+/**
+ * Factors the person set up themselves, out of the usable ones. Duo is
+ * excluded: it is listed whenever the deployment has it configured, which says
+ * nothing about this account.
+ */
+export function heldSecondFactors(usable: string[]): string[] {
+  return usable.filter((method) => method !== "duo_push");
+}
+
+/**
+ * Ask for a second factor at sign-in when the account can complete one and
+ * either policy requires it or the person enrolled one of their own. Someone
+ * who added an authenticator expects it to be asked for, whatever the
+ * administrator's default; otherwise the password alone would still open the
+ * account.
+ */
 export async function loginRequiresSecondFactor(env: Env, userId: string): Promise<boolean> {
   const row = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1')
     .bind(userId).first<{ role: string | null }>().catch(() => null);
-  if (!row || !(await workpassMfaRequired(env, row))) return false;
+  if (!row) return false;
   const { usableSecondFactors } = await import("../security/step-up");
-  return (await usableSecondFactors(env, userId)).length > 0;
+  const usable = await usableSecondFactors(env, userId);
+  if (usable.length === 0) return false;
+  if (heldSecondFactors(usable).length > 0) return true;
+  return workpassMfaRequired(env, row);
 }

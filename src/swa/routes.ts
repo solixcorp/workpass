@@ -20,6 +20,7 @@ import {
 import { auditStandaloneOperation } from "../audit/store";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
 import { userMustUseMfa } from "../mfa/policy";
+import { issuanceAllowed } from "../security/issuance-guard";
 import {
   consumeSwaGrant,
   createSwaApplication,
@@ -182,6 +183,11 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
     console.error("SWA grant rejected", { stage: "unregistered-origin" });
     return context.json({ error: GENERIC_REJECTION }, 401);
   }
+  // Deactivated accounts and sessions with an open step-up challenge get no grant.
+  if (!(await issuanceAllowed(context.env, session))) {
+    console.error("SWA grant rejected", { stage: "step-up-or-inactive" });
+    return context.json({ error: GENERIC_REJECTION }, 403);
+  }
   // The per-application access policy gates grant issuance.
   if (userMustUseMfa(context.env, session.user as { role?: unknown }) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
     console.error("SWA grant rejected", { stage: "mfa-required" });
@@ -255,6 +261,12 @@ swaUserRoutes.post("/api/swa/exchange", async (context) => {
     // A grant is only valid for its own acting user's session.
     console.error("SWA exchange rejected", { stage: "user-mismatch" });
     return context.json({ error: GENERIC_REJECTION }, 401);
+  }
+  // The attestation is the issuance; re-check in case the account or session
+  // changed after the grant was handed out.
+  if (!(await issuanceAllowed(context.env, session))) {
+    console.error("SWA exchange rejected", { stage: "step-up-or-inactive" });
+    return context.json({ error: GENERIC_REJECTION }, 403);
   }
   const application = await getSwaApplication(context.env, consumed.applicationId);
   if (!application || !application.enabled) {

@@ -5,8 +5,10 @@
  * only a password-protected credential record (sealed at rest).
  *
  * Registration is session-bound (the signed-in user enrolls their own
- * record); login is public, rate-limited, single-transcript, and resistant
- * to user enumeration. Success issues a genuine Better Auth session with
+ * record), same-origin only, and needs a fresh proof from the acting session
+ * so a stolen cookie cannot plant a password of the thief's choosing. Login
+ * is public, rate-limited per IP and per account, single-transcript, and
+ * resistant to user enumeration. Success issues a genuine Better Auth session with
  * the exact same signed cookie as the password sign-in.
  */
 
@@ -31,6 +33,12 @@ import { evaluateOpaqueLoginGate } from "./opaque-login";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUi } from "../security/step-up-ui";
 import { loginRequiresSecondFactor } from "../mfa/policy";
+import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
+import { recordReputationOutcome } from "../policies/reputation";
+import { policyClientIp } from "../policies/password-entry";
+import { consumeBudget, resetBudget } from "../security/rate-budget";
+import { hashSessionToken } from "../users/login-history";
+import { notifySecurity } from "../users/notifications";
 
 export const opaqueRoutes = new Hono<{ Bindings: Env }>();
 
@@ -193,12 +201,134 @@ export function clientIp(context: Context<{ Bindings: Env }>): string {
 }
 
 // ---------------------------------------------------------------------------
+// Per-account failure throttle. The IP bucket alone lets a botnet guess one
+// account's password at 30 tries per minute per address. Failed proofs are
+// counted per account in fixed 15-minute windows; once the limit is reached
+// the account answers every finish with the same 401 a wrong password gets
+// until the window closes. Unknown identifiers never reach this counter and
+// already fail with that 401, so the throttle reveals nothing about whether
+// an account exists. The owner is told once per window.
+// ---------------------------------------------------------------------------
+
+export const ACCOUNT_FAILURE_LIMIT = 10;
+export const ACCOUNT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+
+function accountFailureKey(userId: string): string {
+  return `opaque_account_failures:${userId}`;
+}
+
+/** The stored window marker rate-budget.ts uses: the minute the window ends. */
+function accountFailureWindow(now = Date.now()): number {
+  const endsAt = (Math.floor(now / ACCOUNT_FAILURE_WINDOW_MS) + 1) * ACCOUNT_FAILURE_WINDOW_MS;
+  return Math.ceil(endsAt / 60_000);
+}
+
+/** Whether the account is cooling down. A storage failure counts as cooling down. */
+export async function accountCoolingDown(env: Env, userId: string): Promise<boolean> {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT request_count FROM fingerprint_lookup_limits WHERE budget_key = ? AND window_start = ?",
+    ).bind(accountFailureKey(userId), accountFailureWindow()).first<{ request_count: number }>();
+    return (row?.request_count ?? 0) >= ACCOUNT_FAILURE_LIMIT;
+  } catch {
+    return true;
+  }
+}
+
+async function countAccountFailure(env: Env, userId: string): Promise<void> {
+  const counted = await consumeBudget(env, accountFailureKey(userId), ACCOUNT_FAILURE_LIMIT, ACCOUNT_FAILURE_WINDOW_MS);
+  if (counted?.count !== ACCOUNT_FAILURE_LIMIT) return;
+  await notifySecurity(env, userId, {
+    kind: "security_login_failures",
+    title: "비밀번호 로그인 실패가 여러 번 있었어요",
+    body: "잠시 동안 비밀번호 로그인을 막아 두었어요. 직접 시도한 것이 아니라면 로그인 활동을 확인하고 비밀번호를 바꿔 주세요.",
+    link: "/activity",
+  }).catch(() => undefined);
+  await insertAuditEvent(env, {
+    id: crypto.randomUUID(),
+    actor_user_id: null,
+    target_user_id: userId,
+    event_type: "authentication.opaque.throttled",
+    outcome: "failure",
+    request_path: "/api/opaque/auth/finish",
+  }).catch(() => undefined);
+}
+
+// ---------------------------------------------------------------------------
+// Registration guards
+// ---------------------------------------------------------------------------
+
+function sameOrigin(context: Context<{ Bindings: Env }>): boolean {
+  return context.req.header("origin") === new URL(context.env.AUTH_BASE_URL).origin;
+}
+
+/**
+ * A fresh proof from the acting session, within ENROLL_GATE_TTL_MS:
+ * the enrollment reverification (password + second factor), a second factor
+ * or passkey verified on this very session (a passkey sign-in records one),
+ * or a plaintext password sign-in that created this session (dev/legacy
+ * accounts that still hold a credential hash and no OPAQUE record).
+ */
+async function hasFreshProof(
+  env: Env,
+  session: { user: { id: string }; session?: { token?: unknown } | null },
+  hasCredentialPassword: boolean,
+): Promise<boolean> {
+  if (await mayEnrollFactor(env, session)) return true;
+  const token = session.session?.token;
+  if (typeof token !== "string" || token.length === 0 || token.length > 512) return false;
+  const fresh = (at: string | null | undefined) => {
+    const time = at ? Date.parse(at) : NaN;
+    return Number.isFinite(time) && Date.now() - time <= ENROLL_GATE_TTL_MS && time <= Date.now() + 5_000;
+  };
+  const proof = await getSessionMfaProof(env, token).catch(() => null);
+  if (proof && proof.userId === session.user.id && fresh(proof.verifiedAt)) return true;
+  if (!hasCredentialPassword) return false;
+  const login = await env.DB.prepare(
+    `SELECT occurred_at AS occurredAt FROM login_history
+     WHERE user_id = ? AND session_token_hash = ? AND method = 'password' ORDER BY occurred_at DESC LIMIT 1`,
+  ).bind(session.user.id, await hashSessionToken(token)).first<{ occurredAt: string }>().catch(() => null);
+  return fresh(login?.occurredAt);
+}
+
+/**
+ * Whether the signed-in user may set a first OPAQUE record through this
+ * endpoint. Replacing an existing record goes through /api/me/password,
+ * which verifies the current one.
+ */
+async function registrationAllowed(
+  env: Env,
+  session: { user: { id: string }; session?: { token?: unknown } | null },
+): Promise<"ok" | "exists" | "reauth"> {
+  const existing = await env.DB.prepare("SELECT 1 AS present FROM opaque_credential_records WHERE user_id = ?")
+    .bind(session.user.id).first<{ present: number }>().catch(() => ({ present: 1 }));
+  if (existing) return "exists";
+  const credential = await env.DB.prepare(
+    "SELECT 1 AS present FROM account WHERE \"userId\" = ? AND providerId = 'credential' AND password IS NOT NULL LIMIT 1",
+  ).bind(session.user.id).first<{ present: number }>().catch(() => null);
+  return await hasFreshProof(env, session, Boolean(credential)) ? "ok" : "reauth";
+}
+
+async function registrationGate(context: Context<{ Bindings: Env }>) {
+  if (!sameOrigin(context)) return { response: opaqueBadRequest(context, "Cross-origin OPAQUE registration is not allowed", 403) };
+  const session = await requireSession(context);
+  if (!session) return { response: opaqueBadRequest(context, "OPAQUE registration requires a session", 401) };
+  const allowed = await registrationAllowed(context.env, session);
+  if (allowed === "exists") return { response: opaqueBadRequest(context, "Existing credentials require password confirmation", 403) };
+  if (allowed === "reauth") {
+    return { response: context.json({ error: "Verify your identity again before setting a password", code: "reauthentication_required" }, 403) };
+  }
+  return { session };
+}
+
+// ---------------------------------------------------------------------------
 // Registration (session-bound enrollment of the acting user)
 // ---------------------------------------------------------------------------
 
 opaqueRoutes.post("/api/opaque/register/start", async (context) => {
-  const session = await requireSession(context);
-  if (!session) return opaqueBadRequest(context, "OPAQUE registration requires a session", 401);
+  const gate = await registrationGate(context);
+  if (!gate.session) return gate.response;
+  const session = gate.session;
   let body: unknown;
   try { body = await context.req.json(); } catch { return opaqueBadRequest(context, "The OPAQUE registration could not be processed"); }
   const value = (body ?? {}) as Record<string, unknown>;
@@ -224,8 +354,9 @@ opaqueRoutes.post("/api/opaque/register/start", async (context) => {
 });
 
 opaqueRoutes.post("/api/opaque/register/finish", async (context) => {
-  const session = await requireSession(context);
-  if (!session) return opaqueBadRequest(context, "OPAQUE registration requires a session", 401);
+  const gate = await registrationGate(context);
+  if (!gate.session) return gate.response;
+  const session = gate.session;
   let body: unknown;
   try { body = await context.req.json(); } catch { return opaqueBadRequest(context, "The OPAQUE registration could not be processed"); }
   const value = (body ?? {}) as Record<string, unknown>;
@@ -354,7 +485,15 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     `DELETE FROM opaque_login_transcripts WHERE id = ? AND expires_at > ?
      RETURNING user_id, client_identity, expected, fingerprint_event_id`,
   ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null }>().catch(() => null);
-  if (!transcriptRow || !transcriptRow.user_id) {
+  const policyIp = policyClientIp(context.req.raw);
+  if (!transcriptRow) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
+  if (!transcriptRow.user_id) {
+    // An unknown or unenrolled identifier: a failed attempt from this source.
+    await recordReputationOutcome(context.env, policyIp, null, false).catch(() => undefined);
+    return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
+  }
+  if (await accountCoolingDown(context.env, transcriptRow.user_id)) {
+    await recordReputationOutcome(context.env, policyIp, null, false).catch(() => undefined);
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   }
 
@@ -371,6 +510,8 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     finish = new Error("Malformed OPAQUE message");
   }
   if (finish instanceof Error) {
+    await recordReputationOutcome(context.env, policyIp, transcriptRow.user_id, false).catch(() => undefined);
+    await countAccountFailure(context.env, transcriptRow.user_id).catch(() => undefined);
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   }
 
@@ -458,6 +599,8 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     client_ip: clientIp(context),
   });
   await recordLogin(context.env, context.req.raw, transcriptRow.user_id, "password", session.token, gate.visitorDigest);
+  await recordReputationOutcome(context.env, policyIp, transcriptRow.user_id, true).catch(() => undefined);
+  await resetBudget(context.env, accountFailureKey(transcriptRow.user_id));
   const headers = new Headers({
     "Cache-Control": "no-store",
     "Content-Type": "application/json",

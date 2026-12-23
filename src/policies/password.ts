@@ -189,14 +189,19 @@ export async function hibpExposureCount(password: string): Promise<number> {
   const prefix = hex.slice(0, 5);
   const suffix = hex.slice(5);
   const response = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
-    headers: { "add-padding": "1" },
+    // The documented header (https://haveibeenpwned.com/API/v3#PwnedPasswordsPadding);
+    // padded responses add random suffixes with a zero count.
+    headers: { "Add-Padding": "true" },
     signal: AbortSignal.timeout(5_000),
   });
   if (!response.ok) throw new Error(`HIBP range lookup failed with status ${response.status}`);
   const body = await response.text();
   for (const line of body.split("\n")) {
     const [suffixPart, countPart] = line.trim().split(":");
-    if (suffixPart === suffix) return Number(countPart ?? 0);
+    if (suffixPart?.toUpperCase() !== suffix) continue;
+    const count = Number(countPart ?? 0);
+    // A padding entry (count 0) is not an exposure.
+    return Number.isFinite(count) && count > 0 ? count : 0;
   }
   return 0;
 }

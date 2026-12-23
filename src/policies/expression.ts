@@ -7,6 +7,13 @@
  * step from a strict budget, so evaluation always terminates and no host
  * global, dynamic code, or prototype trick is reachable.
  *
+ * Writes are confined: an assignment may target a local, an object or array
+ * the expression built itself, or the request's `context` dict (the
+ * documented authentik write-through). Exposed namespaces, helpers, the user
+ * snapshot and every other host-provided object are read-only, so one
+ * evaluation can never change what a later one (or the host) sees. String
+ * and array growth is capped so a short loop cannot exhaust isolate memory.
+ *
  * Supported syntax (mirrors the authentik example style):
  *   let/const bindings, assignments to locals and context objects, if/else,
  *   while/for with bounded steps, return, ternaries, the usual operators,
@@ -16,22 +23,19 @@
 
 const MAX_SOURCE_LENGTH = 20_000;
 export const DEFAULT_STEP_BUDGET = 200_000;
+/** Longest string any single operation may produce. */
+export const MAX_STRING_LENGTH = 64 * 1024;
+/** Longest array an expression may build or grow. */
+export const MAX_ARRAY_LENGTH = 100_000;
+/** Elements visited while turning one value into text (nested arrays repeat). */
+const MAX_STRINGIFY_VISITS = 200_000;
+/** Objects visited when classifying what the host handed in. */
+const MAX_CLASSIFY_NODES = 10_000;
 
 const BLOCKED_MEMBERS = new Set([
   "__proto__", "prototype", "constructor", "caller", "callee", "arguments",
   "eval", "Function", "globalThis", "self", "window", "import",
 ]);
-
-const ALLOWED_GLOBALS: Record<string, unknown> = {
-  Math: { ...Math, random: undefined },
-  JSON,
-  Number,
-  String,
-  Boolean,
-  Array,
-  Object: Object,
-  Date: { now: Date.now, parse: Date.parse, UTC: Date.UTC },
-};
 
 const METHOD_ALLOWLIST = new Set([
   // strings
@@ -48,6 +52,64 @@ export class ExpressionStepLimit extends Error {
   constructor() {
     super("expression exceeded its execution budget");
   }
+}
+
+function tooLong(): Error {
+  return new Error(`expression produced a string longer than ${MAX_STRING_LENGTH} characters`);
+}
+
+function tooManyElements(): Error {
+  return new Error(`expression produced an array longer than ${MAX_ARRAY_LENGTH} elements`);
+}
+
+/**
+ * Array-to-text conversion (what `String(array)` and `array.join` do) with the
+ * output and the visited elements bounded. A few nested arrays that repeat
+ * the same reference expand exponentially when joined, so the host's own
+ * conversion is never trusted with expression-built values.
+ */
+export function boundedJoin(array: unknown[], separator = ",", limit = MAX_STRING_LENGTH): string {
+  let visits = 0;
+  const render = (item: unknown, depth: number): string => {
+    if (++visits > MAX_STRINGIFY_VISITS || depth > 32) throw tooLong();
+    if (item === null || item === undefined) return "";
+    if (Array.isArray(item)) return joinOf(item, ",", depth + 1);
+    return typeof item === "object" ? "[object Object]" : String(item);
+  };
+  const joinOf = (items: unknown[], glue: string, depth: number): string => {
+    if (items.length > MAX_ARRAY_LENGTH) throw tooManyElements();
+    let out = "";
+    for (let index = 0; index < items.length; index += 1) {
+      if (index > 0) out += glue;
+      out += render(items[index], depth);
+      if (out.length > limit) throw tooLong();
+    }
+    return out;
+  };
+  return joinOf(array, separator, 0);
+}
+
+/** `String(value)` with the same bounds; helpers use it on expression input. */
+export function boundedString(value: unknown, limit = MAX_STRING_LENGTH): string {
+  const text = Array.isArray(value) ? boundedJoin(value, ",", limit)
+    : typeof value === "object" && value !== null ? "[object Object]"
+    : String(value);
+  if (text.length > limit) throw tooLong();
+  return text;
+}
+
+/** `JSON.stringify` for method arguments, bounded the same way. */
+function boundedJson(value: unknown): string {
+  let visits = 0;
+  let size = 0;
+  const text = JSON.stringify(value, (key, item: unknown) => {
+    if (++visits > MAX_STRINGIFY_VISITS) throw tooLong();
+    size += key.length + (typeof item === "string" ? item.length : 1);
+    if (size > MAX_STRING_LENGTH) throw tooLong();
+    return item;
+  });
+  if (text !== undefined && text.length > MAX_STRING_LENGTH) throw tooLong();
+  return text;
 }
 
 export interface ExpressionScope {
@@ -496,12 +558,62 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype;
 }
 
+function isContainer(value: unknown): value is object {
+  return isPlainObject(value) || Array.isArray(value);
+}
+
+/** Breadth-first over plain objects and arrays, bounded; `skip` prunes a branch. */
+function walkContainers(start: unknown, visit: (value: object) => void, skip: (value: object) => boolean): void {
+  const queue: unknown[] = [start];
+  const seen = new Set<object>();
+  while (queue.length > 0 && seen.size < MAX_CLASSIFY_NODES) {
+    const value = queue.shift();
+    if (!isContainer(value) || seen.has(value) || skip(value)) continue;
+    seen.add(value);
+    visit(value);
+    for (const child of Object.values(value)) if (isContainer(child)) queue.push(child);
+  }
+}
+
 class Evaluator {
+  /** Objects and arrays the expression built itself: always writable. */
+  private readonly owned = new WeakSet<object>();
+  /** The request's mutable context dict and everything reached through it. */
+  private readonly contextObjects = new WeakSet<object>();
+  /** Host-provided values (namespaces, user snapshot, helpers): never writable. */
+  private readonly protectedObjects = new WeakSet<object>();
+
   constructor(
     private readonly scope: ExpressionScope,
     private readonly counter: StepCounter,
     private readonly state: HelperState,
-  ) {}
+  ) {
+    // The `context` global is the authentik "mutable dict". Globals that alias
+    // one of its entries (prompt_data, pending_user) belong to it too; every
+    // other global is host state. Protection is decided first and wins, so a
+    // host object an earlier policy parked inside the context stays read-only.
+    const root = scope.globals.context;
+    const aliases = new Set<unknown>(isContainer(root) ? Object.values(root) : []);
+    for (const value of Object.values(scope.globals)) {
+      if (value === root || aliases.has(value)) continue;
+      walkContainers(value, (item) => this.protectedObjects.add(item), (item) => item === root);
+    }
+    walkContainers(root, (item) => this.contextObjects.add(item), (item) => this.protectedObjects.has(item));
+  }
+
+  private own<T>(value: T): T {
+    if (isContainer(value) && !this.protectedObjects.has(value)) this.owned.add(value);
+    return value;
+  }
+
+  private assertWritable(target: unknown): void {
+    if (
+      !isContainer(target) || this.protectedObjects.has(target) || Object.isFrozen(target) ||
+      (!this.owned.has(target) && !this.contextObjects.has(target))
+    ) {
+      throw new Error("assignment is limited to locals, values the expression created, and the request context");
+    }
+  }
 
   async evaluate(node: Node, scope: Scope): Promise<unknown> {
     this.counter.tick();
@@ -528,7 +640,7 @@ class Evaluator {
       case "index": {
         const object = await this.evaluate(node.object, scope);
         const key = await this.evaluate(node.index, scope);
-        return this.readMember(object, String(key));
+        return this.readMember(object, boundedString(key));
       }
       case "call": {
         if (node.callee.kind === "member") {
@@ -545,7 +657,12 @@ class Evaluator {
         if (typeof helper !== "function") throw new Error(`${node.callee.name} is not callable`);
         const args: unknown[] = [];
         for (const argument of node.args) args.push(await this.evaluate(argument, scope));
-        return await helper(...args);
+        const result: unknown = await helper(...args);
+        // Array(n) and friends: a result is held to the same size bounds as
+        // anything the expression builds itself.
+        if (typeof result === "string" && result.length > MAX_STRING_LENGTH) throw tooLong();
+        if (Array.isArray(result) && result.length > MAX_ARRAY_LENGTH) throw tooManyElements();
+        return result;
       }
       case "unary": {
         const operand = await this.evaluate(node.operand, scope);
@@ -582,13 +699,16 @@ class Evaluator {
       }
       case "object": {
         const result: Record<string, unknown> = {};
-        for (const entry of node.entries) result[entry.key] = await this.evaluate(entry.value, scope);
-        return result;
+        for (const entry of node.entries) {
+          this.assertMember(entry.key);
+          result[entry.key] = await this.evaluate(entry.value, scope);
+        }
+        return this.own(result);
       }
       case "array": {
         const result: unknown[] = [];
         for (const element of node.elements) result.push(await this.evaluate(element, scope));
-        return result;
+        return this.own(result);
       }
       case "let": {
         scope.declare(node.name, node.value === null ? undefined : await this.evaluate(node.value, scope));
@@ -658,6 +778,11 @@ class Evaluator {
     }
     const value = (object as Record<string, unknown>)[property];
     if (typeof value === "function") throw new Error(`${property} is not callable on plain data`);
+    // Whatever hangs off the context dict is part of it (unless it is host
+    // state someone stored there).
+    if (isContainer(value) && this.contextObjects.has(object as object) && !this.protectedObjects.has(value)) {
+      this.contextObjects.add(value);
+    }
     return value;
   }
 
@@ -672,13 +797,25 @@ class Evaluator {
     }
     if (receiver === null || receiver === undefined) throw new Error("cannot call methods on null");
     const callOn = (host: object): unknown => {
-      const result = (host as unknown as Record<string, (...parameters: unknown[]) => unknown>)[method](
-        ...args.map((parameter) => (typeof parameter === "function" ? undefined
-          : typeof parameter === "object" && parameter !== null && !Array.isArray(parameter)
-            ? JSON.stringify(parameter) : parameter)),
-      );
+      const onString = typeof host === "string";
+      const parameters = args.map((parameter) => (typeof parameter === "function" ? undefined
+        : typeof parameter === "object" && parameter !== null && !Array.isArray(parameter)
+          ? boundedJson(parameter)
+          // String methods would turn an array argument into text themselves.
+          : onString && Array.isArray(parameter) ? boundedJoin(parameter) : parameter));
+      this.assertGrowth(host, method, parameters);
+      if (Array.isArray(host) && method === "join") {
+        return boundedJoin(host, parameters[0] === undefined ? "," : boundedString(parameters[0]));
+      }
+      const result = (host as unknown as Record<string, (...values: unknown[]) => unknown>)[method](...parameters);
       if (typeof result === "function" || (typeof result === "object" && result !== null && !Array.isArray(result))) {
         throw new Error(`${method} returned a non-primitive value`);
+      }
+      if (typeof result === "string" && result.length > MAX_STRING_LENGTH) throw tooLong();
+      if (Array.isArray(result)) {
+        if (result.length > MAX_ARRAY_LENGTH) throw tooManyElements();
+        // split/slice/concat hand back a fresh array the expression now owns.
+        if (result !== host && (method === "split" || method === "slice" || method === "concat")) this.own(result);
       }
       return result;
     };
@@ -693,17 +830,48 @@ class Evaluator {
     throw new Error("methods are allowed on strings, arrays and plain objects only");
   }
 
+  /**
+   * Refuse a call that would mutate host data or grow a value past the caps,
+   * before the host method allocates anything.
+   */
+  private assertGrowth(host: unknown, method: string, parameters: unknown[]): void {
+    if (Array.isArray(host)) {
+      if (method === "push" || method === "pop" || method === "shift" || method === "unshift") this.assertWritable(host);
+      const added = method === "push" || method === "unshift" ? parameters.length
+        : method === "concat" ? parameters.reduce<number>((sum, item) => sum + (Array.isArray(item) ? item.length : 1), 0)
+        : 0;
+      if (host.length + added > MAX_ARRAY_LENGTH) throw tooManyElements();
+      return;
+    }
+    if (typeof host !== "string") return;
+    const count = Number(parameters[0]);
+    if (method === "repeat" && Number.isFinite(count) && host.length * count > MAX_STRING_LENGTH) throw tooLong();
+    if ((method === "padStart" || method === "padEnd") && Number.isFinite(count) && count > MAX_STRING_LENGTH) throw tooLong();
+    if (method === "concat" || method === "replace") {
+      let total = parameters.reduce<number>((sum, item) => sum + (typeof item === "string" ? item.length : 16), host.length);
+      // Each `$&`-style pattern in a replacement can repeat the whole input.
+      const replacement = method === "replace" && typeof parameters[1] === "string" ? parameters[1] : "";
+      total += (replacement.split("$").length - 1) * host.length;
+      if (total > MAX_STRING_LENGTH) throw tooLong();
+    }
+  }
+
   private binary(op: string, left: unknown, right: unknown): unknown {
     switch (op) {
       case "+":
-        if (typeof left === "string" || typeof right === "string") return `${String(left === null ? "" : left)}${String(right === null ? "" : right)}`;
+        if (typeof left === "string" || typeof right === "string") {
+          const leftText = left === null ? "" : boundedString(left);
+          const rightText = right === null ? "" : boundedString(right);
+          if (leftText.length + rightText.length > MAX_STRING_LENGTH) throw tooLong();
+          return `${leftText}${rightText}`;
+        }
         return this.asNumber(left) + this.asNumber(right);
       case "-": return this.asNumber(left) - this.asNumber(right);
       case "*": return this.asNumber(left) * this.asNumber(right);
       case "/": return this.asNumber(left) / this.asNumber(right);
       case "%": return this.asNumber(left) % this.asNumber(right);
-      case "==": return left == right; // eslint-disable-line eqeqeq
-      case "!=": return left != right; // eslint-disable-line eqeqeq
+      case "==": return this.looseEquals(left, right);
+      case "!=": return !this.looseEquals(left, right);
       case "===": return left === right;
       case "!==": return left !== right;
       case "<":
@@ -719,6 +887,18 @@ class Evaluator {
           : this.asNumber(left) >= this.asNumber(right);
       default: throw new Error(`unsupported operator ${op}`);
     }
+  }
+
+  /**
+   * Loose equality against a primitive converts an array to text; do that
+   * conversion bounded. Two objects still compare by identity.
+   */
+  private looseEquals(left: unknown, right: unknown): boolean {
+    const objectLeft = typeof left === "object" && left !== null;
+    const objectRight = typeof right === "object" && right !== null;
+    if (objectLeft && objectRight) return left === right;
+    const primitive = (value: unknown) => (Array.isArray(value) ? boundedJoin(value) : value);
+    return primitive(left) == primitive(right); // eslint-disable-line eqeqeq
   }
 
   private asNumber(value: unknown): number {
@@ -751,7 +931,7 @@ class Evaluator {
     if (target.kind === "index") {
       const object = await this.evaluate(target.object, scope);
       const key = await this.evaluate(target.index, scope);
-      return this.readMember(object, String(key));
+      return this.readMember(object, boundedString(key));
     }
     throw new Error("invalid assignment target");
   }
@@ -759,10 +939,10 @@ class Evaluator {
   private async evaluateWrite(target: Node, value: unknown, scope: Scope): Promise<void> {
     if (target.kind === "ident") {
       if (!scope.assign(target.name, value)) {
+        // Helpers, namespaces and the request bindings are the host's; a
+        // policy may shadow none of them by assignment.
         if (Object.prototype.hasOwnProperty.call(this.scope.globals, target.name)) {
-          if (typeof this.scope.globals[target.name] === "function") throw new Error(`${target.name} is not assignable`);
-          this.scope.globals[target.name] = value;
-          return;
+          throw new Error(`${target.name} is read-only`);
         }
         scope.declare(target.name, value);
       }
@@ -770,8 +950,9 @@ class Evaluator {
     }
     if (target.kind === "member") {
       const object = await this.evaluate(target.object, scope);
-      if (!isPlainObject(object)) throw new Error("assignment is allowed on plain objects from the context only");
+      if (!isPlainObject(object)) throw new Error("assignment is allowed on plain objects only");
       this.assertMember(target.property);
+      this.assertWritable(object);
       (object as Record<string, unknown>)[target.property] = value;
       return;
     }
@@ -780,13 +961,16 @@ class Evaluator {
       const key = await this.evaluate(target.index, scope);
       if (Array.isArray(object)) {
         const index = Number(key);
-        if (!Number.isInteger(index) || index < 0 || index > 100_000) throw new Error("invalid array index");
+        if (!Number.isInteger(index) || index < 0 || index >= MAX_ARRAY_LENGTH) throw new Error("invalid array index");
+        this.assertWritable(object);
         object[index] = value;
         return;
       }
-      if (!isPlainObject(object)) throw new Error("assignment is allowed on plain objects from the context only");
-      this.assertMember(String(key));
-      (object as Record<string, unknown>)[String(key)] = value;
+      if (!isPlainObject(object)) throw new Error("assignment is allowed on plain objects only");
+      const property = boundedString(key);
+      this.assertMember(property);
+      this.assertWritable(object);
+      (object as Record<string, unknown>)[property] = value;
       return;
     }
     throw new Error("invalid assignment target");

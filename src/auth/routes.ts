@@ -7,9 +7,8 @@ import type { Env } from "../env";
 import { createAuth } from "./config";
 import { auditAuthRequest } from "../audit/auth-middleware";
 import { logoutScreenRedirect } from "./logout-pages";
-import { evaluateAppAccess, loadAppAccessPolicy } from "../access/policies";
+import { userMayUseOidcClient } from "../access/policies";
 import { insertAuditEvent } from "../audit/store";
-import { externalOrganizationAllows } from "../accounts/external-access";
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -122,19 +121,37 @@ async function checkRefreshEntitlement(request: Request, env: Env, resolvedUser:
       .bind(hash).first<{ userId: string; clientId: string }>();
     if (!row?.userId || !row.clientId) return invalid();
     resolvedUser(row.userId);
-    if (!(await externalOrganizationAllows(env, row.userId, `oidc:${row.clientId}`))) return invalid();
-    const policy = await loadAppAccessPolicy(env, `oidc:${row.clientId}`);
     // Refresh has no trustworthy session-bound MFA proof. We deliberately
     // enforce access only; MFA is checked at interactive authorization, not
     // re-proved on rotation (offline access can therefore outlive that proof).
-    if (policy && !(await evaluateAppAccess(env, policy, row.userId)).allowed) return invalid();
+    if (!(await userMayUseOidcClient(env, row.userId, row.clientId))) return invalid();
     return null;
   } catch {
     return invalid(); // Policy or token lookup failure must never permit issuance.
   }
 }
 
+/**
+ * The provider also accepts POST on the authorization endpoint and then reads
+ * the authorization parameters from the form body, while every gate in front
+ * of it (application access, location, grant records) reads the query string
+ * or the signed `oauth_query`. A body naming one client next to a signed query
+ * for another got a code for the first one past the second one's checks. Only
+ * GET is a valid authorization request here; consent and continue have their
+ * own endpoints.
+ */
+export function rejectNonGetAuthorize(request: Request): Response | null {
+  // A trailing slash reaches the same provider route.
+  if (new URL(request.url).pathname.replace(/\/+$/, "") !== "/api/auth/oauth2/authorize" || request.method === "GET") return null;
+  return Response.json(
+    { error: "invalid_request", error_description: "The authorization endpoint accepts GET only" },
+    { status: 405, headers: { Allow: "GET", "Cache-Control": "no-store" } },
+  );
+}
+
 authRoutes.all("/api/auth/*", async (context) => {
+  const notGet = rejectNonGetAuthorize(context.req.raw);
+  if (notGet) return notGet;
   const rejection = await enforceRefreshEntitlement(context.req.raw, context.env);
   if (rejection) return rejection;
   const response = await auditAuthRequest(await stripUntrustedOAuthQuery(context.req.raw), context.env);

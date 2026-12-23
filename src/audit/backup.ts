@@ -10,10 +10,20 @@
  * Restoration: each dated object is a UTF-8 JSON Lines stream; re-walking the
  * rows through verifyAuditEventChain against a restored table reproduces the
  * tamper evidence exactly. Manifest lines are checkpoints, not audit rows.
+ * The keyed checkpoints (src/audit/checkpoints.ts) live beside the rows under
+ * audit-checkpoints/, so the export can be checked against them without D1.
  */
 
 import type { Env } from "../env";
 import { auditContentHash } from "../audit/store";
+import {
+  AUDIT_CHECKPOINT_LATEST,
+  AUDIT_CHECKPOINT_PREFIX,
+  AuditRangeHasher,
+  auditChainKey,
+  checkpointChainProblem,
+  type AuditCheckpoint,
+} from "./checkpoints";
 import { eventContextFromRow } from "../policies/event-matcher";
 
 export const AUDIT_BACKUP_PREFIX = "audit-backup/";
@@ -127,6 +137,31 @@ export interface AuditRestoreVerification {
   firstProblem: string | null;
   manifest: "present" | "absent";
   lastLogPos: number;
+  /** Keyed checkpoints found in the bucket, and the last position whose range matched them. */
+  checkpoints: number;
+  checkpointsVerifiedThrough: number;
+}
+
+async function loadBucketCheckpoints(bucket: R2Bucket): Promise<{ checkpoints: AuditCheckpoint[]; latest: AuditCheckpoint | null; problem: string | null }> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: AUDIT_CHECKPOINT_PREFIX, cursor });
+    keys.push(...page.objects.map((object) => object.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const checkpoints: AuditCheckpoint[] = [];
+  let latest: AuditCheckpoint | null = null;
+  for (const key of keys.sort()) {
+    try {
+      const value = JSON.parse(await readObjectText(bucket, key)) as AuditCheckpoint;
+      if (key === AUDIT_CHECKPOINT_LATEST) latest = value;
+      else checkpoints.push(value);
+    } catch {
+      return { checkpoints, latest, problem: `checkpoint object ${key} is malformed` };
+    }
+  }
+  return { checkpoints, latest, problem: null };
 }
 
 /**
@@ -135,8 +170,19 @@ export interface AuditRestoreVerification {
  * after a restore drill or spot check.
  */
 export async function verifyAuditBackup(env: Env): Promise<AuditRestoreVerification> {
-  if (!env.AUDIT_BACKUP) return { rows: 0, verified: false, firstProblem: "AUDIT_BACKUP binding is not configured", manifest: "absent", lastLogPos: 0 };
+  if (!env.AUDIT_BACKUP) return { rows: 0, verified: false, firstProblem: "AUDIT_BACKUP binding is not configured", manifest: "absent", lastLogPos: 0, checkpoints: 0, checkpointsVerifiedThrough: 0 };
   const bucket = env.AUDIT_BACKUP;
+  // Without the key a rewritten export could carry recomputed content hashes;
+  // the checkpoints are what make a rewrite of sealed rows visible.
+  const sealed = await loadBucketCheckpoints(bucket);
+  let checkpointProblem = sealed.problem ?? await checkpointChainProblem(await auditChainKey(env), sealed.checkpoints);
+  const newest = sealed.checkpoints.at(-1);
+  if (checkpointProblem === null && sealed.latest && (!newest || newest.seq < sealed.latest.seq || (newest.seq === sealed.latest.seq && newest.mac !== sealed.latest.mac))) {
+    checkpointProblem = `checkpoint ${sealed.latest.seq} named as the latest is missing from the checkpoint objects`;
+  }
+  let checkpointIndex = 0;
+  let hasher: AuditRangeHasher | null = null;
+  let checkpointsVerifiedThrough = 0;
   const objects: Array<{ key: string }> = [];
   let cursor: string | undefined;
   do {
@@ -204,10 +250,30 @@ export async function verifyAuditBackup(env: Env): Promise<AuditRestoreVerificat
       if (row.log_pos !== previousPos + 1 && firstProblem === null) {
         firstProblem = `positions are not contiguous at ${row.log_pos} in ${object.key}`;
       }
+      const checkpoint = sealed.checkpoints[checkpointIndex];
+      if (checkpointProblem === null && checkpoint) {
+        if (row.log_pos === checkpoint.start_pos) hasher = new AuditRangeHasher();
+        if (hasher) {
+          hasher.add(row.log_pos, row.content_hash);
+          if (row.log_pos === checkpoint.end_pos) {
+            if ((await hasher.digest()) !== checkpoint.range_hash) {
+              checkpointProblem = `rows sealed by checkpoint ${checkpoint.seq} (log positions ${checkpoint.start_pos}-${checkpoint.end_pos}) were modified in the backup`;
+            } else {
+              checkpointsVerifiedThrough = checkpoint.end_pos;
+            }
+            hasher = null;
+            checkpointIndex += 1;
+          }
+        }
+      }
       previousPos = row.log_pos > previousPos ? row.log_pos : previousPos;
     }
     if (!lastWasManifest) allHaveManifest = false;
   }
   if (rows === 0) firstProblem ??= "backup contains no audit rows";
-  return { rows, verified: firstProblem === null, firstProblem, manifest: allHaveManifest ? "present" : "absent", lastLogPos: previousPos };
+  firstProblem ??= checkpointProblem;
+  return {
+    rows, verified: firstProblem === null, firstProblem, manifest: allHaveManifest ? "present" : "absent", lastLogPos: previousPos,
+    checkpoints: sealed.checkpoints.length, checkpointsVerifiedThrough,
+  };
 }

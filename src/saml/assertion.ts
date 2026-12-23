@@ -8,6 +8,7 @@
 
 import { escapeSamlAttribute, escapeSamlText, escapeSamlXml } from "./request-binding";
 import { pemCertificateDerBase64 } from "./certificates";
+import { autoSubmitScript, postPageNonce } from "./post-page";
 
 const ASSERTION_URN = "urn:oasis:names:tc:SAML:2.0:assertion";
 const PROTOCOL_URN = "urn:oasis:names:tc:SAML:2.0:protocol";
@@ -71,6 +72,8 @@ export interface SamlResponseParams {
 export interface IssuedSamlResponse {
   samlResponse: string;
   postPage: string;
+  /** The page's only script; the response CSP must allow exactly this nonce. */
+  scriptNonce: string;
 }
 
 function formatSamlInstant(date: Date): string {
@@ -197,7 +200,8 @@ export async function buildSignedSamlResponse(
     `<samlp:Status><samlp:StatusCode Value="${STATUS_SUCCESS}"/></samlp:Status>` +
     signedAssertion +
     `</samlp:Response>`;
-  return { samlResponse: encodeUtf8Base64(response), postPage: buildPostBindingPage(params, response) };
+  const scriptNonce = postPageNonce();
+  return { samlResponse: encodeUtf8Base64(response), postPage: buildPostBindingPage(params, response, scriptNonce), scriptNonce };
 }
 
 function encodeUtf8Base64(value: string): string {
@@ -206,7 +210,7 @@ function encodeUtf8Base64(value: string): string {
   return btoa(binary);
 }
 
-function buildPostBindingPage(params: SamlResponseParams, responseXml: string): string {
+function buildPostBindingPage(params: SamlResponseParams, responseXml: string, nonce: string): string {
   const acs = escapeSamlXml(params.acsUrl);
   const relay = params.relayState === null
     ? ""
@@ -215,11 +219,13 @@ function buildPostBindingPage(params: SamlResponseParams, responseXml: string): 
     "<!DOCTYPE html>",
     '<html lang="en"><head><meta charset="utf-8"/>',
     '<title>Continue to your application</title>',
-    "</head><body onload=\"document.forms[0].submit()\">",
+    "</head><body>",
     `<form method="post" action="${acs}">`,
     `<input type="hidden" name="SAMLResponse" value="${encodeUtf8Base64(responseXml)}"/>`,
     relay,
     "<noscript><button type=\"submit\">Continue</button></noscript>",
-    "</form></body></html>",
+    "</form>",
+    autoSubmitScript(nonce),
+    "</body></html>",
   ].join("");
 }

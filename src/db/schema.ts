@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { ensureExternalAccountTables } from "../accounts/external-access";
 import { ensureAccountDisplayNames } from "../accounts/schema";
+import { ensureAccountLifecycleGuards } from "./account-lifecycle";
 
 export async function ensureApplicationTables(env: Env): Promise<void> {
   // Some isolated callers initialise application tables without Better Auth.
@@ -895,6 +896,13 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS app_temporal_grants_user_idx ON app_temporal_grants (user_id, subject)",
   ).run();
+  // When a revoked or expired grant's OIDC tokens and consent were dropped;
+  // the scheduled cleanup handles expiry once per grant.
+  try {
+    await env.DB.prepare("ALTER TABLE app_temporal_grants ADD COLUMN access_withdrawn_at TEXT").run();
+  } catch {
+    // Column already present.
+  }
   // Independent audit backup watermark (docs/security/audit-backup.md): the
   // contiguous log position already exported to the R2 object store.
   await env.DB.prepare(
@@ -903,6 +911,24 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       log_pos INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     )`,
+  ).run();
+  // Keyed audit checkpoints (src/audit/checkpoints.ts): an HMAC over each
+  // sealed range of finalized rows, chained to the previous checkpoint. The
+  // seq primary key keeps two sealers from forking the chain.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS audit_checkpoints (
+      seq INTEGER PRIMARY KEY NOT NULL,
+      start_pos INTEGER NOT NULL,
+      end_pos INTEGER NOT NULL,
+      range_hash TEXT NOT NULL,
+      prev_mac TEXT,
+      created_at TEXT NOT NULL,
+      mac TEXT NOT NULL
+    )`,
+  ).run();
+  // The abandoned-event sweep reads only still-open rows.
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS audit_events_started_idx ON audit_events (occurred_at) WHERE outcome = 'started'",
   ).run();
   // Admin-issued one-time account recovery tokens (docs/security/account-lockdown.md):
   // only the HMAC digest of the token is stored; redemption resets the password
@@ -1172,6 +1198,13 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS location_proofs_ip_idx ON location_proofs (client_ip, created_at)",
   ).run();
+  // A proof minted inside a signed-in session belongs to that account only
+  // (added in place for existing databases).
+  try {
+    await env.DB.prepare("ALTER TABLE location_proofs ADD COLUMN user_id TEXT").run();
+  } catch {
+    // Column already present.
+  }
   // How e-mail and SMS leave this system, chosen by an administrator. Secrets
   // are sealed; this row replaces the matching deployment variables.
   await env.DB.prepare(
@@ -1219,4 +1252,6 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     group_id TEXT NOT NULL REFERENCES directory_groups(id) ON DELETE CASCADE,
     PRIMARY KEY(entitlement_id, group_id)
   )`).run();
+  // Last: the ban triggers name tables created above.
+  await ensureAccountLifecycleGuards(env);
 }

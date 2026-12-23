@@ -6,7 +6,8 @@
  * SAML 2.0 response builder, using the shared identity-provider signing pair.
  */
 
-import { escapeSamlAttribute, escapeSamlText } from "../saml/request-binding";
+import { escapeSamlAttribute, escapeSamlText, escapeSamlXml } from "../saml/request-binding";
+import { autoSubmitScript, postPageNonce } from "../saml/post-page";
 import { pemCertificateDerBase64 } from "../saml/certificates";
 
 const SAML11_URN = "urn:oasis:names:tc:SAML:1.0:assertion";
@@ -90,7 +91,7 @@ function buildAttributeStatement(release: NonNullable<WsfedSignInParams["attribu
  * assertion carries the enveloped signature over the assertion minus the
  * Signature element, exactly like the SAML 2.0 builder.
  */
-export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise<{ wresult: string; postPage: string }> {
+export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise<{ wresult: string; postPage: string; scriptNonce: string }> {
   const now = params.now ?? new Date();
   const issueInstant = formatSaml11Instant(now);
   const notBefore = formatSaml11Instant(new Date(now.getTime() - 30_000));
@@ -167,26 +168,30 @@ export async function buildWsfedSignInResult(params: WsfedSignInParams): Promise
     `<t:KeyType>${BEARER_KEY_URN}</t:KeyType>` +
     `</t:RequestSecurityTokenResponse>`;
 
-  return { wresult, postPage: buildSignInPostPage(params, wresult) };
+  const scriptNonce = postPageNonce();
+  return { wresult, postPage: buildSignInPostPage(params, wresult, scriptNonce), scriptNonce };
 }
 
-function buildSignInPostPage(params: WsfedSignInParams, wresult: string): string {
+function buildSignInPostPage(params: WsfedSignInParams, wresult: string, nonce: string): string {
   const encoded = new TextEncoder().encode(wresult);
   let wresultBinary = "";
   for (const byte of encoded) wresultBinary += String.fromCharCode(byte);
   const base64Wresult = btoa(wresultBinary);
-  const reply = escapeSamlText(params.replyUrl);
+  // HTML attribute context: quotes must be escaped too (wctx is caller-chosen).
+  const reply = escapeSamlXml(params.replyUrl);
   const ctx = params.wctx === null
     ? ""
-    : `<input type="hidden" name="wctx" value="${escapeSamlText(params.wctx)}"/>`;
+    : `<input type="hidden" name="wctx" value="${escapeSamlXml(params.wctx)}"/>`;
   return [
     "<!DOCTYPE html>",
     '<html lang="en"><head><meta charset="utf-8"/><title>Continue to your application</title>',
-    "</head><body onload=\"document.forms[0].submit()\">",
+    "</head><body>",
     `<form method="post" action="${reply}">`,
-    `<input type="hidden" name="wresult" value="${escapeSamlText(base64Wresult)}"/>`,
+    `<input type="hidden" name="wresult" value="${escapeSamlXml(base64Wresult)}"/>`,
     ctx,
     "<noscript><button type=\"submit\">Continue</button></noscript>",
-    "</form></body></html>",
+    "</form>",
+    autoSubmitScript(nonce),
+    "</body></html>",
   ].join("");
 }

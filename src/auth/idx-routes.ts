@@ -78,8 +78,10 @@ const OUTCOME_MESSAGES = {
   link_sent: "계정이 있다면 비밀번호를 설정할 수 있는 링크를 메일로 보냈어요. 메일함을 확인하세요.",
   link_unavailable: "지금은 링크를 보낼 수 없어요. 잠시 후 다시 시도하세요.",
   location_denied: "허용된 장소 밖에서는 로그인할 수 없어요. 지정된 장소 근처에서 다시 시도하세요.",
-  location_outside: "지금 위치는 허용된 장소 근처가 아니에요.",
-  location_inaccurate: "위치가 충분히 정확하지 않아요. 위치 서비스를 켜고 다시 시도하세요.",
+  // One sentence for "outside" and "inaccurate": telling them apart lets a
+  // caller search coordinates until the policy answers yes.
+  location_outside: "지금 위치를 확인하지 못했어요. 지정된 장소 근처에서 위치 서비스를 켜고 다시 시도하세요.",
+  location_inaccurate: "지금 위치를 확인하지 못했어요. 지정된 장소 근처에서 위치 서비스를 켜고 다시 시도하세요.",
   location_blocked: "브라우저가 위치 공유를 막았어요. 주소창에서 위치 권한을 허용한 뒤 다시 시도하세요.",
 } as const;
 
@@ -630,7 +632,14 @@ idxRoutes.post("/idp/idx/request-link", async (context) => {
         const locked = await db.prepare(
           "SELECT 1 AS present FROM account_lockdowns WHERE user_id = ? AND lifted_at IS NULL LIMIT 1",
         ).bind(account.id).first<{ present: number }>().catch(() => null);
-        if (!locked && await linkRequestBudget(db, account.id) && transactionEmailAvailable(context.env)) {
+        // An address a provisioning system wrote and nobody confirmed is not a
+        // place to send a password link: whoever controls the provisioning
+        // token would otherwise own the account. An administrator's link
+        // re-confirms it. Unreadable state counts as unconfirmed.
+        const unconfirmed = await db.prepare(
+          "SELECT 1 AS present FROM unconfirmed_email_changes WHERE user_id = ? LIMIT 1",
+        ).bind(account.id).first<{ present: number }>().catch(() => ({ present: 1 }));
+        if (!locked && !unconfirmed && await linkRequestBudget(db, account.id) && transactionEmailAvailable(context.env)) {
           const link = await issueActivationLink({ env: context.env, userId: account.id, actorUserId: account.id, deliveredTo: account.email });
           await sendTransactionEmail(context.env, {
             to: account.email,

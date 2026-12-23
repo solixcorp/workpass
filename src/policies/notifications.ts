@@ -10,6 +10,9 @@ import type { Env } from "../env";
 import type { AuditEvent } from "../audit/store";
 import type { EventProjection, PolicyEvaluationContext } from "./types";
 import { eventContextFromRow } from "./event-matcher";
+import { MAX_NOTIFICATION_DEPTH, notificationDepth } from "./event-depth";
+import { assertOutboundHttpsUrl, outboundHttpsUrlProblem } from "../delivery/outbound";
+import { isMailAddress } from "../mail/address";
 
 import { evaluateBoundPolicies } from "./engine";
 
@@ -27,13 +30,15 @@ export function validateTransports(raw: unknown): NotificationTransport[] {
     if (typeof entry !== "object" || entry === null) throw new Error("each transport must be an object");
     const record = entry as Record<string, unknown>;
     if (record.kind === "webhook") {
-      if (typeof record.url !== "string" || !/^https:\/\//.test(record.url)) {
+      if (typeof record.url !== "string" || record.url.length > 2048 || !/^https:\/\//.test(record.url)) {
         throw new Error("webhook transports need an https URL");
       }
+      const problem = outboundHttpsUrlProblem(record.url);
+      if (problem) throw new Error(`webhook transports need a public https URL (${problem})`);
       return { kind: "webhook", url: record.url } satisfies NotificationTransportWebhook;
     }
     if (record.kind === "email") {
-      if (typeof record.to !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.to)) {
+      if (!isMailAddress(record.to)) {
         throw new Error("email transports need a recipient address");
       }
       return { kind: "email", to: record.to } satisfies NotificationTransportEmail;
@@ -55,6 +60,9 @@ interface AuditRowEvent {
  * from insertAuditEvent's deferred hook; failures are never fatal there.
  */
 export async function enqueueEventNotifications(env: Env, event: AuditRowEvent): Promise<number> {
+  // An event a rule's own policy created (ak_create_event) does not evaluate
+  // the rules again; otherwise one rule could feed itself without end.
+  if (notificationDepth(event.event_context) >= MAX_NOTIFICATION_DEPTH) return 0;
   const rules = await env.DB.prepare(
     "SELECT id FROM notification_rules WHERE enabled = 1 LIMIT 100",
   ).all<{ id: string }>();
@@ -162,8 +170,12 @@ export async function dispatchPendingEventNotifications(env: Env, nowMs = Date.n
     for (const transport of transports) {
       try {
         if (transport.kind === "webhook") {
+          // Rules stored before the destination check existed are judged
+          // here too; a redirect counts as a failed attempt, not a new target.
+          assertOutboundHttpsUrl(transport.url, "The webhook URL");
           const response = await fetch(transport.url, {
             method: "POST",
+            redirect: "manual",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               kind: "policy.event",

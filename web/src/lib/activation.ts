@@ -1,5 +1,6 @@
 import { getOpaqueConfig, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from '@cloudflare/opaque-ts'
 import { ApiError, apiFetch } from '@/lib/api'
+import { PASSWORD_REFUSAL, policyProblem, strengthProblem } from '@/lib/password-policy'
 
 const config = getOpaqueConfig(OpaqueID.OPAQUE_P256)
 
@@ -22,6 +23,9 @@ export type PasswordRules = {
   minSymbol: number
   symbolSet: string
   checkHibp: boolean
+  /** Optional until every server sends them; absent means the strength rule is off. */
+  checkStrength?: boolean
+  minScore?: number
 }
 
 /** The whole activation screen, defined by the server. */
@@ -80,14 +84,38 @@ export function passwordRequirementChecks(password: string, rules: PasswordRules
  */
 export function checkPassword(password: string, ui: ActivationUi): string | null {
   const failed = passwordRequirementChecks(password, ui.rules).find((check) => !check.satisfied)
-  return failed ? ui.messages[failed.key] : null
+  return failed ? ui.messages[failed.key] : strengthProblem(password, ui.rules)
 }
 
-export type ActivationResult = 'ok' | 'invalid_link' | 'rate_limited' | 'unavailable'
+/**
+ * Every rule, including the breached-password check, which needs a network
+ * round trip; the activation link authorizes the range lookup.
+ */
+export async function checkActivationPassword(token: string, password: string, ui: ActivationUi): Promise<string | null> {
+  return checkPassword(password, ui) ?? (await policyProblem(password, ui.rules, { 'X-Activation-Token': token }))
+}
 
-/** OPAQUE registration for an activation link; the password never leaves the browser. */
-export async function activateAccount(token: string, password: string): Promise<ActivationResult> {
+export type ActivationResult = 'ok' | 'invalid_link' | 'rate_limited' | 'unavailable' | 'breached' | 'weak'
+
+/** Korean text for the refusals only this step can produce. */
+export const ACTIVATION_REFUSAL: Record<'breached' | 'weak', string> = {
+  breached: PASSWORD_REFUSAL.breached,
+  weak: PASSWORD_REFUSAL.weak,
+}
+
+/**
+ * OPAQUE registration for an activation link; the password never leaves the browser.
+ * The strength and breach rules are enforced here as well as on the form, so
+ * no caller can register a password the policy refuses. Without `rules` they
+ * are read again from the link.
+ */
+export async function activateAccount(token: string, password: string, rules?: PasswordRules): Promise<ActivationResult> {
   try {
+    const effective = rules ?? (await inspectActivation(token)).ui.rules
+    const problem = await policyProblem(password, effective, { 'X-Activation-Token': token })
+    if (problem === PASSWORD_REFUSAL.breached) return 'breached'
+    if (problem === PASSWORD_REFUSAL.weak) return 'weak'
+    if (problem) return 'unavailable'
     const client = new OpaqueClient(config, ScryptMemHardFn)
     const request = await client.registerInit(password)
     if (request instanceof Error) return 'unavailable'

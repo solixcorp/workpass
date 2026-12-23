@@ -49,19 +49,23 @@ describe("ciba request store", () => {
     expect(await decideCibaRequest(e, await sha256Hex(denied.authReqId), "u1", true, "sess-1")).toBe(false);
   });
 
-  test("caps pending requests per user and frees the slot after a decision", async () => {
+  test("caps pending requests per (client, user) and frees the slot after a decision", async () => {
     const e = await env();
     for (let index = 0; index < 5; index += 1) {
-      await createCibaRequest(e, { clientId: `cli-${index}`, userId: "u1", scopes: ["openid"], bindingMessage: "" });
+      await createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
     }
-    await expect(createCibaRequest(e, { clientId: "cli-x", userId: "u1", scopes: ["openid"], bindingMessage: "" }))
+    await expect(createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" }))
       .rejects.toThrow("user_cap_reached");
-    const other = await createCibaRequest(e, { clientId: "cli-x", userId: "u2", scopes: ["openid"], bindingMessage: "" });
+    // One client filling its quota does not lock the user out of other apps.
+    const elsewhere = await createCibaRequest(e, { clientId: "cli-x", userId: "u1", scopes: ["openid"], bindingMessage: "" });
+    expect(await listPendingCibaRequests(e, "u1")).toHaveLength(6);
+    expect(await decideCibaRequest(e, await sha256Hex(elsewhere.authReqId), "u1", true, "sess-1")).toBe(true);
+    const other = await createCibaRequest(e, { clientId: "cli-1", userId: "u2", scopes: ["openid"], bindingMessage: "" });
     expect(await decideCibaRequest(e, await sha256Hex(other.authReqId), "u2", true, "sess-2")).toBe(true);
-    // Denying one frees u1's slot.
+    // Denying one frees u1's slot with cli-1.
     const first = (await listPendingCibaRequests(e, "u1"))[0]!;
     expect(await decideCibaRequest(e, first.id, "u1", false, "sess-1")).toBe(true);
-    await expect(createCibaRequest(e, { clientId: "cli-x", userId: "u1", scopes: ["openid"], bindingMessage: "" }))
+    await expect(createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" }))
       .resolves.toBeDefined();
   });
 
@@ -78,10 +82,10 @@ describe("ciba request store", () => {
     expect(remaining?.c).toBe(0);
   });
 
-  test("concurrent issuance atomically caps one user across clients", async () => {
+  test("concurrent issuance atomically caps one user per client", async () => {
     const e = await env();
-    const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => createCibaRequest(e, {
-      clientId: `cli-${i}`, userId: "u1", scopes: ["openid"], bindingMessage: "",
+    const results = await Promise.allSettled(Array.from({ length: 10 }, () => createCibaRequest(e, {
+      clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "",
     })));
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(5);
     expect(results.filter((r) => r.status === "rejected")).toHaveLength(5);

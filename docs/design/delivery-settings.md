@@ -32,4 +32,19 @@ are added as one function in `sendSms` and one entry in `src/delivery/catalog.ts
   `secretsSet`, whether it can send; the provider catalog with field definitions; `canStoreSecrets`.
 - `PUT /api/admin/delivery/:kind` `{ provider, values, secrets }`; `DELETE /api/admin/delivery/:kind`.
 - `POST /api/admin/delivery/:kind/test` `{ to }` sends one real message with what is saved and returns
-  `{ ok }` or `{ ok: false, error }`; stored secrets are masked out of the error text.
+  `{ ok }` or `{ ok: false, error }`. The error is a fixed sentence with at most the provider's status
+  (HTTP or SMTP reply) code; the provider's own text only goes to the Worker log, with stored secrets
+  masked.
+
+## Outbound destinations
+
+`src/delivery/outbound.ts` decides where delivery may connect. The SMTP host, the SES endpoint, the SMS
+webhook and notification-rule webhooks must be public: HTTP endpoints are `https` only, and literal
+loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10), CGNAT
+(100.64/10), unspecified, multicast/reserved and IPv4-mapped addresses are refused, as are `localhost`,
+single-label names and the `.localhost`, `.local`, `.internal`, `.lan`, `.home.arpa`, `.intranet`, `.corp`
+suffixes. SMTP ports are limited to 25, 465, 587 and 2525. The console checks on save, and the senders
+check again on every send because deployment variables never pass the console; webhook fetches use
+`redirect: "manual"`, so a redirect is a failed attempt. There is no loopback exception: a local SES or
+SMTP mock is reached through a public test name, not `localhost`. The development mailbox webhooks
+(`INVITATION_EMAIL_WEBHOOK_URL`, `MFA_OTP_EMAIL_WEBHOOK_URL`) are deployment-only and are not checked.

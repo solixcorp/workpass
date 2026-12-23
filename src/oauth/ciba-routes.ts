@@ -17,7 +17,9 @@ import {
   createCibaRequest, decideCibaRequest, listPendingCibaRequests,
   normalizeBindingMessage, CIBA_REQUEST_TTL_SECONDS,
 } from "./ciba";
-import { clientAllowsGrant, loadRegisteredClient, matchesStoredClientSecret } from "./client-registry";
+import { authenticateClientSecret, clientAllowsGrant, loadRegisteredClient, readClientCredentials } from "./client-registry";
+import { clientAddress, consumeBudget, firstRefusal, type Budget } from "./rate-limit";
+import { userMayUseOidcClient } from "../access/policies";
 
 type FormBody = Record<string, string | File>;
 
@@ -46,69 +48,49 @@ function cibaError(context: Context<{ Bindings: Env }>, status: ContentfulStatus
   return context.json(description ? { error, error_description: description } : { error }, status, FORM_HEADERS);
 }
 
-interface ClientCredentials {
-  clientId: string;
-  secret: string | undefined;
-  /** Which channel the credentials arrived on: "basic" or "post". */
-  method: "client_secret_basic" | "client_secret_post";
-}
+/** Requests per client address, client, user, and (client, user) in one window. */
+const CIBA_WINDOW_SECONDS = 600;
+const CIBA_LIMIT_PER_ADDRESS = 120;
+const CIBA_LIMIT_PER_CLIENT = 120;
+const CIBA_LIMIT_PER_USER = 20;
+const CIBA_LIMIT_PER_CLIENT_USER = 10;
 
-/** client_secret_basic / client_secret_post extraction (§8). Only these two
- * confidential channels are honored; the registered method must match, mirroring
- * the provider's token-endpoint behavior. */
-async function extractClientCredentials(context: Context<{ Bindings: Env }>): Promise<ClientCredentials> {
-  const header = context.req.header("authorization") ?? "";
-  if (header.startsWith("Basic ")) {
-    const decoded = atob(header.slice(6).trim());
-    const separator = decoded.indexOf(":");
-    if (separator > 0) {
-      return { clientId: decodeURIComponent(decoded.slice(0, separator).replaceAll("%20", " ")), secret: decodeURIComponent(decoded.slice(separator + 1).replaceAll("%20", " ")), method: "client_secret_basic" };
-    }
-    return { clientId: "", secret: undefined, method: "client_secret_basic" };
-  }
-  const form = await formBody(context);
-  if (typeof form.client_id === "string") {
-    return {
-      clientId: form.client_id,
-      secret: typeof form.client_secret === "string" ? form.client_secret : undefined,
-      method: form.client_secret !== undefined ? "client_secret_post" : "client_secret_basic",
-    };
-  }
-  return { clientId: "", secret: undefined, method: "client_secret_post" };
+/** The name a user knows the client by: its application, else its registration. */
+async function applicationName(env: Env, clientId: string, fallback: string): Promise<string> {
+  const row = await env.DB.prepare(
+    "SELECT name FROM applications WHERE protocol = 'oidc' AND binding = ? ORDER BY slug LIMIT 1",
+  ).bind(clientId).first<{ name: string }>();
+  return row?.name ?? fallback;
 }
 
 /** OpenID CIBA Core §7.1 backchannel authentication endpoint. */
 cibaRoutes.post("/api/auth/oauth2/bc-authorize", async (context) => {
   const env = context.env;
   if (!enabled(env)) return context.notFound();
-  const credentials = await extractClientCredentials(context);
+  const path = "/api/auth/oauth2/bc-authorize";
+  // Before client authentication, so failed attempts cannot flood the audit log.
+  const addressBudget = await withinBudget(context, `ciba:address:${clientAddress(context.req.raw)}`, CIBA_LIMIT_PER_ADDRESS, null);
+  if (addressBudget) return addressBudget;
+  const form = await formBody(context);
+  // client_secret_basic / client_secret_post only, matching the registration
+  // like the token endpoint; a header that does not decode is invalid_client.
+  const credentials = readClientCredentials(context.req.header("authorization"), form);
   if (!credentials.clientId || credentials.clientId.length > 200) {
     return cibaError(context, 401, "invalid_client");
   }
   const client = await loadRegisteredClient(env, credentials.clientId);
   if (!client || client.disabled) return cibaError(context, 401, "invalid_client");
   // CIBA clients are confidential; public clients are not a CIBA surface.
-  // Assertion methods (private_key_jwt…) are not honored at this endpoint yet.
-  if (client.tokenEndpointAuthMethod === "none" || !client.clientSecretHash) {
-    return cibaError(context, 401, "invalid_client");
-  }
-  if (client.tokenEndpointAuthMethod !== null &&
-      client.tokenEndpointAuthMethod !== "client_secret_basic" &&
-      client.tokenEndpointAuthMethod !== "client_secret_post") {
-    return cibaError(context, 401, "invalid_client");
-  }
-  const secretMatches = await matchesStoredClientSecret(credentials.secret ?? "", client.clientSecretHash);
-  // The credential channel must match the registration, like the token endpoint.
-  if (!credentials.secret || !secretMatches || credentials.method !== client.tokenEndpointAuthMethod) {
+  if (client.tokenEndpointAuthMethod === "none" || !(await authenticateClientSecret(client, credentials))) {
     await audit(env, { actor_user_id: null, target_user_id: null,
-      event_type: "authentication.ciba.client_auth_failed", outcome: "failure",
-      request_path: "/api/auth/oauth2/bc-authorize" });
+      event_type: "authentication.ciba.client_auth_failed", outcome: "failure", request_path: path });
     return cibaError(context, 401, "invalid_client");
   }
   if (!clientAllowsGrant(client.grantTypes, "urn:openid:params:grant-type:ciba")) {
     return cibaError(context, 403, "unauthorized_client");
   }
-  const form = await formBody(context);
+  const clientBudget = await withinBudget(context, `ciba:client:${client.clientId}`, CIBA_LIMIT_PER_CLIENT, null);
+  if (clientBudget) return clientBudget;
   const loginHint = typeof form.login_hint === "string" ? form.login_hint.trim() : "";
   const scope = typeof form.scope === "string" ? form.scope : "";
   if (!loginHint || loginHint.length > 256 || !scope) {
@@ -123,15 +105,27 @@ cibaRoutes.post("/api/auth/oauth2/bc-authorize", async (context) => {
     `SELECT id, banned FROM "user" WHERE email = ? OR username = ? ORDER BY (email = ?) DESC LIMIT 2`,
   ).bind(loginHint, loginHint, loginHint).all<{ id: string; banned: number | null }>();
   const user = users.results.length === 1 ? users.results[0] : null;
-  // Fail closed: an ambiguous or banned identity never starts a request.
-  if (!user || (user.banned !== 0 && user.banned !== null)) {
+  // Fail closed, and answer alike: an ambiguous, unknown, banned or
+  // unassigned identity never starts a request (or an email), and the client
+  // cannot tell which of these it was.
+  let allowed = false;
+  if (user && (user.banned === 0 || user.banned === null)) {
+    try {
+      allowed = await userMayUseOidcClient(env, user.id, client.clientId, { requireRegistration: true });
+    } catch {
+      return cibaError(context, 503, "temporarily_unavailable", "Authorization policy unavailable");
+    }
+  }
+  if (!user || !allowed) {
     await audit(env, { actor_user_id: null, target_user_id: null,
-      event_type: "authentication.ciba.unknown_or_banned_user", outcome: "failure",
-      request_path: "/api/auth/oauth2/bc-authorize" });
+      event_type: "authentication.ciba.unknown_or_banned_user", outcome: "failure", request_path: path });
     return cibaError(context, 400, "unknown_user_id");
   }
+  const userBudget = await withinBudget(context, `ciba:user:${user.id}`, CIBA_LIMIT_PER_USER, user.id)
+    ?? await withinBudget(context, `ciba:client-user:${client.clientId}:${user.id}`, CIBA_LIMIT_PER_CLIENT_USER, user.id);
+  if (userBudget) return userBudget;
   const issuance = await createCibaRequest(env, {
-    clientId: credentials.clientId, userId: user.id, scopes: requestedScopes, bindingMessage,
+    clientId: client.clientId, userId: user.id, scopes: requestedScopes, bindingMessage,
   }).catch(() => null);
   if (!issuance) return cibaError(context, 429, "invalid_request", "Too many pending approval requests");
   // Notification is best-effort: email carries the pointer, the /ciba page
@@ -141,10 +135,20 @@ cibaRoutes.post("/api/auth/oauth2/bc-authorize", async (context) => {
       const emailRow = await env.DB.prepare('SELECT email FROM "user" WHERE id = ?').bind(user.id)
         .first<{ email: string }>();
       if (emailRow) {
+        const name = normalizeBindingMessage(await applicationName(env, client.clientId, client.name));
+        const lines = [
+          `${name} 앱이 내 계정으로 로그인하도록 승인을 요청했어요.`,
+          ...(bindingMessage
+            ? ["", "앱이 보낸 확인 문구예요. 앱이 직접 적은 내용이니, 기기나 앱 화면에 같은 문구가 보이는지 확인하세요.", `  「${bindingMessage}」`]
+            : []),
+          "",
+          `${Math.round(CIBA_REQUEST_TTL_SECONDS / 60)}분 안에 ${new URL(env.AUTH_BASE_URL).origin}/ciba 에서 승인하거나 거절하세요.`,
+          "내가 요청하지 않았다면 거절하세요.",
+        ];
         await sendTransactionEmail(env, {
           to: emailRow.email,
-          subject: "Application access request",
-          text: `An application requested access${bindingMessage ? `: "${bindingMessage}"` : ""}. Review it at ${new URL(env.AUTH_BASE_URL).origin}/ciba within ${Math.round(CIBA_REQUEST_TTL_SECONDS / 60)} minutes.`,
+          subject: `${name} 로그인 승인 요청`,
+          text: lines.join("\n"),
         });
       }
     } catch (error) {
@@ -152,11 +156,30 @@ cibaRoutes.post("/api/auth/oauth2/bc-authorize", async (context) => {
     }
   }
   await audit(env, { actor_user_id: user.id, target_user_id: user.id,
-    event_type: "authentication.ciba.request_created", outcome: "success",
-    request_path: "/api/auth/oauth2/bc-authorize" });
+    event_type: "authentication.ciba.request_created", outcome: "success", request_path: path });
   return context.json({ auth_req_id: issuance.authReqId, expires_in: issuance.expiresInSeconds,
     interval: issuance.intervalSeconds }, 200, FORM_HEADERS);
 });
+
+/**
+ * Count one request; answer 429 past the limit (503 when the counter cannot
+ * be read). Only the first refusal in a window is audited.
+ */
+async function withinBudget(context: Context<{ Bindings: Env }>, key: string, limit: number, userId: string | null): Promise<Response | null> {
+  let budget: Budget;
+  try {
+    budget = await consumeBudget(context.env, key, limit, CIBA_WINDOW_SECONDS);
+  } catch {
+    return cibaError(context, 503, "temporarily_unavailable");
+  }
+  if (budget.allowed) return null;
+  if (firstRefusal(budget, limit)) {
+    await audit(context.env, { actor_user_id: userId, target_user_id: userId,
+      event_type: "authentication.ciba.rate_limited", outcome: "failure", request_path: "/api/auth/oauth2/bc-authorize" });
+  }
+  return context.json({ error: "slow_down", error_description: "Too many requests" }, 429,
+    { ...FORM_HEADERS, "Retry-After": String(budget.retryAfterSeconds) });
+}
 
 /** The signed-in user's pending requests, for the approval page. */
 cibaRoutes.get("/api/ciba/pending", async (context) => {
@@ -165,11 +188,12 @@ cibaRoutes.get("/api/ciba/pending", async (context) => {
   const session = await createAuth(env).api.getSession({ headers: context.req.raw.headers });
   if (!session) return cibaError(context, 401, "invalid_request", "Sign in through your organization's portal first");
   const pending = await listPendingCibaRequests(env, session.user.id);
-  const clients = await Promise.all(pending.map((request) => loadRegisteredClient(env, request.clientId)));
+  const names = await Promise.all(pending.map(async (request) =>
+    applicationName(env, request.clientId, (await loadRegisteredClient(env, request.clientId))?.name ?? request.clientId)));
   return context.json({
     requests: pending.map((request, index) => ({
       id: request.id,
-      clientName: clients[index]?.name ?? request.clientId,
+      clientName: names[index],
       scopes: request.scopes,
       bindingMessage: request.bindingMessage || null,
       expiresAt: request.expiresAt,

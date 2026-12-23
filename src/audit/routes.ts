@@ -52,7 +52,13 @@ auditRoutes.use("/audit-events", async (context, next) => {
 auditRoutes.get("/audit-events/verify", async (context) => {
   const adminSession = await requireAdministrator(context);
   if (adminSession instanceof Response) return adminSession;
-  const verification = await verifyAuditEventChain(context.env);
+  // A log too large for one request is walked in passes: each incomplete pass
+  // returns nextAfter, and only a complete pass reports verified.
+  const after = context.req.query("after");
+  if (after !== undefined && !/^[0-9]{1,15}$/.test(after)) {
+    return context.json({ error: "after must be a non-negative integer log position" }, 400);
+  }
+  const verification = await verifyAuditEventChain(context.env, { after: after === undefined ? 0 : Number(after) });
   return context.json({ verification });
 });
 

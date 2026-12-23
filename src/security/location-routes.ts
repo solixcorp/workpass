@@ -5,9 +5,12 @@ import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
 import { requireAdministrator } from "./authorization";
 import {
-  evaluateLocation, listPlaces, loadLocationPolicy, networkPoint, parsePlaceIds, proofCookie, recordLocationProof, saveLocationPolicy,
+  evaluateLocation, listPlaces, loadLocationPolicy, networkPoint, parsePlaceIds, proofClientIp, proofCookie, recordLocationProof, saveLocationPolicy,
+  PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS,
   type LocationMode, type LocationPolicy, type LocationSignal,
 } from "./location-policy";
+import { consumeBudget } from "./rate-budget";
+import { createAuth } from "../auth/config";
 
 export const locationAdminRoutes = new Hono<{ Bindings: Env }>();
 export const locationPublicRoutes = new Hono<{ Bindings: Env }>();
@@ -215,19 +218,35 @@ locationPublicRoutes.get("/api/location/status", async (context) => {
   return context.json({ enforced: policy.mode === "enforce", satisfied: verdict.pass, canShareLocation: policy.signal !== "network" });
 });
 
-/** The browser reports where it is; inside a place, it gets a short-lived cookie that says so. */
+/**
+ * The browser reports where it is; inside a place, it gets a short-lived
+ * cookie that says so. Every attempt counts against the caller's address (and
+ * account, when signed in) before anything is evaluated, and every refusal
+ * looks the same, so the endpoint is a slow and blunt oracle for where the
+ * places are. A proof minted in a session is bound to that account.
+ */
 locationPublicRoutes.post("/api/location/proof", async (context) => {
   context.header("Cache-Control", "no-store");
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) return context.json({ ok: false, reason: "unavailable" }, 403);
+  const rejected = () => context.json({ ok: false, reason: "not_verified" });
+  const limited = () => context.json({ ok: false, reason: "rate_limited" }, 429);
+  const byAddress = await consumeBudget(context.env, `location_proof:${proofClientIp(context.req.raw)}`, PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS);
+  if (!byAddress?.allowed) return limited();
+  const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers }).catch(() => null);
+  const userId = session?.user?.id ?? null;
+  if (userId) {
+    const byAccount = await consumeBudget(context.env, `location_proof_user:${userId}`, PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS);
+    if (!byAccount?.allowed) return limited();
+  }
   const body = (await context.req.json().catch(() => null)) as { latitude?: unknown; longitude?: unknown; accuracy?: unknown } | null;
   const latitude = Number(body?.latitude);
   const longitude = Number(body?.longitude);
   const accuracy = Number(body?.accuracy);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || !Number.isFinite(accuracy) || accuracy < 0) {
-    return context.json({ ok: false, reason: "unavailable" }, 400);
+    return rejected();
   }
-  const result = await recordLocationProof(context.env, { request: context.req.raw, latitude, longitude, accuracyM: accuracy });
-  if (!result.ok) return context.json({ ok: false, reason: result.reason }, result.reason === "rate_limited" ? 429 : 200);
+  const result = await recordLocationProof(context.env, { request: context.req.raw, latitude, longitude, accuracyM: accuracy, userId });
+  if (!result.ok) return result.reason === "unavailable" ? context.json({ ok: false, reason: "unavailable" }) : rejected();
   context.header("Set-Cookie", proofCookie(context.env, result.token));
   return context.json({ ok: true });
 });

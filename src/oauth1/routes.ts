@@ -3,8 +3,9 @@
  * unless ENABLE_OAUTH1=true. Consumer registration is operator-token gated.
  * The flow is 3-legged: initiate (temporary credentials) → browser authorize
  * (signed-in user approves/denies) → token exchange (verifier single-use).
- * Access tokens are issued for the platform's own users; resource endpoints
- * authenticate with verifyOAuth1Request + resolveOAuth1AccessToken.
+ * Access tokens are issued for the platform's own users and expire after
+ * OAUTH1_ACCESS_TTL_SECONDS; resource endpoints authenticate with
+ * verifyOAuth1Request + resolveOAuth1AccessToken.
  */
 
 import { redirectToSignIn } from "../pages/sso-login";
@@ -13,6 +14,7 @@ import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { verifyOAuth1Request } from "./verify";
+import { externalOrganizationAllows } from "../accounts/external-access";
 import {
   approveTemporaryToken, consumeTemporaryToken, createConsumer, ensureOAuth1Tables, issueAccessToken,
   issueTemporaryToken, loadTemporaryToken, rejectTemporaryToken, resolveOAuth1AccessToken,
@@ -184,6 +186,18 @@ oauth1Routes.get("/api/oauth1/authorize", async (context) => {
   return context.body(page(nonce, bodyParts.join("\n")), 200, { "Content-Type": "text/html; charset=utf-8" });
 });
 
+/** Never throws: a failed lookup denies. */
+async function userMayApproveConsumer(env: Env, userId: string, consumerKey: string): Promise<boolean> {
+  try {
+    const account = await env.DB.prepare('SELECT banned FROM "user" WHERE id = ? LIMIT 1')
+      .bind(userId).first<{ banned: number | null }>();
+    if (!account || (account.banned !== 0 && account.banned !== null)) return false;
+    return await externalOrganizationAllows(env, userId, `oauth1:${consumerKey}`);
+  } catch {
+    return false;
+  }
+}
+
 async function redirectTarget(callback: string, params: Record<string, string>): Promise<string> {
   if (callback === "oob") return "";
   const url = new URL(callback);
@@ -235,6 +249,15 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
     return context.body(verifierPage("Authorization denied", "The application was not given access.", null), 200, { "Content-Type": "text/html; charset=utf-8" });
   }
   if (decision !== "approve") return context.json({ error: "Invalid decision" }, 400);
+  // Consumers have no application binding, so no group or policy gate exists
+  // for them. What does apply: a banned account approves nothing, and an
+  // external organization member, limited to the applications assigned to
+  // their organization, cannot approve an unassigned consumer.
+  if (!(await userMayApproveConsumer(context.env, session.user.id, pending.consumerKey))) {
+    await audit(context.env, { actor_user_id: session.user.id, target_user_id: session.user.id,
+      event_type: "oauth1.authorize.approved", outcome: "failure", request_path: "/api/oauth1/authorize/approve" });
+    return context.json({ error: "You cannot give this application access" }, 403);
+  }
   const approved = await approveTemporaryToken(context.env, pending.token, session.user.id);
   if (!approved) {
     await audit(context.env, { actor_user_id: session.user.id, target_user_id: session.user.id,
@@ -289,6 +312,10 @@ oauth1Routes.post("/api/oauth1/token", async (context) => {
   if (!temporary.approved || !temporary.userId) {
     return context.json({ error: "The temporary token has not been approved" }, 401);
   }
+  // Re-checked at issuance: the account may have been banned since approval.
+  if (!(await userMayApproveConsumer(context.env, temporary.userId, verified.consumerKey))) {
+    return context.json({ error: "The temporary token is no longer valid" }, 401);
+  }
   if (!await consumeTemporaryToken(context.env, temporary.token, verified.consumerKey, temporary.userId, temporary.verifier)) {
     return context.json({ error: "The temporary token is no longer valid" }, 401);
   }
@@ -298,17 +325,36 @@ oauth1Routes.post("/api/oauth1/token", async (context) => {
   return form({ oauth_token: access.token, oauth_token_secret: access.secret });
 });
 
-/** RFC 5849 §2 access-token revocation equivalent. */
+/**
+ * RFC 5849 §2 access-token revocation equivalent. The token identifier is
+ * not a secret on its own (it travels in every signed request), so the
+ * request must be signed with the consumer secret and that token's secret.
+ */
 oauth1Routes.post("/api/oauth1/token/revoke", async (context) => {
   if (!enabled(context.env)) return context.notFound();
   await ensureOAuth1Tables(context.env.DB);
-  const token = (context.req.header("authorization") ?? "").replace(/^Bearer /, "");
-  if (!token || token.length > 512) return context.json({ error: "Invalid request" }, 400);
-  const target = await resolveOAuth1AccessToken(context.env, token);
-  const revoked = await revokeOAuth1AccessToken(context.env, token).catch(() => false);
-  if (target) {
-    await audit(context.env, { actor_user_id: target.userId, target_user_id: target.userId,
-      event_type: "oauth1.access.revoke", outcome: revoked ? "success" : "failure", request_path: "/api/oauth1/token/revoke" });
+  let target: Awaited<ReturnType<typeof resolveOAuth1AccessToken>> = null;
+  const verified = await verifyOAuth1Request(context.req.raw, {
+    resolveCredential: async (consumerKey, token) => {
+      if (token === undefined) return null;
+      const consumer = await resolveOAuth1Consumer(context.env, consumerKey);
+      if (!consumer) return null;
+      const access = await resolveOAuth1AccessToken(context.env, token);
+      if (!access || access.consumerKey !== consumerKey) return null;
+      target = access;
+      return { consumerSecret: consumer.consumerSecret, tokenSecret: access.secret };
+    },
+    claimNonce: async (consumerKey, token, timestamp, nonce) => {
+      const { claimOAuth1Nonce } = await import("./nonce-store");
+      return claimOAuth1Nonce(context.env.DB, consumerKey, token, timestamp, nonce);
+    },
+  });
+  const resolved = target as Awaited<ReturnType<typeof resolveOAuth1AccessToken>>;
+  if (verified === null || !verified.token || !resolved) {
+    return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
+  const revoked = await revokeOAuth1AccessToken(context.env, verified.token).catch(() => false);
+  await audit(context.env, { actor_user_id: resolved.userId, target_user_id: resolved.userId,
+    event_type: "oauth1.access.revoke", outcome: revoked ? "success" : "failure", request_path: "/api/oauth1/token/revoke" });
   return context.json({ status: revoked ? "revoked" : "unknown token" }, revoked ? 200 : 404);
 });

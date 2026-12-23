@@ -144,6 +144,9 @@ describe("security notifications", () => {
     const code = await totp(new URL(totpURI).searchParams.get("secret")!);
     expect((await call("/api/auth/two-factor/verify-totp", { method: "POST", body: { code } })).status).toBe(200);
     expect(await notices(userId, "security_mfa")).toEqual([mfaNotice("2차 인증 수단이 등록되었습니다")]);
+    // Confirming rotated the session; turning the factor off needs this session's own fresh re-proof.
+    expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(403);
+    await grantEnrollGate(db);
     expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(200);
     expect(await notices(userId, "security_mfa")).toEqual(expect.arrayContaining([mfaNotice("2차 인증 수단이 삭제되었습니다")]));
     // Keep later HOTP assertions independent of the 60-second dedupe window.

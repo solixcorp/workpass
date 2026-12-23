@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, CheckIcon, CircleIcon, EyeIcon, EyeOffIcon, UserIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { LoadingScreen } from '@/components/loading-screen'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -15,8 +15,9 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import {
+  ACTIVATION_REFUSAL,
   activateAccount,
-  checkPassword,
+  checkActivationPassword,
   inspectActivation,
   passwordRequirementChecks,
   type ActivationUi,
@@ -29,6 +30,11 @@ function readToken(): string {
 
 export function ActivationPage() {
   const [token] = useState(readToken)
+  // Held in state from here on: the link leaves the address bar and history
+  // at once, so a shared screen, a bookmark or a later visitor cannot reuse it.
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  }, [])
   const { data, isPending, error } = useQuery({
     queryKey: ['activation', token],
     queryFn: () => inspectActivation(token),
@@ -64,17 +70,18 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
     event.preventDefault()
     setError(null)
     if (password !== confirm) return setError(ui.messages.mismatch)
-    const problem = checkPassword(password, ui)
-    if (problem) return setError(problem)
     setPending(true)
+    const problem = await checkActivationPassword(token, password, ui)
+    if (problem) {
+      setPending(false)
+      return setError(problem)
+    }
     const secret = password
     setPassword('')
     setConfirm('')
-    const result = await activateAccount(token, secret)
+    const result = await activateAccount(token, secret, ui.rules)
     setPending(false)
     if (result === 'ok') {
-      // Drop the link from the address bar and history.
-      window.history.replaceState(null, '', '/activate')
       setDone(true)
       return
     }
@@ -83,7 +90,9 @@ function ActivationForm({ token, email, ui }: { token: string; email: string; ui
         ? ui.messages.invalid_link
         : result === 'rate_limited'
           ? ui.messages.rate_limited
-          : ui.messages.unavailable,
+          : result === 'breached' || result === 'weak'
+            ? ACTIVATION_REFUSAL[result]
+            : ui.messages.unavailable,
     )
   }
 

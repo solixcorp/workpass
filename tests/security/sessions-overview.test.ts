@@ -64,9 +64,11 @@ test("session overview is private and enriches active sessions from matching log
   const { sessions } = await response.json() as { sessions: Array<Record<string, any>> };
   const active = sessions.find((s) => s.current)!;
   expect(active).toMatchObject({ id: current!.id, userAgent: ua, ipAddress: "192.0.2.10", label: "Mac OS X Chrome", location: { city: "Seoul", region: "Seoul", country: "KR" } });
-  expect(typeof active.token).toBe("string");
+  // Session tokens are bearer credentials; the overview names sessions by id only.
+  expect(active.token).toBeUndefined();
+  expect(JSON.stringify(sessions)).not.toContain("rotated-token");
   expect(typeof active.updatedAt).toBe("string");
-  expect(sessions.find((s) => s.id === "rotated")).toMatchObject({ current: false, token: "rotated-token", userAgent: null, label: "Linux Firefox", location: { city: "Busan", region: null, country: "KR" } });
+  expect(sessions.find((s) => s.id === "rotated")).toMatchObject({ current: false, userAgent: null, label: "Linux Firefox", location: { city: "Busan", region: null, country: "KR" } });
   expect(sessions.find((s) => s.id === "unmatched")!.location).toBeNull();
 
   // No recorded verdict yet: reported as unknown, never as safe.

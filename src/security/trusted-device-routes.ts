@@ -4,10 +4,11 @@ import { createAuth } from "../auth/config";
 import { describeDevice } from "../users/device";
 import { auditStandaloneOperation } from "../audit/store";
 import { revokeTrustedDevices } from "./trusted-device-store";
-import { requireSameOrigin } from "./authorization";
+import { requireAdministrator, requireSameOrigin } from "./authorization";
+import { sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
 import { latestObservations } from "./device-trust";
-import { mayEnrollFactor } from "../mfa/second-factor";
+import { enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
 import {
   consumeFingerprintLookupBudget,
   digestVisitorId,
@@ -104,8 +105,9 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
     // A token hash identifies this sign-in even when better-auth left its IP
     // empty. Only older, unlinked sessions need the IP/agent fallback.
     const match = linked ?? (item.userAgent ? matches.find((row) => row.user_agent === item.userAgent) : undefined) ?? matches[0];
+    // The token is the bearer credential itself; the page needs only an id
+    // to tell sessions apart and to end one (DELETE /sessions/:id).
     return {
-      token: item.token,
       id: item.id,
       createdAt: item.createdAt,
       updatedAt: item.updatedAt ?? null,
@@ -124,6 +126,35 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       },
     };
   }) });
+});
+
+/** End one of the caller's own sessions, named by its id rather than its token. */
+trustedDeviceRoutes.delete("/sessions/:sessionId", async (context) => {
+  const originFailure = requireSameOrigin(context);
+  if (originFailure) return originFailure;
+  const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
+  if (!session) return context.json({ error: "Unauthorized" }, 401);
+  if (await sessionChallengeBlocks(context.env, session.session.token)) {
+    return context.json({ error: "추가 인증을 마친 뒤 다시 시도하세요.", code: "step_up_required" }, 403);
+  }
+  const sessionId = context.req.param("sessionId");
+  if (!sessionId || sessionId.length > 256) return context.json({ error: "Session not found" }, 404);
+  return auditStandaloneOperation(
+    context.env,
+    "identity.user.self_session_revoke",
+    "/api/security/sessions/:sessionId",
+    async () => {
+      const removed = await context.env.DB.prepare('DELETE FROM "session" WHERE id = ? AND "userId" = ?')
+        .bind(sessionId, session.user.id).run();
+      return {
+        response: removed.meta.changes === 1
+          ? Response.json({ status: true })
+          : Response.json({ error: "Session not found" }, { status: 404 }),
+        actorUserId: session.user.id,
+        targetUserId: session.user.id,
+      };
+    },
+  );
 });
 
 trustedDeviceRoutes.get("/trusted-devices", async (context) => {
@@ -166,14 +197,13 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
   const { event_id: eventId, password, label: requestedLabel } = body as Record<string, unknown>;
   if (
     typeof eventId !== "string" ||
-    typeof password !== "string" ||
+    (password !== undefined && typeof password !== "string") ||
     (requestedLabel !== undefined && typeof requestedLabel !== "string")
   ) {
-    return context.json({ error: "event_id and password are required" }, 400);
+    return context.json({ error: "event_id is required" }, 400);
   }
-  if (!await hasCredentialPassword(context.env, session.user.id)) {
-    return context.json({ error: "Password confirmation is unavailable for this account" }, 409);
-  }
+  const confirmation = await passwordConfirmation(context.env, session, password);
+  if (confirmation instanceof Response) return confirmation;
   const label = (requestedLabel ?? "Trusted device").trim().slice(0, 80) || "Trusted device";
 
   return auditStandaloneOperation(
@@ -238,12 +268,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         };
       }
 
-      try {
-        await auth.api.verifyPassword({
-          body: { password },
-          headers: context.req.raw.headers,
-        });
-      } catch {
+      if (!await confirmation(auth, context.req.raw)) {
         return {
           response: Response.json({ error: "Device verification failed" }, { status: 403 }),
           actorUserId: session.user.id,
@@ -404,16 +429,12 @@ trustedDeviceRoutes.delete("/trusted-devices", async (context) => {
   } catch {
     return context.json({ error: "Invalid request" }, 400);
   }
-  if (!body || typeof body !== "object" || Array.isArray(body) ||
-      typeof (body as { password?: unknown }).password !== "string") {
-    return context.json({ error: "password is required" }, 400);
-  }
-  const password = (body as { password: string }).password;
-  if (!await hasCredentialPassword(context.env, session.user.id)) {
-    return context.json({ error: "Password confirmation is unavailable for this account" }, 409);
-  }
+  const password = revokePassword(body);
+  if (password instanceof Response) return password;
+  const confirmation = await passwordConfirmation(context.env, session, password);
+  if (confirmation instanceof Response) return confirmation;
 
-  return revokeDevices(context.env, auth, context.req.raw, session.user.id, null, password);
+  return revokeDevices(context.env, auth, context.req.raw, session.user.id, null, confirmation);
 });
 
 trustedDeviceRoutes.delete("/trusted-devices/:deviceId", async (context) => {
@@ -429,14 +450,10 @@ trustedDeviceRoutes.delete("/trusted-devices/:deviceId", async (context) => {
   } catch {
     return context.json({ error: "Invalid request" }, 400);
   }
-  if (!body || typeof body !== "object" || Array.isArray(body) ||
-      typeof (body as { password?: unknown }).password !== "string") {
-    return context.json({ error: "password is required" }, 400);
-  }
-  const password = (body as { password: string }).password;
-  if (!await hasCredentialPassword(context.env, session.user.id)) {
-    return context.json({ error: "Password confirmation is unavailable for this account" }, 409);
-  }
+  const password = revokePassword(body);
+  if (password instanceof Response) return password;
+  const confirmation = await passwordConfirmation(context.env, session, password);
+  if (confirmation instanceof Response) return confirmation;
 
   return revokeDevices(
     context.env,
@@ -444,20 +461,15 @@ trustedDeviceRoutes.delete("/trusted-devices/:deviceId", async (context) => {
     context.req.raw,
     session.user.id,
     context.req.param("deviceId"),
-    password,
+    confirmation,
   );
 });
 
 trustedDeviceRoutes.delete("/trusted-devices/user/:userId", async (context) => {
-  const originFailure = requireSameOrigin(context);
-  if (originFailure) return originFailure;
-  const auth = createAuth(context.env);
-  const session = await auth.api.getSession({ headers: context.req.raw.headers });
-  if (!session) return context.json({ error: "Unauthorized" }, 401);
-  const role = (session.user as typeof session.user & { role?: unknown }).role;
-  if (!(typeof role === "string" && role.split(",").includes("admin"))) {
-    return context.json({ error: "Forbidden" }, 403);
-  }
+  // The same gate as every other administrator surface: role, the
+  // administrator's own second factor, no open challenge, exact origin.
+  const administrator = await requireAdministrator(context);
+  if (administrator instanceof Response) return administrator;
   const userId = context.req.param("userId");
   return auditStandaloneOperation(
     context.env,
@@ -467,7 +479,7 @@ trustedDeviceRoutes.delete("/trusted-devices/user/:userId", async (context) => {
       const revoked = await revokeTrustedDevices(context.env, userId);
       return {
         response: Response.json({ status: true, revoked }),
-        actorUserId: session.user.id,
+        actorUserId: administrator.userId,
         targetUserId: userId,
       };
     },
@@ -485,22 +497,69 @@ async function hasCredentialPassword(env: Env, userId: string): Promise<boolean>
   return account !== null;
 }
 
+type Confirmation = (auth: ReturnType<typeof createAuth>, request: Request) => Promise<boolean>;
+
+function revokePassword(body: unknown): string | undefined | Response {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return Response.json({ error: "Invalid request" }, { status: 400 });
+  }
+  const password = (body as { password?: unknown }).password;
+  if (password !== undefined && typeof password !== "string") {
+    return Response.json({ error: "Invalid request" }, { status: 400 });
+  }
+  return password;
+}
+
+/**
+ * How this request proves the account password. The browser normally re-runs
+ * the OPAQUE exchange first (/api/mfa/gate/password/*), which records a short
+ * session-bound proof and never sends the password to the Worker; that is the
+ * only way for OPAQUE accounts, which have no server-side password. A plain
+ * password is still accepted, but only from an account that keeps a legacy
+ * credential password. A session still owing its second factor gets neither.
+ */
+async function passwordConfirmation(
+  env: Env,
+  session: { user: { id: string }; session: { token: string } },
+  password: string | undefined,
+): Promise<Confirmation | Response> {
+  if (await sessionChallengeBlocks(env, session.session.token)) {
+    return Response.json({ error: "추가 인증을 마친 뒤 다시 시도하세요.", code: "step_up_required" }, { status: 403 });
+  }
+  let confirmed = false;
+  try {
+    confirmed = (await enrollGateState(env, session)).passwordOk;
+  } catch {
+    return Response.json({ error: "확인 상태를 불러오지 못했어요." }, { status: 503 });
+  }
+  if (confirmed) return async () => true;
+  if (password !== undefined && await hasCredentialPassword(env, session.user.id)) {
+    return async (auth, request) => {
+      try {
+        await auth.api.verifyPassword({ body: { password }, headers: request.headers });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+  }
+  return Response.json({ error: "비밀번호를 다시 확인하세요.", code: "password_confirmation_required" }, { status: 403 });
+}
+
 async function revokeDevices(
   env: Env,
   auth: ReturnType<typeof createAuth>,
   request: Request,
   userId: string,
   deviceId: string | null,
-  password: string,
+  confirmation: Confirmation,
 ): Promise<Response> {
   return auditStandaloneOperation(
     env,
     "authentication.trusted_device.revoke",
     "/api/security/trusted-devices",
     async () => {
-      try {
-        await auth.api.verifyPassword({ body: { password }, headers: request.headers });
-      } catch {
+      if (!await confirmation(auth, request)) {
         return {
           response: Response.json({ error: "Device verification failed" }, { status: 403 }),
           actorUserId: userId,

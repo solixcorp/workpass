@@ -19,11 +19,14 @@
  * Disposable local database and throwaway inline credentials only.
  */
 
-const base = new URL(readOption("base") ?? "http://127.0.0.1:8787").origin;
+import { guardSmoke, smokeOption } from "./smoke-guard";
+
+const rawArgs = Bun.argv.slice(2);
+// Loopback only by default; a shared instance needs --allow-remote and an explicit registration token.
+const { base } = guardSmoke(rawArgs, { credentials: ["dcr-token"] });
 
 function readOption(key: string): string | null {
-  const index = Bun.argv.indexOf(`--${key}`);
-  return index >= 0 && index + 1 < Bun.argv.length ? Bun.argv[index + 1]! : null;
+  return smokeOption(rawArgs, key);
 }
 
 function expect(step: string, condition: boolean, detail?: unknown): void {
@@ -89,7 +92,8 @@ if (migrateToken) {
 const adminToken = readOption("admin-token");
 if (adminToken) {
   const username = `tx-smoke-${crypto.randomUUID().slice(0, 8)}`;
-  const password = "SmokeOnly-7d9Kpw9zL2";
+  // Random per run: bootstrap succeeds on an empty database, and a fixed password would outlive the smoke.
+  const password = `SmokeOnly-${crypto.randomUUID()}`;
   const bootstrap = await call("/api/admin/bootstrap", {
     method: "POST", headers: { Authorization: `Bearer ${adminToken}` },
     body: { email: `${username}@example.com`, name: "Token Exchange Smoke", username, password },

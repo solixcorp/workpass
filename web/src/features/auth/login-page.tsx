@@ -28,7 +28,7 @@ import { EnrollmentDialogs } from '@/features/security/mfa-section'
 import { enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
-import { fingerprintEventId, loginConfigQuery, startFingerprint } from '@/lib/fingerprint'
+import { fingerprintEventId, loginConfigQuery } from '@/lib/fingerprint'
 import {
   idxChallenge,
   idxIdentify,
@@ -111,10 +111,6 @@ export function LoginPage() {
       active = false
     }
   }, [oq])
-
-  useEffect(() => {
-    startFingerprint(fingerprintConfig)
-  }, [fingerprintConfig])
 
   const messages = idx?.ui.messages
 
@@ -275,6 +271,8 @@ export function LoginPage() {
     if (action === 'opaque-password') {
       const secret = values.passcode ?? ''
       if (!secret) return
+      // The form is emptied before the device agent first loads: it is third-party code in
+      // this origin and must not find the password in the page.
       setValues({})
       setError(null)
       setPending(true)

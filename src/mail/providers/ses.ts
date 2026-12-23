@@ -6,6 +6,7 @@
  * conventions still work. SES templates are deliberately unused.
  */
 
+import { assertOutboundHttpsUrl } from "../../delivery/outbound";
 import type { Env } from "../../env";
 import { type MailMessage, type MailProvider, providerNotConfiguredError } from "../provider";
 import { deliveryError, fromWithName } from "./shared";
@@ -119,8 +120,12 @@ export const sesProvider: MailProvider = {
       },
     });
     const signed = await signSesRequest(env, payload, new Date());
+    // MAIL_SES_ENDPOINT (and the region it falls back to) can come straight
+    // from the environment, so the destination is judged here, per send.
+    assertOutboundHttpsUrl(signed.url, "The SES endpoint");
     const response = await fetch(signed.url, {
       method: "POST",
+      redirect: "manual",
       headers: {
         Authorization: signed.authorization,
         "Content-Type": "application/json",

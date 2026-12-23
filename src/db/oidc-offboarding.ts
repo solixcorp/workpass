@@ -12,6 +12,32 @@ export async function revokeOidcTokens(env: Env, clientId: string, userId?: stri
   await env.DB.batch(oidcTokenDeletionStatements(env, clientId, userId));
 }
 
+/**
+ * Withdrawn access: the tokens and the stored consent. A consent row lets the
+ * provider hand out a new code without asking, so it must not outlive the
+ * entitlement it was given under; the next sign-in asks again.
+ */
+export function oidcAccessWithdrawalStatements(
+  env: Env,
+  clientId: string,
+  userId?: string,
+  /** An extra SQL condition, so a batch can withdraw only when its own change applied. */
+  guard?: { sql: string; args: unknown[] },
+): D1PreparedStatement[] {
+  let where = userId === undefined ? '"clientId" = ?' : '"clientId" = ? AND "userId" = ?';
+  const args: unknown[] = userId === undefined ? [clientId] : [clientId, userId];
+  if (guard) {
+    where += ` AND (${guard.sql})`;
+    args.push(...guard.args);
+  }
+  return ["oauthAccessToken", "oauthRefreshToken", "oauthConsent"].map((table) =>
+    env.DB.prepare(`DELETE FROM "${table}" WHERE ${where}`).bind(...args));
+}
+
+export async function withdrawOidcAccess(env: Env, clientId: string, userId?: string): Promise<void> {
+  await env.DB.batch(oidcAccessWithdrawalStatements(env, clientId, userId));
+}
+
 // These triggers run in the same SQLite write transaction as the account
 // update or token insert. Do not revoke on ordinary session deletion: offline
 // access is intentionally allowed to survive a normal sign-out.

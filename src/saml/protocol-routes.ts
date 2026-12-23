@@ -32,6 +32,8 @@ import { samlAttributeRelease } from "../claims/protocol-claims";
 import { mappedSamlAttributes } from "./attribute-mapping";
 import { cachedProtocolDocument, storeProtocolDocument } from "../web/protocol-cache";
 import { redirectToSignIn } from "../pages/sso-login";
+import { issuanceAllowed } from "../security/issuance-guard";
+import { postPageCsp } from "./post-page";
 
 export const SAML_SSO_PATH = "/saml/sso";
 
@@ -111,6 +113,9 @@ samlProtocolRoutes.get(SAML_SSO_PATH, async (context) => {
       // skip never applies here; the login page always gates unauthenticated users.
       return redirectToSignIn(context);
     }
+    // A deactivated account or a session with an open step-up challenge gets
+    // no assertion, exactly like an unmet MFA requirement.
+    if (!(await issuanceAllowed(context.env, session))) return reject(context, "step-up-or-inactive");
     // The per-application access policy: group gating plus per-app MFA
     // requirement, evaluated against the signed-in user.
     if (userMustUseMfa(context.env, session.user as { role?: unknown }) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
@@ -194,7 +199,7 @@ samlProtocolRoutes.get(SAML_SSO_PATH, async (context) => {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; form-action ${acsOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+            "Content-Security-Policy": postPageCsp(issued.scriptNonce, acsOrigin),
           },
         }),
         actorUserId: session.user.id,

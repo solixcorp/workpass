@@ -3,6 +3,7 @@ import type { OAuthProviderExtension, OAuthExtensionGrantHandlerInput } from "@b
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
 import { ACCESS_TOKEN_TYPE, authorizeExchange } from "./exchange-authorization";
+import { userMayUseOidcClient } from "../access/policies";
 
 export const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 
@@ -87,6 +88,13 @@ export async function handleTokenExchange(
   const account = await env.DB.prepare('SELECT banned FROM "user" WHERE id = ? LIMIT 1')
     .bind(authorized.userId).first<{ banned: number | null }>();
   if (!account || (account.banned !== 0 && account.banned !== null)) return reject("invalid_request");
+  // The same entitlement check as refresh: a user removed from the app (or
+  // whose just-in-time grant ran out) must not trade a still-live access
+  // token for a fresh one. A policy read failure never permits issuance.
+  let entitled = false;
+  try { entitled = await userMayUseOidcClient(env, authorized.userId, clientId); }
+  catch { entitled = false; }
+  if (!entitled) return reject("invalid_request");
   const user = await ctx.context.internalAdapter.findUserById(authorized.userId);
   if (!user) return reject("invalid_request");
   // Before issuance: if audit is unavailable, do not mint a token.

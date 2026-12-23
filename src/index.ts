@@ -53,6 +53,9 @@ import { devMockRoutes } from "./dev/mock-mail";
 import { accessRequestAdminRoutes, accessRequestUserRoutes } from "./access/request-routes";
 import { cleanupAccessRequests } from "./access/requests";
 import { backupAuditEvents } from "./audit/backup";
+import { sealAuditCheckpoints } from "./audit/checkpoints";
+import { finalizeAbandonedAuditEvents } from "./audit/store";
+import { hibpRoutes } from "./policies/hibp-routes";
 import { dispatchPendingEventNotifications } from "./policies/notifications";
 import { applySettings } from "./settings/store";
 
@@ -164,6 +167,8 @@ app.route("/", accessRequestUserRoutes);
 app.route("/", meRoutes);
 app.route("/", appSessionsRoutes);
 app.route("/", locationPublicRoutes);
+// Breached-password range proxy for browser-side OPAQUE password rules.
+app.route("/", hibpRoutes);
 
 async function scheduled(
   controller: ScheduledController,
@@ -202,6 +207,11 @@ async function scheduled(
     ["dispatchPendingScimOperations", () => dispatchPendingScimOperations(env)],
     ["dispatchPendingEventNotifications", () => dispatchPendingEventNotifications(env, time)],
     ["cleanupAccessRequests", () => cleanupAccessRequests(env, time)],
+    // Order matters: abandoned "started" rows are finalized first so sealing
+    // and the backup export are not held back by them, and the keyed
+    // checkpoint is sealed before the export so it reaches R2 the same run.
+    ["finalizeAbandonedAuditEvents", () => finalizeAbandonedAuditEvents(env, time)],
+    ["sealAuditCheckpoints", () => sealAuditCheckpoints(env, time)],
     ["backupAuditEvents", () => backupAuditEvents(env, time)],
   ];
   for (const [job, run] of jobs) {

@@ -16,6 +16,8 @@
  * Disposable local database and throwaway inline credentials only.
  */
 
+import { guardSmoke, smokeOption } from "./smoke-guard";
+
 interface Options {
   base: string;
   username: string;
@@ -27,12 +29,13 @@ interface Options {
 
 const rawArgs = Bun.argv.slice(2);
 function readOption(key: string): string | null {
-  const index = rawArgs.indexOf(`--${key}`);
-  return index >= 0 && index + 1 < rawArgs.length ? rawArgs[index + 1]! : null;
+  return smokeOption(rawArgs, key);
 }
 
+// The mock SCIM target listens on loopback, so this smoke never runs against a shared instance.
+const target = guardSmoke(rawArgs, { localOnly: true });
 const options: Options = {
-  base: readOption("base") ?? "http://127.0.0.1:8787",
+  base: target.base,
   username: readOption("username") ?? "benchadmin",
   password: readOption("password") ?? "BenchOnly-7d9Kpw9zL2",
   adminToken: readOption("admin-token"),

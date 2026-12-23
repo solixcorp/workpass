@@ -3,7 +3,7 @@ import type { Env } from "../env";
 import type { AuthInstance } from "../auth/config";
 import { evaluateAppAccess, loadAppAccessPolicy } from "./policies";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
-import { userMustUseMfa, workpassMfaRequired } from "../mfa/policy";
+import { heldSecondFactors, userMustUseMfa, workpassMfaRequired } from "../mfa/policy";
 import { appMfaChallenge, usableSecondFactors } from "../security/step-up";
 import { workpassClientId } from "../auth/workpass";
 import { externalOrganizationAllows } from "../accounts/external-access";
@@ -56,17 +56,23 @@ export async function checkOidcAccess(env: Env, clientId: string, session: { use
     if (!(await externalOrganizationAllows(env, sessionUser.id, `oidc:${clientId}`))) {
       return Response.json({ error: "access_denied", reason: "external_organization_restricted" }, { status: 403 });
     }
+    // A factor the person enrolled themselves is asked for at sign-in whatever
+    // the policy (see loginRequiresSecondFactor), so a session that skipped it
+    // must not be able to carry the password alone into an application.
+    // Any recorded proof counts, a passkey sign-in included.
+    const usable = await usableSecondFactors(env, sessionUser.id);
+    const holdsFactor = heldSecondFactors(usable).length > 0;
     if (clientId === (await workpassClientId(env))) {
       // WorkPass itself: a user who can complete a second factor must have done
       // so. One with no factor yet is let in to enroll.
       if (
-        await workpassMfaRequired(env, sessionUser) &&
-        (await usableSecondFactors(env, sessionUser.id)).length > 0 &&
+        (holdsFactor || await workpassMfaRequired(env, sessionUser)) &&
+        usable.length > 0 &&
         !(await sessionSatisfiesRequireMfa(env, session))
       ) {
         return Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
       }
-    } else if (userMustUseMfa(env, sessionUser) && !(await sessionSatisfiesRequireMfa(env, session))) {
+    } else if ((holdsFactor || userMustUseMfa(env, sessionUser)) && !(await sessionSatisfiesRequireMfa(env, session))) {
       return Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
     }
     const policy = await loadAppAccessPolicy(env, `oidc:${clientId}`);

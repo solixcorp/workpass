@@ -4,11 +4,10 @@ import { useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { usePrunePicks } from '@/components/pick'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
-import { authClient } from '@/lib/auth-client'
 import { formatDateTime } from '@/lib/format'
 import { clearPicks, getPicked, unpick, usePicked, useSelectAll } from '@/lib/selection'
 import { RevokeDialog, type RevokeTarget } from './devices-section'
-import { devicePick, isActiveDevice, placeOf, sessionPick, sessionsQuery, trustedDevicesQuery, type DeviceSession } from './lists'
+import { devicePick, endSession, isActiveDevice, placeOf, sessionPick, sessionsQuery, trustedDevicesQuery, type DeviceSession } from './lists'
 
 /**
  * The bar for both of the security page's lists: sign the picked devices out, take back trust from
@@ -49,8 +48,7 @@ export function SecurityBulkBar() {
       runBulk(
         targets,
         async (entry) => {
-          const result = await authClient.revokeSession({ token: entry.token })
-          if (result.error) throw new Error(result.error.message ?? 'Failed to revoke')
+          await endSession(entry.id)
         },
         {
           done: (n) => `기기 ${n}개의 로그인을 종료했어요.`,

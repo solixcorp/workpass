@@ -7,6 +7,7 @@
  * retained because OTP passcodes and invitation bodies carry arbitrary text.
  */
 
+import { assertHeaderText, assertMailAddress } from "../../address";
 import type { MailMessage } from "../../provider";
 
 const encoder = new TextEncoder();
@@ -59,8 +60,14 @@ export function quotedPrintable(text: string, lineLength = 76): string {
   return result;
 }
 
-/** RFC 2047 Q-encoding for header words that contain non-ASCII bytes. */
+/**
+ * RFC 2047 Q-encoding for header words that contain non-ASCII bytes. A line
+ * break (or any other control character) is refused rather than stripped:
+ * the ASCII path copies the text into the header verbatim, where a CR/LF
+ * would start a header of the caller's choosing.
+ */
 export function encodeHeaderValue(text: string): string {
+  assertHeaderText(text, "A header value");
   if (!/[^\x00-\x7F]/.test(text)) return text;
   let encoded = "";
   for (const byte of encoder.encode(text)) {
@@ -77,8 +84,10 @@ export function encodeHeaderValue(text: string): string {
 
 /** "Name <email>" with the display name either bare-ASCII or RFC 2047 encoded. */
 export function addressWithDisplayName(displayName: string | undefined, email: string): string {
+  assertMailAddress(email, "A header address");
   if (!displayName) return email;
-  return `"${encodeHeaderValue(displayName)}" <${email}>`;
+  // A quote or backslash in an ASCII name would end the quoted string early.
+  return `"${encodeHeaderValue(displayName).replace(/(["\\])/g, "\\$1")}" <${email}>`;
 }
 
 function safeBoundary(prefix: string): string {
@@ -101,9 +110,9 @@ export function buildMimeMessage(message: MailMessage, options?: { now?: Date; m
 
   const headers: string[] = [
     `From: ${addressWithDisplayName(message.fromName, message.from)}`,
-    `To: ${message.to}`,
+    `To: ${assertMailAddress(message.to, "The recipient")}`,
   ];
-  if (message.replyTo) headers.push(`Reply-To: ${message.replyTo}`);
+  if (message.replyTo) headers.push(`Reply-To: ${assertMailAddress(message.replyTo, "The reply-to address")}`);
   headers.push(`Subject: ${encodeHeaderValue(message.subject)}`);
   headers.push(`Date: ${now.toUTCString()}`);
   headers.push(`Message-ID: ${messageId}`);

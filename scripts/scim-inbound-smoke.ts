@@ -7,6 +7,8 @@
  *   bun run scripts/scim-inbound-smoke.ts --token <t>  # token comes from INBOUND_SCIM_BEARER_TOKEN
  */
 
+import { guardSmoke, smokeOption } from "./smoke-guard";
+
 const rawArgs = Bun.argv.slice(2);
 async function readDevVarsToken(): Promise<string> {
   try {
@@ -19,12 +21,14 @@ async function readDevVarsToken(): Promise<string> {
   }
 }
 function readOption(key: string): string | null {
-  const index = rawArgs.indexOf(`--${key}`);
-  return index >= 0 && rawArgs[index + 1] ? rawArgs[index + 1]! : null;
+  return smokeOption(rawArgs, key);
 }
 
+// Loopback only by default; a shared instance needs --allow-remote and an explicit --token
+// (.dev.vars belongs to the local worker).
+const target = guardSmoke(rawArgs, { credentials: ["token"] });
 const options = {
-  base: readOption("base") ?? "http://127.0.0.1:8787",
+  base: target.base,
   token: readOption("token") ?? await readDevVarsToken(),
 };
 

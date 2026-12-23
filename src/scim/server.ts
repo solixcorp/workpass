@@ -5,9 +5,11 @@
  * platform's credential posture: a provisioned user has NO password, so a
  * system-created account cannot sign in until an operator sets one.
  *
- * Bearer-token protected (INBOUND_SCIM_BEARER_TOKEN with
- * ENABLE_INBOUND_SCIM=true), audited per operation, and deletes deactivate
- * (ban) rather than destroy: the user remains for audit and re-activation.
+ * Bearer-token protected (INBOUND_SCIM_BEARER_TOKEN of at least 32
+ * characters with ENABLE_INBOUND_SCIM=true; otherwise every path is 404),
+ * audited per operation, and deletes deactivate (ban) rather than destroy:
+ * the user remains for audit and re-activation. Administrator accounts are
+ * out of reach (email, active, delete), and SCIM lifts only the bans it set.
  */
 
 import { Hono } from "hono";
@@ -42,6 +44,7 @@ interface ScimUserRow {
   username: string | null;
   /** SQLite boolean: 0/1 from (banned IS NULL OR banned = 0). */
   active: number;
+  role: string | null;
 }
 
 function scimConfig(env: Env): { ok: boolean } {
@@ -61,12 +64,6 @@ function unauthorized(context: Context<{ Bindings: Env }>): Response {
 }
 
 async function requireScimToken(context: Context<{ Bindings: Env }>): Promise<Response | null> {
-  if (!scimConfig(context.env)) {
-    return Response.json(
-      { schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], status: "503", detail: "Inbound SCIM is not configured" },
-      { status: 503 },
-    );
-  }
   const authorization = context.req.header("authorization") ?? "";
   const provided = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : "";
   if (!provided || !constantTimeTokenMatches(provided, context.env.INBOUND_SCIM_BEARER_TOKEN!)) {
@@ -110,7 +107,7 @@ async function replaceScimAttributes(env: Env, userId: string, attributes: Recor
 
 async function loadUser(env: Env, id: string): Promise<ScimUserRow | null> {
   const row = await env.DB.prepare(
-    `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active
+    `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active, role
      FROM "user" WHERE id = ? LIMIT 1`,
   ).bind(id).first<ScimUserRow>();
   return row ?? null;
@@ -118,19 +115,77 @@ async function loadUser(env: Env, id: string): Promise<ScimUserRow | null> {
 
 async function findUserByEmail(env: Env, email: string): Promise<ScimUserRow | null> {
   const row = await env.DB.prepare(
-    `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active
+    `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active, role
      FROM "user" WHERE lower(email) = lower(?) LIMIT 1`,
   ).bind(email).first<ScimUserRow>();
   return row ?? null;
 }
 
-type ScimErrorStatus = "400" | "404" | "409";
+type ScimErrorStatus = "400" | "403" | "404" | "409";
 
 function scimError(status: ScimErrorStatus, detail: string): Response {
   return Response.json(
     { schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], status, detail },
     { status: Number(status) },
   );
+}
+
+function isAdministrator(row: ScimUserRow): boolean {
+  return typeof row.role === "string" && row.role.split(",").some((role) => role.trim() === "admin");
+}
+
+/**
+ * The bearer token belongs to an outside system; it must never be a path to
+ * an administrator's sign-in identity or account state. Those changes stay
+ * with the platform's own administrators.
+ */
+function administratorRefusal(): Response {
+  return scimError("403", "Administrator accounts cannot be changed through SCIM");
+}
+
+/**
+ * Deactivate as SCIM: the ban is recorded as SCIM's so that only SCIM's own
+ * deactivations can later be lifted by SCIM. An account already banned by
+ * another path stays owned by that path.
+ */
+async function scimDeactivate(env: Env, userId: string, now: string): Promise<void> {
+  const banned = await env.DB.prepare(
+    `UPDATE "user" SET banned = 1, updatedAt = ? WHERE id = ? AND COALESCE(banned, 0) = 0`,
+  ).bind(now, userId).run();
+  // >= 1: some SQLite runtimes count the rows the ban triggers touch.
+  if ((banned.meta.changes ?? 0) >= 1) {
+    await env.DB.prepare(
+      "INSERT INTO scim_deactivations (user_id, deactivated_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET deactivated_at = excluded.deactivated_at",
+    ).bind(userId, now).run();
+  }
+}
+
+/** Lift a ban only when SCIM applied it; the ownership trigger clears the record. */
+async function scimReactivate(env: Env, userId: string, now: string): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE "user" SET banned = 0, updatedAt = ? WHERE id = ? AND banned = 1
+       AND EXISTS (SELECT 1 FROM scim_deactivations WHERE user_id = ?)`,
+  ).bind(now, userId, userId).run();
+  // Without the trigger (a schema not yet migrated) the row is removed here.
+  await env.DB.prepare(
+    `DELETE FROM scim_deactivations WHERE user_id = ? AND EXISTS (SELECT 1 FROM "user" WHERE id = ? AND COALESCE(banned, 0) = 0)`,
+  ).bind(userId, userId).run();
+}
+
+/**
+ * A provisioning system can write any address. Until someone confirms it the
+ * address is unverified, links issued to the old one are void, and the
+ * self-service password link refuses to mail it.
+ */
+async function recordScimEmailChange(env: Env, userId: string, email: string, now: string): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE "user" SET emailVerified = 0 WHERE id = ?`).bind(userId),
+    env.DB.prepare("UPDATE account_activation_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL").bind(now, userId),
+    env.DB.prepare(
+      `INSERT INTO unconfirmed_email_changes (user_id, email, source, changed_at) VALUES (?, ?, 'scim', ?)
+       ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, source = excluded.source, changed_at = excluded.changed_at`,
+    ).bind(userId, email, now),
+  ]);
 }
 
 interface ParsedNewUser {
@@ -163,6 +218,9 @@ function audit(context: Context<{ Bindings: Env }>, operation: string, path: str
 const SCIM_PATH = "/scim/v2";
 
 inboundScimRoutes.use(`${SCIM_PATH}/*`, async (context, next) => {
+  // Disabled or under-configured: the endpoint does not exist, so the
+  // integrations console's "off" is what a caller actually sees.
+  if (!scimConfig(context.env).ok) return context.notFound();
   // RFC 7644 §4: discovery endpoints are unauthenticated.
   if (!new URL(context.req.url).pathname.startsWith(`${SCIM_PATH}/ServiceProviderConfig`)) {
     const denied = await requireScimToken(context);
@@ -238,8 +296,8 @@ inboundScimRoutes.post(`${SCIM_PATH}/Users`, async (context) => {
     const now = new Date().toISOString();
     await context.env.DB.prepare(
       `INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, username, role)
-       VALUES (?, ?, ?, 0, ?, ?, ?, "user")`,
-    ).bind(id, parsed.name, parsed.email, now, now, parsed.username).run();
+       VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+    ).bind(id, parsed.name, parsed.email, now, now, parsed.username, "user").run();
     if (attributes.attributes !== null) {
       await setObjectAttributes(context.env, "user", id, attributes.attributes, null);
       await scheduleScimAttributeSync(context.env, id).catch(() => undefined);
@@ -271,22 +329,26 @@ inboundScimRoutes.put(`${SCIM_PATH}/Users/:id`, async (context) => {
   return audit(context, "scim.inbound.user.put", `${SCIM_PATH}/Users/${context.req.param("id")}`, async () => {
     const row = await loadUser(context.env, context.req.param("id"));
     if (!row) return { response: scimError("404", "User not found") };
-    if (parsed) {
-      const clash = parsed.email.toLowerCase() !== row.email.toLowerCase()
-        ? await findUserByEmail(context.env, parsed.email)
-        : null;
+    const newEmail = parsed !== null && parsed.email.toLowerCase() !== row.email.toLowerCase() ? parsed.email : null;
+    const emailChanged = newEmail !== null;
+    const activeChanged = active !== null && active !== (row.active === 1);
+    if (isAdministrator(row) && (emailChanged || activeChanged)) return { response: administratorRefusal() };
+    if (newEmail !== null) {
+      const clash = await findUserByEmail(context.env, newEmail);
       if (clash) return { response: scimError("409", "A user with this email already exists") };
     }
-    const banned = active === false || (active === null && !row.active) ? 1 : 0;
+    const now = new Date().toISOString();
     await context.env.DB.prepare(
-      `UPDATE "user" SET name = ?, email = ?, banned = ?, updatedAt = ? WHERE id = ?`,
+      `UPDATE "user" SET name = ?, email = ?, updatedAt = ? WHERE id = ?`,
     ).bind(
       parsed?.name ?? row.name,
       parsed?.email ?? row.email,
-      banned,
-      new Date().toISOString(),
+      now,
       row.id,
     ).run();
+    if (newEmail !== null) await recordScimEmailChange(context.env, row.id, newEmail, now);
+    if (active === false) await scimDeactivate(context.env, row.id, now);
+    else if (active === true && row.active !== 1) await scimReactivate(context.env, row.id, now);
     if (attributes.attributes !== null) {
       // Full-resource semantics: the extension replaces the whole set (an
       // empty extension clears it, matching RFC 7644 full replacement).
@@ -331,11 +393,12 @@ inboundScimRoutes.patch(`${SCIM_PATH}/Users/:id`, async (context) => {
     if (active === null && attributesPatch === undefined) {
       return { response: scimError("400", "Only active replacement is supported") };
     }
-    if (active !== null) {
-      await context.env.DB.prepare(
-        `UPDATE "user" SET banned = ?, updatedAt = ? WHERE id = ?`,
-      ).bind(active ? 0 : 1, new Date().toISOString(), row.id).run();
+    if (active !== null && active !== (row.active === 1) && isAdministrator(row)) {
+      return { response: administratorRefusal() };
     }
+    const now = new Date().toISOString();
+    if (active === false) await scimDeactivate(context.env, row.id, now);
+    else if (active === true && row.active !== 1) await scimReactivate(context.env, row.id, now);
     if (attributesPatch !== undefined && attributesPatch !== null) {
       await replaceScimAttributes(context.env, row.id, attributesPatch);
     }
@@ -351,9 +414,8 @@ inboundScimRoutes.delete(`${SCIM_PATH}/Users/:id`, async (context) => {
   return audit(context, "scim.inbound.user.delete", `${SCIM_PATH}/Users/${context.req.param("id")}`, async () => {
     const row = await loadUser(context.env, context.req.param("id"));
     if (!row) return { response: scimError("404", "User not found") };
-    await context.env.DB.prepare(
-      `UPDATE "user" SET banned = 1, updatedAt = ? WHERE id = ?`,
-    ).bind(new Date().toISOString(), row.id).run();
+    if (isAdministrator(row)) return { response: administratorRefusal(), targetUserId: row.id };
+    await scimDeactivate(context.env, row.id, new Date().toISOString());
     return { response: new Response(null, { status: 204 }), targetUserId: row.id };
   });
 });

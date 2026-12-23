@@ -1,6 +1,6 @@
 /**
  * The reputation policy family (docs/design/authentik-policies.md): login
- * outcomes move a client-IP / username score toward or away from the
+ * outcomes move a client-IP / account score toward or away from the
  * configured threshold and the policy fails when a relevant score is at or
  * below it. Scores decay by expiry rather than by half-life, matching the
  * authentik settings-driven expiry behavior.
@@ -11,7 +11,7 @@ import type { Env } from "../env";
 export const REPUTATION_SCORE_LIMIT = 100;
 
 export interface ReputationConfig {
-  /** `ip`, `username` or `both`. */
+  /** `ip`, `username` (the account as seen from this client IP) or `both`. */
   check: "ip" | "username" | "both";
   threshold: number;
 }
@@ -38,35 +38,52 @@ function clampScore(score: number): number {
   return Math.max(-REPUTATION_SCORE_LIMIT, Math.min(REPUTATION_SCORE_LIMIT, score));
 }
 
-/** A login outcome moves the IP and username scores (fail −1 / success +1). */
+/**
+ * The account half of the ledger is keyed on (user id, client IP), never on
+ * the raw identifier a caller typed: anyone can submit a victim's address, so
+ * a single global per-account score would let one attacker deny that account
+ * everywhere. Keying on the pair limits a source to poisoning its own view of
+ * the account; distributed guessing is still caught by the IP half and by the
+ * per-account OPAQUE failure throttle (src/auth/opaque-routes.ts).
+ */
+export function accountReputationKey(userId: string, ip: string | null): string {
+  return `${userId}|${ip ?? ""}`;
+}
+
+/**
+ * A login outcome moves the IP and the (account, IP) scores (fail −1 /
+ * success +1). Callers pass the resolved user id, so `Alice@corp`, `alice`
+ * and `alice@corp` land on the same entry.
+ *
+ * Expiry anchors at the first failure of a negative run: further failures on
+ * an entry that is already negative do not refresh `updated_at`, so a source
+ * cannot keep a penalty alive forever by trickling failures. An expired entry
+ * restarts from the new outcome instead of resuming its old score.
+ */
 export async function recordReputationOutcome(
   env: Env,
   ip: string | null,
-  username: string | null,
+  userId: string | null,
   success: boolean,
 ): Promise<void> {
   const delta = success ? 1 : -1;
   const now = new Date().toISOString();
+  const cutoff = new Date(Date.now() - reputationExpiryHours(env) * 3_600_000).toISOString();
+  const upsert = (kind: "ip" | "username", identifier: string) =>
+    env.DB.prepare(
+      `INSERT INTO reputation_scores (kind, identifier, score, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (kind, identifier) DO UPDATE SET
+         score = CASE WHEN updated_at < ? THEN excluded.score
+                      ELSE MAX(-${REPUTATION_SCORE_LIMIT}, MIN(${REPUTATION_SCORE_LIMIT}, score + excluded.score)) END,
+         updated_at = CASE WHEN updated_at < ? OR excluded.score > 0 OR score >= 0 THEN excluded.updated_at
+                           ELSE updated_at END`,
+    ).bind(kind, identifier, delta, now, cutoff, cutoff);
   const statements = [];
-  if (ip && ip.length > 0 && ip.length <= 64) {
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO reputation_scores (kind, identifier, score, updated_at)
-         VALUES ('ip', ?, ?, ?)
-         ON CONFLICT (kind, identifier) DO UPDATE SET
-           score = MAX(-${REPUTATION_SCORE_LIMIT}, MIN(${REPUTATION_SCORE_LIMIT}, score + ?)), updated_at = ?`,
-      ).bind(ip, delta, now, delta, now),
-    );
-  }
-  if (username && username.length > 0 && username.length <= 128) {
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO reputation_scores (kind, identifier, score, updated_at)
-         VALUES ('username', ?, ?, ?)
-         ON CONFLICT (kind, identifier) DO UPDATE SET
-           score = MAX(-${REPUTATION_SCORE_LIMIT}, MIN(${REPUTATION_SCORE_LIMIT}, score + ?)), updated_at = ?`,
-      ).bind(username, delta, now, delta, now),
-    );
+  const usableIp = ip && ip.length > 0 && ip.length <= 64 ? ip : null;
+  if (usableIp) statements.push(upsert("ip", usableIp));
+  if (userId && userId.length > 0 && userId.length <= 128) {
+    statements.push(upsert("username", accountReputationKey(userId, usableIp)));
   }
   if (statements.length > 0) await env.DB.batch(statements);
 }
@@ -89,11 +106,16 @@ export async function reputationScore(env: Env, kind: "ip" | "username", identif
 export async function evaluateReputation(
   env: Env,
   config: ReputationConfig,
-  context: { clientIp: string | null; username: string | null },
+  context: { clientIp: string | null; userId: string | null },
 ): Promise<{ passing: boolean; messages: string[] }> {
   const relevant: Array<{ kind: "ip" | "username"; identifier: string | null }> = [];
   if (config.check === "ip" || config.check === "both") relevant.push({ kind: "ip", identifier: context.clientIp });
-  if (config.check === "username" || config.check === "both") relevant.push({ kind: "username", identifier: context.username });
+  if (config.check === "username" || config.check === "both") {
+    relevant.push({
+      kind: "username",
+      identifier: context.userId ? accountReputationKey(context.userId, context.clientIp) : null,
+    });
+  }
   for (const check of relevant) {
     const score = await reputationScore(env, check.kind, check.identifier);
     if (score !== null && score <= config.threshold) {

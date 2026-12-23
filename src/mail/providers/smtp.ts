@@ -7,6 +7,7 @@
  * configuration, not a silent fallback.
  */
 
+import { assertOutboundSmtpDestination } from "../../delivery/outbound";
 import type { Env } from "../../env";
 import { type MailMessage, type MailProvider, providerNotConfiguredError } from "../provider";
 import { sendSmtpMail, type SmtpOptions, type SmtpTransport } from "./smtp/client";
@@ -52,6 +53,9 @@ export const smtpProvider: MailProvider = {
   },
   async send(env, message: MailMessage) {
     if (!env.MAIL_SMTP_HOST) throw providerNotConfiguredError(smtpProvider);
-    await sendSmtpMail(smtpOptions(env), message);
+    const options = smtpOptions(env);
+    // Checked at send time too: an environment value never passes the console.
+    assertOutboundSmtpDestination(options.host, options.port);
+    await sendSmtpMail(options, message);
   },
 };

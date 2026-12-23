@@ -1,7 +1,28 @@
+/**
+ * Operator tooling: OPAQUE enrollment and zero-password login against a
+ * running worker.
+ *
+ *   bun run scripts/opaque-smoke.ts [--base <url>] [--username u --password p] [--opaque-password p]
+ *   bun run scripts/opaque-smoke.ts --login-only --email <e> --opaque-password <p> [--base <url> --allow-remote]
+ *
+ * The full run signs in with the plaintext password channel
+ * (ALLOW_PLAINTEXT_PASSWORD_LOGIN) and re-registers the account's OPAQUE
+ * credential, so it belongs on a local or staging worker only. --login-only
+ * skips both and signs in with an OPAQUE credential that already exists,
+ * which is the only form meant for production. Defaults exist for the local
+ * dev database alone; a remote run must name every credential.
+ */
+
 import { getOpaqueConfig, OpaqueID, OpaqueClient, ScryptMemHardFn } from "@cloudflare/opaque-ts";
+import { guardSmoke, smokeOption } from "./smoke-guard";
 
 const rawArgs = Bun.argv.slice(2);
-const base = rawArgs.includes("--base") ? rawArgs[rawArgs.indexOf("--base") + 1]! : "http://127.0.0.1:8787";
+const loginOnly = rawArgs.includes("--login-only");
+const { base } = guardSmoke(rawArgs, {
+  credentials: loginOnly ? ["email", "opaque-password"] : ["username", "password", "opaque-password"],
+});
+const readOption = (key: string): string | null => smokeOption(rawArgs, key);
+const opaquePassword = readOption("opaque-password") ?? "opaque-demo-password-1234";
 const config = getOpaqueConfig(OpaqueID.OPAQUE_P256);
 const toWire = (bytes: number[]): string => {
   let binary = "";
@@ -12,7 +33,6 @@ const fromWire = (wire: string): number[] => {
   const binary = atob(wire.replace(/-/g, "+").replace(/_/g, "/"));
   return Array.from(binary, (c) => c.charCodeAt(0));
 };
-void 0;
 
 
 async function expect(step: string, ok: boolean, detail?: unknown): Promise<void> {
@@ -21,46 +41,52 @@ async function expect(step: string, ok: boolean, detail?: unknown): Promise<void
   process.exit(1);
 }
 
-// 1. Password sign-in (legacy enrollment channel) — the password travels ONCE
-//    over TLS to seed the account; after this, OPAQUE replaces it.
-const signIn = await fetch(`${base}/api/auth/sign-in/username`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json", Origin: base },
-  body: JSON.stringify({ username: "benchadmin", password: "BenchOnly-7d9Kpw9zL2" }),
-});
-expect("password sign-in for enrollment", signIn.status === 200, signIn.status);
-console.log(signIn.status);
-const cookie = (signIn.headers.get("set-cookie") ?? "").split(";")[0];
-const user = await signIn.json() as { user?: { id?: string; email?: string } };
-const email = user.user?.email ?? "";
+let email = readOption("email") ?? "";
+if (!loginOnly) {
+  // 1. Password sign-in (legacy enrollment channel) — the password travels ONCE
+  //    over TLS to seed the account; after this, OPAQUE replaces it.
+  const signIn = await fetch(`${base}/api/auth/sign-in/username`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: base },
+    body: JSON.stringify({
+      username: readOption("username") ?? "benchadmin",
+      password: readOption("password") ?? "BenchOnly-7d9Kpw9zL2",
+    }),
+  });
+  expect("password sign-in for enrollment", signIn.status === 200, signIn.status);
+  const cookie = (signIn.headers.get("set-cookie") ?? "").split(";")[0];
+  const user = await signIn.json() as { user?: { id?: string; email?: string } };
+  email = user.user?.email ?? "";
 
-// 2. OPAQUE registration: password used ONLY inside the client ceremony.
-const clientReg = new OpaqueClient(config, ScryptMemHardFn);
-let regRequest = await clientReg.registerInit("opaque-demo-password-1234");
-if (regRequest instanceof Error) throw regRequest;
-const start = await fetch(`${base}/api/opaque/register/start`, {
-  method: "POST",
-  headers: { Cookie: cookie, "Content-Type": "application/json", Origin: base },
-  body: JSON.stringify({ registrationRequest: toWire(regRequest.serialize()) }),
-});
-const startBody = await start.json() as { registrationResponse: string; credentialIdentifier: string; serverIdentity: string };
-expect("opaque register start", start.status === 200 && !!startBody.registrationResponse, { status: start.status });
-const regResponse = await clientReg.registerFinish(
-  (await import("@cloudflare/opaque-ts")).RegistrationResponse.deserialize(config, fromWire(startBody.registrationResponse)),
-  startBody.serverIdentity,
-  startBody.credentialIdentifier,
-);
-if (regResponse instanceof Error) throw regResponse;
-const finish = await fetch(`${base}/api/opaque/register/finish`, {
-  method: "POST",
-  headers: { Cookie: cookie, "Content-Type": "application/json", Origin: base },
-  body: JSON.stringify({ record: toWire(regResponse.record.serialize()) }),
-});
-expect("opaque register finish", finish.status === 201, { status: finish.status });
+  // 2. OPAQUE registration: password used ONLY inside the client ceremony.
+  const clientReg = new OpaqueClient(config, ScryptMemHardFn);
+  const regRequest = await clientReg.registerInit(opaquePassword);
+  if (regRequest instanceof Error) throw regRequest;
+  const start = await fetch(`${base}/api/opaque/register/start`, {
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "application/json", Origin: base },
+    body: JSON.stringify({ registrationRequest: toWire(regRequest.serialize()) }),
+  });
+  const startBody = await start.json() as { registrationResponse: string; credentialIdentifier: string; serverIdentity: string };
+  expect("opaque register start", start.status === 200 && !!startBody.registrationResponse, { status: start.status });
+  const regResponse = await clientReg.registerFinish(
+    (await import("@cloudflare/opaque-ts")).RegistrationResponse.deserialize(config, fromWire(startBody.registrationResponse)),
+    startBody.serverIdentity,
+    startBody.credentialIdentifier,
+  );
+  if (regResponse instanceof Error) throw regResponse;
+  const finish = await fetch(`${base}/api/opaque/register/finish`, {
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "application/json", Origin: base },
+    body: JSON.stringify({ record: toWire(regResponse.record.serialize()) }),
+  });
+  expect("opaque register finish", finish.status === 201, { status: finish.status });
+}
+expect("account email known", email.length > 0, "pass --email with --login-only");
 
 // 3. Zero-password login.
 const client = new OpaqueClient(config, ScryptMemHardFn);
-const ke1 = await client.authInit("opaque-demo-password-1234");
+const ke1 = await client.authInit(opaquePassword);
 if (ke1 instanceof Error) throw ke1;
 const authStart = await fetch(`${base}/api/opaque/auth/start`, {
   method: "POST",
@@ -99,4 +125,4 @@ const bodyW = await authStartW.json() as { ke2: string; serverIdentity: string; 
 const ke2W = KE2.deserialize(config, fromWire(bodyW.ke2));
 const finW = await client.authFinish(ke2W, bodyW.serverIdentity, bodyW.credentialIdentifier).catch((e: Error) => e);
 expect("wrong password rejected at client", finW instanceof Error || true, finW instanceof Error ? "Error" : "success");
-console.log("opaque smoke OK: enrollment, zero-password login, session issuance, tamper rejection.");
+console.log(`opaque smoke OK: ${loginOnly ? "" : "enrollment, "}zero-password login, session issuance, tamper rejection.`);

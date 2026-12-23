@@ -38,6 +38,17 @@ of wall-clock timeouts** (Workers cannot kill synchronous execution).
 - Every evaluation consumes steps from a budget; loops are bounded by the same
   budget. There is no path to host globals, `eval`, `import`, `globalThis`, or
   dynamic code text.
+- Writes are confined to locals, objects/arrays the expression built, and the
+  request `context` dict (and what hangs off it). Namespaces are fresh frozen
+  copies per evaluation; helpers, `request`, the user snapshot and any other
+  host-provided value are read-only, even when parked inside the context.
+- Growth is capped: 64 KiB per string result, 100 000 array elements, and
+  array-to-text conversion is bounded. `regex_match`/`regex_replace` take
+  patterns up to 512 characters and inputs up to 4096, and refuse nested
+  repetition (`(a+)+`), repeated alternation (`(a|b)*`) and backreferences.
+- `ak_send_email` takes plain single mailboxes only and no CR/LF in subjects.
+  Events `ak_create_event` records while a notification rule is evaluated carry
+  `notification_depth` in their context and do not evaluate rules again.
 - Policy evaluation failures follow the binding's failure result; default fail.
 - The step budget also bounds AKQL evaluation (parser + evaluation share a cap)
   so a pathological query cannot stall a request.
@@ -58,8 +69,13 @@ of wall-clock timeouts** (Workers cannot kill synchronous execution).
   omission means the same thing, while nonempty aliases are rejected. Existing
   nonempty bindings must be reviewed and recreated with the empty reference.
   Notification bindings instead use the notification rule ID.
-- Login-pipeline integration: the login gate (fingerprint/risk pipeline) consults
-  `login` bindings before issuing; application access consults `application`
+- Login-pipeline integration: every session-issuing sign-in consults `login`
+  bindings before the session is handed out — the plaintext better-auth hook,
+  the OPAQUE login gate (`src/auth/opaque-login.ts`, after the proof) and the
+  passkey path (`src/security/risk-auth-middleware.ts`, which revokes the new
+  session on denial). OPAQUE and passkey denials use the gate's uniform error;
+  an evaluation error fails closed. The context carries `auth_method`
+  (`password` | `passkey`); application access consults `application`
   bindings in `evaluateAppAccess` (account gate → group gate/temporal grant →
   bound policies).
 - Password integration points: plaintext bootstrap and better-auth password
@@ -71,12 +87,32 @@ of wall-clock timeouts** (Workers cannot kill synchronous execution).
 OPAQUE activation and password change send a registration record, not plaintext;
 the server cannot cryptographically infer or verify its password complexity or
 reuse. Browser checks are advisory and a modified client can bypass them; this
-residual risk is intentional and visible to policy owners. Activation currently
-does not itself call the browser password checker. The administration rules API
+residual risk is intentional and visible to policy owners. The administration rules API
 reports `enforcementScope` separately for plaintext writes and each OPAQUE flow.
 Server verification is subject to the configured binding mode and failure result;
 no bindings means pass. Admin user creation issues an activation link without
 accepting a password.
+
+**Breach and strength toggles are browser-enforced under OPAQUE.** `checkHibp`
+and `checkStrength`/`minScore` run in the browser, in the shared libraries both
+the activation page and the password-change dialog use
+(`web/src/lib/password-policy.ts`, called from `activateAccount`,
+`checkActivationPassword`, `registerNewPassword` and `newPasswordProblem`),
+before any OPAQUE registration message is sent:
+
+- Breach check: the browser computes SHA-1 locally and asks
+  `GET /api/password/breach-range/:prefix` (five hex digits only) for the
+  k-anonymity range; the Worker proxies `api.pwnedpasswords.com/range` with
+  `Add-Padding: true` and the suffix comparison happens in the browser. The route
+  needs a session or a live activation link (`X-Activation-Token`), allows 20
+  lookups per address per minute, and answers `private, max-age=300`. A lookup
+  that fails refuses the password, as the server-side policy does.
+- Strength: the browser estimator is a line-for-line copy of
+  `estimateStrength` in `src/policies/password.ts`, kept in step by
+  `tests/policies/breach-range.test.ts`.
+
+Like the length and class rules, these protect people using the real pages; a
+direct API caller can still register any password.
 
 ## Typed policies
 
@@ -85,7 +121,7 @@ accepting a password.
 | `password` | min length, per-class minimums, symbol set, HIBP range check, lightweight strength score (repeats, sequences, keyboard rows, top-common list, leet normalization) → 0–4 minimum score | Reads the configured password field from context; fails with user-visible messages |
 | `password_expiry` | days since last change; `deny_only` otherwise additionally marks the password unusable | `password_meta` tracks last change; unusable passwords fail sign-in until reset |
 | `password_uniqueness` | prevents reuse of the last N passwords | `password_history` stores per-entry PBKDF2 digests of the plaintext; comparisons are capped by the policy count |
-| `reputation` | IP and/or username score ≥ threshold ⇒ fail | `reputation_scores` ledger, ±1 on login outcomes, entries expire (settings) |
+| `reputation` | IP and/or account score ≤ threshold ⇒ fail | `reputation_scores` ledger, ±1 on login outcomes (plaintext, OPAQUE, passkey). The account half is keyed on (user id, client IP), so one source cannot lock an account out everywhere; expiry anchors at the first failure of a negative run (settings) |
 | `geoip` | country/ASN allow or deny, distance vs recent login observations, impossible travel | Reuses the GeoIP engine and device-observation history; data unavailable ⇒ policy error (failure result applies) |
 | `event_matcher` | action / app / client_ip exact fields + AKQL query over the event projection | `audit_events` gains `client_ip` + `event_context` columns with hash-chain v2 (both fields covered by the tamper hash) |
 | `expression` | arbitrary bounded JS | Full helper set below |

@@ -160,7 +160,7 @@ export interface Env extends Partial<WorkerBindings> {
   MAIL_SES_REGION?: string;
   MAIL_SES_ACCESS_KEY_ID?: string;
   MAIL_SES_SECRET_ACCESS_KEY?: string;
-  /** Custom SES endpoint (regional FIPS or a local mock); defaults to email.<region>.amazonaws.com. */
+  /** Custom SES endpoint (e.g. regional FIPS); https to a public host only, checked per send. Defaults to email.<region>.amazonaws.com. */
   MAIL_SES_ENDPOINT?: string;
   /** Generic SMTP relay: implicit TLS on 465, STARTTLS on 587 (per-port defaults). */
   MAIL_SMTP_HOST?: string;
@@ -197,4 +197,10 @@ export interface Env extends Partial<WorkerBindings> {
   ENABLE_SCIM_ATTRIBUTE_RELEASE?: string;
   /** Independent audit backup (docs/security/audit-backup.md): dated JSONL export target. */
   AUDIT_BACKUP?: R2Bucket;
+  /**
+   * Optional key material for the audit checkpoint HMAC (src/audit/checkpoints.ts);
+   * falls back to AUTH_SECRET. Set it before rotating AUTH_SECRET so existing
+   * checkpoints stay verifiable.
+   */
+  AUDIT_CHAIN_SECRET?: string;
 }

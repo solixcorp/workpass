@@ -59,9 +59,10 @@ export async function sha256Hex(value: string): Promise<string> {
 }
 
 /**
- * Create a device grant for a client. Fail-closed on a hoarding client: past
- * the active-grant cap, creation is refused (the caller answers invalid_client
- * or a rate-limit error, not a new grant).
+ * Create a device grant for a client. At the active-grant cap the oldest
+ * pending grant of that client makes room: refusing instead would let anyone
+ * who knows a public client_id lock every device of that client out for the
+ * grant lifetime. The request-rate limits in front of this bound the churn.
  */
 export async function createDeviceGrant(env: Env, clientId: string, scopes: string[]): Promise<DeviceGrantIssuance> {
   let userCode = randomUserCode();
@@ -73,22 +74,38 @@ export async function createDeviceGrant(env: Env, clientId: string, scopes: stri
     userCode = randomUserCode();
   }
   const deviceCode = randomToken(43);
-  const now = Date.now();
-  // Count and insert in one statement so concurrent issuers cannot exceed the
-  // cap. Stored timestamps and the pending predicate are both milliseconds.
-  const result = await env.DB.prepare(
-    `INSERT INTO oauth_device_grants
-       (device_code_hash, user_code, client_id, scopes, status, interval_seconds,
-        last_poll_at, created_at, expires_at)
-     SELECT ?, ?, ?, ?, 'pending', ?, 0, ?, ?
-     WHERE (SELECT COUNT(*) FROM oauth_device_grants
-            WHERE client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
-  ).bind(await sha256Hex(deviceCode), userCode, clientId, JSON.stringify(scopes),
-    DEVICE_POLL_INTERVAL_SECONDS, now, now + DEVICE_GRANT_TTL_SECONDS * 1000,
-    clientId, now, MAX_ACTIVE_GRANTS_PER_CLIENT).run();
-  if (!result.success || typeof result.meta?.changes !== "number") throw new Error("Device grant storage failed");
-  if (result.meta.changes !== 1) throw new Error("device_grant_cap_reached");
-  return { deviceCode, userCode, expiresInSeconds: DEVICE_GRANT_TTL_SECONDS, intervalSeconds: DEVICE_POLL_INTERVAL_SECONDS };
+  const deviceCodeHash = await sha256Hex(deviceCode);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const now = Date.now();
+    // Evict down to one below the cap, then count and insert in one statement
+    // so concurrent issuers cannot exceed it (a lost race evicts again).
+    // Stored timestamps and the pending predicate are both milliseconds.
+    const [, inserted] = await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM oauth_device_grants WHERE device_code_hash IN (
+           SELECT device_code_hash FROM oauth_device_grants
+           WHERE client_id = ? AND status = 'pending' AND expires_at > ?
+           ORDER BY created_at ASC, device_code_hash ASC
+           LIMIT MAX(0, (SELECT COUNT(*) FROM oauth_device_grants
+                         WHERE client_id = ? AND status = 'pending' AND expires_at > ?) - ? + 1))`,
+      ).bind(clientId, now, clientId, now, MAX_ACTIVE_GRANTS_PER_CLIENT),
+      env.DB.prepare(
+        `INSERT INTO oauth_device_grants
+           (device_code_hash, user_code, client_id, scopes, status, interval_seconds,
+            last_poll_at, created_at, expires_at)
+         SELECT ?, ?, ?, ?, 'pending', ?, 0, ?, ?
+         WHERE (SELECT COUNT(*) FROM oauth_device_grants
+                WHERE client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
+      ).bind(deviceCodeHash, userCode, clientId, JSON.stringify(scopes),
+        DEVICE_POLL_INTERVAL_SECONDS, now, now + DEVICE_GRANT_TTL_SECONDS * 1000,
+        clientId, now, MAX_ACTIVE_GRANTS_PER_CLIENT),
+    ]);
+    if (!inserted?.success || typeof inserted.meta?.changes !== "number") throw new Error("Device grant storage failed");
+    if (inserted.meta.changes === 1) {
+      return { deviceCode, userCode, expiresInSeconds: DEVICE_GRANT_TTL_SECONDS, intervalSeconds: DEVICE_POLL_INTERVAL_SECONDS };
+    }
+  }
+  throw new Error("device_grant_cap_reached");
 }
 
 /** Canonicalization: accept XXXX-XXXX and XXXXXXXX, uppercase, trim. */

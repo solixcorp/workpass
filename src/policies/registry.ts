@@ -153,7 +153,7 @@ export async function evaluateTyped(
       const reputationConfig = validateReputationConfig(config);
       return await evaluateReputation(env, reputationConfig, {
         clientIp: context.clientIp,
-        username: context.user ? (context.user.username ?? null) : null,
+        userId: context.user?.id ?? null,
       });
     }
     case "geoip": {

@@ -15,7 +15,7 @@ import { ensureApplicationTables } from "../../src/db/schema";
 import { evaluateAppAccess, upsertAppAccessPolicy } from "../../src/access/policies";
 import type { AppAccessPolicy } from "../../src/access/policies";
 import { createPasswordPolicyHooks } from "../../src/policies/auth-hooks";
-import { reputationScore } from "../../src/policies/reputation";
+import { accountReputationKey, reputationScore } from "../../src/policies/reputation";
 import { evaluateTyped } from "../../src/policies/registry";
 
 async function envStub(): Promise<{ env: never; db: TestD1Db }> {
@@ -84,26 +84,28 @@ describe("ak_is_sso_flow flag", () => {
 });
 
 describe("password-write reputation accounting", () => {
-  test("a failed password write moves ip and target-identity reputation", async () => {
+  test("a failed password write moves ip and signed-in account reputation", async () => {
     const { env, db } = await envStub();
     await seedUser(db, "u-rep");
     const hooks = createPasswordPolicyHooks(env as never);
     const headers = new Headers({ "cf-connecting-ip": "198.51.100.77" });
+    // The target is the session better-auth verified, not a body field.
     await hooks.after({
       path: "/change-password",
-      body: { userId: "u-rep", currentPassword: "wrong" },
+      body: { userId: "someone-else", currentPassword: "wrong" },
       headers,
-      returned: new Response(null, { status: 400 }),
+      context: { session: { user: { id: "u-rep" } }, returned: new Response(null, { status: 400 }) },
     });
     expect(await reputationScore(env as never, "ip", "198.51.100.77")).toBe(-1);
-    expect(await reputationScore(env as never, "username", "u-rep@example.test")).toBe(-1);
+    expect(await reputationScore(env as never, "username", accountReputationKey("u-rep", "198.51.100.77"))).toBe(-1);
+    expect(await reputationScore(env as never, "username", accountReputationKey("someone-else", "198.51.100.77"))).toBeNull();
 
     // A succeeding write does not increment reputation.
     await hooks.after({
       path: "/change-password",
-      body: { userId: "u-rep", newPassword: "Uncommon-Phrase-77#" },
+      body: { newPassword: "Uncommon-Phrase-77#" },
       headers,
-      returned: new Response(null, { status: 200 }),
+      context: { session: { user: { id: "u-rep" } }, returned: { status: true } },
     });
     expect(await reputationScore(env as never, "ip", "198.51.100.77")).toBe(-1);
   });

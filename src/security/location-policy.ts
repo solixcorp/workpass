@@ -9,6 +9,22 @@
  * - the position the browser reports after the person allows it: precise, but
  *   it comes from the person's own device and can be faked.
  * The policy is a way to reduce risk, not proof of where someone is.
+ *
+ * The browser signal is therefore only additive. A browser proof counts when
+ * the edge position does not contradict it: the network position must lie
+ * within BROWSER_CORROBORATION_KM of the claimed place (roughly the same
+ * country or region), both when the proof is minted and when it is used, and
+ * an edge that reports no position at all (anonymizing networks) never
+ * corroborates. A proof is also bound to the client address that minted it
+ * and, when minted inside a signed-in session, to that account, so it cannot
+ * be minted elsewhere and replayed.
+ *
+ * What remains: within that radius the coordinates are still self-asserted.
+ * Someone whose network already places them in the right region can claim to
+ * be inside a place without being there; the policy narrows the lie to the
+ * region the edge sees, it does not remove it. Requests that never crossed
+ * the Cloudflare edge (local runs, tests) carry no `cf` object and are not
+ * held to the corroboration rule.
  */
 
 import type { Env } from "../env";
@@ -46,6 +62,11 @@ export interface Place {
 
 export const PROOF_COOKIE = "wp_location";
 export const PROOF_TTL_SECONDS = 15 * 60;
+/** How far the edge network position may lie from a place a browser claims to be in. */
+export const BROWSER_CORROBORATION_KM = 500;
+/** Proof attempts (every attempt, accepted or not) per client address and per account. */
+export const PROOF_ATTEMPT_LIMIT = 30;
+export const PROOF_ATTEMPT_WINDOW_MS = 10 * 60_000;
 
 const MODES = new Set(["off", "observe", "enforce"]);
 const SIGNALS = new Set(["network", "browser", "network_or_browser"]);
@@ -99,6 +120,24 @@ export function networkPoint(request: Request): { latitude: number; longitude: n
   return { latitude, longitude, country: typeof cf.country === "string" ? cf.country : null, city: typeof cf.city === "string" ? cf.city : null };
 }
 
+/** The client address a proof is bound to; local runs without the edge share one value. */
+export function proofClientIp(request: Request): string {
+  return (request.headers.get("cf-connecting-ip") ?? "local").slice(0, 64);
+}
+
+/**
+ * Whether the edge's view of this request leaves room for a browser claim to
+ * be inside `place`. See the file header for what this does and does not buy.
+ */
+export function networkCorroborates(request: Request, place: { latitude: number; longitude: number; radiusM: number }): boolean {
+  const cf = (request as unknown as { cf?: unknown }).cf;
+  if (cf === undefined || cf === null) return true;
+  const point = networkPoint(request);
+  if (!point) return false;
+  const distanceM = haversineKm({ ...point, source: "event" }, { latitude: place.latitude, longitude: place.longitude, source: "event" }) * 1000;
+  return distanceM <= place.radiusM + BROWSER_CORROBORATION_KM * 1000;
+}
+
 export function nearestPlace(point: { latitude: number; longitude: number }, places: Place[]): { place: Place; distanceM: number } | null {
   let best: { place: Place; distanceM: number } | null = null;
   for (const place of places) {
@@ -139,13 +178,28 @@ export function proofTokenFromRequest(request: Request): string | null {
   return null;
 }
 
-async function validProof(env: Env, token: string): Promise<{ placeId: string; placeName: string; distanceM: number } | null> {
+async function validProof(
+  env: Env,
+  token: string,
+  request: Request,
+  userId: string | null,
+): Promise<{ placeId: string; placeName: string; distanceM: number } | null> {
   const row = await env.DB.prepare(
-    `SELECT p.distance_m AS distanceM, l.name AS name, l.id AS placeId FROM location_proofs p
+    `SELECT p.distance_m AS distanceM, p.client_ip AS clientIp, p.user_id AS userId,
+            l.name AS name, l.id AS placeId, l.latitude AS latitude, l.longitude AS longitude, l.radius_m AS radiusM
+     FROM location_proofs p
      JOIN location_places l ON l.id = p.place_id AND l.enabled = 1
      WHERE p.token_hash = ? AND p.expires_at > ?`,
-  ).bind(await sha256Hex(token), new Date().toISOString()).first<{ distanceM: number; name: string; placeId: string }>().catch(() => null);
-  return row ? { placeId: row.placeId, placeName: row.name, distanceM: row.distanceM } : null;
+  ).bind(await sha256Hex(token), new Date().toISOString()).first<{
+    distanceM: number; clientIp: string | null; userId: string | null;
+    name: string; placeId: string; latitude: number; longitude: number; radiusM: number;
+  }>().catch(() => null);
+  if (!row) return null;
+  // Bound to where and for whom it was minted, and still not contradicted by the edge.
+  if (row.clientIp !== proofClientIp(request)) return null;
+  if (row.userId && userId && row.userId !== userId) return null;
+  if (!networkCorroborates(request, row)) return null;
+  return { placeId: row.placeId, placeName: row.name, distanceM: row.distanceM };
 }
 
 export function parsePlaceIds(value: string): string[] {
@@ -201,7 +255,7 @@ export async function evaluateLocation(
   }
   if (policy.signal !== "network") {
     const token = proofTokenFromRequest(input.request);
-    const proof = token ? await validProof(env, token) : null;
+    const proof = token ? await validProof(env, token, input.request, input.userId) : null;
     if (proof && places.some((place) => place.id === proof.placeId)) return result(true, { method: "browser", placeName: proof.placeName, distanceM: proof.distanceM });
   }
   const needsBrowser = policy.signal !== "network";
@@ -215,28 +269,31 @@ export async function evaluateLocation(
 
 /**
  * Check a position the browser reported against the places and, when it is
- * inside one, remember that for a few minutes under a random token that the
- * caller sets as a cookie. The position itself is not stored.
+ * inside one that the edge position corroborates, remember that for a few
+ * minutes under a random token that the caller sets as a cookie. The position
+ * itself is not stored. Every refusal is the same `rejected`, so the endpoint
+ * does not say whether a coordinate was outside, imprecise or contradicted;
+ * the caller counts every attempt against a budget before calling this.
  */
 export async function recordLocationProof(
   env: Env,
-  input: { request: Request; latitude: number; longitude: number; accuracyM: number },
-): Promise<{ ok: true; token: string } | { ok: false; reason: "outside" | "inaccurate" | "rate_limited" | "unavailable" }> {
+  input: { request: Request; latitude: number; longitude: number; accuracyM: number; userId: string | null },
+): Promise<{ ok: true; token: string } | { ok: false; reason: "rejected" | "unavailable" }> {
   const policy = await loadLocationPolicy(env);
   if (policy.signal === "network") return { ok: false, reason: "unavailable" };
   const places = await listPlaces(env, true);
-  const ip = (input.request.headers.get("cf-connecting-ip") ?? "local").slice(0, 64);
-  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM location_proofs WHERE client_ip = ? AND created_at > ?")
-    .bind(ip, new Date(Date.now() - 10 * 60_000).toISOString()).first<{ n: number }>().catch(() => null);
-  if ((recent?.n ?? 0) >= 30) return { ok: false, reason: "rate_limited" };
-  if (input.accuracyM > policy.maxAccuracyM) return { ok: false, reason: "inaccurate" };
+  if (input.accuracyM > policy.maxAccuracyM) return { ok: false, reason: "rejected" };
   const nearest = nearestPlace(input, places);
-  if (!nearest || nearest.distanceM > nearest.place.radiusM) return { ok: false, reason: "outside" };
+  if (!nearest || nearest.distanceM > nearest.place.radiusM) return { ok: false, reason: "rejected" };
+  if (!networkCorroborates(input.request, nearest.place)) return { ok: false, reason: "rejected" };
   const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
   const now = Date.now();
   await env.DB.prepare(
-    "INSERT INTO location_proofs (token_hash, place_id, distance_m, accuracy_m, client_ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  ).bind(await sha256Hex(token), nearest.place.id, Math.round(nearest.distanceM), Math.round(input.accuracyM), ip, new Date(now).toISOString(), new Date(now + PROOF_TTL_SECONDS * 1000).toISOString()).run();
+    "INSERT INTO location_proofs (token_hash, place_id, distance_m, accuracy_m, client_ip, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(
+    await sha256Hex(token), nearest.place.id, Math.round(nearest.distanceM), Math.round(input.accuracyM),
+    proofClientIp(input.request), input.userId, new Date(now).toISOString(), new Date(now + PROOF_TTL_SECONDS * 1000).toISOString(),
+  ).run();
   return { ok: true, token };
 }
 

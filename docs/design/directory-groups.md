@@ -24,7 +24,7 @@ All routes live under `/api/admin/directory-groups`, require an administrator se
 | `GET /api/admin/directory-groups/{id}` | Group detail with members (admin session). |
 | `DELETE /api/admin/directory-groups/{id}` | 200 and removal of the group with its memberships in one D1 batch; 404 when absent. |
 | `POST /api/admin/directory-groups/{id}/members` | `{userId}` → 201; rejects unknown users (404), duplicate membership (409) and self-grants are allowed (an admin may join a group). |
-| `DELETE /api/admin/directory-groups/{id}/members/{userId}` | 200; 404 when the membership is absent. |
+| `DELETE /api/admin/directory-groups/{id}/members/{userId}` | 200; 404 when the membership is absent. In the same batch, the user's OIDC tokens and stored consent for every client whose access policy names the group are deleted, so the next sign-in asks again (group deletion does the same for every member). |
 
 `userId` must reference an existing Better Auth user; the check queries the `user` table in the same D1 binding before granting.
 

@@ -92,7 +92,7 @@ export function LocationsPage() {
     mutationFn: shareLocation,
     onSuccess: async (outcome) => {
       if (outcome === 'ok') toast.success('이 브라우저의 위치가 허용된 장소 안이에요.')
-      else toast.error({ outside: '이 브라우저의 위치는 허용된 장소 밖이에요.', inaccurate: '위치가 충분히 정확하지 않아요.', blocked: '브라우저가 위치 공유를 허용하지 않았어요.', rate_limited: '시도가 너무 많아요.', unavailable: '위치를 확인하지 못했어요. 정책이 브라우저 위치를 쓰도록 켜져 있는지 확인하세요.' }[outcome])
+      else toast.error({ outside: '이 브라우저가 허용된 장소 안이라는 걸 확인하지 못했어요.', inaccurate: '위치가 충분히 정확하지 않아요.', blocked: '브라우저가 위치 공유를 허용하지 않았어요.', rate_limited: '시도가 너무 많아요.', unavailable: '위치를 확인하지 못했어요. 정책이 브라우저 위치를 쓰도록 켜져 있는지 확인하세요.' }[outcome])
       await refresh()
     },
   })

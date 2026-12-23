@@ -153,7 +153,7 @@ export async function buildEnrollmentView(
   }
   const verificationUi = stepUpUi(verificationMethods);
   verificationUi.title = "추가 인증이 필요합니다";
-  verificationUi.description = "인증 수단을 추가하기 전에 비밀번호와 추가 확인으로 본인임을 다시 확인합니다.";
+  verificationUi.description = "인증 수단을 바꾸기 전에 비밀번호와 추가 확인으로 본인임을 다시 확인합니다.";
   verificationUi.alternatives = [{ label: "취소", action: "cancel" }];
 
   return {
@@ -222,6 +222,11 @@ mfaEnrollRoutes.delete("/mfa/hotp/:id", async (context) => {
   }
   const id = context.req.param("id");
   const user = session.user as { id: string; role?: unknown };
+  // Removing a factor takes the same reverification as adding one; a
+  // password-only session (one still owing its challenge) never qualifies.
+  if (!await mayEnrollFactor(context.env, session)) {
+    return context.json({ error: "추가 인증이 필요해요.", code: "verification_required" }, 403);
+  }
   return auditStandaloneOperation(context.env, "mfa.hotp.remove", `/api/mfa/hotp/${id}`, async () => {
     // Removing the last factor of a required account would lock it out of enrollment state.
     const remaining = await usableSecondFactors(context.env, user.id);

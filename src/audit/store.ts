@@ -1,6 +1,14 @@
 import type { Env } from "../env";
 import { notifySecurityEvent } from "../users/security-notices";
 import { auditRequestContext } from "./request-context";
+import {
+  AuditRangeHasher,
+  auditChainKey,
+  checkpointAnchor,
+  checkpointChainProblem,
+  loadAuditCheckpoints,
+  type CheckpointAnchor,
+} from "./checkpoints";
 
 export type AuditOutcome = "started" | "success" | "failure";
 
@@ -56,6 +64,22 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** The administrator impersonating through this request's session, looked up once per request. */
+async function requestImpersonator(env: Env): Promise<string | null> {
+  const request = auditRequestContext.getStore();
+  if (!request?.sessionToken) return null;
+  if (request.impersonatedBy !== undefined) return request.impersonatedBy;
+  try {
+    const row = await env.DB.prepare('SELECT "impersonatedBy" AS impersonator FROM "session" WHERE token = ? LIMIT 1')
+      .bind(request.sessionToken).first<{ impersonator: string | null }>();
+    request.impersonatedBy = typeof row?.impersonator === "string" && row.impersonator ? row.impersonator : null;
+  } catch {
+    // A schema without the column (before migration) has no impersonation to name.
+    request.impersonatedBy = null;
+  }
+  return request.impersonatedBy;
+}
+
 export async function insertAuditEvent(
   env: Env,
   event: Pick<AuditEvent, "id" | "actor_user_id" | "target_user_id" | "event_type" | "outcome" | "request_path"> &
@@ -64,8 +88,18 @@ export async function insertAuditEvent(
   const occurredAt = new Date().toISOString();
   const request = auditRequestContext.getStore();
   const clientIp = event.client_ip === undefined ? request?.ip ?? null : event.client_ip;
-  const eventContext = request?.geo || request?.device
-    ? { ...event.event_context, ...(request.geo ? { geo: request.geo } : {}), ...(request.device ? { device: request.device } : {}) }
+  // Anything done during an impersonated session names the administrator
+  // behind it, whichever route wrote the event.
+  const impersonatedBy = event.event_context?.impersonatedBy === undefined
+    ? await requestImpersonator(env)
+    : null;
+  const eventContext = request?.geo || request?.device || impersonatedBy
+    ? {
+      ...event.event_context,
+      ...(impersonatedBy ? { impersonatedBy } : {}),
+      ...(request?.geo ? { geo: request.geo } : {}),
+      ...(request?.device ? { device: request.device } : {}),
+    }
     : event.event_context ?? undefined;
   const contentHash = await auditContentHash({ ...event, occurred_at: occurredAt, client_ip: clientIp, event_context: eventContext }, 2);
   // Single statement: the log position is assigned inside SQL so concurrent
@@ -140,61 +174,195 @@ export async function updateAuditEvent(
 }
 
 export interface AuditChainVerification {
+  /** True only for a complete pass with no problem. */
   verified: boolean;
+  /** Positioned rows checked in this pass. */
   entries: number;
   legacyEntries: number;
   firstProblem: string | null;
+  /** Whether the pass reached the end of the log. */
+  complete: boolean;
+  /** The pass covered log positions after `checkedFrom` through `checkedThrough`. */
+  checkedFrom: number;
+  checkedThrough: number;
+  /** Pass this as `after` to continue an incomplete pass. */
+  nextAfter: number | null;
+  totalEntries: number;
+  /** Highest log position covered by a keyed checkpoint, and the rows after it. */
+  sealedThrough: number;
+  unsealedEntries: number;
+  checkpoints: number;
+  /** Whether the newest checkpoint in the backup bucket matches the database. */
+  anchor: CheckpointAnchor;
 }
 
-/** Walk every positioned entry: content hash must match and positions must be contiguous. */
-export async function verifyAuditEventChain(env: Env): Promise<AuditChainVerification> {
-  const rows = await env.DB.prepare(
-    `SELECT id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path,
-            log_pos, content_hash, client_ip, event_context,
-            COALESCE(hash_version, 1) AS hash_version
-     FROM audit_events WHERE log_pos IS NOT NULL ORDER BY log_pos ASC LIMIT 50000`,
-  ).all<{
-    id: string;
-    occurred_at: string;
-    actor_user_id: string | null;
-    target_user_id: string | null;
-    event_type: string;
-    outcome: AuditOutcome;
-    request_path: string;
-    log_pos: number;
-    content_hash: string | null;
-    client_ip: string | null;
-    event_context: string | null;
-    hash_version: number;
-  }>();
-  const positioned = rows.results;
-  let firstProblem: string | null = null;
-  for (let index = 0; index < positioned.length; index += 1) {
-    const row = positioned[index]!;
-    const recomputed = await auditContentHash({
-      ...row,
-      event_context: row.event_context === null ? null : JSON.parse(row.event_context) as Record<string, unknown>,
-    }, row.hash_version);
-    if (recomputed !== row.content_hash) {
-      firstProblem = `entry at log position ${row.log_pos} has a modified content hash`;
+type PositionedRow = {
+  id: string;
+  occurred_at: string;
+  actor_user_id: string | null;
+  target_user_id: string | null;
+  event_type: string;
+  outcome: AuditOutcome;
+  request_path: string;
+  log_pos: number;
+  content_hash: string | null;
+  client_ip: string | null;
+  event_context: string | null;
+  hash_version: number;
+};
+
+export interface AuditChainVerificationOptions {
+  /** Start after this log position (continuing an earlier incomplete pass). */
+  after?: number;
+  pageSize?: number;
+  /** Stop after this many rows or this much wall time and report an incomplete pass. */
+  maxRows?: number;
+  budgetMs?: number;
+}
+
+/**
+ * Walk the positioned log page by page (keyset on log_pos): every content
+ * hash must match, positions must be contiguous, every keyed checkpoint's
+ * range digest must match its rows, and the log must not end before the
+ * newest checkpoint. A pass that runs out of its row or time budget reports
+ * how far it got and is never reported as verified.
+ */
+export async function verifyAuditEventChain(env: Env, options: AuditChainVerificationOptions = {}): Promise<AuditChainVerification> {
+  const after = Math.max(0, Math.floor(options.after ?? 0));
+  const pageSize = Math.min(Math.max(options.pageSize ?? 1000, 1), 5000);
+  const maxRows = options.maxRows ?? 250_000;
+  const deadline = Date.now() + (options.budgetMs ?? 20_000);
+
+  const key = await auditChainKey(env);
+  const checkpoints = await loadAuditCheckpoints(env);
+  let firstProblem = await checkpointChainProblem(key, checkpoints);
+  const anchor = await checkpointAnchor(env, key, checkpoints);
+  firstProblem ??= anchor.problem;
+  const sealedThrough = Math.max(checkpoints.at(-1)?.end_pos ?? 0, anchor.anchoredThrough);
+
+  // Only checkpoints that start inside this pass can be recomputed in full.
+  const pending = checkpoints.filter((checkpoint) => checkpoint.start_pos > after);
+  let checkpointIndex = 0;
+  let hasher: AuditRangeHasher | null = null;
+
+  let entries = 0;
+  let lastPos = after;
+  let complete = false;
+  while (firstProblem === null) {
+    if (entries >= maxRows || Date.now() > deadline) {
+      // Out of budget exactly at the end of the log still counts as complete.
+      const more = await env.DB.prepare("SELECT 1 AS found FROM audit_events WHERE log_pos > ? LIMIT 1")
+        .bind(lastPos).first<{ found: number }>();
+      complete = !more;
       break;
     }
-    // Positions are assigned as MAX+1 at insert time, so a missing or
-    // duplicated position means entries were removed or the log was replaced.
-    if (row.log_pos !== index + 1) {
-      firstProblem = `log positions are not contiguous at ${row.log_pos}`;
+    const requested = Math.min(pageSize, maxRows - entries);
+    const rows = await env.DB.prepare(
+      `SELECT id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path,
+              log_pos, content_hash, client_ip, event_context,
+              COALESCE(hash_version, 1) AS hash_version
+       FROM audit_events WHERE log_pos > ? ORDER BY log_pos ASC LIMIT ?`,
+    ).bind(lastPos, requested).all<PositionedRow>();
+    for (const row of rows.results) {
+      // Positions are assigned as MAX+1 at insert time, so a missing or
+      // duplicated position means entries were removed or the log was replaced.
+      if (row.log_pos !== lastPos + 1) {
+        firstProblem = `log positions are not contiguous at ${row.log_pos}`;
+        break;
+      }
+      const recomputed = await auditContentHash({
+        ...row,
+        event_context: row.event_context === null ? null : JSON.parse(row.event_context) as Record<string, unknown>,
+      }, row.hash_version);
+      if (recomputed !== row.content_hash) {
+        firstProblem = `entry at log position ${row.log_pos} has a modified content hash`;
+        break;
+      }
+      const checkpoint = pending[checkpointIndex];
+      if (checkpoint && row.log_pos === checkpoint.start_pos) hasher = new AuditRangeHasher();
+      if (checkpoint && hasher) {
+        hasher.add(row.log_pos, row.content_hash);
+        if (row.log_pos === checkpoint.end_pos) {
+          if ((await hasher.digest()) !== checkpoint.range_hash) {
+            firstProblem = `entries sealed by audit checkpoint ${checkpoint.seq} (log positions ${checkpoint.start_pos}-${checkpoint.end_pos}) were modified`;
+            break;
+          }
+          hasher = null;
+          checkpointIndex += 1;
+        }
+      }
+      lastPos = row.log_pos;
+      entries += 1;
+    }
+    if (firstProblem !== null) break;
+    if (rows.results.length < requested) {
+      complete = true;
       break;
     }
   }
-  const legacy = await env.DB.prepare(
-    "SELECT COUNT(*) AS count FROM audit_events WHERE log_pos IS NULL",
-  ).first<{ count: number }>();
+
+  // Rows that a checkpoint sealed must still exist: a shorter log was truncated.
+  if (firstProblem === null && complete && lastPos < sealedThrough) {
+    firstProblem = `the log ends at position ${lastPos} but checkpoints sealed it through position ${sealedThrough}`;
+  }
+  const counts = await env.DB.prepare(
+    `SELECT COUNT(log_pos) AS positioned, COUNT(*) - COUNT(log_pos) AS legacy,
+            COALESCE(SUM(CASE WHEN log_pos > ? THEN 1 ELSE 0 END), 0) AS unsealed
+     FROM audit_events`,
+  ).bind(sealedThrough).first<{ positioned: number; legacy: number; unsealed: number }>();
+  const incomplete = firstProblem === null && !complete;
   return {
-    verified: firstProblem === null,
-    entries: positioned.length,
-    legacyEntries: legacy?.count ?? 0,
-    firstProblem,
+    verified: firstProblem === null && complete,
+    entries,
+    legacyEntries: counts?.legacy ?? 0,
+    // Older clients only read verified/firstProblem: say why a clean pass is not a verdict.
+    firstProblem: incomplete
+      ? `verification stopped after log position ${lastPos} before the end of the log; continue with after=${lastPos}`
+      : firstProblem,
+    complete,
+    checkedFrom: after,
+    checkedThrough: lastPos,
+    nextAfter: incomplete ? lastPos : null,
+    totalEntries: counts?.positioned ?? 0,
+    sealedThrough,
+    unsealedEntries: counts?.unsealed ?? 0,
+    checkpoints: checkpoints.length,
+    anchor: anchor.anchor,
   };
+}
+
+/**
+ * Finalize audit events whose request never finished them (a crashed isolate,
+ * a timeout, a lost finalize write) so they do not hold back the backup
+ * watermark and checkpoint sealing forever. Each row goes through the same
+ * finalize path as a live request, so its content hash is recomputed with the
+ * row's own hash version.
+ */
+export async function finalizeAbandonedAuditEvents(
+  env: Env,
+  atMs: number,
+  options: { olderThanMs?: number; limit?: number } = {},
+): Promise<{ finalized: number }> {
+  const cutoff = new Date(atMs - (options.olderThanMs ?? 15 * 60_000)).toISOString();
+  const rows = await env.DB.prepare(
+    `SELECT id, actor_user_id, target_user_id FROM audit_events
+     WHERE outcome = 'started' AND occurred_at < ? ORDER BY occurred_at ASC LIMIT ?`,
+  ).bind(cutoff, options.limit ?? 500).all<{ id: string; actor_user_id: string | null; target_user_id: string | null }>();
+  let finalized = 0;
+  for (const row of rows.results) {
+    try {
+      await updateAuditEvent(env, row.id, {
+        actor_user_id: row.actor_user_id,
+        target_user_id: row.target_user_id,
+        outcome: "failure",
+        event_context: { finalization: "abandoned", finalizedAt: new Date(atMs).toISOString() },
+      });
+      finalized += 1;
+    } catch {
+      // Finalized by its own request in the meantime.
+    }
+  }
+  return { finalized };
 }
 
 export async function auditStandaloneOperation(

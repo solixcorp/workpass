@@ -7,7 +7,8 @@ chain: exported rows re-verify with `verifyAuditEventChain` semantics byte-for-b
 
 ## Export contract
 
-- Scheduled (daily cron, alongside the other cleanups) `src/audit/backup.ts` reads every
+- Scheduled (daily cron, after the abandoned-event sweep and checkpoint sealing)
+  `src/audit/backup.ts` reads every
   positioned audit row **newer than the recorded watermark**
   (`audit_backup_state`, contiguous `log_pos`) and appends its canonical JSON to the dated
   UTF-8 JSON-Lines object `audit-backup/<YYYY-MM-DD>.jsonl` of the
@@ -34,6 +35,80 @@ legacy objects remain verifiable and report `manifest: absent`. It also reports 
 `audit_backup_state.log_pos` when D1 is trustworthy). A valid checkpoint alone cannot
 detect deletion of a whole object or truncation to an earlier valid checkpoint. Any mismatch
 reports the first problem. Run it as part of a restore drill or periodically.
+
+## Keyed checkpoints
+
+The per-row `content_hash` is an unkeyed SHA-256 of the row, so on its own it only shows
+accidental or naive edits: anyone with D1 write access can rewrite a row and recompute its
+hash, or delete the tail of the log. Keyed checkpoints close that gap
+(`src/audit/checkpoints.ts`):
+
+- The scheduled run seals every new contiguous range of **finalized** rows after the last
+  checkpoint into `audit_checkpoints`: `seq`, `start_pos`, `end_pos`, `range_hash`
+  (SHA-256 over `log_pos:content_hash` lines of the range), `prev_mac`, `created_at` and
+  `mac = HMAC-SHA256(K, ["workpass-audit-checkpoint-v1", seq, start_pos, end_pos,
+  range_hash, prev_mac, created_at])`.
+- `K = HMAC-SHA256(AUDIT_CHAIN_SECRET or AUTH_SECRET, "workpass-audit-chain-v1")`. The key
+  is a Worker secret and never stored in D1. Set `AUDIT_CHAIN_SECRET` (to the current
+  `AUTH_SECRET` value) before rotating `AUTH_SECRET`, or existing checkpoints stop
+  verifying.
+- Each checkpoint is also written to the backup bucket as
+  `audit-checkpoints/<seq>.json`, and the newest one to `audit-checkpoints/latest.json`
+  (rewritten every run, so a failed write catches up).
+- Sealing re-verifies each row first and stops at a gap or a modified row (it never
+  blesses a tampered log) and at a still-open `started` row (its finalization still
+  rewrites it).
+
+**Why checkpoints and not an HMAC per row.** SQLite cannot compute an HMAC, so a per-row
+chain needs the Worker to read the previous row's chain value and insert in a second step;
+two concurrent requests would read the same predecessor and fork the chain unless every
+audit write took a conditional-insert retry loop on the hot path. Rows are also finalized
+in place after they are inserted (`started` → `success`/`failure`), which would change a
+chained value after its successor was written. Checkpoints are written only by the
+scheduled job, only over rows the store never updates again (`updateAuditEvent` touches
+only `outcome = 'started'` rows), and the `seq` primary key makes a second, racing sealer
+fail instead of forking the chain. Old rows (`hash_version` 1 and 2) are sealed and
+verified the same way; their content hashes are unchanged.
+
+**What it detects.** A rewritten sealed row (even with a recomputed content hash), sealed
+rows deleted or the log truncated below the newest checkpoint, a forged, re-signed or
+removed checkpoint, and — when the backup bucket is bound — a D1 checkpoint table rolled
+back together with the log (the newest checkpoint in R2 must exist unchanged in D1).
+
+**What it does not.** Rows written since the last scheduled run are protected only by the
+unkeyed content hash until they are sealed (the cron runs daily; a shorter interval
+shortens the window). Without the backup bucket, an attacker who can delete D1 rows can
+also delete the whole checkpoint chain; verification then shows `checkpoints: 0` and a
+large `unsealedEntries`, which is itself the signal. An attacker who holds the Worker
+secret can forge anything.
+
+## Abandoned events
+
+An audit event is inserted as `started` and finalized by the same request. A request that
+dies in between (isolate crash, timeout, lost write) used to leave the row open forever,
+and the export and sealing both stop at the first open row. The scheduled
+`finalizeAbandonedAuditEvents` runs before sealing and the export: rows still `started`
+15 minutes after `occurred_at` are finalized as `failure` with
+`event_context.finalization = "abandoned"` through the ordinary finalize path, so their
+content hash is recomputed with the row's own hash version.
+
+## Verifying the D1 log
+
+`GET /api/admin/audit-events/verify` (`verifyAuditEventChain`) walks the positioned log in
+pages (keyset on `log_pos`) and checks every content hash, contiguous positions, every
+checkpoint's range digest and signature, the checkpoint chain, the R2 anchor, and that the
+log does not end before the newest checkpoint. One request stops after 250,000 rows or
+about 20 seconds; such a pass is reported with `verified: false`, `complete: false` and
+`nextAfter`, and `?after=<nextAfter>` continues it. Only a complete pass with no problem
+is `verified: true`. Fields: `verified`, `entries` (rows checked in this pass),
+`legacyEntries`, `firstProblem` (kept for older clients; it also explains an incomplete
+pass), `complete`, `checkedFrom`, `checkedThrough`, `nextAfter`, `totalEntries`,
+`sealedThrough`, `unsealedEntries`, `checkpoints`, `anchor`
+(`matched` / `absent` / `not_configured` / `unavailable` / `mismatch`).
+
+`verifyAuditBackup` additionally checks the exported rows against the checkpoints stored in
+the bucket and reports `checkpoints` and `checkpointsVerifiedThrough`, so a rewritten export
+is caught without D1.
 
 ## Restore drill (runbook outline)
 

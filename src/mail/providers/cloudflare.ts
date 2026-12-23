@@ -10,7 +10,8 @@ import { type MailMessage, type MailProvider, providerNotConfiguredError } from 
 import { deliveryError } from "./shared";
 
 export function cloudflareSendUrl(accountId: string): string {
-  return `https://api.cloudflare.com/client/v4/accounts/${accountId}/email/sending/send`;
+  // Encoded so an account ID cannot walk the token to another API path.
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/email/sending/send`;
 }
 
 export const cloudflareProvider: MailProvider = {

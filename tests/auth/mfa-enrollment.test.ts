@@ -123,6 +123,13 @@ describe("second-factor enrollment", () => {
       expect(await db.prepare("SELECT * FROM mfa_enroll_verifications WHERE user_id = ?").bind(id).first()).toBeNull();
       // An enrolled factor now requires session-bound proof before enrollment is retried.
       expect((await call("/api/mfa/otp/start", { method: "POST" })).status).toBe(403);
+      // Turning it off takes the same reverification: the session must prove the factor it removes.
+      expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(403);
+      expect((await call("/api/auth/two-factor/send-otp", { method: "POST", body: {} })).status).toBe(200);
+      expect((await call("/api/auth/two-factor/verify-otp", { method: "POST", body: { code: otp } })).status).toBe(200);
+      // Enabling rotated the session, so the password re-proof is redone for this one.
+      expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(403);
+      await grantEnrollGate(db);
       expect((await call("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(200);
     } finally { globalThis.fetch = originalFetch; }
   });

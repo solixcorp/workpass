@@ -23,6 +23,7 @@ import { sessionQuery } from '@/lib/queries'
 import { ChangePasswordDialog } from './change-password-dialog'
 import { ConnectedApps } from './connected-apps'
 import { VerifyPhoneDialog } from './verify-phone-dialog'
+import { needsReverification, useReverification } from '@/features/security/reverify'
 
 /** One line of a settings list: the title and its value on the left, the control on the right. */
 function Row({ label, children, action, note }: { label: string; children: ReactNode; action?: ReactNode; note?: ReactNode }) {
@@ -332,6 +333,7 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
   const queryClient = useQueryClient()
   const [phone, setPhone] = useState(me.phoneNumber ?? '')
   const [failure, setFailure] = useState<string | null>(null)
+  const reverify = useReverification()
 
   const save = useMutation({
     mutationFn: () => apiFetch('/api/me/profile', { method: 'PUT', body: JSON.stringify({ phoneNumber: phone.trim() }) }),
@@ -341,6 +343,11 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
       onOpenChange(false)
     },
     onError: (error) => {
+      // Once a factor exists, the number that receives codes changes only after the session re-proves itself.
+      if (needsReverification(error)) {
+        void reverify.ask(() => save.mutate())
+        return
+      }
       setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
       if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
     },
@@ -353,37 +360,40 @@ function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: 
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={submit} className="flex flex-col gap-4">
-          <DialogHeader>
-            <DialogTitle>휴대전화</DialogTitle>
-            <DialogDescription>한국 휴대전화 번호(010)만 쓸 수 있고, 숫자만 적어 주세요. 비워 두고 저장하면 번호를 지워요.</DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="my-phone">휴대전화 번호</FieldLabel>
-              <Input id="my-phone" inputMode="tel" autoComplete="tel" placeholder="01012345678" value={phone} onChange={(event) => setPhone(event.target.value)} />
-              <FieldDescription>번호를 바꾸면 확인 전 상태로 돌아가요.</FieldDescription>
-            </Field>
-          </FieldGroup>
-          {failure ? (
-            <Alert variant="destructive">
-              <AlertDescription>{failure}</AlertDescription>
-            </Alert>
-          ) : null}
-          <DialogFooter>
-            <Button type="button" variant="outline" disabled={save.isPending} onClick={() => onOpenChange(false)}>
-              취소
-            </Button>
-            <Button type="submit" disabled={save.isPending}>
-              {save.isPending ? <Spinner data-icon="inline-start" /> : null}
-              저장
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <>
+      {reverify.dialog}
+      <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={submit} className="flex flex-col gap-4">
+            <DialogHeader>
+              <DialogTitle>휴대전화</DialogTitle>
+              <DialogDescription>한국 휴대전화 번호(010)만 쓸 수 있고, 숫자만 적어 주세요. 비워 두고 저장하면 번호를 지워요.</DialogDescription>
+            </DialogHeader>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="my-phone">휴대전화 번호</FieldLabel>
+                <Input id="my-phone" inputMode="tel" autoComplete="tel" placeholder="01012345678" value={phone} onChange={(event) => setPhone(event.target.value)} />
+                <FieldDescription>번호를 바꾸면 확인 전 상태로 돌아가요.</FieldDescription>
+              </Field>
+            </FieldGroup>
+            {failure ? (
+              <Alert variant="destructive">
+                <AlertDescription>{failure}</AlertDescription>
+              </Alert>
+            ) : null}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={save.isPending} onClick={() => onOpenChange(false)}>
+                취소
+              </Button>
+              <Button type="submit" disabled={save.isPending}>
+                {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+                저장
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

@@ -5,7 +5,11 @@
  *
  * 1. Account state: a banned account (or one whose row cannot be read) is
  *    denied — enrollment keys must never resurrect a disabled identity.
- * 2. Device risk: whenever FINGERPRINT_SERVER_API_KEY is set (and
+ * 2. `login` policy bindings (docs/design/authentik-policies.md): the same
+ *    login surface plaintext sign-in runs (password expiry/unusable, geoip,
+ *    reputation, expressions). A failing or erroring binding set denies with
+ *    the gate's uniform error; the messages stay server-side.
+ * 3. Device risk: whenever FINGERPRINT_SERVER_API_KEY is set (and
  *    FINGERPRINT_BREAK_GLASS is not), the fingerprint event the client
  *    submitted at /auth/start is verified, claimed (single use) and
  *    risk-evaluated here. The session is withheld on deny and on any
@@ -33,6 +37,7 @@ import {
 } from "../security/fingerprint";
 import { writeRiskDecision } from "../security/risk-auth-middleware";
 import { usableSecondFactors } from "../security/step-up";
+import { evaluateLoginSurface, loginRuntimeFromRequest } from "../policies/password-entry";
 
 export interface OpaqueLoginGateInput {
   /** The acting user, when the login identified one. */
@@ -77,6 +82,15 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
     ).bind(input.userId).first<{ banned: number | null }>().catch(() => null);
     if (!account) return { allowed: false, action: "deny", reasons: ["account_unavailable"] };
     if (account.banned === 1) return { allowed: false, action: "deny", reasons: ["account_disabled"] };
+
+    // 2. Login policy bindings, before the fingerprint event is claimed so a
+    // policy denial does not burn the device check.
+    const surface = await evaluateLoginSurface(
+      env,
+      input.userId,
+      loginRuntimeFromRequest(input.request, input.contextPath, "password"),
+    ).catch(() => ({ passing: false, messages: [] as string[] }));
+    if (!surface.passing) return { allowed: false, action: "deny", reasons: ["login_policy"] };
   }
 
   if (fingerprintMode(env) === "disabled") return { allowed: true, action: "allow", reasons };
@@ -85,7 +99,7 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   const pass = (list: string[], visitorDigest?: string | null): OpaqueLoginDecision =>
     ({ allowed: true, action: "allow", reasons: list, ...(visitorDigest !== undefined ? { visitorDigest } : {}) });
 
-  // 2. Device risk: the shared login pipeline.
+  // 3. Device risk: the shared login pipeline.
   let withinBudget = false;
   try {
     withinBudget = await consumeFingerprintLookupBudget({ env, request: input.request, limit: 10 });

@@ -106,9 +106,13 @@ describe("sign-in places", () => {
 
   test("a browser inside a place is let through for a few minutes, a browser outside is not", async () => {
     const proof = (body: unknown, cf?: Record<string, unknown>) => call("/api/location/proof", { method: "POST", body, cf });
-    expect(await json(await proof({ latitude: 35.18, longitude: 129.07, accuracy: 20 }, BUSAN))).toMatchObject({ ok: false, reason: "outside" });
-    expect(await json(await proof({ latitude: 37.5665, longitude: 126.978, accuracy: 5000 }, BUSAN))).toMatchObject({ ok: false, reason: "inaccurate" });
-    expect((await proof({ latitude: "x", longitude: 1, accuracy: 1 })).status).toBe(400);
+    // Outside, imprecise and malformed positions all get the same answer: no oracle for where places are.
+    const refused = { ok: false, reason: "not_verified" };
+    for (const body of [{ latitude: 35.18, longitude: 129.07, accuracy: 20 }, { latitude: 37.5665, longitude: 126.978, accuracy: 5000 }, { latitude: "x", longitude: 1, accuracy: 1 }]) {
+      const response = await proof(body, BUSAN);
+      expect(response.status).toBe(200);
+      expect(await json(response)).toEqual(refused);
+    }
     const foreign = await call("/api/location/proof", { method: "POST", body: { latitude: 37.5665, longitude: 126.978, accuracy: 20 }, headers: { Origin: "https://evil.example" } });
     expect(foreign.status).toBe(403);
 

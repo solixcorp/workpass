@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import {
   confirmCurrentPassword,
-  passwordProblem,
+  newPasswordProblem,
   registerNewPassword,
   type ChangeOutcome,
   type PasswordChangeSession,
@@ -64,10 +64,17 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
     event.preventDefault()
     if (!session) return
     setFailure(null)
-    const problem = passwordProblem(next, session.rules)
-    if (problem) return setFailure(problem)
-    if (next !== again) return setFailure('새 비밀번호가 서로 달라요.')
     setPending(true)
+    // The local rules and the server's policy check (a breached or weak password) each name their own problem.
+    const problem = await newPasswordProblem(session, next)
+    if (problem) {
+      setPending(false)
+      return setFailure(problem)
+    }
+    if (next !== again) {
+      setPending(false)
+      return setFailure('새 비밀번호가 서로 달라요.')
+    }
     const outcome = await registerNewPassword(session, next)
     setPending(false)
     if (outcome !== 'ok') {

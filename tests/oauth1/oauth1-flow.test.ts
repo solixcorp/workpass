@@ -145,11 +145,15 @@ describe("OAuth 1.0a server end to end", () => {
     const replay = await mod.fetch(await signedRequest("POST", "/api/oauth1/token", { key: consumerKey, secret: consumerSecret, token: temp.oauth_token, tokenSecret: temp.oauth_token_secret }, { oauth_verifier: verifier }), env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
     expect(replay.status).toBe(401);
 
-    // Revoke and confirm.
-    const revoke = await call("/api/oauth1/token/revoke", { method: "POST", headers: { Authorization: `Bearer ${access.oauth_token}` } });
+    // Revoke and confirm. The token identifier alone is not enough: the
+    // request must be signed with the consumer and token secrets.
+    const bare = await call("/api/oauth1/token/revoke", { method: "POST", headers: { Authorization: `Bearer ${access.oauth_token}` } });
+    expect(bare.status).toBe(401);
+    const revoke = await mod.fetch(await signedRequest("POST", "/api/oauth1/token/revoke", { key: consumerKey, secret: consumerSecret, token: access.oauth_token, tokenSecret: access.oauth_token_secret }, {}), env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
     expect(revoke.status).toBe(200);
-    const revokedAgain = await call("/api/oauth1/token/revoke", { method: "POST", headers: { Authorization: `Bearer ${access.oauth_token}` } });
-    expect(revokedAgain.status).toBe(404);
+    // A revoked token no longer signs anything, revocation included.
+    const revokedAgain = await mod.fetch(await signedRequest("POST", "/api/oauth1/token/revoke", { key: consumerKey, secret: consumerSecret, token: access.oauth_token, tokenSecret: access.oauth_token_secret }, {}), env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
+    expect(revokedAgain.status).toBe(401);
   });
 
   test("unauthorized management endpoints fail closed", async () => {
@@ -163,6 +167,9 @@ describe("OAuth 1.0a server end to end", () => {
 
   test("concurrent exchanges of the same credential issue exactly one access token", async () => {
     const { issueTemporaryToken, approveTemporaryToken } = await import("../../src/oauth1/store");
+    // Issuance re-checks the approving account, so it has to exist.
+    sqlite.query(`INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+      VALUES ('concurrent-user', 'Concurrent', 'concurrent@oauth1.test', 1, ?, ?)`).run(Date.now(), Date.now());
     const temp = await issueTemporaryToken(env, consumerKey, "oob");
     expect(await approveTemporaryToken(env, temp.token, "concurrent-user")).toBe(true);
     const credentials = { key: consumerKey, secret: consumerSecret, token: temp.token, tokenSecret: temp.secret };

@@ -124,7 +124,7 @@ Password-free login over OPAQUE (RFC 9807) with the plaintext password never rea
 - `GET /.well-known/oauth-authorization-server/api/auth` — RFC 8414 metadata.
 - `GET /.well-known/webfinger?resource=acct%3A<user>%40<email-domain>` — optional issuer discovery. It is disabled unless `OIDC_EMAIL_DOMAIN` is configured and only returns an issuer link for `acct:` resources on that exact domain. The Worker must also be reachable on the email domain over HTTPS for Tailscale discovery; the route and live Tailscale login have not been validated in a deployed tenant.
 - `GET /api/auth/jwks` — public signing keys; no private key material is returned.
-- `GET|POST /api/auth/oauth2/authorize` — authorization endpoint; authorization code with exact registered redirect URI and PKCE should be the relying-party default.
+- `GET /api/auth/oauth2/authorize` — authorization endpoint; authorization code with exact registered redirect URI and PKCE should be the relying-party default. Any other method answers 405 `invalid_request` (`Allow: GET`): the provider reads a POST's parameters from the body while the access, location and grant-record gates read the query string, so a POST could name one client to the provider and another to the gates. Consent and continuation use `/consent` and `/continue`.
 - `POST /api/auth/oauth2/token` — token endpoint.
 - `GET /api/auth/oauth2/userinfo` — claims for a valid access token.
 - `POST /api/auth/oauth2/revoke` — revoke a token/refresh token where supported.

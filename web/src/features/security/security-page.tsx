@@ -27,7 +27,7 @@ import { authClient } from '@/lib/auth-client'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { TrustedDevicesSection } from './devices-section'
-import { placeOf, sessionPick, sessionsQuery, type DeviceSession } from './lists'
+import { endSession, placeOf, sessionPick, sessionsQuery, type DeviceSession } from './lists'
 import { LockdownSection } from './lockdown-section'
 import { MfaSection, VerificationDialog } from './mfa-section'
 import { SecurityBulkBar } from './security-bulk-bar'
@@ -54,10 +54,7 @@ function SessionsSection() {
   const { data, isPending, error } = useQuery(sessionsQuery)
 
   const revoke = useMutation({
-    mutationFn: async (token: string) => {
-      const result = await authClient.revokeSession({ token })
-      if (result.error) throw new Error(result.error.message ?? 'Failed to revoke')
-    },
+    mutationFn: (id: string) => endSession(id),
     onSuccess: () => {
       toast.success('세션을 종료했어요.')
       return queryClient.invalidateQueries({ queryKey: ['security', 'sessions'] })
@@ -231,7 +228,7 @@ function SessionsSection() {
         }
         confirmLabel="종료"
         pending={revoke.isPending}
-        onConfirm={() => target && revoke.mutate(target.token)}
+        onConfirm={() => target && revoke.mutate(target.id)}
         onCancel={() => setTarget(null)}
       />
     </section>

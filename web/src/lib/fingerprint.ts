@@ -1,4 +1,4 @@
-import Fingerprint from '@fingerprint/agent'
+import Fingerprint, { withoutDefault } from '@fingerprint/agent'
 import { queryOptions } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 
@@ -23,16 +23,22 @@ type Agent = ReturnType<typeof Fingerprint.start>
 
 let started: { agent: Agent; readyAt: number } | null = null
 
-/** Start collecting as early as possible; safe to call repeatedly. */
-export function startFingerprint(config: LoginConfig['fingerprint']): void {
-  if (!config || started) return
+/**
+ * Loads the agent on first use; safe to call repeatedly. It is third-party code
+ * running in the sign-in origin, so callers start it only once a secret is out
+ * of the page (see fingerprintEventId), never when the screen opens.
+ */
+function startFingerprint(config: LoginConfig['fingerprint']): void {
+  // The CSP admits only the custom subdomain, so without one the agent could not load anyway.
+  if (!config?.endpoint || started) return
   try {
     started = {
       agent: Fingerprint.start({
         apiKey: config.publicKey,
         region: config.region,
-        // The workspace's own subdomain: identification requests stay first-party.
-        ...(config.endpoint ? { endpoints: [config.endpoint] } : {}),
+        // Only the workspace's own subdomain: no fallback to Fingerprint's public CDN or API,
+        // which web/public/_headers does not allow.
+        endpoints: withoutDefault([config.endpoint]),
       }),
       readyAt: Date.now() + WARM_UP_MS,
     }
@@ -45,6 +51,11 @@ export function startFingerprint(config: LoginConfig['fingerprint']): void {
  * One identification event id for a sensitive action. Event ids are single use
  * on the server, so call this once per login request. Returns null when the
  * agent is off or fails; the backend then decides according to its mode.
+ *
+ * The first call loads the agent and waits out its warm-up. On the sign-in
+ * screen that call comes after the password has been taken out of the form,
+ * which is as late as it can be: the server wants the event id with
+ * /api/opaque/auth/start and with the passkey verification.
  */
 export async function fingerprintEventId(
   config: LoginConfig['fingerprint'],

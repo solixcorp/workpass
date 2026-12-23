@@ -7,6 +7,7 @@
  */
 
 import type { Env } from "../env";
+import { constantTimeTokenMatches } from "../security/tokens";
 
 export interface RegisteredClient {
   clientId: string;
@@ -71,5 +72,59 @@ export async function matchesStoredClientSecret(presented: string, stored: strin
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(presented));
   const encoded = btoa(String.fromCharCode(...new Uint8Array(digest)))
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-  return encoded === stored;
+  return constantTimeTokenMatches(encoded, stored);
+}
+
+export interface ClientCredentials {
+  clientId: string;
+  secret: string | undefined;
+  /** Which channel the credentials arrived on. */
+  method: "client_secret_basic" | "client_secret_post";
+}
+
+/**
+ * client_secret_basic / client_secret_post extraction. A Basic header that
+ * does not decode yields no client (the caller answers invalid_client), never
+ * an exception.
+ */
+export function readClientCredentials(authorization: string | undefined, form: Record<string, unknown>): ClientCredentials {
+  const header = authorization ?? "";
+  if (header.startsWith("Basic ")) {
+    try {
+      const decoded = atob(header.slice(6).trim());
+      const separator = decoded.indexOf(":");
+      if (separator > 0) {
+        return {
+          clientId: decodeURIComponent(decoded.slice(0, separator).replaceAll("%20", " ")),
+          secret: decodeURIComponent(decoded.slice(separator + 1).replaceAll("%20", " ")),
+          method: "client_secret_basic",
+        };
+      }
+    } catch {
+      // Not base64, or not percent-encoding: no credentials.
+    }
+    return { clientId: "", secret: undefined, method: "client_secret_basic" };
+  }
+  if (typeof form.client_id === "string") {
+    return {
+      clientId: form.client_id,
+      secret: typeof form.client_secret === "string" ? form.client_secret : undefined,
+      method: form.client_secret !== undefined ? "client_secret_post" : "client_secret_basic",
+    };
+  }
+  return { clientId: "", secret: undefined, method: "client_secret_post" };
+}
+
+/**
+ * The token endpoint's secret check for one registered client: the channel
+ * must match the registered method (absent means client_secret_basic, as the
+ * provider reads it) and the secret its stored digest. Assertion methods are
+ * not honored outside the token endpoint.
+ */
+export async function authenticateClientSecret(client: RegisteredClient, credentials: ClientCredentials): Promise<boolean> {
+  const registered = client.tokenEndpointAuthMethod ?? "client_secret_basic";
+  if (registered !== "client_secret_basic" && registered !== "client_secret_post") return false;
+  if (!client.clientSecretHash || !credentials.secret || credentials.clientId !== client.clientId) return false;
+  const matches = await matchesStoredClientSecret(credentials.secret, client.clientSecretHash);
+  return matches && credentials.method === registered;
 }

@@ -9,6 +9,7 @@ import { requireAdministrator } from "../security/authorization";
 import { organizationName } from "../settings/registry";
 import { selectedSmsProvider, sendSms, smsAvailable } from "../sms/provider";
 import { allFields, CATALOG, COMMON_FIELDS, providerSpec, type DeliveryKind } from "./catalog";
+import { OutboundDestinationError, outboundHttpsUrlProblem, SMTP_PORTS, smtpDestinationProblem } from "./outbound";
 import { deliveryOverrides, loadDelivery, removeDelivery, saveDelivery } from "./store";
 
 export const deliveryRoutes = new Hono<{ Bindings: Env }>();
@@ -102,10 +103,18 @@ deliveryRoutes.put("/delivery/:kind", async (context) => {
     if (!mailbox.test(values.from ?? "")) return context.json({ error: "보내는 주소 형식이 올바르지 않습니다." }, 400);
     if (values.replyTo && !mailbox.test(values.replyTo)) return context.json({ error: "회신 주소 형식이 올바르지 않습니다." }, 400);
     if (values.port && !(Number.isInteger(Number(values.port)) && Number(values.port) >= 1 && Number(values.port) <= 65535)) return context.json({ error: "포트는 1에서 65535 사이여야 합니다." }, 400);
+    if (provider === "smtp") {
+      // The relay is dialed from the IdP's own network: only public hosts on
+      // a mail port. An unset port means the default (465).
+      if (values.port && !SMTP_PORTS.includes(Number(values.port))) return context.json({ error: `포트는 ${SMTP_PORTS.join(", ")} 중 하나여야 해요.` }, 400);
+      if (smtpDestinationProblem(values.host, values.port ? Number(values.port) : 465)) return context.json({ error: "서버 주소는 공개된 메일 서버여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
+    }
     if (values.region && !/^[a-z0-9-]{4,30}$/.test(values.region)) return context.json({ error: "리전 형식이 올바르지 않습니다." }, 400);
     if (values.endpoint && !/^https:\/\/[^\s]+$/.test(values.endpoint)) return context.json({ error: "엔드포인트는 https 주소여야 합니다." }, 400);
+    if (values.endpoint && outboundHttpsUrlProblem(values.endpoint)) return context.json({ error: "엔드포인트는 공개된 https 주소여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
   } else {
     if (provider === "webhook" && !/^https:\/\/[^\s]+$/.test(values.url ?? "")) return context.json({ error: "웹훅 주소는 https 주소여야 합니다." }, 400);
+    if (provider === "webhook" && outboundHttpsUrlProblem(values.url)) return context.json({ error: "웹훅 주소는 공개된 https 주소여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
     if (provider !== "webhook" && !/^[+0-9A-Za-z -]{3,40}$/.test(values.from ?? "")) return context.json({ error: "발신번호 형식이 올바르지 않습니다." }, 400);
   }
   if (Object.keys(secrets).length > 0 && !context.env.AEAD_SEALING_KEY) {
@@ -129,6 +138,26 @@ deliveryRoutes.delete("/delivery/:kind", async (context) => {
   });
 });
 
+/**
+ * What the console is told when a test send fails. Provider answers are never
+ * passed on: their bodies can echo a credential, and with an administrator
+ * choosing the destination they would make this button a way to read what an
+ * arbitrary server says. Only the status (HTTP or SMTP reply code) survives;
+ * the full cause stays in the Worker log.
+ */
+function testFailureMessage(error: unknown, secrets: string[]): string {
+  if (error instanceof OutboundDestinationError) return "보낼 주소가 내부망, 루프백, 사설 주소라서 보내지 않았어요. 공개된 주소로 설정하세요.";
+  const text = error instanceof Error ? error.message : "";
+  if (/not configured|is not supported|sender address/i.test(text) && !/ — |: \d{3}\b/.test(text)) {
+    return "발송 설정이 끝나지 않았어요. 공급자와 보내는 주소를 확인하세요.";
+  }
+  const status = /\b(?:status|responded)\s+(\d{3})\b/i.exec(text)?.[1] ?? /:\s*(\d{3})\b/.exec(text)?.[1] ?? /\((\d{3})\)/.exec(text)?.[1];
+  let logged = text;
+  for (const secret of secrets) if (secret.length >= 4) logged = logged.split(secret).join("•••");
+  console.error("delivery test failed", logged.slice(0, 400));
+  return status ? `발송하지 못했어요. 공급자가 ${status} 코드로 거절했어요.` : "발송하지 못했어요. 설정을 확인하세요.";
+}
+
 /** Send one real message with what is configured now, so a wrong key shows up here and not at someone's sign-in. */
 deliveryRoutes.post("/delivery/:kind/test", async (context) => {
   const admin = await requireAdministrator(context);
@@ -151,10 +180,7 @@ deliveryRoutes.post("/delivery/:kind/test", async (context) => {
     }
     outcome = { ok: true };
   } catch (error) {
-    let message = error instanceof Error ? error.message : "발송하지 못했습니다.";
-    // Provider answers can echo a credential back; never pass one on.
-    for (const secret of Object.values(stored?.secrets ?? {})) if (secret.length >= 4) message = message.split(secret).join("•••");
-    outcome = { ok: false, error: message.slice(0, 400) };
+    outcome = { ok: false, error: testFailureMessage(error, Object.values(stored?.secrets ?? {})) };
   }
   await auditStandaloneOperation(context.env, `delivery.${kind}.test`, context.req.path, async () => ({
     response: Response.json({}), actorUserId: admin.userId, targetUserId: null,

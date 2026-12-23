@@ -21,10 +21,11 @@ import { insertAuditEvent } from "../audit/store";
  *   for 24 hours, after which a new risky decision challenges again. The cron
  *   removes expired rows.
  *
- * The challenge restricts SSO issuance only (evaluation happens on the
- * identity-boundary paths, per docs/security/device-risk-and-trust.md); a
- * browser session with an open challenge works for its own account surfaces
- * but cannot obtain an authorization result.
+ * The challenge withholds SSO issuance (evaluation happens on the
+ * identity-boundary paths, per docs/security/device-risk-and-trust.md). A
+ * browser session with an open challenge was issued for the password alone,
+ * so it may read its own account surfaces and answer the challenge, but not
+ * change factors, sessions or self-service settings (sessionChallengeBlocks).
  */
 
 export type StepUpChallengeState = "none" | "pending" | "satisfied" | "expired";
@@ -151,6 +152,22 @@ export async function getStepUpChallenge(env: Env, sessionToken: string, strict 
     if (strict) throw error;
     // Fail closed: an unreadable challenge state must not authorize issuance.
     return { ...none, state: "expired" };
+  }
+}
+
+/**
+ * Is this session still owing a second factor (an open or lapsed challenge)?
+ * Such a session got its cookie from the password alone, so it may answer the
+ * challenge and nothing else that changes the account. Unreadable state
+ * counts as blocked.
+ */
+export async function sessionChallengeBlocks(env: Env, sessionToken: string | null | undefined): Promise<boolean> {
+  if (typeof sessionToken !== "string" || !sessionToken || sessionToken.length > 512) return true;
+  try {
+    const challenge = await getStepUpChallenge(env, sessionToken, true);
+    return challenge.state === "pending" || challenge.state === "expired";
+  } catch {
+    return true;
   }
 }
 

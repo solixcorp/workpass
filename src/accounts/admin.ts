@@ -232,6 +232,14 @@ accountAdminRoutes.patch("/accounts/:id", async (context) => {
   });
 });
 
+/**
+ * The invitation token is a bearer credential; the audit log (and its R2
+ * backup) keeps the route shape only.
+ */
+export function invitationAuditPath(path: string): string {
+  return path.replace(/\/invitations\/(?!by-id\/)[^/]+/, "/invitations/:token");
+}
+
 accountAdminRoutes.post("/accounts/:id/invitations/:token/deliver", async (context) => {
   const actor = await requireAdministrator(context);
   if (actor instanceof Response) return actor;
@@ -252,7 +260,7 @@ accountAdminRoutes.post("/accounts/:id/invitations/:token/deliver", async (conte
     return context.json({ error: "Transactional email is not configured" }, 503);
   }
   const recipient = to.trim();
-  return auditStandaloneOperation(context.env, "account.invitation.email", context.req.path, async () => {
+  return auditStandaloneOperation(context.env, "account.invitation.email", invitationAuditPath(context.req.path), async () => {
     const invitation = await getAccountInvitation(context.env, token);
     if (!invitation || invitation.accountId !== accountId || invitation.consumedAt !== null || invitation.revokedAt !== null) {
       return { response: Response.json({ error: "Invitation not found" }, { status: 404 }), actorUserId: actor.userId };
@@ -430,7 +438,7 @@ accountAdminRoutes.delete("/accounts/:id/invitations/:token", async (context) =>
   if (!accountId || accountId.length > ID_LIMIT || !token || token.length === 0 || token.length > 256) {
     return context.json({ error: "Invitation not found" }, 404);
   }
-  return auditStandaloneOperation(context.env, "account.invitation.revoke", context.req.path, async () => {
+  return auditStandaloneOperation(context.env, "account.invitation.revoke", invitationAuditPath(context.req.path), async () => {
     const invitation = await getAccountInvitation(context.env, token);
     if (!invitation || invitation.accountId !== accountId || invitation.consumedAt !== null || invitation.revokedAt !== null) {
       return { response: Response.json({ error: "Invitation not found" }, { status: 404 }), actorUserId: actor.userId };

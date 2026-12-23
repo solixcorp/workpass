@@ -127,6 +127,19 @@ Login endpoints accept `fingerprint: { event_id }`; `sealed_result` is explicitl
 
 Event claims are retained for 24 hours for replay prevention, device/network observations for 30 days, and risk-decision records for 90 days. These are initial technical defaults and still require privacy-owner approval and a deletion policy.
 
+## Browser agent placement (sign-in page)
+
+The Fingerprint JavaScript agent is third-party code, and it runs in the same origin as the sign-in form. Whatever it executes can read the page, so it is kept away from the password as far as the server contract allows:
+
+- **Pinned host.** The agent starts only when `FINGERPRINT_ENDPOINT` (the custom subdomain, `https://risksecurity.workpass.solixllc.com`) is configured, and with `withoutDefault(...)`, so it never falls back to Fingerprint's public CDN (`fpnpmcdn.net`) or API (`*.fpjs.io`). `web/public/_headers` allows exactly that one host in `script-src` and `connect-src`; no sibling subdomain and no Fingerprint-owned host. A different subdomain needs the same edit in `_headers` (checked by `tests/security/csp-headers.test.ts` and `bun run verify:web`). Without an endpoint the browser sends no event id and the Worker decides as for a missing event.
+- **Late start.** The agent is not loaded when the sign-in screen opens. It loads on the first sensitive request: after the password form has been submitted and emptied (React clears the controlled field before the agent's script can run), or when a passkey ceremony starts. This is the latest feasible point, because `/api/opaque/auth/start` and passkey verification must already carry `fingerprint.event_id`. The cost is the agent's warm-up (about a second) on that first request, shown as "기기를 확인하는 중이에요…".
+
+Residual risk, tracked as a follow-up:
+
+1. Once loaded, the agent stays in the page. After a failed attempt the person types the password again while it is present, and a compromised or malicious agent build served from the custom subdomain could read the form. The session cookie is `HttpOnly`, but same-origin API calls made with it are still within the script's reach. The CSP pin narrows who can serve that script; it does not limit what the script can do.
+2. The full fix is isolation: run the agent in a sandboxed cross-origin iframe (a small static page on its own subdomain, framed with `sandbox="allow-scripts allow-same-origin"`, which is safe only because that origin differs from the sign-in origin) and hand only the event id back to the sign-in page with `postMessage`, checking the message origin. The event origin check (`AUTH_BASE_URL` plus `FINGERPRINT_ALLOWED_ORIGINS`) then has to admit the iframe origin, and the sign-in page CSP would allow `frame-src` for that origin instead of `script-src`.
+3. Subresource integrity is not available for this loader: the script URL is versioned by Fingerprint and its content changes without notice.
+
 ## Rollout and open prerequisites
 
 1. Provide Fingerprint credentials and select region; complete privacy/notice review and set a budget.

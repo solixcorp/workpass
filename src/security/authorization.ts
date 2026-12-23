@@ -14,6 +14,7 @@ import { getStepUpChallenge } from "./step-up";
 import { getSessionMfaProof, type MfaCheckedSession } from "../mfa/second-factor";
 import { userMustUseMfa } from "../mfa/policy";
 import { LEGACY_WORKPASS_CLIENT_ID } from "../auth/workpass";
+import { userIsActive } from "./issuance-guard";
 
 export function requireSameOrigin(context: Context<{ Bindings: Env }>): Response | null {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
@@ -49,7 +50,9 @@ export async function requireAdministrator(
   context: Context<{ Bindings: Env }>,
 ): Promise<{ userId: string } | Response> {
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
-  if (!session) {
+  // A deactivated account is treated as signed out even if a session row
+  // survived the ban (defence in depth behind the ban trigger).
+  if (!session || !(await userIsActive(context.env, session.user.id).catch(() => false))) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
   const role = (session.user as typeof session.user & { role?: unknown }).role;

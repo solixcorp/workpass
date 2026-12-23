@@ -2,6 +2,7 @@ import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, Scr
 import { ApiError, apiFetch } from '@/lib/api'
 import { fromWire, normalizeIdentifier, toWire } from '@/lib/opaque'
 import type { PasswordRules } from '@/lib/activation'
+import { policyProblem, strengthProblem } from '@/lib/password-policy'
 
 const config = getOpaqueConfig(OpaqueID.OPAQUE_P256)
 
@@ -20,7 +21,12 @@ export function passwordProblem(password: string, rules: PasswordRules): string 
   if (password.split('').filter((char) => symbols.includes(char)).length < rules.minSymbol) {
     return `기호(${rules.symbolSet})를 ${rules.minSymbol}개 이상 넣으세요.`
   }
-  return null
+  return strengthProblem(password, rules)
+}
+
+/** Every rule, including the breached-password check, which needs a network round trip on this session. */
+export async function newPasswordProblem(session: PasswordChangeSession, password: string): Promise<string | null> {
+  return passwordProblem(password, session.rules) ?? (await policyProblem(password, session.rules))
 }
 
 /** Step 1: prove the current password with a fresh OPAQUE login bound to this session. */
@@ -56,6 +62,10 @@ export async function confirmCurrentPassword(email: string, currentPassword: str
 
 /** Step 2: register the new password. The server only ever sees OPAQUE messages. */
 export async function registerNewPassword(session: PasswordChangeSession, newPassword: string): Promise<ChangeOutcome> {
+  // Enforced here too, so no caller can register a password the policy refuses.
+  // The precise reason comes from newPasswordProblem; ChangeOutcome stays as
+  // it is because callers map every outcome to their own text.
+  if (await newPasswordProblem(session, newPassword)) return 'unavailable'
   try {
     const client = new OpaqueClient(config, ScryptMemHardFn)
     const request = await client.registerInit(newPassword)

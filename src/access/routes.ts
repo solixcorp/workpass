@@ -7,7 +7,8 @@ import { Hono } from "hono";
 import { requireAdministrator } from "../security/authorization";
 import type { Env } from "../env";
 import { auditStandaloneOperation } from "../audit/store";
-import { loadAppAccessPolicy, upsertAppAccessPolicy } from "./policies";
+import { loadAppAccessPolicy, upsertAppAccessPolicy, validateAppAccessPolicy } from "./policies";
+import { withdrawOidcAccess } from "../db/oidc-offboarding";
 import { availableAppMfaMethods } from "../mfa/app-methods";
 
 export const accessPolicyRoutes = new Hono<{ Bindings: Env }>();
@@ -82,6 +83,15 @@ accessPolicyRoutes.put("/app-access-policies", async (context) => {
     requiredAccount,
   };
   try {
+    validateAppAccessPolicy(policy);
+    // A change that can narrow who gets an OIDC client also drops its tokens
+    // and stored consent, so a removed user is not handed a new code without
+    // asking. Done first so a failure cannot leave the old grants behind.
+    const before = await loadAppAccessPolicy(context.env, subject);
+    const narrows = !before || before.enforcementMode !== policy.enforcementMode ||
+      before.requiredAccount !== policy.requiredAccount ||
+      [...before.groups].sort().join("\n") !== [...new Set(policy.groups)].sort().join("\n");
+    if (subject.startsWith("oidc:") && narrows) await withdrawOidcAccess(context.env, subject.slice(5));
     await upsertAppAccessPolicy(context.env, policy, admin.userId);
   } catch (error) {
     return context.json({ error: error instanceof Error ? error.message : "Invalid policy" }, 400);

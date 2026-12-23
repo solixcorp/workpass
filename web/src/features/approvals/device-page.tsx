@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -12,10 +13,17 @@ import { ScopeList } from './approval-card'
 
 type Pending = { client_name: string; scopes: string[]; expires_in: number }
 
-/** Enter the code a device shows, see what it asks for, then approve or deny. */
+/**
+ * Enter the code a device shows, see what it asks for, then approve or deny.
+ * A code that came in the link (`?user_code=`) may come from someone else's
+ * device, so it is shown next to the request and has to be confirmed against
+ * the screen of the device in hand before approval.
+ */
 export function DevicePage() {
   const initial = new URLSearchParams(window.location.search).get('user_code') ?? ''
+  const fromLink = initial.trim().length > 0
   const [code, setCode] = useState(initial.toUpperCase())
+  const [confirmed, setConfirmed] = useState(false)
   const [pending, setPending] = useState<(Pending & { code: string }) | null>(null)
   const [outcome, setOutcome] = useState<'approved' | 'denied' | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -57,18 +65,29 @@ export function DevicePage() {
           <p className="text-sm">
             기기 <strong className="font-semibold">{pending.client_name}</strong>이(가) 접근을 요청해요.
           </p>
+          <section className="flex flex-col gap-2">
+            <h2 className="text-sm font-semibold text-ink">기기 코드</h2>
+            <p className="w-fit rounded-md bg-surface-2 px-3 py-1.5 font-mono text-lg tracking-widest text-ink">{pending.code}</p>
+            <p className="text-[13px] text-ink-2">기기에 표시된 코드와 같은지 확인해 주세요. 다르면 거절하세요.</p>
+          </section>
           <section className="flex flex-col gap-3">
             <h2 className="text-sm font-semibold text-ink">요청하는 권한</h2>
             <ScopeList scopes={pending.scopes} />
           </section>
           <p className="text-xs text-ink-3">내가 방금 연 기기가 아니라면 거절하세요.</p>
+          {fromLink ? (
+            <Field orientation="horizontal">
+              <Checkbox id="device-code-match" checked={confirmed} onCheckedChange={(on) => setConfirmed(on === true)} />
+              <FieldLabel htmlFor="device-code-match">내 기기 화면에 같은 코드가 보여요</FieldLabel>
+            </Field>
+          ) : null}
           {failure ? (
             <Alert variant="destructive">
               <AlertDescription>{failure}</AlertDescription>
             </Alert>
           ) : null}
           <div className="flex gap-2">
-            <Button disabled={decide.isPending} onClick={() => { setFailure(null); decide.mutate(true) }}>
+            <Button disabled={decide.isPending || (fromLink && !confirmed)} onClick={() => { setFailure(null); decide.mutate(true) }}>
               {decide.isPending ? <Spinner data-icon="inline-start" /> : null}
               승인
             </Button>
@@ -83,7 +102,11 @@ export function DevicePage() {
             <Field>
               <FieldLabel htmlFor="device-code">기기 코드</FieldLabel>
               <Input id="device-code" className="font-mono" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} maxLength={16} autoFocus />
-              <FieldDescription>기기 화면에 표시된 코드를 입력하세요. 코드는 10분 뒤 만료돼요.</FieldDescription>
+              <FieldDescription>
+                {fromLink
+                  ? '링크에 담긴 코드예요. 내 기기 화면에 보이는 코드와 같은지 확인해 주세요. 코드는 10분 뒤 만료돼요.'
+                  : '기기 화면에 표시된 코드를 입력하세요. 코드는 10분 뒤 만료돼요.'}
+              </FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (

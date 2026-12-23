@@ -6,7 +6,8 @@ import { cleanupOAuth1Nonces, ensureOAuth1NonceTable } from "./nonce-store";
  * D1 storage for the OAuth 1.0a server (RFC 5849, HMAC-SHA1 profile).
  * Consumer, temporary-token and access-token secrets are all sealed at rest.
  * Temporary credentials expire; the scheduled cleanup prunes them. Access
- * tokens are long-lived and must be revoked explicitly (or on offboarding).
+ * tokens expire after OAUTH1_ACCESS_TTL_SECONDS and can be revoked earlier
+ * (explicitly or on offboarding).
  */
 
 export interface OAuth1Consumer {
@@ -52,10 +53,17 @@ interface AccessTokenRow {
   user_id: string;
   sealed_secret: string;
   revoked: number;
+  created_at: number;
   expires_at: number | null;
 }
 
 export const OAUTH1_TEMPORARY_TTL_SECONDS = 600;
+/**
+ * A token with no end outlives every access decision made after it was
+ * issued; 30 days bounds that. Rows written before expiry existed (NULL)
+ * expire 30 days after creation.
+ */
+export const OAUTH1_ACCESS_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 function randomToken(prefix: string): string {
   const bytes = new Uint8Array(32);
@@ -205,10 +213,11 @@ export async function issueAccessToken(env: Env, consumerKey: string, userId: st
   const token = randomToken("oac_");
   const secret = randomToken("acs_");
   const sealed = await sealString(env, secret, "internal-auth:oauth1:access");
+  const createdAt = nowSeconds();
   const result = await env.DB.prepare(`INSERT INTO oauth1_access_tokens
     (token, consumer_key, user_id, sealed_secret, revoked, created_at, expires_at)
-    VALUES (?, ?, ?, ?, 0, ?, NULL)`)
-    .bind(token, consumerKey, userId, sealed, nowSeconds()).run();
+    VALUES (?, ?, ?, ?, 0, ?, ?)`)
+    .bind(token, consumerKey, userId, sealed, createdAt, createdAt + OAUTH1_ACCESS_TTL_SECONDS).run();
   if (!result.success || result.meta?.changes !== 1) throw new Error("Access token storage failed");
   return { token, secret, consumerKey, userId };
 }
@@ -216,10 +225,13 @@ export async function issueAccessToken(env: Env, consumerKey: string, userId: st
 /** Credential resolution for access-token (and later resource) requests. */
 export async function resolveOAuth1AccessToken(env: Env, token: string): Promise<OAuth1AccessToken | null> {
   await ensureOAuth1Tables(env.DB);
-  const raw = await env.DB.prepare("SELECT token, consumer_key, user_id, sealed_secret, revoked, expires_at FROM oauth1_access_tokens WHERE token = ?")
+  const raw = await env.DB.prepare("SELECT token, consumer_key, user_id, sealed_secret, revoked, created_at, expires_at FROM oauth1_access_tokens WHERE token = ?")
     .bind(token).first<AccessTokenRow>();
   if (!raw || raw.revoked === 1) return null;
-  if (raw.expires_at !== null && epochSeconds(raw.expires_at) <= nowSeconds()) return null;
+  const expiresAt = raw.expires_at !== null
+    ? epochSeconds(raw.expires_at)
+    : epochSeconds(raw.created_at) + OAUTH1_ACCESS_TTL_SECONDS;
+  if (!Number.isFinite(expiresAt) || expiresAt <= nowSeconds()) return null;
   return {
     token: raw.token, consumerKey: raw.consumer_key, userId: raw.user_id,
     secret: await unsealString(env, raw.sealed_secret, "internal-auth:oauth1:access"),
@@ -249,5 +261,8 @@ export async function cleanupOAuth1Temporaries(env: Env, nowMs: number): Promise
   await ensureOAuth1Tables(env.DB);
   const now = Math.floor(nowMs / 1000);
   await env.DB.prepare(`DELETE FROM oauth1_temporary_tokens WHERE ${expirySecondsSql} <= ?`).bind(now).run();
+  await env.DB.prepare(`DELETE FROM oauth1_access_tokens WHERE
+      (expires_at IS NOT NULL AND ${expirySecondsSql} <= ?) OR (expires_at IS NULL AND created_at + ? <= ?)`)
+    .bind(now, OAUTH1_ACCESS_TTL_SECONDS, now).run();
   await cleanupOAuth1Nonces(env.DB, now);
 }

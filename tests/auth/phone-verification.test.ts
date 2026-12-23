@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
+import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
 
@@ -112,6 +113,9 @@ describe("phone number verification", () => {
   });
 
   test("changing the number cancels the code and clears the verified flag", async () => {
+    // The verified number now receives codes: replacing it needs the session to re-prove itself.
+    expect((await call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01099990000" } })).status).toBe(403);
+    await grantEnrollGate(db);
     expect((await call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01099990000" } })).status).toBe(200);
     expect((await json(await call("/api/me/profile"))).phoneVerified).toBe(false);
     await send();

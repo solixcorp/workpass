@@ -2,6 +2,7 @@ import { signSet, type SetClaims } from "./set";
 import { ensureSsfSigningKey, importSsfPrivateKey } from "./keys";
 import { deliverPush } from "./push";
 import type { Env } from "../env";
+import { looksSealed, sealString, unsealString } from "../crypto/sealed";
 
 /**
  * Outbound SSF dispatch: events are signed with the platform RS256 key,
@@ -85,16 +86,42 @@ async function ensureTables(db: D1Database): Promise<void> {
   await db.prepare("CREATE INDEX IF NOT EXISTS ssf_deliveries_pending_idx ON ssf_deliveries (state, next_attempt_at)").run();
 }
 
+/** The delivery token is a credential for the recipient: sealed at rest, bound to the recipient id. */
+const deliveryTokenAad = (recipientId: string) => `ssf-recipient:${recipientId}`;
+
+/** undefined: the sealed token cannot be opened, so the recipient cannot be served. */
+async function openDeliveryToken(env: Env, recipientId: string, stored: string | null): Promise<string | null | undefined> {
+  if (stored === null) return null;
+  // Rows written before sealing hold the plaintext; they keep working until
+  // the recipient is registered again.
+  if (!looksSealed(stored)) return stored;
+  return unsealString(env, stored, deliveryTokenAad(recipientId)).catch(() => undefined);
+}
+
+async function recipientFromRow(env: Env, row: RecipientRow): Promise<SsfRecipient | null> {
+  const deliveryToken = await openDeliveryToken(env, row.id, row.delivery_token);
+  // Never fall back to an unauthenticated push when the token is unreadable.
+  if (deliveryToken === undefined) return null;
+  return {
+    id: row.id, audience: row.audience, endpoint: row.endpoint,
+    eventTypes: JSON.parse(row.event_types) as string[], deliveryToken, disabled: false,
+  };
+}
+
 export async function upsertSsfRecipient(
   env: Env, input: { id: string; audience: string; endpoint: string; eventTypes: string[]; deliveryToken?: string },
 ): Promise<void> {
   await ensureSsfDispatchTables(env.DB);
+  validateEndpoint(input.endpoint);
+  const sealedToken = input.deliveryToken === undefined
+    ? null
+    : await sealString(env, input.deliveryToken, deliveryTokenAad(input.id));
   await env.DB.prepare(`INSERT INTO ssf_recipients (id, audience, endpoint, event_types, delivery_token, disabled, created_at)
     VALUES (?, ?, ?, ?, ?, 0, ?)
     ON CONFLICT(id) DO UPDATE SET audience=excluded.audience, endpoint=excluded.endpoint,
       event_types=excluded.event_types, delivery_token=excluded.delivery_token, disabled=0`)
     .bind(input.id, input.audience, input.endpoint, JSON.stringify(input.eventTypes),
-      input.deliveryToken ?? null, Date.now()).run();
+      sealedToken, Date.now()).run();
 }
 
 export async function deleteSsfRecipient(env: Env, id: string): Promise<boolean> {
@@ -110,10 +137,8 @@ export async function listEnabledSsfRecipients(env: Env, limit = 200): Promise<S
   const rows = await env.DB.prepare(
     "SELECT id, audience, endpoint, event_types, delivery_token, disabled FROM ssf_recipients WHERE disabled = 0 LIMIT ?",
   ).bind(limit).all<RecipientRow>();
-  return rows.results.map((row) => ({
-    id: row.id, audience: row.audience, endpoint: row.endpoint,
-    eventTypes: JSON.parse(row.event_types) as string[], deliveryToken: row.delivery_token, disabled: false,
-  }));
+  const recipients = await Promise.all(rows.results.map((row) => recipientFromRow(env, row)));
+  return recipients.filter((recipient): recipient is SsfRecipient => recipient !== null);
 }
 
 async function loadSsfRecipient(env: Env, id: string): Promise<SsfRecipient | null> {
@@ -121,10 +146,7 @@ async function loadSsfRecipient(env: Env, id: string): Promise<SsfRecipient | nu
     "SELECT id, audience, endpoint, event_types, delivery_token, disabled FROM ssf_recipients WHERE id = ?",
   ).bind(id).first<RecipientRow>();
   if (!row || row.disabled === 1) return null;
-  return {
-    id: row.id, audience: row.audience, endpoint: row.endpoint,
-    eventTypes: JSON.parse(row.event_types) as string[], deliveryToken: row.delivery_token, disabled: false,
-  };
+  return recipientFromRow(env, row);
 }
 
 function issuerFor(env: Env): string {

@@ -12,6 +12,7 @@ const COUNTED = [
   "user",
   "session",
   "audit_events",
+  "audit_checkpoints",
   "oauthClient",
   "oauthAccessToken",
   "oauthRefreshToken",

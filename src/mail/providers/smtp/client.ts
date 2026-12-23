@@ -12,6 +12,7 @@
  * delivered; MIME building and transport resolution are covered directly.
  */
 
+import { assertMailAddress } from "../../address";
 import type { MailMessage } from "../../provider";
 import { buildMimeMessage } from "./mime";
 
@@ -167,8 +168,8 @@ class SmtpSession {
     const capabilities = await this.maybeStartTls(await this.ehlo());
     await this.authenticate(capabilities, credentials);
 
-    await this.command(`MAIL FROM:<${message.from}>`, "2", "MAIL FROM");
-    await this.command(`RCPT TO:<${message.to}>`, "2", "RCPT TO");
+    await this.command(`MAIL FROM:<${assertEnvelopeAddress(message.from, "The sender")}>`, "2", "MAIL FROM");
+    await this.command(`RCPT TO:<${assertEnvelopeAddress(message.to, "The recipient")}>`, "2", "RCPT TO");
     await this.command("DATA", "3", "DATA");
     // The MIME payload arrives with its own terminator; send it raw.
     await this.writer.write(this.encoder.encode(buildMimeMessage(message)));
@@ -191,8 +192,21 @@ class SmtpSession {
   }
 }
 
+/**
+ * The envelope addresses go inside `MAIL FROM:<...>` / `RCPT TO:<...>`; a CR,
+ * LF or angle bracket there would end the command early and let the rest of
+ * the value run as SMTP commands of its own.
+ */
+export function assertEnvelopeAddress(address: string, label: string): string {
+  if (/[\r\n<>]/.test(address)) throw new Error(`${label} contains characters not allowed in an SMTP envelope`);
+  return assertMailAddress(address, label);
+}
+
 /** Open a connection, deliver one message, and close the session. */
 export async function sendSmtpMail(options: SmtpOptions, message: MailMessage): Promise<void> {
+  // Refused before the connection opens, so nothing reaches the relay.
+  assertEnvelopeAddress(message.from, "The sender");
+  assertEnvelopeAddress(message.to, "The recipient");
   const { connect } = await import("cloudflare:sockets");
   const socket = connect(
     { hostname: options.host, port: options.port },

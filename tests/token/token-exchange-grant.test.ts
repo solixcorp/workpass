@@ -16,7 +16,10 @@ function fixture() {
   let client = { clientId: "client-a", tokenEndpointAuthMethod: "client_secret_basic" };
   const env = { TOKEN_EXCHANGE_ALLOWED_RESOURCES: JSON.stringify({ "client-a": [body.resource] }),
     DB: { prepare(sql: string) { return { bind() { return this; },
-      async first() { return account; }, async run() { if (sql.includes("audit_events")) audited++; return {}; } }; } } } as unknown as Env;
+      // Only the ban lookup finds a row: no external organization membership
+      // and no access policy, so the entitlement check passes.
+      async first() { return sql.includes("banned") ? account : null; }, async all() { return { results: [] }; },
+      async run() { if (sql.includes("audit_events")) audited++; return {}; } }; } } } as unknown as Env;
   const args = { ctx: { body, context: { internalAdapter: { async findUserById() { return { id: "user-a" }; } },
       adapter: { async findOne() { return { identifier: body.resource, accessTokenTtl: null }; } } } },
     opts: { accessTokenExpiresIn: 300 }, provider: {

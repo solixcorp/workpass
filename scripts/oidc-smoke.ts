@@ -10,7 +10,8 @@
  * Disposable local database and throwaway inline credentials only.
  */
 
-import { generatePKCEPair, jwtVerify } from "../tests/oidc-crypto";
+import { generatePKCEPair, jwtVerify } from "../tests/oidc/oidc-crypto";
+import { guardSmoke, smokeOption } from "./smoke-guard";
 
 interface Options {
   base: string;
@@ -25,12 +26,13 @@ interface Options {
 
 const rawArgs = Bun.argv.slice(2);
 function readOption(key: string): string | null {
-  const index = rawArgs.indexOf(`--${key}`);
-  return index >= 0 && index + 1 < rawArgs.length ? rawArgs[index + 1]! : null;
+  return smokeOption(rawArgs, key);
 }
 
+// Loopback only by default; a shared instance needs --allow-remote and explicit credentials.
+const target = guardSmoke(rawArgs, { credentials: ["username", "password", "dcr-token"] });
 const options: Options = {
-  base: readOption("base") ?? "http://127.0.0.1:8787",
+  base: target.base,
   username: readOption("username") ?? "benchadmin",
   password: readOption("password") ?? "BenchOnly-7d9Kpw9zL2",
   email: readOption("email") ?? "bench-admin@example.com",
@@ -71,6 +73,18 @@ function expect(step: string, condition: boolean, detail?: unknown): void {
   process.exit(1);
 }
 
+/**
+ * Only clients behind a registered application may be issued anything, so
+ * each client this smoke registers gets an application open to everyone.
+ */
+async function registerApplication(step: string, clientId: string): Promise<void> {
+  const slug = `smoke-${clientId.slice(0, 8).toLowerCase().replace(/[^a-z0-9]/g, "x")}`;
+  const created = await call("/api/admin/applications", { method: "POST", origin: true, body: { slug, name: step, protocol: "oidc", binding: clientId } });
+  const headers: Record<string, string> = { Cookie: cookiePair(), Origin: base, "Content-Type": "application/json" };
+  const assigned = await fetch(`${base}/api/admin/applications/${slug}/assignment`, { method: "PUT", headers, body: JSON.stringify({ mode: "everyone" }) });
+  expect(`${step} registered as an application`, created.status < 300 && assigned.status === 200, { created: created.status, assigned: assigned.status });
+}
+
 if (options.migrateToken) {
   const migrate = await fetch(`${base}/_internal/migrate`, { method: "POST", headers: { Authorization: `Bearer ${options.migrateToken}` } });
   expect("migration", migrate.status === 200, await migrate.clone().text());
@@ -95,6 +109,7 @@ const anonClient = await fetch(`${base}/api/auth/oauth2/register`, {
   body: JSON.stringify({ client_name: "anon-flow", redirect_uris: ["https://oidc-rp-smoke.test/cb"], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], scope: "openid profile email" }),
 });
 const anonBody = await anonClient.json() as { client_id?: string };
+await registerApplication("anon-flow", anonBody.client_id ?? "");
 const rawPkce = new Uint8Array(32);
 crypto.getRandomValues(rawPkce);
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_");
@@ -112,19 +127,28 @@ const anonAuthorize = await fetch(`${base}/api/auth/oauth2/authorize?${new URLSe
 }).toString()}`, { redirect: "manual" });
 const signinLocation = anonAuthorize.headers.get("location") ?? "";
 expect("unauthenticated authorize reaches /sign-in", anonAuthorize.status === 302 && signinLocation.includes("/sign-in?"), { status: anonAuthorize.status, location: signinLocation.slice(0, 90) });
-const signinPage = await fetch(`${base}${signinLocation.startsWith("/") ? signinLocation : `/${signinLocation}`}`);
-const signinHtml = await signinPage.text();
-const oauthQuerySigned = ((signinHtml.split('id="q" value="')[1] ?? "").split('"')[0] ?? "").replace(/&amp;/g, "&");
-expect("handoff page renders with the signed query", signinPage.status === 200 && oauthQuerySigned.includes("sig="), signinPage.status);
-// After signing in, re-posting the signed query continues the flow.
+// /sign-in verifies the signed query and hands the browser to the SPA with it
+// in `oq`; the SPA continues through /oauth2/continue after signing in.
+const signinPage = await fetch(`${base}${signinLocation.startsWith("/") ? signinLocation : `/${signinLocation}`}`, { redirect: "manual" });
+const handoffLocation = signinPage.headers.get("location") ?? "";
+const oauthQuerySigned = new URL(handoffLocation, base).searchParams.get("oq") ?? "";
+expect("handoff hands the signed query to the sign-in screen", signinPage.status === 302 && oauthQuerySigned.includes("sig="), { status: signinPage.status, location: handoffLocation.slice(0, 90) });
 const anonSignIn = await fetch(`${base}/api/auth/sign-in/username`, { method: "POST", headers: { "Content-Type": "application/json", "Origin": base }, body: JSON.stringify({ username: options.username, password: options.password }) });
 absorb(anonSignIn);
 expect("handoff sign-in", anonSignIn.status === 200, anonSignIn.status);
-// The authorize POST takes form-urlencoded parameters, per OAuth 2.0.
-const continueAuthorize = await fetch(`${base}/api/auth/oauth2/authorize`, {
+// The authorization endpoint is GET only: a POST there could name a different
+// client than the signed query the access gate checks.
+const postAuthorize = await fetch(`${base}/api/auth/oauth2/authorize`, {
   method: "POST",
-  headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json", "Origin": base, Cookie: cookiePair() },
-  body: new URLSearchParams({ oauth_query: oauthQuerySigned, post_login: "true" }).toString(),
+  headers: { "Content-Type": "application/x-www-form-urlencoded", "Origin": base, Cookie: cookiePair() },
+  body: new URLSearchParams({ oauth_query: oauthQuerySigned }).toString(),
+  redirect: "manual",
+});
+expect("authorize refuses POST", postAuthorize.status === 405, postAuthorize.status);
+const continueAuthorize = await fetch(`${base}/api/auth/oauth2/continue`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "Accept": "application/json", "Origin": base, Cookie: cookiePair() },
+  body: JSON.stringify({ oauth_query: oauthQuerySigned, postLogin: true }),
   redirect: "manual",
 });
 const continueBody = await continueAuthorize.json().catch(() => ({})) as { redirectURI?: string; url?: string; consentPage?: string };
@@ -147,6 +171,7 @@ const register = await call("/api/auth/oauth2/register", {
 });
 const registerBody = await register.json().catch(() => ({})) as { client_id?: string };
 expect("client registered", register.status === 201 && !!registerBody.client_id, { status: register.status, body: registerBody });
+await registerApplication("oidc-smoke-client", registerBody.client_id ?? "");
 
 // Authorization request with S256 PKCE.
 const pkce = await generatePKCEPair();

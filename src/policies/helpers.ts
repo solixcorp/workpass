@@ -6,7 +6,10 @@
 
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { isMailAddress } from "../mail/address";
 import { sendTransactionEmail } from "../mail/send";
+import { MAX_NOTIFICATION_DEPTH, NOTIFICATION_DEPTH_KEY, notificationDepth } from "./event-depth";
+import { boundedString, MAX_STRING_LENGTH } from "./expression";
 import { evaluateTyped } from "./registry";
 import type { PolicyEvaluationContext, PolicyUserSnapshot } from "./types";
 
@@ -51,6 +54,105 @@ async function dohQuery(name: string, type: "A" | "AAAA" | "PTR"): Promise<Array
   return body.Answer ?? [];
 }
 
+const MAX_REGEX_PATTERN_LENGTH = 512;
+const MAX_REGEX_INPUT_LENGTH = 4096;
+const MAX_REGEX_REPLACEMENT_LENGTH = 1024;
+const MAX_MESSAGES = 100;
+const MAX_MESSAGE_LENGTH = 1024;
+
+/**
+ * Patterns whose backtracking can grow exponentially with the input: a
+ * repeated group that itself repeats something ((a+)+, (.*)*), a repeated
+ * alternation ((a|a)*), and backreferences. JS regexes run synchronously
+ * and the Worker cannot interrupt them, so these are refused outright
+ * instead of being bounded by time.
+ */
+export function catastrophicRegexReason(pattern: string): string | null {
+  interface Frame { quantified: boolean; alternation: boolean }
+  const stack: Frame[] = [{ quantified: false, alternation: false }];
+  let closed: Frame | null = null;
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index]!;
+    const lastClosed = closed;
+    closed = null;
+    if (character === "\\") {
+      const next = pattern[index + 1] ?? "";
+      if (/[1-9]/.test(next) || next === "k") return "backreferences are not supported";
+      index += 1;
+      continue;
+    }
+    if (character === "[") {
+      // Skip the class; nothing inside it repeats on its own.
+      index += 1;
+      if (pattern[index] === "^") index += 1;
+      if (pattern[index] === "]") index += 1;
+      while (index < pattern.length && pattern[index] !== "]") {
+        if (pattern[index] === "\\") index += 1;
+        index += 1;
+      }
+      continue;
+    }
+    if (character === "(") {
+      stack.push({ quantified: false, alternation: false });
+      continue;
+    }
+    if (character === ")") {
+      const frame = stack.length > 1 ? stack.pop()! : null;
+      if (frame) {
+        closed = frame;
+        // A repetition inside still repeats inside every enclosing group.
+        if (frame.quantified) stack[stack.length - 1]!.quantified = true;
+      }
+      continue;
+    }
+    if (character === "|") {
+      stack[stack.length - 1]!.alternation = true;
+      continue;
+    }
+    const brace = character === "{" ? /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(index)) : null;
+    if (character === "*" || character === "+" || character === "?" || brace) {
+      if (character === "?" && index > 0 && /[*+?}]/.test(pattern[index - 1]!)) continue; // lazy modifier
+      const unbounded = character === "*" || character === "+" || (brace !== null && brace[2] !== undefined && (brace[3] === "" || Number(brace[3]) > 1));
+      if (brace) index += brace[0].length - 1;
+      if (lastClosed && unbounded && (lastClosed.quantified || lastClosed.alternation)) {
+        return lastClosed.quantified ? "nested repetition such as (a+)+ is not supported" : "repeated alternation such as (a|b)* is not supported";
+      }
+      if (character !== "?") stack[stack.length - 1]!.quantified = true;
+      continue;
+    }
+  }
+  return null;
+}
+
+function policyRegExp(pattern: unknown, helper: string): RegExp {
+  if (typeof pattern !== "string") throw new Error(`${helper} expects a string pattern`);
+  if (pattern.length > MAX_REGEX_PATTERN_LENGTH) throw new Error(`${helper} patterns are limited to ${MAX_REGEX_PATTERN_LENGTH} characters`);
+  const reason = catastrophicRegexReason(pattern);
+  if (reason) throw new Error(`${helper}: ${reason}`);
+  return new RegExp(pattern);
+}
+
+function regexInput(value: unknown, helper: string): string {
+  const text = boundedString(value);
+  if (text.length > MAX_REGEX_INPUT_LENGTH) throw new Error(`${helper} input is limited to ${MAX_REGEX_INPUT_LENGTH} characters`);
+  return text;
+}
+
+/** Exposed namespaces: fresh and frozen per evaluation, never the host's own objects. */
+function allowedNamespaces(): Record<string, unknown> {
+  return {
+    Math: Object.freeze({ ...Math, random: undefined }),
+    JSON: Object.freeze({}),
+    // Conversions of arrays go through the bounded join, never the host's.
+    Number: (...values: unknown[]) => (values.length === 0 ? 0 : Number(Array.isArray(values[0]) ? boundedString(values[0]) : values[0])),
+    String: (...values: unknown[]) => (values.length === 0 ? "" : boundedString(values[0])),
+    Boolean: (value?: unknown) => Boolean(value),
+    Array,
+    Object,
+    Date: Object.freeze({ now: Date.now.bind(Date), parse: Date.parse.bind(Date), UTC: Date.UTC.bind(Date) }),
+  };
+}
+
 export interface HelperRuntime {
   messages: string[];
   callPolicyByName: (name: string, kwargs: Record<string, unknown>) => Promise<{ passing: boolean; messages: string[]; rawResult?: unknown }>;
@@ -84,20 +186,25 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
   const messages = runtime.messages;
   const helpers = {
     ak_message: (message: unknown): boolean => {
-      messages.push(String(message));
+      if (messages.length < MAX_MESSAGES) messages.push(boundedString(message).slice(0, MAX_MESSAGE_LENGTH));
       return Boolean(message);
     },
 
     regex_match: (value: unknown, regex: string): boolean => {
-      if (typeof regex !== "string") throw new Error("regex_match expects a string pattern");
-      return new RegExp(regex).test(String(value));
+      const pattern = policyRegExp(regex, "regex_match");
+      return pattern.test(regexInput(value, "regex_match"));
     },
 
     regex_replace: (value: unknown, regex: string, replacement: string): string => {
       if (typeof regex !== "string" || typeof replacement !== "string") {
         throw new Error("regex_replace expects string pattern and replacement");
       }
-      return String(value).replace(new RegExp(regex), String(replacement));
+      if (replacement.length > MAX_REGEX_REPLACEMENT_LENGTH) {
+        throw new Error(`regex_replace replacements are limited to ${MAX_REGEX_REPLACEMENT_LENGTH} characters`);
+      }
+      const result = regexInput(value, "regex_replace").replace(policyRegExp(regex, "regex_replace"), replacement);
+      if (result.length > MAX_STRING_LENGTH) throw new Error(`regex_replace produced more than ${MAX_STRING_LENGTH} characters`);
+      return result;
     },
 
     list_flatten: (value: unknown): unknown => {
@@ -206,7 +313,16 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
     },
 
     ak_create_event: async (action: unknown, parameters: Record<string, unknown> = {}): Promise<boolean> => {
-      if (typeof action !== "string") throw new Error("ak_create_event expects an action string");
+      void parameters;
+      if (typeof action !== "string" || action.length === 0 || action.length > 128) {
+        throw new Error("ak_create_event expects an action string of at most 128 characters");
+      }
+      // Evaluating a notification rule means `context.event` is set. The new
+      // event records one level deeper than the event being matched, and the
+      // enqueue step refuses to evaluate rules for it, so a rule whose policy
+      // creates events cannot trigger itself again and again.
+      const depth = context.event ? notificationDepth(context.event.context) + 1 : 0;
+      if (depth > MAX_NOTIFICATION_DEPTH) return false;
       await insertAuditEvent({
         DB: env.DB,
       } as Env, {
@@ -216,6 +332,7 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
         event_type: action,
         outcome: "success",
         request_path: context.requestPath ?? "/policies",
+        ...(depth > 0 ? { event_context: { [NOTIFICATION_DEPTH_KEY]: depth } } : {}),
       });
       return true;
     },
@@ -226,11 +343,16 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
       options: Record<string, unknown> = {},
     ): Promise<boolean> => {
       const recipients = Array.isArray(address) ? address : [address];
-      if (recipients.length === 0 || recipients.some((r) => typeof r !== "string")) {
+      // Each entry is one plain mailbox: a comma, angle bracket or line break
+      // would let a policy add recipients or headers of its own.
+      if (recipients.length === 0 || recipients.some((r) => !isMailAddress(r))) {
         throw new Error("ak_send_email expects one address or a list of addresses");
       }
       if (typeof subject !== "string" || subject.length === 0 || subject.length > 256) {
         throw new Error("ak_send_email expects a subject of at most 256 characters");
+      }
+      if (/[\u0000-\u001f\u007f]/.test(subject)) {
+        throw new Error("ak_send_email subjects may not contain line breaks or control characters");
       }
       const body = typeof options.body === "string" ? options.body : null;
       if (body === null || body.length === 0 || body.length > 16_000) {
@@ -261,12 +383,13 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
       }
       const family = ipVersion === 4 ? "A" : ipVersion === 6 ? "AAAA" : "A";
       const cacheKey = `${family}:${hostname}`;
+      // The cache outlives the evaluation; a policy gets its own copy.
       const cached = dnsGet(cacheKey);
-      if (cached) return cached;
+      if (cached) return [...cached];
       const records = await dohQuery(hostname, family as "A");
       const addresses = records.map((record) => record.data ?? "").filter(Boolean);
       dnsSet(cacheKey, addresses);
-      return addresses;
+      return [...addresses];
     },
 
     reverse_dns: async (address: unknown): Promise<string> => {
@@ -282,12 +405,12 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
       return name;
     },
 
-    ak_logger: {
-      debug: (message: string, ...rest: unknown[]) => console.debug(String(message), ...rest),
-      info: (message: string, ...rest: unknown[]) => console.info(String(message), ...rest),
-      warning: (message: string, ...rest: unknown[]) => console.warn(String(message), ...rest),
-      error: (message: string, ...rest: unknown[]) => console.error(String(message), ...rest),
-    } satisfies ExpressionLogger,
+    ak_logger: Object.freeze({
+      debug: (message: string, ...rest: unknown[]) => console.debug(boundedString(message), ...rest),
+      info: (message: string, ...rest: unknown[]) => console.info(boundedString(message), ...rest),
+      warning: (message: string, ...rest: unknown[]) => console.warn(boundedString(message), ...rest),
+      error: (message: string, ...rest: unknown[]) => console.error(boundedString(message), ...rest),
+    }) satisfies ExpressionLogger,
   };
 
   return {
@@ -300,17 +423,6 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
     prompt_data: (context.context as Record<string, unknown>).prompt_data ?? null,
     ak_client_ip: context.clientIp,
     ak_is_sso_flow: context.ssoFlow === true,
-    ...ALLOWED_NAMESPACES,
+    ...allowedNamespaces(),
   };
 }
-
-const ALLOWED_NAMESPACES = {
-  Math: Object.freeze({ ...Math, random: undefined }),
-  JSON,
-  Number,
-  String,
-  Boolean,
-  Array,
-  Object,
-  Date: { now: Date.now.bind(Date), parse: Date.parse.bind(Date), UTC: Date.UTC.bind(Date) },
-};

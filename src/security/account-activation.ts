@@ -86,14 +86,21 @@ export interface OpenActivation {
   expiresAt: string;
 }
 
-/** The live link for a token, or null for anything else (no distinction). */
+/**
+ * The live link for a token, or null for anything else (no distinction). A
+ * deactivated or locked-down account has no live link: setting a password
+ * there would undo the decision to shut it.
+ */
 export async function findOpenActivation(env: Env, token: unknown): Promise<OpenActivation | null> {
   if (!isWellFormedToken(token)) return null;
   const digest = await digestVisitorId(env, `${ACTIVATION_PURPOSE}:${token}`);
   const row = await env.DB.prepare(
     `SELECT t.id AS id, t.user_id AS userId, t.expires_at AS expiresAt, u.email AS email
      FROM account_activation_tokens t JOIN "user" u ON u.id = t.user_id
-     WHERE t.token_digest = ? AND t.used_at IS NULL AND t.expires_at > ? LIMIT 1`,
+     WHERE t.token_digest = ? AND t.used_at IS NULL AND t.expires_at > ?
+       AND COALESCE(u.banned, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM account_lockdowns l WHERE l.user_id = t.user_id AND l.lifted_at IS NULL)
+     LIMIT 1`,
   ).bind(digest, new Date().toISOString()).first<OpenActivation>();
   return row ?? null;
 }
@@ -104,8 +111,11 @@ export async function findOpenActivation(env: Env, token: unknown): Promise<Open
  */
 export async function consumeActivation(env: Env, link: OpenActivation): Promise<boolean> {
   const now = new Date().toISOString();
+  // Re-checked at consumption: a ban or lockdown may land between inspect and finish.
   const consumed = await env.DB.prepare(
-    "UPDATE account_activation_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+    `UPDATE account_activation_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
+       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id = account_activation_tokens.user_id AND COALESCE(u.banned, 0) = 0)
+       AND NOT EXISTS (SELECT 1 FROM account_lockdowns l WHERE l.user_id = account_activation_tokens.user_id AND l.lifted_at IS NULL)`,
   ).bind(now, link.id, now).run();
   if (consumed.meta.changes !== 1) return false;
   await env.DB.batch([
@@ -133,6 +143,9 @@ export interface PasswordRules {
   minSymbol: number;
   symbolSet: string;
   checkHibp: boolean;
+  checkStrength: boolean;
+  /** The strictest score among the policies that check strength (0 when none do). */
+  minScore: number;
 }
 
 /**
@@ -167,5 +180,7 @@ export async function activeAndBoundPasswordRules(env: Env): Promise<PasswordRul
     minSymbol: Math.max(...configs.map((config) => config.minSymbol)),
     symbolSet: configs.find((config) => config.minSymbol > 0)?.symbolSet ?? configs[0]!.symbolSet,
     checkHibp: configs.some((config) => config.checkHibp),
+    checkStrength: configs.some((config) => config.checkStrength),
+    minScore: Math.max(0, ...configs.filter((config) => config.checkStrength).map((config) => config.minScore)),
   };
 }

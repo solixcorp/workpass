@@ -14,6 +14,7 @@ type TestD1Db = ReturnType<typeof createTestD1>["db"];
 import type { Env } from "../../src/env";
 import { ensureApplicationTables } from "../../src/db/schema";
 import {
+  accountReputationKey,
   evaluateReputation,
   recordReputationOutcome,
   reputationScore,
@@ -71,21 +72,22 @@ describe("reputation ledger", () => {
     await recordReputationOutcome(env as never, "203.0.113.9", "reputed-user", false);
     await recordReputationOutcome(env as never, "203.0.113.9", "reputed-user", false);
     expect(await reputationScore(env as never, "ip", "203.0.113.9")).toBe(-2);
-    expect(await reputationScore(env as never, "username", "reputed-user")).toBe(-2);
+    // The account half is keyed on (user id, client IP), never the raw identifier.
+    expect(await reputationScore(env as never, "username", accountReputationKey("reputed-user", "203.0.113.9"))).toBe(-2);
 
     // threshold -3 passes at -2; threshold -2 denies.
     const lenient = await evaluateReputation(env as never, { check: "both", threshold: -3 }, {
-      clientIp: "203.0.113.9", username: "reputed-user",
+      clientIp: "203.0.113.9", userId: "reputed-user",
     });
     expect(lenient.passing).toBe(true);
     const strict = await evaluateReputation(env as never, { check: "both", threshold: -2 }, {
-      clientIp: "203.0.113.9", username: "reputed-user",
+      clientIp: "203.0.113.9", userId: "reputed-user",
     });
     expect(strict.passing).toBe(false);
     expect(strict.messages.join()).toContain("reputation -2");
     await recordReputationOutcome(env as never, "203.0.113.9", "reputed-user", true);
     const recovered = await evaluateReputation(env as never, { check: "both", threshold: -2 }, {
-      clientIp: "203.0.113.9", username: "reputed-user",
+      clientIp: "203.0.113.9", userId: "reputed-user",
     });
     expect(recovered.passing).toBe(true);
   });
@@ -95,12 +97,12 @@ describe("reputation ledger", () => {
     await recordReputationOutcome(env as never, "198.51.100.4", null, false);
     await recordReputationOutcome(env as never, "198.51.100.4", null, false);
     const ipOnly = await evaluateReputation(env as never, { check: "ip", threshold: -2 }, {
-      clientIp: "198.51.100.4", username: "someone",
+      clientIp: "198.51.100.4", userId: "someone",
     });
     expect(ipOnly.passing).toBe(false);
     // Expired entries read as missing (default 72h; far-future expiry keeps them).
     expect(await evaluateReputation(env as never, { check: "username", threshold: -2 }, {
-      clientIp: "198.51.100.4", username: "someone",
+      clientIp: "198.51.100.4", userId: "someone",
     })).toEqual({ passing: true, messages: [] });
   });
 

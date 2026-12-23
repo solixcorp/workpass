@@ -116,7 +116,7 @@ export function MfaSection() {
       {data.hotpTokens.length > 0 ? (
         <ItemGroup className="gap-2">
           {data.hotpTokens.map((token) => (
-            <HotpTokenRow key={token.id} id={token.id} label={token.label} createdAt={token.createdAt} verified={token.verified} removeLabel={data.labels.remove} />
+            <HotpTokenRow key={token.id} view={data} id={token.id} label={token.label} createdAt={token.createdAt} verified={token.verified} removeLabel={data.labels.remove} />
           ))}
         </ItemGroup>
       ) : null}
@@ -140,8 +140,14 @@ export function MfaSection() {
       ) : null}
 
       <EnrollmentDialogs view={data} kind={flow?.kind === 'totp' || flow?.kind === 'otp' || flow?.kind === 'hotp' ? flow.kind : null} onClose={() => setFlow(null)} />
-      <BackupDialog view={data} open={flow?.kind === 'backup'} onClose={() => setFlow(null)} />
-      <DisableDialog view={data} open={flow?.kind === 'disable'} onClose={() => setFlow(null)} />
+      {/* New backup codes and turning the factor off take the same reverification as adding one. */}
+      <VerificationDialog
+        view={data}
+        open={(flow?.kind === 'backup' || flow?.kind === 'disable') && data.verification.required}
+        onClose={() => setFlow(null)}
+      />
+      <BackupDialog view={data} open={flow?.kind === 'backup' && !data.verification.required} onClose={() => setFlow(null)} />
+      <DisableDialog view={data} open={flow?.kind === 'disable' && !data.verification.required} onClose={() => setFlow(null)} />
     </section>
   )
 }
@@ -353,12 +359,14 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
 }
 
 function HotpTokenRow({
+  view,
   id,
   label,
   createdAt,
   verified,
   removeLabel,
 }: {
+  view: EnrollmentView
   id: string
   label: string
   createdAt: string
@@ -370,6 +378,9 @@ function HotpTokenRow({
   const [code, setCode] = useState('')
   const [verifyError, setVerifyError] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  // Removing a token needs the same reverification as adding one; once it is done, the confirmation shows.
+  const removeOpen = confirmRemove && !view.verification.required
+  const reverifyOpen = confirmRemove && view.verification.required
   const verify = useMutation({
     mutationFn: () => apiFetch('/api/mfa/hotp/verify', { method: 'POST', body: JSON.stringify({ tokenId: id, code }) }),
     onSuccess: () => {
@@ -391,6 +402,7 @@ function HotpTokenRow({
       toast.error(cause instanceof ApiError ? cause.message : '토큰을 삭제하지 못했어요.'),
     onSettled: () => setConfirmRemove(false),
   })
+
   return (
     <Item variant="muted" size="sm">
       <ItemContent>
@@ -403,8 +415,13 @@ function HotpTokenRow({
           <Trash2Icon />
         </Button>
       </ItemActions>
+      <VerificationDialog
+        view={view}
+        open={reverifyOpen}
+        onClose={() => setConfirmRemove(false)}
+      />
       <ConfirmDialog
-        open={confirmRemove}
+        open={removeOpen}
         title="이 보안 토큰을 삭제할까요?"
         description="삭제하면 이 토큰의 코드로는 더 이상 추가 인증을 할 수 없고, 되돌릴 수 없어요. 이름과 등록일이 맞는지 확인하세요."
         details={[{ label: '이름', value: label }, { label: '등록일', value: formatDateTime(createdAt) }, { label: '상태', value: verified ? '인증됨' : '확인 대기' }]}

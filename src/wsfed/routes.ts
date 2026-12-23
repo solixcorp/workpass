@@ -25,6 +25,10 @@ import { redirectToSignIn } from "../pages/sso-login";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
 import { userMustUseMfa } from "../mfa/policy";
 import { loadSamlIdpSigningMaterial } from "../saml/protocol-routes";
+import { postPageCsp } from "../saml/post-page";
+import { issuanceAllowed } from "../security/issuance-guard";
+import { digestVisitorId } from "../security/fingerprint";
+import { constantTimeTokenMatches } from "../security/tokens";
 import { claimNamespace, samlAttributeRelease } from "../claims/protocol-claims";
 import {
   evaluateAppAccess,
@@ -34,12 +38,14 @@ import {
 
 export const WSFED_SIGNIN_PATH = "/wsfed/signin";
 export const WSFED_METADATA_PATH = "/wsfed/metadata";
+export const WSFED_SIGNOUT_PATH = "/wsfed/signout";
 
 const GENERIC_REJECTION = "The single sign-on request cannot be processed";
 const UNAVAILABLE = "WS-Federation single sign-on is not available";
 const MAX_CTX_BYTES = 256;
 const WA_SIGNIN = "wsignin1.0";
 const WA_SIGNOUT = "wsignout1.0";
+const WA_SIGNOUT_CLEANUP = "wsignoutcleanup1.0";
 
 export const wsfedAdminRoutes = new Hono<{ Bindings: Env }>();
 
@@ -145,14 +151,21 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     }
     const query = new URL(context.req.url).searchParams;
     const wa = query.get("wa");
-    if (wa === WA_SIGNOUT) {
-      // The narrow profile returns a simple local cleanup page.
-      context.header("Cache-Control", "no-store");
-      return context.body(
-        "<!DOCTYPE html><html><body><p>Signed out of the identity provider.</p></body></html>",
-        200,
-        { "Content-Type": "text/html; charset=utf-8" },
-      );
+    if (wa === WA_SIGNOUT || wa === WA_SIGNOUT_CLEANUP) {
+      // A GET can be fired by any site (an <img> is enough), so it only asks;
+      // the session ends on the same-origin POST below, as with the OIDC
+      // RP-initiated logout confirmation.
+      const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
+      if (!session) return signOutPage(SIGNED_OUT_BODY);
+      const csrf = await signOutToken(context.env, session.session.token);
+      return signOutPage([
+        "<h1>로그아웃할까요?</h1>",
+        "<p>앱에서 WorkPass 로그아웃을 요청했어요. 로그아웃하려면 아래 버튼을 누르세요.</p>",
+        `<form method="post" action="${WSFED_SIGNOUT_PATH}">`,
+        `<input type="hidden" name="csrf" value="${csrf}"/>`,
+        '<button type="submit">로그아웃</button>',
+        "</form>",
+      ].join(""));
     }
     if (wa !== WA_SIGNIN) return rejectSignin(context, "unrecognized-wa");
 
@@ -171,6 +184,9 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     // Stage 3: a mandatory session; passive sign-in carries no signed request.
     const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
     if (!session) return redirectToSignIn(context);
+    // A deactivated account or an open step-up challenge withholds the token,
+    // the same answer as an unmet MFA requirement.
+    if (!(await issuanceAllowed(context.env, session))) return rejectSignin(context, "step-up-or-inactive");
     const email = session.user.email;
     if (!email || email.length > 256) return rejectSignin(context, "no-nameid");
     // The per-application access policy: group gating plus per-app MFA
@@ -239,7 +255,7 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
-          "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; form-action ${replyOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+          "Content-Security-Policy": postPageCsp(issued.scriptNonce, replyOrigin),
         },
       }),
       actorUserId: session.user.id,
@@ -252,6 +268,51 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     return context.json({ error: GENERIC_REJECTION }, 500);
   }
 });
+
+wsfedProtocolRoutes.post(WSFED_SIGNOUT_PATH, async (context) => {
+  // Browsers send Origin on a form POST; a cross-site form cannot forge it.
+  if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
+    return context.json({ error: GENERIC_REJECTION }, 403);
+  }
+  const auth = createAuth(context.env);
+  const session = await auth.api.getSession({ headers: context.req.raw.headers });
+  if (!session) return signOutPage(SIGNED_OUT_BODY);
+  const form = await context.req.parseBody().catch(() => ({} as Record<string, unknown>));
+  const provided = typeof form.csrf === "string" ? form.csrf : "";
+  const expected = await signOutToken(context.env, session.session.token);
+  if (!provided || !constantTimeTokenMatches(provided, expected)) {
+    return context.json({ error: GENERIC_REJECTION }, 403);
+  }
+  return auditStandaloneOperation(context.env, "wsfed.signout", WSFED_SIGNOUT_PATH, async () => {
+    const ended = await auth.api.signOut({ headers: context.req.raw.headers, asResponse: true });
+    const response = signOutPage(SIGNED_OUT_BODY);
+    // Better Auth's own answer carries the cookie-clearing headers.
+    for (const cookie of ended.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
+    return { response, actorUserId: session.user.id, targetUserId: session.user.id };
+  });
+});
+
+const SIGNED_OUT_BODY = "<h1>로그아웃했어요</h1><p>이 브라우저에서 WorkPass 로그아웃을 마쳤어요.</p>";
+
+/** Bound to the session it confirms, so a token from another browser is useless. */
+function signOutToken(env: Env, sessionToken: string): Promise<string> {
+  return digestVisitorId(env, `wsfed-signout:${sessionToken}`);
+}
+
+function signOutPage(body: string): Response {
+  return new Response(
+    `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"/><title>WorkPass 로그아웃</title></head><body>${body}</body></html>`,
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      },
+    },
+  );
+}
 
 function rejectSignin(context: Context<{ Bindings: Env }>, stage: string, status: 400 | 401 = 400) {
   console.error("WS-Fed sign-in rejected", { stage });

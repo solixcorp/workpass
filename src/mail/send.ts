@@ -9,6 +9,7 @@
  */
 
 import type { Env } from "../env";
+import { assertHeaderText, assertMailAddress } from "./address";
 import {
   isMailProviderEnabled,
   resolveMailProvider,
@@ -35,6 +36,13 @@ export async function deliverMessage(
   message: MailMessage,
   options: { purpose: string; webhookUrl?: string; webhookPayload?: Record<string, unknown> },
 ): Promise<void> {
+  // Checked before any path, the recording webhook included, so a value that
+  // could add recipients or headers never reaches a provider.
+  assertMailAddress(message.to, "The recipient");
+  if (message.from) assertMailAddress(message.from, "The sender");
+  if (message.replyTo) assertMailAddress(message.replyTo, "The reply-to address");
+  assertHeaderText(message.subject, "The subject");
+  if (message.fromName) assertHeaderText(message.fromName, "The sender name");
   if (options.webhookUrl) {
     const response = await fetch(options.webhookUrl, {
       method: "POST",
@@ -63,6 +71,7 @@ export async function deliverMessage(
   }
   // Reply-To is a global concern (MAIL_REPLY_TO), applied centrally here.
   const replyTo = env.MAIL_REPLY_TO || undefined;
+  if (replyTo) assertMailAddress(replyTo, "MAIL_REPLY_TO");
   await provider.send(env, replyTo ? { ...message, replyTo } : message);
 }
 

@@ -9,25 +9,38 @@ the provider, exactly like the OAuth 1.0a and SSF surfaces.
 
 ## Flow
 
-1. `POST /api/auth/oauth2/device/authorize` (public, form-encoded):
+1. `POST /api/auth/oauth2/device/authorize` (form-encoded):
    `client_id` + `scope` (required). The client must be registered with the
    `urn:ietf:params:oauth:grant-type:device_code` grant and the requested
-   scopes must be a subset of its registered scopes. Response (200,
-   `Cache-Control: no-store`):
+   scopes must be a subset of its registered scopes. A public client
+   (`tokenEndpointAuthMethod: "none"`) sends `client_id` alone; any other
+   client authenticates exactly as at the token endpoint
+   (`client_secret_basic` or `client_secret_post`, on the registered channel;
+   assertion methods are refused here), otherwise 401 `invalid_client`.
+   Response (200, `Cache-Control: no-store`):
    `{ device_code, user_code, verification_uri, verification_uri_complete, expires_in: 600, interval: 5 }`.
-   A client may hold at most 20 active grants; past the cap the endpoint
-   answers 429 `invalid_request`, not another grant.
+   - Rate limits (10-minute fixed windows, D1 counters shared across
+     isolates): 30 requests per client address and 120 per client; past
+     either the endpoint answers 429 `slow_down` with `Retry-After`. Only the
+     first refusal in a window writes an audit row
+     (`authentication.device_flow.rate_limited`).
+   - A client holds at most 20 pending grants; a new grant past the cap
+     evicts that client's oldest pending grant. Refusing instead let anyone
+     who knows a public `client_id` lock every device of the client out.
 2. The user opens `GET /device`. The page never collects credentials: an
    unauthenticated visit renders a 403 guidance page ("sign in through your
    organization's portal first, then reopen the verification link"). With a
    session the user types (or follows `verification_uri_complete` to) the user
-   code and sees the requesting client name and scopes before
-   deciding.
+   code and sees the requesting client name, scopes and the code itself
+   before deciding. A code that came in the link must be confirmed against
+   the device's screen (a checkbox) before approval is possible, since a link
+   can carry someone else's code.
 3. Decisions POST `user_code` to `/api/device/flow/approve` or
    `/api/device/flow/deny` (session cookie required). The lookup endpoint
    `/api/device/flow/verify` is **session-required too** — only a signed-in
    user learns what a code is for, so codes cannot be probed without a portal
-   session. Both are single-shot: the conditional update makes double-decisions
+   session. Lookups and decisions share a budget of 30 per user per 10
+   minutes. Both are single-shot: the conditional update makes double-decisions
    no-ops and expired or already decided requests answer 409.
 4. The device polls `POST /api/auth/oauth2/token` with
    `grant_type=urn:ietf:params:oauth:grant-type:device_code`.

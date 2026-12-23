@@ -64,7 +64,12 @@ export function CibaPage() {
             <p className="text-sm">
               앱 <strong className="font-semibold">{request.clientName}</strong>이(가) 로그인을 요청해요.
             </p>
-            {request.bindingMessage ? <p className="rounded-md bg-tint px-3 py-2 text-sm">“{request.bindingMessage}”</p> : null}
+            {request.bindingMessage ? (
+              <div className="flex flex-col gap-1">
+                <p className="text-xs text-ink-3">앱이 보낸 확인 문구예요. 기기나 앱 화면에 같은 문구가 보이는지 확인하세요.</p>
+                <p className="rounded-md bg-tint px-3 py-2 text-sm">“{request.bindingMessage}”</p>
+              </div>
+            ) : null}
             <ScopeList scopes={request.scopes} />
             <div className="flex gap-2">
               <Button disabled={decide.isPending} onClick={() => decide.mutate({ id: request.id, approve: true })}>
