@@ -6,7 +6,8 @@ import { requireSameOrigin } from "../security/authorization";
 import { userIsActive } from "../security/issuance-guard";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { satisfyPendingStepUpChallenges, sessionChallengeBlocks } from "../security/step-up";
-import { mayEnrollFactor } from "./second-factor";
+import { loginRequiresSecondFactor } from "./policy";
+import { mayEnrollFactor, sessionSatisfiesRequireMfa, type MfaCheckedSession } from "./second-factor";
 import { base64url, decodeBase64url, findChallenge, publicKey, randomNumber } from "./push-store";
 
 export const pushMfaRoutes = new Hono<{ Bindings: Env }>();
@@ -22,6 +23,14 @@ async function authenticate(c: Ctx) {
 }
 async function body(c: Ctx): Promise<Record<string, unknown> | null> {
   try { const value: unknown = await c.req.json(); return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; } catch { return null; }
+}
+/**
+ * Whether a session was opened by the password alone and still has to pass a second factor. The challenge
+ * row is not enough: some sign-ins only get one when the client asks, and the daily cleanup removes lapsed ones.
+ */
+async function owesSecondFactor(env: Env, session: MfaCheckedSession, token: string): Promise<boolean> {
+  return await sessionChallengeBlocks(env, token) ||
+    (await loginRequiresSecondFactor(env, session.user.id) && !await sessionSatisfiesRequireMfa(env, session));
 }
 const fail = (message: string, status: number) => Response.json({ error: message }, { status });
 
@@ -77,7 +86,7 @@ pushMfaRoutes.post("/mfa/push/challenges", async (c) => {
 
 pushMfaRoutes.get("/mfa/push/challenges/pending", async (c) => {
   const auth = await authenticate(c); if (auth instanceof Response) return auth;
-  const rows = await c.env.DB.prepare("SELECT id, options_json, challenge_nonce, context_label, created_at, expires_at FROM mfa_push_challenges WHERE user_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 50").bind(auth.userId, new Date().toISOString()).all<{ id: string; options_json: string; challenge_nonce: string; context_label: string; created_at: string; expires_at: string }>();
+  const rows = await c.env.DB.prepare("SELECT id, options_json, challenge_nonce, context_label, created_at, expires_at FROM mfa_push_challenges WHERE user_id = ? AND session_token <> ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 50").bind(auth.userId, auth.token, new Date().toISOString()).all<{ id: string; options_json: string; challenge_nonce: string; context_label: string; created_at: string; expires_at: string }>();
   return c.json({ challenges: rows.results.map((r) => ({ id: r.id, options: JSON.parse(r.options_json), nonce: r.challenge_nonce, contextLabel: r.context_label, createdAt: r.created_at, expiresAt: r.expires_at })) });
 });
 
@@ -88,6 +97,8 @@ pushMfaRoutes.post("/mfa/push/challenges/:id/respond", async (c) => {
   if (!input || typeof input.deviceId !== "string" || (input.action !== "approve" && input.action !== "deny") || typeof input.signature !== "string" || (input.action === "approve" && (!Number.isInteger(input.selectedNumber) || (input.selectedNumber as number) < 10 || (input.selectedNumber as number) > 99))) return fail("Invalid response", 400);
   const challenge = await findChallenge(c.env, c.req.param("id"), auth.userId);
   if (!challenge) return fail("Not found", 404);
+  if (challenge.session_token === auth.token) return fail("로그인을 요청한 기기에서는 답할 수 없어요. 이미 로그인한 다른 기기에서 답해 주세요.", 403);
+  if (await owesSecondFactor(c.env, auth.session, auth.token)) return fail("이 기기에서 추가 인증을 먼저 마쳐야 답할 수 있어요.", 403);
   if (challenge.status !== "pending" || challenge.expires_at <= new Date().toISOString()) return fail("Challenge unavailable", 409);
   const device = await c.env.DB.prepare("SELECT public_key_jwk FROM mfa_push_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL").bind(input.deviceId, auth.userId).first<{ public_key_jwk: string }>();
   if (!device) return fail("Not found", 404);
@@ -102,7 +113,8 @@ pushMfaRoutes.post("/mfa/push/challenges/:id/respond", async (c) => {
   if (!valid) return fail("Invalid signature", 403);
   const status = input.action === "approve" && input.selectedNumber === challenge.correct_number ? "approved" : "denied";
   const now = new Date().toISOString();
-  const statements = [c.env.DB.prepare("UPDATE mfa_push_challenges SET status = ?, approved_device_id = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ? AND EXISTS (SELECT 1 FROM mfa_push_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL)").bind(status, status === "approved" ? input.deviceId : null, now, challenge.id, auth.userId, now, input.deviceId, auth.userId)];
+  // Both refusals above are repeated here: the answer and the state it depends on are one statement.
+  const statements = [c.env.DB.prepare("UPDATE mfa_push_challenges SET status = ?, approved_device_id = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ? AND EXISTS (SELECT 1 FROM mfa_push_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL) AND session_token <> ? AND NOT EXISTS (SELECT 1 FROM session_step_up_requirements WHERE session_token = ? AND satisfied_at IS NULL)").bind(status, status === "approved" ? input.deviceId : null, now, challenge.id, auth.userId, now, input.deviceId, auth.userId, auth.token, auth.token)];
   if (status === "approved") statements.push(c.env.DB.prepare(`INSERT INTO session_mfa_proofs (session_token, user_id, verified_at, methods)
     SELECT ?, ?, ?, 'totp' WHERE changes() = 1
     ON CONFLICT (session_token) DO UPDATE SET methods = CASE WHEN session_mfa_proofs.user_id != excluded.user_id THEN excluded.methods WHEN instr(',' || session_mfa_proofs.methods || ',', ',totp,') > 0 THEN session_mfa_proofs.methods ELSE session_mfa_proofs.methods || ',totp' END, user_id = excluded.user_id, verified_at = excluded.verified_at`).bind(challenge.session_token, auth.userId, now));

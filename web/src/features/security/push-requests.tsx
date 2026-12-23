@@ -13,6 +13,8 @@ import { sessionQuery, stepUpQuery } from '@/lib/queries'
 function answerError(cause: unknown): string {
   if (cause instanceof MissingKey) return '이 브라우저의 승인 키가 없어졌어요. 기기를 해제하고 다시 등록하세요.'
   if (cause instanceof ApiError && cause.status === 409) return '이미 끝났거나 시간이 지난 요청이에요.'
+  // The server says in Korean why this session may not answer; its other refusals are about the key.
+  if (cause instanceof ApiError && cause.status === 403 && /[가-힣]/.test(cause.message)) return cause.message
   if (cause instanceof ApiError && (cause.status === 403 || cause.status === 404)) return '이 기기로는 답할 수 없어요. 기기를 해제하고 다시 등록하세요.'
   return '답을 보내지 못했어요. 연결을 확인하고 다시 시도하세요.'
 }

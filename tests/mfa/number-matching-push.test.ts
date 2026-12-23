@@ -41,11 +41,11 @@ async function signIn(username: string) {
   return { cookie, token: session!.session.token, userId: session!.user.id };
 }
 
-async function request(path: string, method = "GET", data?: unknown, user = "u1") {
+async function request(path: string, method = "GET", data?: unknown, user = "u1", bindings = env) {
   const session = sessions.get(user)!;
   const headers = new Headers({ Origin: ORIGIN, Cookie: session.cookie });
   if (data !== undefined) headers.set("Content-Type", "application/json");
-  return app.request(path, { method, headers, ...(data === undefined ? {} : { body: JSON.stringify(data) }) }, env);
+  return app.request(path, { method, headers, ...(data === undefined ? {} : { body: JSON.stringify(data) }) }, bindings);
 }
 
 let deviceId = "";
@@ -66,6 +66,8 @@ beforeAll(async () => {
     } });
     sessions.set(key, await signIn(username));
   }
+  // The same person, signed in on the device that answers.
+  sessions.set("phone", await signIn("pushuser1"));
   await ensurePushMfaSchema(env);
   for (const session of sessions.values()) {
     await db.prepare("INSERT INTO mfa_enroll_gates (session_token, user_id, password_at, second_at) VALUES (?, ?, ?, ?)")
@@ -79,17 +81,18 @@ async function createChallenge() {
   const response = await request("/mfa/push/challenges", "POST", {});
   expect(response.status).toBe(201);
   const created = await response.json() as { challengeId: string; number: number };
-  const pending = await (await request("/mfa/push/challenges/pending")).json() as { challenges: Array<{ id: string; options: number[]; nonce: string }> };
+  const pending = await (await request("/mfa/push/challenges/pending", "GET", undefined, "phone")).json() as { challenges: Array<{ id: string; options: number[]; nonce: string }> };
   const challenge = pending.challenges.find((item) => item.id === created.challengeId)!;
   expect(JSON.stringify(challenge)).not.toContain("correct_number");
   expect(challenge.options).toContain(created.number);
   return { ...created, ...challenge };
 }
 
-async function signed(challenge: Awaited<ReturnType<typeof createChallenge>>, number: number, key = pair.privateKey) {
-  const message = `workpass:push:v1:${challenge.id}:approve:${number}:${challenge.nonce}`;
+async function signed(challenge: Awaited<ReturnType<typeof createChallenge>>, number: number | null, key = pair.privateKey) {
+  const action = number === null ? "deny" : "approve";
+  const message = `workpass:push:v1:${challenge.id}:${action}:${number ?? "deny"}:${challenge.nonce}`;
   const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(message));
-  return { deviceId, action: "approve", selectedNumber: number, signature: base64url(new Uint8Array(signature)) };
+  return { deviceId, action, ...(number === null ? {} : { selectedNumber: number }), signature: base64url(new Uint8Array(signature)) };
 }
 
 describe("number matching push", () => {
@@ -100,12 +103,67 @@ describe("number matching push", () => {
     expect((await request("/mfa/push/devices", "POST", { label: "Phone", publicKeyJwk: jwk })).status).toBe(409);
   });
 
+  const answer = async (challenge: Awaited<ReturnType<typeof createChallenge>>, number: number | null, user = "phone", bindings = env) =>
+    request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, number), user, bindings);
+  const stateOf = (id: string) => (sqlite.query("SELECT status FROM mfa_push_challenges WHERE id = ?").get(id) as { status: string }).status;
+  const proofOf = (user: string) => sqlite.query("SELECT methods FROM session_mfa_proofs WHERE session_token = ?").get(sessions.get(user)!.token);
+  const owe = (user: string, expiresAt = "2999-01-01T00:00:00.000Z") => sqlite.query("INSERT OR REPLACE INTO session_step_up_requirements (session_token, user_id, reasons, request_path, created_at, challenge_expires_at) VALUES (?, ?, '[]', '/test', ?, ?)")
+    .run(sessions.get(user)!.token, sessions.get(user)!.userId, new Date().toISOString(), expiresAt);
+  const settle = (user: string) => sqlite.query("DELETE FROM session_step_up_requirements WHERE session_token = ?").run(sessions.get(user)!.token);
+
+  test("the session that asked can neither see nor answer its own request", async () => {
+    owe("u1");
+    const challenge = await createChallenge();
+    const own = await (await request("/mfa/push/challenges/pending")).json() as { challenges: unknown[] };
+    for (const number of [challenge.number, null]) expect((await answer(challenge, number, "u1")).status).toBe(403);
+    // The same without an open step-up challenge.
+    settle("u1");
+    expect((await answer(challenge, challenge.number, "u1")).status).toBe(403);
+    expect(stateOf(challenge.id)).toBe("pending");
+    expect(proofOf("u1")).toBeNull();
+    expect(own.challenges).toEqual([]);
+  });
+
+  test("a session that still owes a second factor cannot answer for another", async () => {
+    const challenge = await createChallenge();
+    for (const until of ["2999-01-01T00:00:00.000Z", "2000-01-01T00:00:00.000Z"]) {
+      owe("phone", until);
+      expect((await answer(challenge, challenge.number)).status).toBe(403);
+    }
+    // No challenge on record (never opened, or cleaned up), but a factor the session has not passed.
+    settle("phone");
+    const { token, userId } = sessions.get("phone")!;
+    sqlite.query("INSERT INTO mfa_hotp_tokens (id, user_id, label, secret_base32, counter, created_at) VALUES ('held', ?, 'Token', 'JBSWY3DPEHPK3PXP', 0, 'now')").run(userId);
+    expect((await answer(challenge, challenge.number)).status).toBe(403);
+    expect(stateOf(challenge.id)).toBe("pending");
+    sqlite.query("INSERT INTO session_mfa_proofs (session_token, user_id, verified_at, methods) VALUES (?, ?, ?, 'hotp')").run(token, userId, new Date().toISOString());
+    expect(await (await answer(challenge, null)).json()).toEqual({ status: "denied" });
+    sqlite.query("DELETE FROM mfa_hotp_tokens WHERE id = 'held'").run();
+    sqlite.query("DELETE FROM session_mfa_proofs WHERE session_token = ?").run(token);
+  });
+
+  test("a second factor asked for while the answer is on its way still stops it", async () => {
+    const challenge = await createChallenge();
+    const late = { ...env, DB: new Proxy(db, { get(target, key) {
+      if (key === "prepare") return (sql: string) => {
+        if (sql.startsWith("UPDATE mfa_push_challenges SET status")) owe("phone");
+        return target.prepare(sql);
+      };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    } }) } as Env;
+    expect((await answer(challenge, challenge.number, "phone", late)).status).toBe(409);
+    expect(stateOf(challenge.id)).toBe("pending");
+    expect(proofOf("u1")).toBeNull();
+    settle("phone");
+  });
+
   test("valid matching response records proof and satisfies step-up", async () => {
     const session = sessions.get("u1")!;
     await db.prepare("INSERT INTO session_step_up_requirements (session_token, user_id, reasons, request_path, created_at, challenge_expires_at, satisfied_at, satisfied_method) VALUES (?, ?, '[]', '/test', ?, ?, NULL, NULL)")
       .bind(session.token, session.userId, new Date().toISOString(), "2999-01-01T00:00:00.000Z").run();
     const challenge = await createChallenge();
-    const response = await request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, challenge.number));
+    const response = await answer(challenge, challenge.number);
     expect(response.status).toBe(200);
     expect((await response.json() as { status: string }).status).toBe("approved");
     expect(sqlite.query("SELECT user_id FROM session_mfa_proofs WHERE session_token = ?").get(session.token)).toEqual({ user_id: session.userId });
@@ -115,15 +173,15 @@ describe("number matching push", () => {
   test("wrong number burns challenge; a retry cannot approve", async () => {
     const challenge = await createChallenge();
     const wrong = challenge.options.find((number) => number !== challenge.number)!;
-    const denied = await request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, wrong));
+    const denied = await answer(challenge, wrong);
     expect((await denied.json() as { status: string }).status).toBe("denied");
-    expect((await request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, challenge.number))).status).toBe(409);
+    expect((await answer(challenge, challenge.number)).status).toBe(409);
   });
 
   test("forged signature and cross-user responses fail", async () => {
     const challenge = await createChallenge();
     const forged = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-    expect((await request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, challenge.number, forged.privateKey))).status).toBe(403);
+    expect((await request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, challenge.number, forged.privateKey), "phone")).status).toBe(403);
     expect((await request(`/mfa/push/challenges/${challenge.id}/respond`, "POST", await signed(challenge, challenge.number), "u2")).status).toBe(404);
   });
 });
