@@ -10,6 +10,8 @@ import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaEx
 import { requestClientIp, consumeBudget } from '../security/rate-budget';
 import { createAuth } from '../auth/config';
 import { safePath } from '../auth/workpass-routes';
+import { refusedByNetwork } from '../federation/protocol-routes';
+import { isBrowserNavigation } from '../pages/sign-in';
 import { insertAuditEvent } from '../audit/store';
 import { ensureX509Schema } from './schema';
 import { extractPresentedClientCertPem, parseX509Certificate, verifyClientCertificateAgainstAnchor } from './verify';
@@ -64,6 +66,8 @@ async function authenticate(c: Context<{Bindings:Env}>) {
   try {
     c.header('Cache-Control','no-store'); await ensureX509Schema(c.env);
     const budget = await consumeBudget(c.env,`x509:login:${requestClientIp(c.req.raw)}`,30,60_000); if (!budget?.allowed) return fail(429);
+    // A person who opened the address goes back to the sign-in; the page that asked in the background says it itself.
+    const refused = await refusedByNetwork(c, true); if (refused) return c.req.method === 'GET' && isBrowserNavigation(c.req.raw) ? refused : fail();
     const pem = await extractPresentedClientCertPem(c.req.raw,(c.env as unknown as Record<string,string | undefined>).MTLS_PROXY_SHARED_SECRET); if (!pem) return fail();
     const rows = await c.env.DB.prepare('SELECT * FROM x509_trust_anchors WHERE enabled=1').all<Anchor>();
     let verified: Awaited<ReturnType<typeof verifyClientCertificateAgainstAnchor>> | undefined; let anchor: Anchor | undefined;

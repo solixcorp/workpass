@@ -172,6 +172,29 @@ describe('inbound SAML federation', () => {
     expect((await sign('saml-promoted')).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
   });
 
+  test('a refused network is stopped at the start and at the answer, in the sign-in page', async () => {
+    const rules = app.env as unknown as Record<string, unknown>;
+    const from = (path: string, country: string, init: RequestInit = {}) => {
+      const request = new Request(`${ORIGIN}${path}`, init);
+      Object.defineProperty(request, 'cf', { value: { country } });
+      return saml.fetch(request, app.env);
+    };
+    const flow = await samlFlow();
+    const xml = await samlResponse(flow.id, 'saml-travel@partner.test');
+    rules.PRE_AUTH_BLOCKED_COUNTRIES = 'KP';
+    try {
+      const start = await from(`${samlPath}/start`, 'KP');
+      expect([start.status, start.headers.get('location'), start.headers.getSetCookie()]).toEqual([302, '/login?error=denied', []]);
+      const answer = { method: 'POST', headers: { cookie: flow.cookie }, body: new URLSearchParams({ SAMLResponse: base64(encoder.encode(xml)) }) };
+      const denied = await from(`${samlPath}/acs`, 'KP', answer);
+      expect([denied.status, denied.headers.get('location'), cookiePairs(denied)]).toEqual([302, '/login?error=denied', 'wp_saml_fed=']);
+      expect(app.sqlite.query('SELECT 1 FROM "user" WHERE email = ?').get('saml-travel@partner.test')).toBeNull();
+      expect((await from(`${samlPath}/acs`, 'KR', answer)).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
+    } finally {
+      delete rules.PRE_AUTH_BLOCKED_COUNTRIES;
+    }
+  });
+
   test('opens a local MFA challenge when a SAML user has an enrolled factor', async () => {
     const email = 'saml-mfa@partner.test';
     const now = new Date().toISOString();

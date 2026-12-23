@@ -6,7 +6,7 @@ import { safePath } from '../auth/workpass-routes';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { locationGate } from '../security/location-gate';
 import { loginRequiresSecondFactor } from '../mfa/policy';
-import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
+import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
@@ -21,6 +21,16 @@ const unb64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_
 const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 const cookieAttrs = (env: Env, age: number) => `Path=/auth/federation; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(env.AUTH_BASE_URL).protocol === 'https:' ? '; Secure' : ''}`;
 const key = (env: Env) => crypto.subtle.importKey('raw', enc.encode(env.AUTH_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign','verify']);
+
+/**
+ * The network rules a password sign-in meets before anyone is identified, for a browser on its way to or
+ * back from an outside service. As there, the default address record counts at the start alone.
+ */
+export async function refusedByNetwork(c: Context<{ Bindings: Env }>, start: boolean, headers = new Headers({ 'Cache-Control': 'no-store' })): Promise<Response | null> {
+  if ((await evaluatePreAuthNetworkGate(c.env, c.req.raw, { enforceDefaultIpReputation: start })).allowed) return null;
+  headers.set('Location', '/login?error=denied');
+  return new Response(null, { status: 302, headers });
+}
 
 export async function finishFederatedLogin(
   c: Context<{ Bindings: Env }>, userId: string, redirect: string, headers: Headers,
@@ -136,6 +146,7 @@ federationProtocolRoutes.get('/api/federation/lookup', async c => {
 federationProtocolRoutes.get('/auth/federation/:slug/start', async c => {
   const budget = await consumeBudget(c.env, `federation:start:${requestClientIp(c.req.raw)}`, 30, 60_000);
   if (!budget?.allowed) return c.json({ error: 'Too many requests' }, 429);
+  const refused = await refusedByNetwork(c, true); if (refused) return refused;
   const p = await loadProvider(c.env, c.req.param('slug')); if (!p?.enabled) return c.json({ error: 'Not found' }, 404);
   try {
     await openSecret(c.env, p);
@@ -152,6 +163,7 @@ federationProtocolRoutes.get('/auth/federation/:slug/callback', async c => {
   const fail = (status = 400) => new Response('Authentication failed', { status, headers });
   const denied = () => { headers.set('Location','/login?error=denied'); return new Response(null,{status:302,headers}); };
   try {
+    const refused = await refusedByNetwork(c, false, headers); if (refused) return refused;
     const flow = await readFlow(c.env,c.req.header('cookie') ?? '');
     const state = c.req.query('state') ?? '';
     // Use HMAC verification for the state comparison instead of string equality.

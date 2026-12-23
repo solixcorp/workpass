@@ -9,7 +9,7 @@ import { parseSamlXml } from '../saml/sp-metadata-parser';
 import { requireAdministrator } from '../security/authorization';
 import { hasPrivilegedMfaRole } from '../security/pre-auth-network-gate';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
-import { finishFederatedLogin } from './protocol-routes';
+import { finishFederatedLogin, refusedByNetwork } from './protocol-routes';
 
 const PROTOCOL = 'urn:oasis:names:tc:SAML:2.0:protocol';
 const ASSERTION = 'urn:oasis:names:tc:SAML:2.0:assertion';
@@ -307,6 +307,8 @@ inboundSamlProtocolRoutes.get(`${PATH}/:slug/metadata`, async c => {
 inboundSamlProtocolRoutes.get(`${PATH}/:slug/start`, async c => {
   const budget = await consumeBudget(c.env, `saml-federation:start:${requestClientIp(c.req.raw)}`, 30, 60_000);
   if (!budget?.allowed) return c.json({ error: 'Too many requests' }, 429);
+  const refused = await refusedByNetwork(c, true);
+  if (refused) return refused;
   const provider = await loadProvider(c.env, c.req.param('slug'));
   if (!provider?.enabled) return c.json({ error: 'Not found' }, 404);
   try {
@@ -640,6 +642,8 @@ inboundSamlProtocolRoutes.post(`${PATH}/:slug/acs`, async c => {
   const headers = new Headers({ 'Cache-Control': 'no-store', 'Set-Cookie': flowCookie(c.env, '', 0) });
   const fail = (status: number) => new Response('Authentication failed', { status, headers });
   try {
+    const refused = await refusedByNetwork(c, false, headers);
+    if (refused) return refused;
     const slug = c.req.param('slug');
     const flow = await readFlow(c.env, slug, c.req.header('cookie') ?? '', Date.now());
     const provider = await loadProvider(c.env, slug);

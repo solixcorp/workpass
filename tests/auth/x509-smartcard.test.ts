@@ -62,6 +62,15 @@ describe('X.509 smart card', () => {
     expect(await start()).toBe(302);
     await db.prepare(`UPDATE "user" SET role = 'user' WHERE id = 'alice'`).run();
   });
+  test('a refused network stops a good card, and a person who opened the address lands on the sign-in', async () => {
+    const card = await proxy(leafPem);
+    const from = (init:RequestInit,path = '/auth/x509/start') => { const request = new Request(origin+path,init); Object.defineProperty(request,'cf',{value:{country:'T1'}}); return app.fetch(request,env); };
+    const page = await from({headers:{...card,accept:'text/html,*/*'}});
+    expect([page.status,page.headers.get('location'),page.headers.getSetCookie()]).toEqual([302,'/login?error=denied',[]]);
+    expect((await from({headers:card})).status).toBe(401);
+    expect((await from({method:'POST',headers:{...card,accept:'text/html'}},'/api/auth/x509/authenticate')).status).toBe(401);
+    expect((await call('/auth/x509/start',{headers:card})).status).toBe(302);
+  });
   test('rejects revoked, expired, untrusted, and forged certificates', async () => {
     expect((await call('/auth/x509/start',{headers:await proxy(leafPem,false)})).status).toBe(401);
     expect((await call('/auth/x509/start',{headers:await proxy(expiredPem)})).status).toBe(401);
