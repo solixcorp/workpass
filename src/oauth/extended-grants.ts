@@ -20,6 +20,7 @@ import { APIError } from "better-auth/api";
 import type { OAuthProviderExtension, OAuthExtensionGrantHandlerInput, SchemaClient, Scope } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { checkOidcAccess } from "../access/oidc-gate";
 import {
   consumeDeviceGrant, deviceGrantPollIntervalViolated, loadDeviceGrantByCode, DEVICE_CODE_GRANT,
@@ -87,6 +88,7 @@ async function issueForUser(
     if (denied) return invalid("access_denied");
   } catch (error) {
     if (error instanceof APIError) throw error;
+    reportRequestFailure(error, "oauth_policy_unavailable");
     throw new APIError("SERVICE_UNAVAILABLE", { error: "temporarily_unavailable", error_description: "Authorization policy unavailable" });
   }
   const user = await input.ctx.context.internalAdapter.findUserById(state.userId);

@@ -12,6 +12,7 @@
 
 import { Hono } from "hono";
 import type { Env } from "../env";
+import { reportRequestFailure } from "../audit/request-context";
 import { createAuth } from "../auth/config";
 import { base64Decode, base64Encode, opaqueBadRequest, opaqueConfig, opaqueServer } from "../auth/opaque";
 import { clientIp, loadCredentialRecord, rateBucket, wireToBase64 } from "../auth/opaque-routes";
@@ -62,7 +63,10 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/start", async (context) => {
     const { server } = await opaqueServer(context.env);
     const record = RegistrationRecord.deserialize(config, Array.from(stored.record));
     const init = await server.authInit(KE1.deserialize(config, Array.from(base64Decode(ke1Wire))), record, stored.identity, stored.identity);
-    if (init instanceof Error) return opaqueBadRequest(context, "The verification could not be processed");
+    if (init instanceof Error) {
+      reportRequestFailure(init, "mfa_password_start");
+      return opaqueBadRequest(context, "The verification could not be processed");
+    }
     const id = crypto.randomUUID();
     const now = Date.now();
     await context.env.DB.prepare("DELETE FROM mfa_gate_transcripts WHERE expires_at < ?").bind(now).run();
@@ -75,7 +79,7 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/start", async (context) => {
       transcriptId: id,
     });
   } catch (error) {
-    console.error("mfa gate password start failure", error instanceof Error ? error.message : String(error));
+    reportRequestFailure(error, "mfa_password_start");
     return opaqueBadRequest(context, "The verification could not be processed", 503);
   }
 });
@@ -94,7 +98,10 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/finish", async (context) => {
     // Single use, and bound to this session and user.
     const row = await context.env.DB.prepare(
       "DELETE FROM mfa_gate_transcripts WHERE id = ? AND user_id = ? AND session_token = ? AND expires_at > ? RETURNING expected",
-    ).bind(transcriptId, acting.userId, acting.token, Date.now()).first<{ expected: string }>().catch(() => null);
+    ).bind(transcriptId, acting.userId, acting.token, Date.now()).first<{ expected: string }>().catch((error) => {
+      reportRequestFailure(error, "mfa_password_finish");
+      return null;
+    });
     if (!row) return { response: opaqueBadRequest(context, "비밀번호가 올바르지 않습니다.", 401), actorUserId: acting.userId };
     const config = opaqueConfig();
     const { KE3, ExpectedAuthResult } = await import("@cloudflare/opaque-ts");
@@ -102,7 +109,8 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/finish", async (context) => {
     let proof: ReturnType<typeof server.authFinish>;
     try {
       proof = server.authFinish(KE3.deserialize(config, Array.from(ke3Bytes)), ExpectedAuthResult.deserialize(config, JSON.parse(row.expected) as number[]));
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "mfa_password_finish");
       proof = new Error("Malformed OPAQUE message");
     }
     if (proof instanceof Error) {
@@ -125,7 +133,12 @@ mfaEnrollGateRoutes.post("/mfa/gate/code/start", async (context) => {
   if (!acting) return context.json({ error: "Unauthorized" }, 401);
   if (!(await rateBucket(context.env, `gate:${acting.userId}`))) return context.json({ error: "Too many attempts; retry later" }, 429);
   let state;
-  try { state = await enrollGateState(context.env, acting.session); } catch { return context.json({ error: "확인 상태를 불러오지 못했습니다." }, 503); }
+  try {
+    state = await enrollGateState(context.env, acting.session);
+  } catch (error) {
+    reportRequestFailure(error, "mfa_state_unavailable");
+    return context.json({ error: "확인 상태를 불러오지 못했습니다." }, 503);
+  }
   if (state.secondMode !== "email") return context.json({ error: "이미 등록한 인증 수단으로 확인하세요." }, 409);
   const user = await context.env.DB.prepare('SELECT email FROM "user" WHERE id = ?').bind(acting.userId).first<{ email: string }>();
   if (!user?.email) return context.json({ error: "이메일이 없어 코드를 보낼 수 없습니다." }, 409);
@@ -148,7 +161,8 @@ mfaEnrollGateRoutes.post("/mfa/gate/code/start", async (context) => {
     ).bind(acting.token, acting.userId, digest, Date.now() + CODE_TTL_MS).run();
     try {
       await sendOtpWithFallback(context.env, { userId: acting.userId, email: user.email, otp });
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "mfa_delivery_failed");
       await context.env.DB.prepare("UPDATE mfa_enroll_gates SET code_digest = NULL, code_expires_at = NULL WHERE session_token = ?").bind(acting.token).run();
       return { response: context.json({ error: "확인 코드를 보내지 못했습니다." }, 503), actorUserId: acting.userId };
     }

@@ -26,6 +26,7 @@ import {
 } from "./opaque";
 import { sealString, unsealString } from "../crypto/sealed";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { recordLogin } from "../users/login-history";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { auditStandaloneOperation } from "../audit/store";
@@ -436,7 +437,10 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
 
   const parsed = KE1.deserialize(config, Array.from(base64Decode(ke1Wire)));
   const init = await server.authInit(parsed, record, username, username);
-  if (init instanceof Error) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
+  if (init instanceof Error) {
+    reportRequestFailure(init, "opaque_auth_start");
+    return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
+  }
 
   await context.env.DB.prepare("DELETE FROM opaque_login_transcripts WHERE expires_at < ?")
     .bind(new Date().toISOString()).run();
@@ -462,7 +466,7 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     transcriptId,
   });
   } catch (error) {
-    console.error("opaque auth start failure", error instanceof Error ? error.message : String(error));
+    reportRequestFailure(error, "opaque_auth_start");
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
   }
 });
@@ -484,7 +488,10 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   const transcriptRow = await context.env.DB.prepare(
     `DELETE FROM opaque_login_transcripts WHERE id = ? AND expires_at > ?
      RETURNING user_id, client_identity, expected, fingerprint_event_id`,
-  ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null }>().catch(() => null);
+  ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null }>().catch((error) => {
+    reportRequestFailure(error, "opaque_auth_finish");
+    return null;
+  });
   const policyIp = policyClientIp(context.req.raw);
   if (!transcriptRow) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   if (!transcriptRow.user_id) {

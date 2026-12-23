@@ -9,6 +9,7 @@ import { auditAuthRequest } from "../audit/auth-middleware";
 import { logoutScreenRedirect } from "./logout-pages";
 import { userMayUseOidcClient } from "../access/policies";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -84,7 +85,8 @@ export async function enforceRefreshEntitlement(request: Request, env: Env): Pro
         event_type: "authorization.refresh_denied", outcome: "success",
         request_path: "/api/auth/oauth2/token",
       });
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "audit_write_failed");
       return Response.json({ error: "Audit event could not be recorded" }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
   }
@@ -126,7 +128,8 @@ async function checkRefreshEntitlement(request: Request, env: Env, resolvedUser:
     // re-proved on rotation (offline access can therefore outlive that proof).
     if (!(await userMayUseOidcClient(env, row.userId, row.clientId))) return invalid();
     return null;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) reportRequestFailure(error, "oauth_policy_unavailable");
     return invalid(); // Policy or token lookup failure must never permit issuance.
   }
 }

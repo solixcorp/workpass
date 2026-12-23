@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { createAuth, type AuthInstance } from "../auth/config";
 import { auditStandaloneOperation, insertAuditEvent, updateAuditEvent } from "./store";
+import { reportRequestFailure } from "./request-context";
 import {
   handleFingerprintRiskLogin,
   handleFingerprintRiskAuthorization,
@@ -216,7 +217,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
         if (enrollment && !await mayEnrollFactor(env, actor)) {
           return Response.json({ error: "Additional verification is required before adding a factor." }, { status: 403 });
         }
-      } catch {
+      } catch (error) {
+        reportRequestFailure(error, "mfa_state_unavailable");
         return Response.json({ error: "Factor enrollment could not be checked" }, { status: 503 });
       }
     }
@@ -360,7 +362,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       outcome: "started",
       request_path: path,
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
@@ -373,7 +376,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const selfLogout = revokeSession ? await appSessionSnapshot(env, revokeSession.user.id).catch(() => undefined) : undefined;
   try {
     response = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     try {
       await updateAuditEvent(env, eventId, {
         actor_user_id: actorUserId,
@@ -461,7 +465,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
         ...(impersonatedBy ? { impersonatedBy } : {}),
       },
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_finalize_failed");
     return Response.json({ error: "Operation audit finalization failed", eventId }, { status: 503 });
   }
 
@@ -513,7 +518,8 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
   let response: Response;
   try {
     response = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     return { response: Response.json({ error: "Authentication operation failed" }, { status: 500 }) };
   }
   if (!response.ok) return { response };
@@ -560,7 +566,8 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
       if (await sessionUserIdForToken(env, previousToken) === null) {
         await transferVerifiedStepUpChallenge(env, userId, previousToken, token);
       }
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "mfa_state_unavailable");
       return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId, method };
     }
   }
@@ -605,14 +612,16 @@ async function auditClientRegistration(
       outcome: "started",
       request_path: "/api/auth/oauth2/register",
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
   let response: Response;
   try {
     response = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     try {
       await updateAuditEvent(env, eventId, {
         actor_user_id: actorUserId,
@@ -640,7 +649,8 @@ async function auditClientRegistration(
       target_user_id: registeredClientId,
       outcome: response.ok || response.status === 201 ? "success" : "failure",
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_finalize_failed");
     return Response.json({ error: "Operation audit finalization failed", eventId }, { status: 503 });
   }
   return response;

@@ -7,6 +7,7 @@ import { akqlMatch } from "../policies/akql";
 import { eventContextFromRow, eventMatcherEvaluate, validateEventMatcherConfig } from "../policies/event-matcher";
 import { auditQueryExamples, auditQueryFields, AuditQueryError, compileAuditQuery } from "./query";
 import { auditClientGeo } from "./request-context";
+import { AUDIT_TRACE_SQL, INVALID_TRACE_ID, auditTraceId, normalizeTraceId } from "./trace-code";
 
 export const auditRoutes = new Hono<{ Bindings: Env }>();
 
@@ -79,7 +80,7 @@ auditRoutes.get("/audit-events/:eventId", async (context) => {
     .bind(context.req.param("eventId"))
     .first<AuditEvent>();
   if (!event) return context.json({ error: "Audit event not found" }, 404);
-  return context.json({ event: { ...event, client_geo: auditClientGeo(event.event_context) } });
+  return context.json({ event: { ...event, client_geo: auditClientGeo(event.event_context), traceId: auditTraceId(event.event_context) } });
 });
 
 auditRoutes.get("/audit-events", async (context) => {
@@ -110,6 +111,13 @@ auditRoutes.get("/audit-events", async (context) => {
 
   const clauses: string[] = [];
   const values: (string | number)[] = [];
+  const trace = query.get("trace");
+  if (trace !== null) {
+    const normalized = normalizeTraceId(trace);
+    if (!normalized) return context.json({ error: INVALID_TRACE_ID }, 400);
+    clauses.push(`${AUDIT_TRACE_SQL} = ?`);
+    values.push(normalized);
+  }
   const advanced = query.get("query");
   if (advanced !== null) {
     try {
@@ -237,6 +245,7 @@ auditRoutes.get("/audit-events", async (context) => {
       target_user_id: row.target_user_id, event_type: row.event_type,
       outcome: row.outcome, request_path: row.request_path,
       client_ip: row.client_ip ?? null, client_geo: auditClientGeo(row.event_context), event_context: row.event_context ?? null,
+      traceId: auditTraceId(row.event_context),
     })),
     limit,
     ...(page === null ? {} : { page, total }),

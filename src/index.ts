@@ -63,10 +63,9 @@ import { organizationLogoRoutes } from "./settings/routes";
 import { meRoutes } from "./users/me-routes";
 import { appSessionsRoutes } from "./users/app-sessions-routes";
 import { locationPublicRoutes } from "./security/location-routes";
-import { auditContextForRequest, auditRequestContext } from "./audit/request-context";
+import { reportRequestFailure } from "./audit/request-context";
+import { traceRequest } from "./audit/trace-response";
 const app = new Hono<{ Bindings: Env }>();
-
-app.use("*", (context, next) => auditRequestContext.run(auditContextForRequest(context.req.raw), next));
 
 // Global security headers applied to every response. Per-route CSP (set in
 // individual handlers) is preserved; these are the common baseline that does
@@ -91,10 +90,7 @@ app.use("*", async (context, next) => {
 });
 
 app.onError((error, context) => {
-  console.error("Unhandled Worker request error", {
-    name: error.name,
-    path: new URL(context.req.url).pathname,
-  });
+  reportRequestFailure(error);
   return context.json({ error: "Internal server error" }, 500);
 });
 
@@ -230,6 +226,6 @@ async function scheduled(
 }
 
 export default {
-  fetch: app.fetch,
+  fetch: (request, env, context) => traceRequest(request, env, context, () => app.fetch(request, env, context)),
   scheduled,
 } satisfies ExportedHandler<Env>;

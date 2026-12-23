@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { ensureExternalAccountTables } from "../accounts/external-access";
 import { ensureAccountDisplayNames } from "../accounts/schema";
 import { ensureAccountLifecycleGuards } from "./account-lifecycle";
+import { AUDIT_TRACE_SQL } from "../audit/trace-code";
 
 export async function ensureApplicationTables(env: Env): Promise<void> {
   // Some isolated callers initialise application tables without Better Auth.
@@ -156,6 +157,9 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   ).run();
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS audit_events_actor_idx ON audit_events (actor_user_id, occurred_at)",
+  ).run();
+  await env.DB.prepare(
+    `CREATE INDEX IF NOT EXISTS audit_events_trace_idx ON audit_events (${AUDIT_TRACE_SQL}) WHERE ${AUDIT_TRACE_SQL} IS NOT NULL`,
   ).run();
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS bootstrap_state (

@@ -298,7 +298,7 @@ describe("subject", () => {
     const text = await response.text();
     restoreConsole();
     expect(response.status).toBe(500);
-    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(JSON.parse(text)).toEqual({ error: FAILED, traceId: response.headers.get("X-Trace-Id") });
     expect(text).not.toContain("BEGIN CERTIFICATE");
     expect(captured.join("\n")).toContain("no-usable-common-name");
   });
@@ -313,7 +313,7 @@ describe("refusals", () => {
       const metadata = await call("/saml/metadata", env, "GET");
       restoreConsole();
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual(UNAVAILABLE);
+      expect(await response.json()).toEqual({ ...UNAVAILABLE, traceId: response.headers.get("X-Trace-Id") });
       expect(metadata.status).toBe(503);
       expect(await metadata.json()).toEqual(UNAVAILABLE);
     }
@@ -326,10 +326,11 @@ describe("refusals", () => {
     const text = await response.text();
     restoreConsole();
     expect(response.status).toBe(500);
-    expect(JSON.parse(text)).toEqual({ error: FAILED });
-    expect(captured).toHaveLength(1);
+    expect(JSON.parse(text)).toEqual({ error: FAILED, traceId: response.headers.get("X-Trace-Id") });
+    expect(captured).toHaveLength(2);
     expect(captured[0]).toContain("SAML certificate reissue refused");
     expect(captured[0]).toContain('"reason":"validity-reaches-2050"');
+    expect(captured[1]).toContain(response.headers.get("X-Trace-Id")!);
   });
 
   /** Make the nth call of crypto.subtle.verify during one request answer false. */
@@ -354,7 +355,7 @@ describe("refusals", () => {
   test("answers 500 without a certificate when the self-signature does not verify", async () => {
     const { response, text } = await withVerifyFailingAt(2);
     expect(response.status).toBe(500);
-    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(JSON.parse(text)).toEqual({ error: FAILED, traceId: response.headers.get("X-Trace-Id") });
     expect(text).not.toContain("BEGIN CERTIFICATE");
     expect(captured.join("\n")).toContain("self-signature-does-not-verify");
   });
@@ -362,7 +363,7 @@ describe("refusals", () => {
   test("answers 500 without a certificate when the pairing check rejects the new certificate", async () => {
     const { response, text } = await withVerifyFailingAt(3);
     expect(response.status).toBe(500);
-    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(JSON.parse(text)).toEqual({ error: FAILED, traceId: response.headers.get("X-Trace-Id") });
     expect(text).not.toContain("BEGIN CERTIFICATE");
     expect(captured.join("\n")).toContain("pairing-check-rejects-certificate");
   });
@@ -374,11 +375,12 @@ describe("refusals", () => {
     const text = await response.text();
     restoreConsole();
     expect(response.status).toBe(500);
-    expect(JSON.parse(text)).toEqual({ error: FAILED });
+    expect(JSON.parse(text)).toEqual({ error: FAILED, traceId: response.headers.get("X-Trace-Id") });
     expect(text).not.toContain("certificate\"");
-    expect(captured).toHaveLength(1);
+    expect(captured).toHaveLength(2);
     expect(JSON.parse(captured[0]!.replace("SAML certificate reissue failed ", ""))).toEqual({ name: "SQLiteError" });
-    expect(captured[0]).not.toContain("audit_events");
+    expect(captured[1]).toContain(response.headers.get("X-Trace-Id")!);
+    expect(captured.join("\n")).not.toContain("audit_events");
   });
 });
 

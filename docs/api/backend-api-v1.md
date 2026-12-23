@@ -162,13 +162,19 @@ IdP session revocation does not guarantee immediate termination of an applicatio
 
 ## Security audit events
 
+Every Worker response includes a server-generated `X-Trace-Id` header in the form `WP-XXXX-XXXX-XXXX`. Application JSON 5xx responses include the same value as `traceId`. OAuth/OIDC, SCIM, SAML, WS-Fed, and SSF protocol responses carry the code in the header only.
+
+Paste the code into `GET /api/admin/audit-events?trace=WP-0123-4567-89AB` to find all recorded events for that request. The `system.request.failed` event shows the HTTP status, method, error class, short diagnostic reason, and Cloudflare Ray ID when present. Search for the same code in the Worker server console or in Cloudflare under Workers & Pages → the Worker → Observability → Logs. The `Worker request failed` console entry also lists the code positions of the error and is available when D1 cannot be reached or the recording budget is exhausted. Failure events are recorded in the background, up to five per client address and 100 total per minute.
+
 ### `GET /api/admin/audit-events`
 
 Admin-only query endpoint. Supports optional `actorUserId`, `targetUserId`, `eventType`, `outcome=started|success|failure`, ISO-8601 `from`, `to`, `limit` (1–100; default 50), and an opaque `cursor` (the last event ID returned). Timestamps require a time and explicit timezone (for example `2026-11-09T00:00:00Z`); invalid timestamps, an invalid limit, or a `from` later than `to` return 400. Results contain event ID/time, actor/target IDs, event type, outcome, route path, `client_ip`, `event_context` and `client_geo` (null or `{country, region, city, asn}`, each nullable). Never include request body, password, token, cookie, assertion, or secret. Pagination is ordered by timestamp and event ID descending; `nextCursor` is null when there is no additional row.
 
 Reading by page: `page` (1-based, within the first 100000 events) returns `page` and `total` next to `events`, and replaces the cursor. Further filters: `eventPrefix` (a family such as `authentication.`), `q` (text in the event type, path or address). Every event carries `actor` and `target` (`{ name, email }` or null) next to the ids.
 
-`query` accepts AKQL applied before pagination and counting, ANDed with the other filters including exact `ip` and `country`. Invalid expressions return 400 `{error, position, detail}`. Legacy `search` filters only the fetched page, so it does not change `total`; prefer `query`. List and detail responses include `client_geo`; older events may have no geography. See [audit query](../design/audit-query.md).
+`trace` filters by exact code and accepts lowercase letters and codes with dashes omitted or spaces inserted. An invalid code returns 400 with a Korean error message. List and detail responses include `traceId`, which is null for older events and events written outside a request.
+
+`query` accepts AKQL applied before pagination and counting. It combines with the other filters, including exact `ip` and `country`. Use `trace = "WP-0123-4567-89AB"` to match a request in an expression. Invalid expressions return 400 `{error, position, detail}`. Legacy `search` filters only the fetched page, so it does not change `total`. List and detail responses include `client_geo`, which may be null for older events. See [audit query](../design/audit-query.md).
 
 ### `GET /api/admin/audit-events/fields`
 

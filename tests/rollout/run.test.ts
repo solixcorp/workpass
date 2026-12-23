@@ -175,11 +175,16 @@ describe("whether a migration is needed is computed", () => {
   });
 
   test("a live schema missing a table, a column and an index needs it, and the run fixes exactly that", async () => {
-    const s = await needing();
+    const s = await make({ missing: [
+      { table: "saml_attribute_mappings" },
+      { column: ["user", "telegramUsername"] },
+      { index: "audit_events_trace_idx" },
+    ] });
     expect(await s.run(["run"])).toBe(0);
     expect(s.fake.migrationRuns).toBe(1);
     expect(s.fake.schema.tables.saml_attribute_mappings).toBeDefined();
     expect(s.fake.schema.tables.user).toContain("telegramUsername");
+    expect(s.fake.schema.indexes.audit_events_trace_idx).toBe("audit_events");
   });
 
   test("nothing missing: the cycle is skipped and the flag is never turned on", async () => {

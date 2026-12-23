@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { isAPIError } from "better-auth/api";
 import { jwt, phoneNumber, twoFactor, username } from "better-auth/plugins";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
@@ -19,6 +20,7 @@ import { backchannelFailureEvent } from "../oidc/logout-logging";
 import { jwtPayloadRelease } from "../claims/protocol-claims";
 import { claimReleaseExtension } from "../claims/extension";
 import { STANDARD_SCOPES, WORKPASS_SCOPES } from "./workpass";
+import { auditRequestContext, reportRequestFailure } from "../audit/request-context";
 
 export type AuthInstance = ReturnType<typeof createAuth>;
 
@@ -36,6 +38,13 @@ export function createAuth(env: Env) {
     baseURL,
     basePath: "/api/auth",
     secret: env.AUTH_SECRET,
+    onAPIError: {
+      onError(error) {
+        if ((!isAPIError(error) || error.statusCode >= 500) && !auditRequestContext.getStore()?.failure) {
+          reportRequestFailure(error, "auth_handler_failed");
+        }
+      },
+    },
     logger: {
       level: "warn",
       log(level, message, ...args) {

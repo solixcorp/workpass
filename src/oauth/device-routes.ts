@@ -11,6 +11,7 @@
 import { Hono, type Context } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { createAuth } from "../auth/config";
 import { checkOidcAccess } from "../access/oidc-gate";
 import {
@@ -60,7 +61,8 @@ async function overBudget(
   let budget: Budget;
   try {
     budget = await consumeBudget(context.env, key, limit, DEVICE_WINDOW_SECONDS);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "oauth_rate_budget_failed");
     return context.json({ error: "temporarily_unavailable" }, 503, FORM_HEADERS);
   }
   if (budget.allowed) return null;
@@ -108,7 +110,10 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   if (allowedScopes && allowedScopes.length > 0 && requestedScopes.some((entry: string) => !allowedScopes.includes(entry))) {
     return context.json({ error: "invalid_scope" }, 400, FORM_HEADERS);
   }
-  const issuance = await createDeviceGrant(env, clientId, requestedScopes).catch(() => null);
+  const issuance = await createDeviceGrant(env, clientId, requestedScopes).catch((error) => {
+    reportRequestFailure(error, "oauth_device_issuance_failed");
+    return null;
+  });
   if (!issuance) {
     // A storage failure (or an eviction race lost three times) is transient.
     return context.json({ error: "temporarily_unavailable", error_description: "Device registration is temporarily unavailable" }, 503, FORM_HEADERS);
@@ -147,7 +152,10 @@ deviceFlowRoutes.post("/api/device/flow/verify", async (context) => {
       event_type: "authentication.device_flow.verify_failed", outcome: "failure", request_path: "/api/device/flow/verify" });
     return context.json({ error: "invalid_request" }, 400);
   }
-  const grant = await loadDeviceGrantByUserCode(env, userCode).catch(() => null);
+  const grant = await loadDeviceGrantByUserCode(env, userCode).catch((error) => {
+    reportRequestFailure(error, "oauth_device_lookup_failed");
+    return null;
+  });
   if (!grant) {
     await audit(env, { actor_user_id: null, target_user_id: null,
       event_type: "authentication.device_flow.verify_failed", outcome: "failure", request_path: "/api/device/flow/verify" });
@@ -182,11 +190,15 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
       if (!grant || grant.status !== "pending") return context.json({ error: "invalid_request" }, 409);
       const denied = await checkOidcAccess(env, grant.clientId, session);
       if (denied) return denied;
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "oauth_policy_unavailable");
       return context.json({ error: "Authorization policy unavailable" }, 503);
     }
   }
-  const decided = await decideDeviceGrant(env, userCode, approve, session.user.id, session.session.id).catch(() => false);
+  const decided = await decideDeviceGrant(env, userCode, approve, session.user.id, session.session.id).catch((error) => {
+    reportRequestFailure(error, "oauth_decision_failed");
+    return false;
+  });
   await audit(env, {
     actor_user_id: session.user.id, target_user_id: session.user.id,
     event_type: approve ? "authentication.device_flow.approved" : "authentication.device_flow.denied",

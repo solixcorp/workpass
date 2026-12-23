@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { createAuth } from "../auth/config";
 import type { Env } from "../env";
+import { reportRequestFailure } from "../audit/request-context";
 import { auditStandaloneOperation } from "../audit/store";
 import { duoAuthCall, duoConfig } from "./duo";
 import { sealString } from "../crypto/sealed";
@@ -38,7 +39,10 @@ mfaRoutes.post("/mfa/duo/verify", async (context) => {
   if (context.req.header("origin") !== baseOrigin) {
     return context.json({ error: "The Duo verification cannot be processed" }, 403);
   }
-  if (!duoConfig(context.env)) return context.json({ error: "Duo secondary authentication is not configured" }, 503);
+  if (!duoConfig(context.env)) {
+    reportRequestFailure(undefined, "mfa_provider_unavailable");
+    return context.json({ error: "Duo secondary authentication is not configured" }, 503);
+  }
   if (!mfaPolicy(context.env).allow.duo) return context.json({ error: "Duo secondary authentication is not allowed" }, 403);
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: "The Duo verification cannot be processed" }, 401);
@@ -64,6 +68,7 @@ mfaRoutes.post("/mfa/duo/verify", async (context) => {
       factor: "push",
     });
     if (!result) {
+      reportRequestFailure(undefined, "mfa_provider_unavailable");
       return { response: Response.json({ error: "Duo secondary authentication is not configured" }, { status: 503 }), actorUserId: session.user.id };
     }
     if (result.result === "allow") {
@@ -206,7 +211,8 @@ mfaRoutes.post("/mfa/otp/start", async (context) => {
       .bind(session.user.id, digest, now, now + 600000).run();
     try {
       await sendOtpWithFallback(context.env, { userId: session.user.id, email: user.email, otp });
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "mfa_delivery_failed");
       await context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? AND code_digest = ?").bind(session.user.id, digest).run();
       return { response: context.json({ error: "The verification code could not be sent" }, 503), actorUserId: session.user.id };
     }
@@ -248,10 +254,14 @@ mfaRoutes.post("/mfa/otp/confirm", async (context) => {
     let response: Response;
     try {
       response = await createAuth(context.env).api.enableTwoFactor({ body: { method: "otp", ...(body.password ? { password: body.password as string } : {}) }, headers: context.req.raw.headers, asResponse: true });
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "mfa_enrollment_failed");
       return { response: context.json({ error: "The enrollment could not be completed" }, 400), actorUserId: session.user.id };
     }
-    if (!response.ok) return { response: context.json({ error: "The enrollment could not be completed" }, 400), actorUserId: session.user.id };
+    if (!response.ok) {
+      reportRequestFailure(undefined, "mfa_enrollment_failed");
+      return { response: context.json({ error: "The enrollment could not be completed" }, 400), actorUserId: session.user.id };
+    }
     await remove();
     return { response, actorUserId: session.user.id };
   }, { method });

@@ -10,6 +10,7 @@ import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { createAuth } from "../auth/config";
 import { checkOidcAccess } from "../access/oidc-gate";
@@ -112,7 +113,8 @@ cibaRoutes.post("/api/auth/oauth2/bc-authorize", async (context) => {
   if (user && (user.banned === 0 || user.banned === null)) {
     try {
       allowed = await userMayUseOidcClient(env, user.id, client.clientId, { requireRegistration: true });
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "oauth_policy_unavailable");
       return cibaError(context, 503, "temporarily_unavailable", "Authorization policy unavailable");
     }
   }
@@ -126,7 +128,10 @@ cibaRoutes.post("/api/auth/oauth2/bc-authorize", async (context) => {
   if (userBudget) return userBudget;
   const issuance = await createCibaRequest(env, {
     clientId: client.clientId, userId: user.id, scopes: requestedScopes, bindingMessage,
-  }).catch(() => null);
+  }).catch((error) => {
+    reportRequestFailure(error, "oauth_ciba_issuance_failed");
+    return null;
+  });
   if (!issuance) return cibaError(context, 429, "invalid_request", "Too many pending approval requests");
   // Notification is best-effort: email carries the pointer, the /ciba page
   // always lists pending requests. A delivery failure is audited, not fatal.
@@ -169,7 +174,8 @@ async function withinBudget(context: Context<{ Bindings: Env }>, key: string, li
   let budget: Budget;
   try {
     budget = await consumeBudget(context.env, key, limit, CIBA_WINDOW_SECONDS);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "oauth_rate_budget_failed");
     return cibaError(context, 503, "temporarily_unavailable");
   }
   if (budget.allowed) return null;
@@ -222,11 +228,15 @@ cibaRoutes.post("/api/ciba/decide", async (context) => {
       if (!target) return cibaError(context, 409, "invalid_request");
       const denied = await checkOidcAccess(env, target.clientId, session);
       if (denied) return denied;
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "oauth_policy_unavailable");
       return cibaError(context, 503, "temporarily_unavailable", "Authorization policy unavailable");
     }
   }
-  const decided = await decideCibaRequest(env, requestId, session.user.id, approve, session.session.id).catch(() => false);
+  const decided = await decideCibaRequest(env, requestId, session.user.id, approve, session.session.id).catch((error) => {
+    reportRequestFailure(error, "oauth_decision_failed");
+    return false;
+  });
   await audit(env, {
     actor_user_id: session.user.id, target_user_id: session.user.id,
     event_type: approve ? "authentication.ciba.approved" : "authentication.ciba.denied",

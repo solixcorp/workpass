@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import type { AuthInstance } from "../auth/config";
 import { updateAuditEvent, insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { getSessionMfaProof } from "../mfa/second-factor";
 import { stepUpUi } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
@@ -174,7 +175,8 @@ export async function handleFingerprintRiskAuthorization(input: {
 
   try {
     return await handleFingerprintRiskAuthorizationEnabled(input);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "device_risk_unavailable");
     return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
   }
 }
@@ -186,7 +188,8 @@ async function handleFingerprintRiskAuthorizationEnabled(
   let session: Awaited<ReturnType<typeof input.auth.api.getSession>>;
   try {
     session = await input.auth.api.getSession({ headers: input.request.headers });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "device_risk_unavailable");
     return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
   }
   if (!session) return null;
@@ -316,7 +319,8 @@ export async function handleFingerprintRiskLogin(
       outcome: "started",
       request_path: path,
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
@@ -418,7 +422,8 @@ export async function handleFingerprintRiskLogin(
   let authResponse: Response;
   try {
     authResponse = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     await finalizeAudit(env, auditId, null, null, "failure");
     return Response.json({ error: "Authentication operation failed" }, { status: 500 });
   }
@@ -463,8 +468,9 @@ export async function handleFingerprintRiskLogin(
       const sessionFromCookie = await findNewSessionFromResponse(env, authResponse);
       sessionToken = sessionToken ?? sessionFromCookie?.token ?? null;
       userId = userId ?? sessionFromCookie?.userId ?? null;
-    } catch {
+    } catch (error) {
       if (enforcing) {
+        reportRequestFailure(error, "device_risk_unavailable");
         if (sessionToken) await revokeNewSession(env, sessionToken);
         await finalizeAudit(env, auditId, userId, null, "failure");
         return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
@@ -485,7 +491,8 @@ export async function handleFingerprintRiskLogin(
         if (!stored || (userId && stored.userId !== userId)) throw new Error("Session mismatch");
         userId = stored.userId;
       }
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "auth_handler_failed");
       await finalizeAudit(env, auditId, userId, null, "failure");
       return Response.json({ error: "Session verification is unavailable" }, { status: 503 });
     }
@@ -503,7 +510,10 @@ export async function handleFingerprintRiskLogin(
     // session already exists, so a denial revokes it; the caller learns only
     // that sign-in failed. An evaluation error fails closed.
     const surface = await evaluateLoginSurface(env, userId, loginRuntimeFromRequest(request, path, "passkey"))
-      .catch(() => ({ passing: false, messages: [] as string[] }));
+      .catch((error) => {
+        reportRequestFailure(error, "auth_handler_failed");
+        return { passing: false, messages: [] as string[] };
+      });
     if (!surface.passing) {
       await revokeNewSession(env, sessionToken).catch(() => undefined);
       await finalizeAudit(env, auditId, userId, null, "failure");
@@ -571,8 +581,9 @@ export async function handleFingerprintRiskLogin(
       }
       await recordFingerprintObservation({ env, userId, event: verifiedEvent, risk });
       await bindFingerprintEventUser(env, verifiedEvent.eventId, userId);
-    } catch {
+    } catch (error) {
       if (enforcing) {
+        reportRequestFailure(error, "device_risk_unavailable");
         if (sessionToken) await revokeNewSession(env, sessionToken);
         await finalizeAudit(env, auditId, userId, null, "failure");
         return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });

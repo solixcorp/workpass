@@ -103,7 +103,7 @@ describe("settings read failures", () => {
     await expect(resolveSettings(f.env)).rejects.toThrow("unavailable");
     const response = await run(new Request(`${ORIGIN}/api/config/login`), f.env);
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "Internal server error" });
+    expect(await response.json()).toEqual({ error: "Internal server error", traceId: response.headers.get("X-Trace-Id") });
     expect(f.reads()).toBe(3);
     f.fail(false);
     await saveSetting(f.env, "mfa.require", "everyone", "admin");

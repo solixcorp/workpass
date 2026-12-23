@@ -6,6 +6,8 @@ info:
     Partial OpenAPI contract for application-owned endpoints. Better Auth plugin
     routes and OIDC discovery metadata are also served by the Worker; see
     backend-api-v1.md and the runtime discovery document for those contracts.
+    Every Worker response carries X-Trace-Id. Application JSON 5xx responses also
+    carry traceId. Protocol responses carry the code in the header only.
 servers:
   - url: https://{idpHost}
     variables:
@@ -40,6 +42,8 @@ paths:
       responses:
         "200":
           description: Worker is responding.
+          headers:
+            X-Trace-Id: { $ref: "#/components/headers/TraceId" }
           content:
             application/json:
               schema:
@@ -123,6 +127,14 @@ paths:
           name: eventType
           schema: { type: string }
         - in: query
+          name: trace
+          description: Exact request trace code. Case, dashes, and spaces are ignored.
+          schema: { type: string, example: WP-0123-4567-89AB }
+        - in: query
+          name: query
+          description: Audit query expression. The trace field supports exact code matching.
+          schema: { type: string, example: 'trace = "WP-0123-4567-89AB"' }
+        - in: query
           name: outcome
           schema:
             type: string
@@ -149,6 +161,8 @@ paths:
       responses:
         "200":
           description: Matching events. Secrets and request bodies are excluded.
+          headers:
+            X-Trace-Id: { $ref: "#/components/headers/TraceId" }
           content:
             application/json:
               schema:
@@ -162,6 +176,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/AuditEvent"
+        "400":
+          description: Invalid filter. Invalid trace codes return a Korean error message.
         "401":
           description: No valid IdP session.
         "403":
@@ -293,6 +309,15 @@ paths:
       responses:
         "200":
           description: The event.
+          headers:
+            X-Trace-Id: { $ref: "#/components/headers/TraceId" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event]
+                properties:
+                  event: { $ref: "#/components/schemas/AuditEvent" }
         "404": { description: Not found. }
   /api/admin/saml-service-providers:
     get:
@@ -900,6 +925,10 @@ paths:
                   counts: { type: object, additionalProperties: { type: integer } }
 
 components:
+  headers:
+    TraceId:
+      description: Server-generated code identifying this HTTP request.
+      schema: { $ref: "#/components/schemas/TraceId" }
   securitySchemes:
     inboundScimBearer:
       type: http
@@ -921,6 +950,10 @@ components:
       scheme: bearer
       description: Short-lived first-administrator bootstrap token.
   schemas:
+    TraceId:
+      type: string
+      pattern: '^WP-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$'
+      example: WP-0123-4567-89AB
     AuditEvent:
       type: object
       required:
@@ -939,3 +972,8 @@ components:
           type: string
           enum: [started, success, failure]
         request_path: { type: string }
+        traceId:
+          description: The trace code of the request that generated the event, when available.
+          anyOf:
+            - $ref: "#/components/schemas/TraceId"
+            - type: 'null'
