@@ -38,6 +38,8 @@ export type OpaqueSignInResult =
   // Wrong password, unknown account and unenrolled account are deliberately
   // one outcome: the server answers all three identically.
   | { status: 'invalid_credentials' }
+  // The password alone is not looked at now; it is with a code from the authenticator app.
+  | { status: 'authenticator_required' }
   | { status: 'rate_limited'; retryAfter: number | null }
   | { status: 'denied' | 'location_denied'; trace: string | null }
   | { status: 'unavailable' }
@@ -54,6 +56,8 @@ async function postJson(path: string, body: unknown): Promise<Response> {
   })
 }
 
+const wantsAuthenticator = (error: ApiError) => (error.body as { code?: unknown } | null)?.code === 'authenticator_required'
+
 /**
  * OPAQUE (RFC 9807) password sign-in. The password is consumed only by the
  * local OPAQUE client; the requests carry KE1/KE3 protocol messages, never the
@@ -66,7 +70,7 @@ async function postJson(path: string, body: unknown): Promise<Response> {
 export async function opaqueSignIn(
   identifier: string,
   password: string,
-  { send, fingerprintEventId, rememberMe }: { send: Send; fingerprintEventId?: string | null; rememberMe?: boolean },
+  { send, fingerprintEventId, rememberMe, authenticatorCode }: { send: Send; fingerprintEventId?: string | null; rememberMe?: boolean; authenticatorCode?: string },
 ): Promise<OpaqueSignInResult> {
   const username = normalizeIdentifier(identifier)
   const client = new OpaqueClient(config, ScryptMemHardFn)
@@ -83,11 +87,13 @@ export async function opaqueSignIn(
           username,
           ke1: toWire(ke1.serialize()),
           ...(fingerprintEventId ? { fingerprint: { event_id: fingerprintEventId } } : {}),
+          ...(authenticatorCode === undefined ? {} : { authenticatorCode }),
         }),
       }),
     )
   } catch (error) {
     if (!(error instanceof ApiError) || error.status >= 500) throw error
+    if (wantsAuthenticator(error)) return { status: 'authenticator_required' }
     return error.status === 429 ? { status: 'rate_limited', retryAfter: error.retryAfter } : { status: 'unavailable' }
   }
 
@@ -117,6 +123,7 @@ export async function opaqueSignIn(
     if (error.status === 401) return { status: 'invalid_credentials' }
     if (error.status === 429) return { status: 'rate_limited', retryAfter: error.retryAfter }
     if (error.status !== 403) return { status: 'unavailable' }
+    if (wantsAuthenticator(error)) return { status: 'authenticator_required' }
     // The place is only named once the password proved right.
     const { code } = (error.body ?? {}) as { code?: string }
     return { status: code === 'location_denied' ? 'location_denied' : 'denied', trace: error.trace }

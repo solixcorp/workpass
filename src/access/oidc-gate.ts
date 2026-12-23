@@ -80,7 +80,7 @@ export async function checkOidcAccess(env: Env, clientId: string, session: { use
     const policy = await loadAppAccessPolicy(env, `oidc:${clientId}`);
     if (policy) {
       if (policy.requireMfa && !(await sessionSatisfiesRequireMfa(env, session, policy.mfaMethods))) {
-        return policy.mfaMethods?.length ? appMfaChallenge(env, session.user.id, policy.mfaMethods) : Response.json({ error: "access_denied" }, { status: 403 });
+        return policy.mfaMethods?.length ? appMfaChallenge(env, session.user.id, policy.mfaMethods, session.session?.token) : Response.json({ error: "access_denied" }, { status: 403 });
       }
       if (!(await evaluateAppAccess(env, policy, session.user.id)).allowed) {
         return Response.json({ error: "access_denied" }, { status: 403 });

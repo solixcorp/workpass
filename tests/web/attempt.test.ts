@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError, NetworkError } from "../../web/src/lib/api";
 import {
-  Abandoned, Attempts, FILL, isBusy, MINIMUM, Refusal, RETRY_AFTER, SLOW_AFTER, STUCK_AFTER, troubleOf, type Clock, type Task,
+  Abandoned, Attempts, CONFIRMED, FILL, isBusy, MINIMUM, Refusal, RETRY_AFTER, SLOW_AFTER, STUCK_AFTER, troubleOf, type Clock, type Task,
 } from "../../web/src/lib/attempt";
 
 /** A clock that only moves when told to. */
@@ -218,21 +218,31 @@ describe("sign-in attempts", () => {
     expect(ran).toEqual(["password", "finish", "finish"]);
   });
 
-  test("a finished sign-in holds nothing up and offers a way on when the browser stays", async () => {
+  test("a finished sign-in is shown for a moment, then goes on, and offers a way when the browser stays", async () => {
     const { attempts, pass, state, open } = setup();
     let shown = 0;
     let navigated = 0;
-    attempts.start("submit", async (attempt) => {
-      navigated += 1;
-      return attempt.leaving(() => { shown += 1; });
-    });
-    await pass(0);
-    expect([navigated, shown]).toEqual([1, 0]);
+    const go = () => { navigated += 1; };
+    attempts.start("submit", async (attempt) => attempt.leaving(() => { shown += 1; }, go));
     await pass(MINIMUM);
-    expect([state().stage, shown]).toEqual(["done", 1]);
+    expect([state().stage, shown, navigated]).toEqual(["done", 1, 0]);
+    await pass(CONFIRMED - 1);
+    expect(navigated).toBe(0);
+    await pass(1);
+    expect(navigated).toBe(1);
     await pass(STUCK_AFTER);
     expect(state().stage).toBe("stuck");
     attempts.dispose();
     expect(open()).toBe(0);
+  });
+
+  test("a browser that was signed in already is not held up", async () => {
+    const { attempts, pass } = setup();
+    let navigated = 0;
+    attempts.start("load", async (attempt) => attempt.leaving(() => undefined, () => { navigated += 1; }, { atOnce: true }));
+    await pass(0);
+    expect(navigated).toBe(1);
+    await pass(MINIMUM + CONFIRMED + STUCK_AFTER);
+    expect(navigated).toBe(1);
   });
 });

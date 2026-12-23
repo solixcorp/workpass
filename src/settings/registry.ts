@@ -99,6 +99,32 @@ export const SETTINGS: SettingDefinition[] = [
     ],
   },
   {
+    key: "login.allow_email_code",
+    envName: "LOGIN_ALLOW_EMAIL_CODE",
+    group: "login",
+    type: "enum",
+    label: "이메일 코드로 로그인",
+    description: "허용하면 비밀번호 대신 이메일로 받은 코드로 로그인할 수 있습니다. 관리자와 2차 인증 대상은 인증 앱 같은 다른 수단도 필요합니다. 메일 발송이 설정된 경우에만 나타납니다.",
+    default: "off",
+    options: [
+      { value: "on", label: "허용" },
+      { value: "off", label: "사용 안 함" },
+    ],
+  },
+  {
+    key: "login.allow_sms_code",
+    envName: "LOGIN_ALLOW_SMS_CODE",
+    group: "login",
+    type: "enum",
+    label: "문자 코드로 로그인",
+    description: "허용하면 비밀번호 대신 인증된 휴대전화로 받은 코드로 로그인할 수 있습니다. 관리자와 2차 인증 대상은 인증 앱 같은 다른 수단도 필요합니다. 문자 발송이 설정된 경우에만 나타납니다.",
+    default: "off",
+    options: [
+      { value: "on", label: "허용" },
+      { value: "off", label: "사용 안 함" },
+    ],
+  },
+  {
     key: "mfa.require",
     envName: "MFA_REQUIRE",
     group: "mfa",

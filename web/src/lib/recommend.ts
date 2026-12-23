@@ -1,7 +1,7 @@
 import type { StepUpMethodUi } from '@/lib/step-up'
 
 /** The kinds of method the list can recommend, best first when nothing speaks against them. */
-export type MethodKind = 'app' | 'federation' | 'passkey' | 'password'
+export type MethodKind = 'app' | 'federation' | 'passkey' | 'password' | 'sms' | 'email'
 
 /**
  * Which method the list puts first. It knows only what this browser has done before and what was already
@@ -12,7 +12,7 @@ export function recommendedMethod<T extends { kind: MethodKind }>(
   methods: readonly T[],
   { passkeyWorked, passedOver }: { passkeyWorked: boolean; passedOver: ReadonlySet<MethodKind> },
 ): T | undefined {
-  const order: MethodKind[] = ['app', 'federation', ...(passkeyWorked ? (['passkey', 'password'] as const) : (['password', 'passkey'] as const))]
+  const order: MethodKind[] = ['app', 'federation', ...(passkeyWorked ? (['passkey', 'password'] as const) : (['password', 'passkey'] as const)), 'sms', 'email']
   const ranked = [...methods].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
   return ranked.find((method) => !passedOver.has(method.kind)) ?? ranked[0]
 }

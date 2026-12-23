@@ -201,7 +201,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       headers.delete(OTP_CHANNEL_HEADER);
       if (actor) {
         // Nothing is sent before the person has named where it goes.
-        const channel = await confirmOtpDestination(env, actor.user.id, await request.clone().json().catch(() => null));
+        const channel = await confirmOtpDestination(env, actor.user.id, await request.clone().json().catch(() => null), actor.session.token);
         if (channel instanceof Response) return channel;
         headers.set(OTP_CHANNEL_HEADER, channel);
       }
@@ -569,7 +569,7 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
     }
   }
   const method = verifyPath === "/api/auth/two-factor/verify-totp" ? "totp"
-    : userId && otpCode ? await (await import("../mfa/otp-channel")).otpChannel(env, userId, otpCode) : undefined;
+    : userId && otpCode ? await (await import("../mfa/otp-channel")).otpChannel(env, userId, otpCode) ?? "otp" : undefined;
   if (!token || !userId || !(await recordSessionMfaProof(env, token, userId, method))) {
     return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId: userId ?? undefined, method };
   }

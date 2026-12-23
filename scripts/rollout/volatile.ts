@@ -24,6 +24,8 @@ export const VOLATILE_TABLES: Readonly<Record<string, string>> = {
   mfa_enroll_gates: "stale enrolment gates are removed by the cleanup job",
   mfa_enroll_verifications: "verification codes are deleted when used or abandoned",
   opaque_login_transcripts: "OPAQUE login transcripts are single-use and expire in two minutes",
+  login_codes: "sign-in codes are single-use and expire in three minutes",
+  session_first_factors: "bound to a session; removed with it by the cleanup job",
   opaque_password_change_transcripts: "password-change transcripts are single-use and expire",
   opaque_password_confirmations: "password confirmations are single-use and expire",
   saml_request_claims: "SAML request ids are kept only until they expire",

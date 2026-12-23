@@ -1,15 +1,16 @@
 import { startAuthentication } from '@simplewebauthn/browser'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
-import { Building2Icon, EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
+import { Building2Icon, EyeIcon, EyeOffIcon, KeyRoundIcon, MailIcon, MessageSquareIcon, RectangleEllipsisIcon } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { AuthWait, SignInShell, type AuthMotion } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
 import {
   InputGroup,
   InputGroupAddon,
@@ -37,6 +38,9 @@ import {
   idxIdentify,
   idxIntrospect,
   idxRequestLink,
+  idxSendCode,
+  idxVerifyCode,
+  PASSWORD_AND_APP,
   type IdxIcon,
   type IdxState,
   type IdxUiAlternative,
@@ -45,7 +49,7 @@ import {
 } from '@/lib/idx'
 import { currentPosition, positionOutcome, sendPosition } from '@/lib/location'
 import { enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
-import { normalizeIdentifier, opaqueSignIn } from '@/lib/opaque'
+import { normalizeIdentifier, opaqueSignIn, type OpaqueSignInResult } from '@/lib/opaque'
 import { passkeyWorkedHere, recommendedMethod, rememberPasskeyWorked, type MethodKind } from '@/lib/recommend'
 import type { StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
@@ -60,6 +64,8 @@ const AppPreview = import.meta.env.DEV ? lazy(() => import('./app-preview/app-pr
 const ICONS: Record<IdxIcon, ReactNode> = {
   password: <RectangleEllipsisIcon />,
   passkey: <KeyRoundIcon />,
+  sms: <MessageSquareIcon />,
+  email: <MailIcon />,
 }
 
 /** The second-factor screen an app's access policy asks for, when the server sent one. */
@@ -68,7 +74,10 @@ function appChallenge(body: unknown): StepUpUi | null {
   return ui && Array.isArray(ui.methods) && ui.methods.length > 0 ? ui : null
 }
 
-const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속' }
+const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속', sms: '휴대폰으로 계속', email: '이메일로 계속' }
+
+/** How the last screen names what was checked. */
+const PROOF: Record<IdxIcon, string> = { password: '비밀번호', passkey: '패스키', sms: '문자 코드', email: '이메일 코드' }
 
 const CHECKING_DEVICE = '기기를 확인하는 중이에요…'
 const STARTED_OVER = '시간이 지나 처음부터 다시 시작했어요.'
@@ -87,6 +96,10 @@ const FEDERATION_GONE = '지금은 쓸 수 없는 외부 로그인이에요. 다
 
 /** Requests that change nothing on the server, so a slow one may be sent a second time by itself. */
 const REPEAT = { repeat: true }
+
+/** Which sentence a refused password gets. With the app's code beside it, nobody says which of the two was wrong. */
+const refusedAs = (status: Exclude<OpaqueSignInResult['status'], 'ok'>, withApp: boolean) =>
+  status === 'authenticator_required' ? 'unavailable' : status === 'invalid_credentials' && withApp ? 'invalid_pair' : status
 
 type Direction = Exclude<AuthMotion, 'enter'>
 
@@ -349,8 +362,12 @@ export function LoginPage() {
       return
     }
     const to = url
-    window.location.assign(to)
-    return attempt.leaving(() => show(() => setDestination(to)))
+    return attempt.leaving(
+      () => show(() => setDestination(to)),
+      () => window.location.assign(to),
+      // Already signed in when the page opened: one application handing over to the next, nothing to confirm.
+      { atOnce: !proven.current },
+    )
   }
 
   /** A signed-in user whose required second factor is not set up yet gets the setup card first. */
@@ -447,6 +464,66 @@ export function LoginPage() {
     )
   }
 
+  /** The credential held: the second factor it still owes, or on to the end. */
+  async function letIn(attempt: Attempt, checked: string[], challenge: StepUpUi | null): Promise<Outcome> {
+    signedIn.current = true
+    proven.current = true
+    setProof(checked)
+    if (challenge) {
+      await attempt.answered()
+      show(() => setStepUp(challenge))
+      return
+    }
+    return attempt.next(afterSignIn)
+  }
+
+  /** Asks for a code. Not repeated by itself when slow: every request is another message. */
+  async function sendCode(attempt: Attempt, to: Parameters<typeof idxSendCode>[1]): Promise<Outcome> {
+    if (!idx) return
+    let next: IdxState
+    try {
+      next = await attempt.request((signal) => idxSendCode(idx.stateHandle, to, signal))
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401) return startOver(attempt, identifier)
+      return refuse(cause, messages.current?.unavailable)
+    }
+    await attempt.answered()
+    showIdx(next)
+    if (!to) return { note: next.ui.messages.code_sent_again }
+  }
+
+  const verifyCode = (stateHandle: string, code: string, channel: IdxIcon): Task => async (attempt) => {
+    if (attempt.retried) {
+      // A code works once. When the answer to the right one was lost, this browser is signed in by now.
+      const open = await attempt
+        .request((signal) => apiFetch<{ required: boolean; ui?: StepUpUi }>('/api/security/step-up/challenge', { signal }))
+        .catch((cause: unknown) => {
+          if (cause instanceof ApiError && cause.status < 500) return null
+          throw cause
+        })
+      if (open) return letIn(attempt, [PROOF[channel]], open.required && open.ui ? open.ui : null)
+    }
+    const eventId = await deviceEvent(attempt, 'login.code', identifier)
+    let owed: Awaited<ReturnType<typeof idxVerifyCode>>
+    try {
+      owed = await attempt.request((signal) => idxVerifyCode(stateHandle, code, { fingerprintEventId: eventId, rememberMe, signal }))
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+      if (cause.status === 401) return startOver(attempt, identifier)
+      setValues({})
+      const about = (cause.body as { code?: unknown } | null)?.code
+      if (about === 'code_invalid') throw new Refusal({ text: messages.current?.code_invalid ?? '', place: 'box', focus: true })
+      passOver(channel)
+      const byPlace = about === 'location_denied'
+      throw new Refusal({
+        text: byPlace ? (messages.current?.location_denied ?? '') : cause.message,
+        place: 'box',
+        ...(byPlace || about === 'denied' ? { code: byPlace ? 'location_denied' : 'access_denied', trace: cause.trace } : {}),
+      })
+    }
+    return letIn(attempt, [PROOF[channel]], owed?.ui ?? null)
+  }
+
   const shareLocation: Task = async (attempt) => {
     const position = await attempt.untimed(currentPosition).catch((cause: unknown) => {
       if (cause instanceof Abandoned) throw cause
@@ -482,11 +559,18 @@ export function LoginPage() {
         attempts.start('submit', passkey)
       } else if (action === 'share-location') {
         attempts.start('submit', shareLocation)
+      } else if (action === 'send-code') {
+        const channel = idx.ui.badge ?? 'email'
+        const last4 = values.last4
+        attempts.start('submit', (attempt) => sendCode(attempt, { channel, ...(last4 ? { last4 } : {}) }))
+      } else if (action === 'verify-code') {
+        attempts.start('submit', verifyCode(stateHandle, values.code ?? '', idx.ui.badge ?? 'email'))
       } else if (action === 'opaque-password') {
         // The form is emptied before the device agent first loads: it is third-party code in this
         // origin and must not find the password in the page. It is never put back; until the server
         // has answered, a retry finds it here, for a minute at most.
         let secret: string | null = values.passcode ?? ''
+        const authenticatorCode = idx.ui.fields.some((field) => field.name === 'authenticatorCode') ? (values.authenticatorCode ?? '') : undefined
         setValues({})
         const forget = () => {
           secret = null
@@ -504,27 +588,23 @@ export function LoginPage() {
             send: (request) => attempt.request(request),
             fingerprintEventId: eventId,
             rememberMe,
+            authenticatorCode,
           })
+          if (result.status === 'authenticator_required' && authenticatorCode === undefined) {
+            passOver('password')
+            return idxStep(attempt, (signal) => idxChallenge(stateHandle, PASSWORD_AND_APP, signal))
+          }
           if (result.status !== 'ok') {
             passOver('password')
             throw new Refusal({
-              text: messages.current?.[result.status] ?? '',
+              text: messages.current?.[refusedAs(result.status, authenticatorCode !== undefined)] ?? '',
               place: 'box',
               focus: true,
               wait: result.status === 'rate_limited' ? result.retryAfter : null,
               ...('trace' in result ? { code: result.status === 'denied' ? 'access_denied' : 'location_denied', trace: result.trace } : {}),
             })
           }
-          signedIn.current = true
-          proven.current = true
-          setProof(['비밀번호'])
-          if (result.stepUp) {
-            const challenge = result.stepUp.ui
-            await attempt.answered()
-            show(() => setStepUp(challenge))
-            return
-          }
-          return attempt.next(afterSignIn)
+          return letIn(attempt, authenticatorCode === undefined ? ['비밀번호'] : ['비밀번호', '인증 앱'], result.stepUp?.ui ?? null)
         }, forget)
       }
     })
@@ -546,6 +626,7 @@ export function LoginPage() {
         await attempt.answered()
         return { note: messages.current?.link_sent ?? '' }
       }
+      if (action === 'resend-code') return sendCode(attempt, null)
       // An exempt account can sign in from anywhere; the server decides at the end.
       if (action === 'skip-location') return idxStep(attempt, (signal) => idxIntrospect(oq, { skipLocation: true, signal }))
       // Going another way: the list then recommends the next method.
@@ -738,7 +819,10 @@ export function LoginPage() {
   const after = alternatives.filter((alternative) => alternative.placement === 'after')
   // The first step says which application is being opened; later steps name themselves and keep it in the line under.
   const later = ui.action !== 'identify'
-  const missing = ui.fields.some((field) => field.required && !(values[field.name] ?? '').trim())
+  const missing = ui.fields.some((field) => {
+    const value = (values[field.name] ?? '').trim()
+    return field.required && (DIGITS[field.kind] ? value.length !== DIGITS[field.kind] : !value)
+  })
   const button = (alternative: IdxUiAlternative) => (
     <ActionButton
       {...controls}
@@ -838,10 +922,11 @@ export function LoginPage() {
             <input type="hidden" name="username" autoComplete="username" value={identifier} readOnly />
           ) : null}
           <FieldGroup>
-            {ui.fields.map((field) => (
+            {ui.fields.map((field, index) => (
               <ServerField
                 key={field.name}
                 field={field}
+                first={index === 0}
                 // One field under the step's own title ("비밀번호 입력") needs no second visible label.
                 quietLabel={later && ui.fields.length === 1}
                 value={values[field.name] ?? ''}
@@ -899,8 +984,12 @@ function AuthLink(props: Omit<ComponentProps<typeof ActionButton>, 'variant' | '
   return <ActionButton type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" {...props} />
 }
 
+/** Fields of single digits, one box each. */
+const DIGITS: Partial<Record<IdxUiField['kind'], number>> = { code: 6, last4: 4 }
+
 function ServerField({
   field,
+  first,
   quietLabel,
   value,
   describedBy,
@@ -908,6 +997,8 @@ function ServerField({
   onChange,
 }: {
   field: IdxUiField
+  /** The one the cursor starts in. */
+  first: boolean
   quietLabel: boolean
   value: string
   describedBy?: string
@@ -918,13 +1009,14 @@ function ServerField({
   const [visible, setVisible] = useState(false)
   const id = `field-${field.name}`
   const password = field.kind === 'password'
+  const digits = DIGITS[field.kind]
   const common = {
     id,
     autoComplete: field.autocomplete,
-    autoFocus: true,
+    autoFocus: first,
     required: field.required,
     readOnly: locked,
-    'aria-describedby': describedBy,
+    'aria-describedby': describedBy ?? (field.hint ? `${id}-hint` : undefined),
     value,
     onChange: (event: { target: { value: string } }) => onChange(event.target.value),
   }
@@ -934,7 +1026,13 @@ function ServerField({
       <FieldLabel htmlFor={id} className={quietLabel ? 'sr-only' : undefined}>
         {field.label}
       </FieldLabel>
-      {password ? (
+      {digits ? (
+        <InputOTP {...common} onChange={onChange} maxLength={digits} inputMode="numeric" pattern="^[0-9]*$">
+          <InputOTPGroup>
+            {Array.from({ length: digits }, (_, index) => <InputOTPSlot key={index} index={index} />)}
+          </InputOTPGroup>
+        </InputOTP>
+      ) : password ? (
         <InputGroup>
           <InputGroupInput {...common} type={visible ? 'text' : 'password'} placeholder={quietLabel ? field.label : undefined} />
           <InputGroupAddon align="inline-end">
@@ -952,6 +1050,7 @@ function ServerField({
       ) : (
         <Input {...common} type="email" inputMode="email" autoCapitalize="off" spellCheck={false} placeholder="name@example.com" />
       )}
+      {field.hint ? <FieldDescription id={`${id}-hint`}>{field.hint}</FieldDescription> : null}
     </Field>
   )
 }

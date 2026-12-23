@@ -11,7 +11,7 @@ import type { Env } from "../env";
 const HOTP_LOOKAHEAD = 5;
 const HOTP_DIGITS = 6;
 
-function base32Decode(value: string): Uint8Array {
+export function base32Decode(value: string): Uint8Array {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
   let bits = 0;
   let accumulator = 0;
@@ -31,7 +31,7 @@ function base32Decode(value: string): Uint8Array {
   return new Uint8Array(output);
 }
 
-function hotpCode(secret: Uint8Array, counter: number): Promise<string> {
+export function hotpCode(secret: Uint8Array, counter: number): Promise<string> {
   const counterBytes = new Uint8Array(8);
   new DataView(counterBytes.buffer).setBigUint64(0, BigInt(counter), false);
   const rawKey = new ArrayBuffer(secret.length);

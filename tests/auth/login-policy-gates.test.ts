@@ -15,7 +15,7 @@ import type { AuthInstance } from "../../src/auth/config";
 import { createTestD1 } from "../test-d1";
 import { handleFingerprintRiskLogin } from "../../src/security/risk-auth-middleware";
 import { accountReputationKey, reputationScore } from "../../src/policies/reputation";
-import { ACCOUNT_FAILURE_LIMIT } from "../../src/auth/opaque-routes";
+import { PASSWORD_TRY_LIMIT, passwordTryKey } from "../../src/auth/opaque-routes";
 import { LOGIN_SURFACE_REF } from "../../src/policies/password-entry";
 
 const ORIGIN = "http://127.0.0.1:8787";
@@ -167,25 +167,32 @@ describe("sign-in gates on OPAQUE and passkey", () => {
     expect(after!.updated_at).toBe(before!.updated_at);
   });
 
-  test("repeated failures cool the account down without revealing it, and tell the owner", async () => {
-    for (let i = 0; i < ACCOUNT_FAILURE_LIMIT; i += 1) {
+  test("password tries are counted where they are answered; past the limit the authenticator app is asked for, known or not", async () => {
+    const start = async (ip: string, identity: string) => {
+      const ke1 = await new OpaqueClient(config, ScryptMemHardFn).authInit(PASSWORD); if (ke1 instanceof Error) throw ke1;
+      return await call("/api/opaque/auth/start", { username: identity, ke1: wire(ke1.serialize()) }, { "cf-connecting-ip": ip, Cookie: "" });
+    };
+    // A client that sees the password is wrong never comes to finish, and neither does an attacker.
+    expect((await opaqueLogin("203.0.113.200")).status).toBe(200);
+    for (const identity of [email, "nobody@login.test"]) {
       // Spread over addresses: the per-IP bucket alone would never trip.
-      expect((await opaqueLogin(`203.0.113.${i + 1}`, { garbage: true })).status).toBe(401);
+      for (let i = 0; i < PASSWORD_TRY_LIMIT; i += 1) expect((await start(`203.0.113.${i + 1}`, identity)).status).toBe(200);
     }
-    const locked = await opaqueLogin("203.0.113.200");
-    const unknown = await opaqueLogin("203.0.113.201", { identity: "nobody@login.test", garbage: true });
-    expect(locked.status).toBe(401);
-    expect(unknown.status).toBe(401);
-    expect(await locked.json()).toEqual(await unknown.json());
-    expect(locked.headers.getSetCookie()).toEqual([]);
+    const [known, unknown] = [await start("203.0.113.201", email), await start("203.0.113.201", "nobody@login.test")];
+    expect([known.status, unknown.status]).toEqual([403, 403]);
+    const body = await known.json() as any;
+    expect(body.code).toBe("authenticator_required");
+    expect(await unknown.json() as any).toEqual(body);
 
     const notices = await db.prepare("SELECT COUNT(*) AS n FROM user_notifications WHERE user_id = ? AND kind = 'security_login_failures'")
       .bind(userId).first<{ n: number }>();
     expect(notices!.n).toBe(1);
 
-    // When the window has passed the right password works again and clears the count.
-    await db.prepare("DELETE FROM fingerprint_lookup_limits WHERE budget_key = ?").bind(`opaque_account_failures:${userId}`).run();
+    // When the window has passed the password works again and clears the count.
+    const key = await passwordTryKey(env, email);
+    await db.prepare("DELETE FROM fingerprint_lookup_limits WHERE budget_key = ?").bind(key).run();
     expect((await opaqueLogin("203.0.113.202")).status).toBe(200);
+    expect(await db.prepare("SELECT 1 AS n FROM fingerprint_lookup_limits WHERE budget_key = ?").bind(key).first()).toBeNull();
   });
 
   test("a denying login binding revokes a passkey sign-in's new session", async () => {

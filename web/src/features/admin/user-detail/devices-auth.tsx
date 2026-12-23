@@ -46,7 +46,7 @@ const TRUST_LABEL: Record<Devices['fingerprints'][number]['level'], string> = {
   unknown: '평가 없음',
 }
 
-const METHODS: Record<string, string> = { password: '비밀번호', passkey: '패스키' }
+const METHODS: Record<string, string> = { password: '비밀번호', passkey: '패스키', email: '이메일 코드', sms: '문자 코드' }
 
 type Fingerprint = Devices['fingerprints'][number]
 

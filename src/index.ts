@@ -11,6 +11,7 @@ import { trustedDeviceRoutes } from "./security/trusted-device-routes";
 import { lockdownRoutes } from "./security/lockdown-routes";
 import { stepUpRoutes } from "./security/step-up-routes";
 import { cleanupStepUpChallenges } from "./security/step-up";
+import { cleanupLoginCodes } from "./auth/login-codes";
 import { recoveryRoutes } from "./security/account-recovery-routes";
 import { cleanupRecoveryTokens } from "./security/account-recovery";
 import { cleanupFingerprintData } from "./security/fingerprint-retention";
@@ -188,6 +189,7 @@ async function scheduled(
     ["cleanupFingerprintData", () => cleanupFingerprintData(env, new Date(time))],
     ["cleanupSessionNetworkBindings", () => cleanupSessionNetworkBindings(env, new Date(time))],
     ["cleanupStepUpChallenges", () => cleanupStepUpChallenges(env, new Date(time))],
+    ["cleanupLoginCodes", () => cleanupLoginCodes(env, new Date(time))],
     ["cleanupRecoveryTokens", () => cleanupRecoveryTokens(env, new Date(time))],
     ["cleanupActivationTokens", () => cleanupActivationTokens(env, new Date(time))],
     ["cleanupSamlRequestClaims", () => cleanupSamlRequestClaims(env, new Date(time))],

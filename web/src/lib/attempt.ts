@@ -7,7 +7,7 @@ import { ApiError, NetworkError } from '@/lib/api'
  *
  *   press → running → slow (2.5 s) → waiting (5.5 s: the control becomes the retry, the request goes on)
  *         → answered (the dots fill, at least 600 ms after the press) → the next step
- *         → done     (the whole sign-in is confirmed and the browser is leaving) → stuck (2.6 s: open it by hand)
+ *         → done     (the whole sign-in is confirmed; the browser leaves after 0.7 s) → stuck (2.6 s: open it by hand)
  *         → failed   (no connection, or the server broke): the control becomes the retry
  *         → idle     (an answer that says no: a Refusal, shown at once)
  */
@@ -19,6 +19,8 @@ export const RETRY_AFTER = 5500
 export const MINIMUM = 600
 /** How long the dots take to fill once the answer is in. Part of the minimum. */
 export const FILL = 380
+/** How long "확인했어요" is on the screen before the browser goes on. */
+export const CONFIRMED = 700
 /** Still on the page this long after the browser was sent on: offer to open it by hand. */
 export const STUCK_AFTER = 2600
 
@@ -211,13 +213,19 @@ export class Attempt {
   }
 
   /**
-   * The sign-in is confirmed and the browser is already on its way to the application. `shown` runs with
-   * the change to that state, no sooner than any other step; it holds nothing up.
+   * The sign-in is confirmed. `shown` runs with the change to that state, no sooner than any other step,
+   * and `go` sends the browser on once the person has had time to read it. With `atOnce` there was
+   * nothing to confirm (the browser was signed in already), so it goes first.
    */
-  async leaving(shown: () => void): Promise<never> {
+  async leaving(shown: () => void, go: () => void, { atOnce = false }: { atOnce?: boolean } = {}): Promise<never> {
+    if (atOnce) go()
     await this.pause(this.pressedAt + MINIMUM - this.clock.now())
     this.owner.done(this, 'done')
     shown()
+    if (!atOnce) {
+      await this.pause(CONFIRMED)
+      go()
+    }
     await this.pause(STUCK_AFTER)
     this.owner.done(this, 'stuck')
     return this.hold()

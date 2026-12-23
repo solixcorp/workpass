@@ -1,0 +1,348 @@
+/**
+ * Signing in with a code instead of a password (off unless an administrator turns it on), and the
+ * password together with the authenticator app where the password alone is refused.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationRequest, ScryptMemHardFn } from "@cloudflare/opaque-ts";
+import { cleanupLoginCodes, LOGIN_CODE_TRIES, LOGIN_CODES_PER_HOUR } from "../../src/auth/login-codes";
+import { evaluateOpaqueLoginGate } from "../../src/auth/opaque-login";
+import { opaqueConfig, opaqueServer } from "../../src/auth/opaque";
+import { PASSWORD_TRY_LIMIT, storeCredentialRecord } from "../../src/auth/opaque-routes";
+import { harness, hotp, ORIGIN, PASSWORD } from "../security/hardening-harness";
+import { symmetricEncrypt } from "better-auth/crypto";
+import { createAuth } from "../../src/auth/config";
+import { recordSessionMfaProof } from "../../src/mfa/second-factor";
+import { usableSecondFactors } from "../../src/security/step-up";
+
+const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)));
+const h = harness({ MFA_OTP_EMAIL_WEBHOOK_URL: "https://otp.test/mail", MFA_SMS_WEBHOOK_URL: "https://otp.test/sms", OPAQUE_MASTER_KEY: key });
+const env = h.env as any;
+const ADMIN = "codeadmin@harden.test";
+const MEMBER = "member@harden.test";
+const PLAIN = "plain@harden.test";
+const NOBODY = "nobody@harden.test";
+const SECRET = "0123456789abcdefghijklmnopqrstuv";
+const realFetch = globalThis.fetch;
+let sent: Array<{ via: string; to?: string; otp?: string; code?: string }> = [];
+let memberId = "";
+let plainId = "";
+
+const step = (offset = 0) => hotp(new TextEncoder().encode(SECRET), Math.floor(Date.now() / 30_000) + offset);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+async function createUser(email: string): Promise<string> {
+  const created = await h.admin.call("/api/auth/admin/create-user", { method: "POST", body: { email, name: "Person", password: PASSWORD, role: "user", data: { username: email.split("@")[0] } } });
+  expect(created.status).toBe(200);
+  return ((await created.json()) as any).user.id;
+}
+
+async function addApp(userId: string) {
+  const { secretConfig } = await createAuth(env).$context;
+  await h.db.prepare('INSERT INTO "twoFactor" (id, secret, "backupCodes", "userId", verified) VALUES (?, ?, ?, ?, 1)')
+    .bind(crypto.randomUUID(), await symmetricEncrypt({ key: secretConfig, data: SECRET }), "x", userId).run();
+  await h.db.prepare('UPDATE "user" SET "twoFactorEnabled" = 1 WHERE id = ?').bind(userId).run();
+}
+
+async function addPassword(userId: string, email: string) {
+  const { server } = await opaqueServer(env);
+  const client = new OpaqueClient(getOpaqueConfig(OpaqueID.OPAQUE_P256), ScryptMemHardFn);
+  const request = await client.registerInit(PASSWORD); if (request instanceof Error) throw request;
+  const response = await server.registerInit(RegistrationRequest.deserialize(opaqueConfig(), request.serialize()), email);
+  if (response instanceof Error) throw response;
+  const done = await client.registerFinish(response, ORIGIN, email); if (done instanceof Error) throw done;
+  await storeCredentialRecord(env, userId, email, Uint8Array.from(done.record.serialize()));
+}
+
+beforeAll(async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.startsWith("https://otp.test/")) return realFetch(input, init);
+    sent.push({ via: url.slice(17), ...JSON.parse(String(init?.body)) });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  await h.setup("codeadmin");
+  memberId = await createUser(MEMBER);
+  plainId = await createUser(PLAIN);
+  await h.db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 1 WHERE id = ?').bind("01012345678", plainId).run();
+  await addApp(memberId);
+  await addPassword(memberId, MEMBER);
+  await addPassword(plainId, PLAIN);
+});
+afterAll(() => { globalThis.fetch = realFetch; });
+beforeEach(async () => {
+  sent = [];
+  env.LOGIN_ALLOW_EMAIL_CODE = "on";
+  env.LOGIN_ALLOW_SMS_CODE = "on";
+  await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
+});
+
+type Browser = ReturnType<typeof h.browser>;
+const post = (b: Browser, path: string, body: unknown, ip = "198.51.100.1", origin?: string) =>
+  b.call(path, { method: "POST", body, headers: { "cf-connecting-ip": ip }, ...(origin ? { origin } : {}) });
+async function identify(b: Browser, identifier: string) {
+  const first = await (await post(b, "/idp/idx/introspect", {})).json() as any;
+  return await (await post(b, "/idp/idx/identify", { identifier, stateHandle: first.stateHandle })).json() as any;
+}
+const icons = (body: any) => body.remediation.value[0].ui.options.map((option: any) => option.icon);
+async function askCode(b: Browser, identifier: string, to: Record<string, unknown> = { channel: "email" }) {
+  const { stateHandle } = await identify(b, identifier);
+  const response = await post(b, "/idp/idx/code/send", { stateHandle, ...to });
+  await settle();
+  return { status: response.status, body: await response.json() as any };
+}
+const enter = (b: Browser, asked: { body: any }, code: string, extra = {}) => post(b, "/idp/idx/code/verify", { stateHandle: asked.body.stateHandle, code, ...extra });
+const signedIn = async (b: Browser) => (await (await b.call("/api/auth/get-session")).json() as any)?.user?.email ?? null;
+const other = (code: string) => code === "000000" ? "000001" : "000000";
+
+describe("signing in with a code", () => {
+  test("is off by default, follows the setting, and never outlives a policy without passwords", async () => {
+    const b = h.browser();
+    env.LOGIN_ALLOW_EMAIL_CODE = env.LOGIN_ALLOW_SMS_CODE = undefined;
+    const off = await identify(b, PLAIN);
+    expect(off.remediation.value[0].ui.action).toBe("opaque-password");
+    expect((await post(b, "/idp/idx/code/send", { stateHandle: off.stateHandle, channel: "email" })).status).toBe(400);
+    env.LOGIN_ALLOW_EMAIL_CODE = "on";
+    expect(icons(await identify(b, PLAIN))).toEqual(["password", "email"]);
+    env.LOGIN_ALLOW_SMS_CODE = "on";
+    expect(icons(await identify(b, PLAIN))).toEqual(["password", "sms", "email"]);
+
+    const { workpassClientId } = await import("../../src/auth/workpass");
+    const subject = `oidc:${await workpassClientId(env)}`;
+    await h.db.prepare("INSERT INTO app_access_policies (subject, allowed_methods, bypass_window_seconds, enforcement_mode, require_mfa, updated_by, updated_at) VALUES (?, 'passkey', 0, 'enforce', 0, 'x', 'x')").bind(subject).run();
+    const strict = await identify(b, PLAIN);
+    expect(JSON.stringify(strict)).not.toMatch(/autSms|autEmail/);
+    expect((await post(b, "/idp/idx/code/send", { stateHandle: strict.stateHandle, channel: "email" })).status).toBe(400);
+    await h.db.prepare("DELETE FROM app_access_policies WHERE subject = ?").bind(subject).run();
+    expect(sent).toEqual([]);
+  });
+
+  test("choosing a method sends nothing; asking does, and the code signs in once", async () => {
+    const b = h.browser();
+    const list = await identify(b, PLAIN);
+    const option = list.remediation.value[0].ui.options.find((entry: any) => entry.icon === "email");
+    const chosen = await (await post(b, "/idp/idx/challenge", { stateHandle: list.stateHandle, authenticator: { id: option.id } })).json() as any;
+    expect(chosen.remediation.value[0].ui.action).toBe("send-code");
+    await settle();
+    expect(sent).toEqual([]);
+
+    const asked = await askCode(b, PLAIN);
+    expect(sent.map(({ via, to }) => [via, to])).toEqual([["mail", PLAIN]]);
+    const code = sent[0]!.otp!;
+    expect(code).toMatch(/^\d{6}$/);
+    expect((await h.db.prepare("SELECT code_hash AS hash FROM login_codes").first<{ hash: string }>())!.hash).not.toContain(code);
+    expect((await enter(b, asked, other(code))).status).toBe(400);
+    expect(await signedIn(b)).toBeNull();
+    expect((await enter(b, asked, code)).status).toBe(200);
+    expect(await signedIn(b)).toBe(PLAIN);
+    expect((await enter(h.browser(), asked, code)).status).toBe(400);
+    const login = await h.db.prepare("SELECT method FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 1").bind(plainId).first<{ method: string }>();
+    expect(login!.method).toBe("email");
+  });
+
+  test("the text message needs the right last four digits, and nothing says whether they were", async () => {
+    const wrong = await askCode(h.browser(), PLAIN, { channel: "sms", last4: "0000" });
+    const unknown = await askCode(h.browser(), NOBODY, { channel: "sms", last4: "5678" });
+    expect(sent).toEqual([]);
+    const b = h.browser();
+    const right = await askCode(b, PLAIN, { channel: "sms", last4: "5678" });
+    expect(sent.map((one) => one.via)).toEqual(["sms"]);
+    const screen = ({ status, body }: typeof wrong) => [status, body.remediation.value[0].ui];
+    expect(screen(wrong)).toEqual(screen(right));
+    expect(screen(unknown)).toEqual(screen(right));
+    expect(JSON.stringify(right.body)).not.toMatch(/5678|0101234/);
+    // "Send again" goes to the same place without asking for the digits again.
+    const again = await post(b, "/idp/idx/code/send", { stateHandle: right.body.stateHandle });
+    await settle();
+    expect([again.status, sent.length]).toEqual([200, 2]);
+    expect((await enter(b, { body: await again.json() }, sent[1]!.code ?? sent[1]!.otp!)).status).toBe(200);
+  });
+
+  test("known and unknown addresses get the same answers all the way, limits included", async () => {
+    const answers = async (email: string) => {
+      await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
+      const out: unknown[] = [];
+      const b = h.browser();
+      for (let i = 0; i <= LOGIN_CODES_PER_HOUR; i += 1) {
+        const asked = await askCode(b, email);
+        out.push(asked.status, asked.body.remediation?.value[0].ui ?? asked.body);
+        if (i === 0) {
+          for (let n = 0; n <= LOGIN_CODE_TRIES; n += 1) {
+            const no = await enter(b, asked, sent[0] ? other(sent[0].otp!) : "123456");
+            out.push(no.status, await no.json());
+          }
+        }
+      }
+      return out;
+    };
+    const known = await answers(PLAIN);
+    const count = sent.length;
+    expect(count).toBe(LOGIN_CODES_PER_HOUR);
+    expect(known).toEqual(await answers(NOBODY));
+    expect(sent.length).toBe(count);
+    expect(known.at(-2)).toBe(429);
+  });
+
+  test("a code dies after five wrong tries, with its time, and with the account", async () => {
+    const b = h.browser();
+    const tired = await askCode(b, PLAIN);
+    for (let i = 0; i < LOGIN_CODE_TRIES; i += 1) await enter(b, tired, other(sent[0]!.otp!));
+    expect((await enter(b, tired, sent[0]!.otp!)).status).toBe(400);
+    const late = await askCode(b, PLAIN);
+    await h.db.prepare("UPDATE login_codes SET expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
+    expect((await enter(b, late, sent[1]!.otp!)).status).toBe(400);
+    const banned = await askCode(b, PLAIN);
+    await h.db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind(plainId).run();
+    expect((await enter(b, banned, sent[2]!.otp!)).status).toBe(400);
+    await askCode(b, PLAIN);
+    expect(sent.length).toBe(3);
+    await h.db.prepare('UPDATE "user" SET banned = 0 WHERE id = ?').bind(plainId).run();
+    expect(await signedIn(b)).toBeNull();
+    await h.db.prepare("UPDATE login_codes SET expires_at = '2020'").run();
+    await cleanupLoginCodes(env, new Date());
+    expect(await h.db.prepare("SELECT 1 AS n FROM login_codes").first()).toBeNull();
+  });
+
+  test("another site cannot sign a browser in, and turning the setting off stops a code on its way", async () => {
+    const b = h.browser();
+    const asked = await askCode(b, PLAIN);
+    expect((await post(b, "/idp/idx/code/verify", { stateHandle: asked.body.stateHandle, code: sent[0]!.otp }, undefined, "https://evil.example")).status).toBe(403);
+    env.LOGIN_ALLOW_EMAIL_CODE = "off";
+    expect((await enter(b, asked, sent[0]!.otp!)).status).toBe(400);
+    expect(await signedIn(b)).toBeNull();
+  });
+
+  test("an administrator without another factor is refused after the right code, and only then", async () => {
+    const b = h.browser();
+    const asked = await askCode(b, ADMIN);
+    expect((await enter(b, asked, other(sent[0]!.otp!))).status).toBe(400);
+    const no = await enter(b, asked, sent[0]!.otp!);
+    expect([no.status, ((await no.json()) as any).code]).toEqual([403, "code_not_enough"]);
+    expect(await signedIn(b)).toBeNull();
+  });
+
+  test("whoever has an authenticator app owes it, and another code does not count", async () => {
+    const b = h.browser();
+    const asked = await askCode(b, MEMBER);
+    const answer = await (await enter(b, asked, sent[0]!.otp!)).json() as any;
+    const methods = answer.stepUpChallenge.ui.methods.map((method: any) => method.key);
+    expect(methods).toEqual(["totp", "backup_code"]);
+    const token = b.token();
+    expect(await usableSecondFactors(env, memberId)).toContain("otp");
+    expect(await usableSecondFactors(env, memberId, token)).not.toContain("otp");
+    const second = await post(b, "/api/auth/two-factor/send-otp", { channel: "email", confirm: MEMBER });
+    expect([second.status, ((await second.json()) as any).code]).toEqual([403, "same_factor"]);
+    for (const method of ["email", "sms", "otp"]) expect(await recordSessionMfaProof(env, token, memberId, method)).toBe(false);
+    expect((await (await b.call("/api/security/step-up/challenge")).json() as any).required).toBe(true);
+    expect((await post(b, "/api/auth/two-factor/verify-totp", { code: await step() })).status).toBe(200);
+    expect((await (await b.call("/api/security/step-up/challenge")).json() as any).required).toBe(false);
+  });
+});
+
+describe("the password together with the authenticator app", () => {
+  const config = getOpaqueConfig(OpaqueID.OPAQUE_P256);
+  const wire = (a: number[]) => btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unwire = (s: string) => Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  let ip = 0;
+
+  /** What the sign-in page learns: the start's own refusal, "wrong", or the finish. */
+  async function login(b: Browser, username: string, password: string, authenticatorCode?: string): Promise<string | number> {
+    const from = `203.0.113.${(ip += 1) % 250}`;
+    const client = new OpaqueClient(config, ScryptMemHardFn);
+    const ke1 = await client.authInit(password); if (ke1 instanceof Error) throw ke1;
+    const start = await post(b, "/api/opaque/auth/start", { username, ke1: wire(ke1.serialize()), ...(authenticatorCode === undefined ? {} : { authenticatorCode }) }, from);
+    const s = await start.json() as any;
+    if (start.status !== 200) return s.code ?? start.status;
+    const done = await client.authFinish(KE2.deserialize(config, unwire(s.ke2)), s.serverIdentity, username);
+    if (done instanceof Error) return "wrong";
+    const finish = await post(b, "/api/opaque/auth/finish", { username, ke3: wire(done.ke3.serialize()), transcriptId: s.transcriptId }, from);
+    const body = await finish.json() as any;
+    return body.stepUpChallenge ? "second factor" : (body.code ?? finish.status);
+  }
+
+  /** Only the request a guess needs. The rest of a wrong try happens in the client, slowly on purpose. */
+  async function tries(username: string, count: number) {
+    for (let i = 0; i < count; i += 1) {
+      const ke1 = await new OpaqueClient(config, ScryptMemHardFn).authInit("x"); if (ke1 instanceof Error) throw ke1;
+      await post(h.browser(), "/api/opaque/auth/start", { username, ke1: wire(ke1.serialize()) }, `192.0.2.${i + 1}`);
+    }
+  }
+
+  test("after ten tries only both together get in, and no answer tells which was wrong or who exists", async () => {
+    for (const email of [MEMBER, PLAIN, NOBODY]) {
+      const b = h.browser();
+      expect(await login(b, email, "wrong password")).toBe("wrong");
+      await tries(email, PASSWORD_TRY_LIMIT - 1);
+      // The right password and a wrong one look the same from here on.
+      expect(await login(b, email, PASSWORD)).toBe("authenticator_required");
+      expect(await login(b, email, "wrong password")).toBe("authenticator_required");
+      expect(await login(b, email, PASSWORD, other(await step()))).toBe("wrong");
+      expect(await login(b, email, "wrong password", await step(-1))).toBe("wrong");
+    }
+    // An account without the app stays closed until the window ends.
+    expect(await login(h.browser(), PLAIN, PASSWORD, await step())).toBe("wrong");
+    const b = h.browser();
+    expect(await login(b, MEMBER, PASSWORD, await step())).toBe(200);
+    expect(await signedIn(b)).toBe(MEMBER);
+    // The app was checked already, so nothing more is asked, and the count starts again.
+    expect((await (await b.call("/api/security/step-up/challenge")).json() as any).required).toBe(false);
+    expect(await login(h.browser(), MEMBER, PASSWORD)).toBe("second factor");
+  }, 30_000);
+
+  test("somebody else's sign-in does not clear the count", async () => {
+    await tries(MEMBER, PASSWORD_TRY_LIMIT);
+    const client = new OpaqueClient(config, ScryptMemHardFn);
+    const ke1 = await client.authInit(PASSWORD); if (ke1 instanceof Error) throw ke1;
+    const s = await (await post(h.browser(), "/api/opaque/auth/start", { username: PLAIN, ke1: wire(ke1.serialize()) })).json() as any;
+    const done = await client.authFinish(KE2.deserialize(config, unwire(s.ke2)), s.serverIdentity, PLAIN); if (done instanceof Error) throw done;
+    expect((await post(h.browser(), "/api/opaque/auth/finish", { username: MEMBER, ke3: wire(done.ke3.serialize()), transcriptId: s.transcriptId })).status).toBe(200);
+    expect(await login(h.browser(), MEMBER, PASSWORD)).toBe("authenticator_required");
+  });
+
+  test("one code opens three password tries at most", async () => {
+    const code = await step(1);
+    for (let i = 0; i < 3; i += 1) expect(await login(h.browser(), MEMBER, "wrong password", code)).toBe("wrong");
+    expect(await login(h.browser(), MEMBER, PASSWORD, code)).toBe("wrong");
+  });
+
+  test("with the app switched off for everyone nobody is asked for it", async () => {
+    env.MFA_ALLOW_TOTP = "off";
+    await tries(PLAIN, PASSWORD_TRY_LIMIT);
+    expect(await login(h.browser(), PLAIN, PASSWORD)).toBe("wrong");
+    env.MFA_ALLOW_TOTP = undefined;
+  });
+
+  test("a refused device gets in with both; without an app, or banned, it stays out", async () => {
+    Object.assign(env, { FINGERPRINT_SERVER_API_KEY: "server-key", FINGERPRINT_PUBLIC_API_KEY: "public", FINGERPRINT_ALLOWED_ORIGINS: ORIGIN, FINGERPRINT_BLOCK_SIGN_IN: "true" });
+    try {
+      // No device event at all: the plainest verdict that refuses a sign-in.
+      expect(await login(h.browser(), MEMBER, PASSWORD)).toBe("authenticator_required");
+      expect(await login(h.browser(), PLAIN, PASSWORD)).toBe(403);
+      const b = h.browser();
+      expect(await login(b, MEMBER, PASSWORD, await step())).toBe(200);
+      expect(await signedIn(b)).toBe(MEMBER);
+      // The same verdict at the authorize address does not undo that, as long as the app's answer stands.
+      const authorize = async () => await (await b.call("/api/auth/oauth2/authorize?client_id=none&response_type=code&fingerprint_event_id=bad")).text();
+      expect(await authorize()).not.toContain("Additional device verification");
+      await h.db.prepare("DELETE FROM session_mfa_proofs WHERE session_token = ?").bind(b.token()).run();
+      expect(await authorize()).toContain("Additional device verification");
+      await h.db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind(memberId).run();
+      const gate = await evaluateOpaqueLoginGate(env, { userId: memberId, eventId: null, request: new Request(ORIGIN), contextPath: "/x", authenticator: true });
+      expect([gate.allowed, gate.action]).toEqual([false, "deny"]);
+    } finally {
+      for (const name of ["FINGERPRINT_SERVER_API_KEY", "FINGERPRINT_PUBLIC_API_KEY", "FINGERPRINT_ALLOWED_ORIGINS", "FINGERPRINT_BLOCK_SIGN_IN"]) delete env[name];
+      await h.db.prepare('UPDATE "user" SET banned = 0 WHERE id = ?').bind(memberId).run();
+    }
+  });
+
+  test("the step for both is one the server draws, the same for every address", async () => {
+    const screens = [];
+    for (const email of [MEMBER, NOBODY]) {
+      const b = h.browser();
+      const { stateHandle } = await identify(b, email);
+      const both = await (await post(b, "/idp/idx/challenge", { stateHandle, authenticator: { id: "autPasswordAppWorkPass0005" } })).json() as any;
+      screens.push(both.remediation.value[0].ui);
+    }
+    expect(screens[0].fields.map((field: any) => field.name)).toEqual(["passcode", "authenticatorCode"]);
+    expect(screens[1]).toEqual(screens[0]);
+  });
+});

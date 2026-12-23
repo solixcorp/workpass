@@ -79,6 +79,32 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   } catch {
     // Column already present.
   }
+  try {
+    await env.DB.prepare("ALTER TABLE opaque_login_transcripts ADD COLUMN authenticator INTEGER NOT NULL DEFAULT 0").run();
+  } catch {
+    // Column already present.
+  }
+  // Codes that sign somebody in without a password (src/auth/login-codes.ts).
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS login_codes (
+      id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+      code_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL
+    )`,
+  ).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS login_codes_expiry_idx ON login_codes (expires_at)").run();
+  // Sessions such a code opened: another code is no second factor for them.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS session_first_factors (
+      session_token TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      method TEXT NOT NULL CHECK (method IN ('email', 'sms')),
+      created_at TEXT NOT NULL
+    )`,
+  ).run();
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS opaque_transcript_expiry_idx ON opaque_login_transcripts (expires_at)",
   ).run();

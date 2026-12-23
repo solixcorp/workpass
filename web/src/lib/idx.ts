@@ -1,16 +1,19 @@
 import { apiFetch } from '@/lib/api'
+import type { StepUpRequirement } from '@/lib/opaque'
 
 /**
  * What the server says the sign-in screen is. The client renders this and owns
  * no sign-in copy of its own: titles, labels, fields, choices and alternative
  * actions all arrive in `remediation[0].ui`.
  */
-export type IdxIcon = 'password' | 'passkey'
+export type IdxIcon = 'password' | 'passkey' | 'sms' | 'email'
 
 export type IdxUiField = {
   name: string
-  kind: 'email' | 'password'
+  /** code: six digits; last4: the last four digits of a phone number. */
+  kind: 'email' | 'password' | 'code' | 'last4'
   label: string
+  hint?: string
   autocomplete: string
   required: boolean
 }
@@ -25,13 +28,16 @@ export type IdxUiOption = {
 export type IdxUiAlternative = {
   label: string
   icon?: IdxIcon
-  action: 'passkey' | 'switch-method' | 'cancel' | 'skip-location' | 'request-link'
+  action: 'passkey' | 'switch-method' | 'resend-code' | 'cancel' | 'skip-location' | 'request-link'
   placement: 'before' | 'after'
   variant: 'outline' | 'link'
 }
 
 export type IdxUiMessages = {
   invalid_credentials: string
+  invalid_pair: string
+  code_invalid: string
+  code_sent_again: string
   passkey_failed: string
   rate_limited: string
   denied: string
@@ -53,7 +59,7 @@ export type IdxUi = {
   fields: IdxUiField[]
   options: IdxUiOption[]
   submit?: { label: string }
-  action: 'identify' | 'select-authenticator' | 'opaque-password' | 'passkey' | 'share-location'
+  action: 'identify' | 'select-authenticator' | 'send-code' | 'verify-code' | 'opaque-password' | 'passkey' | 'share-location'
   alternatives: IdxUiAlternative[]
   separator?: string
   messages: IdxUiMessages
@@ -114,6 +120,33 @@ export async function idxRequestLink(handle: string, signal?: AbortSignal): Prom
 /** Submit the email. Unknown addresses get a plausible answer, never an error. A 401 is an expired handle. */
 export async function idxIdentify(handle: string, identifier: string, signal?: AbortSignal): Promise<IdxState> {
   return toState(await post('/idp/idx/identify', { identifier, stateHandle: handle }, signal))
+}
+
+/** The password step that takes a code from the authenticator app as well. The server names it when it wants both. */
+export const PASSWORD_AND_APP = 'autPasswordAppWorkPass0005'
+
+/** Ask for a sign-in code, or for the last one again when nothing is named. Answered the same for every address. */
+export async function idxSendCode(handle: string, to: { channel: IdxIcon; last4?: string } | null, signal?: AbortSignal): Promise<IdxState> {
+  return toState(await post('/idp/idx/code/send', { stateHandle: handle, ...to }, signal))
+}
+
+/** Trade the code for a session (an HttpOnly cookie), and learn whether a second factor is still owed. */
+export async function idxVerifyCode(
+  handle: string,
+  code: string,
+  { fingerprintEventId, rememberMe, signal }: { fingerprintEventId?: string | null; rememberMe?: boolean; signal?: AbortSignal },
+): Promise<StepUpRequirement | null> {
+  const body = await apiFetch<{ stepUpChallenge?: StepUpRequirement } | null>('/idp/idx/code/verify', {
+    method: 'POST',
+    signal,
+    body: JSON.stringify({
+      stateHandle: handle,
+      code,
+      ...(fingerprintEventId ? { fingerprint: { event_id: fingerprintEventId } } : {}),
+      ...(rememberMe === undefined ? {} : { rememberMe }),
+    }),
+  })
+  return body?.stepUpChallenge?.required ? body.stepUpChallenge : null
 }
 
 /** Pick an authenticator, or omit the id to be shown the choice again. */

@@ -16,7 +16,9 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "./config";
-import { opaqueLoginCookies, rememberLogin, shortSessionExpiry } from "./login-session";
+import { issueLogin } from "./issue-login";
+import { identifierKey } from "./login-codes";
+import { authenticatorAllowed, authenticatorCodeValid } from "../mfa/authenticator-code";
 import {
   base64Decode,
   base64Encode,
@@ -28,13 +30,8 @@ import {
 import { sealString, unsealString } from "../crypto/sealed";
 import { insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
-import { recordLogin } from "../users/login-history";
-import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { auditStandaloneOperation } from "../audit/store";
 import { evaluateOpaqueLoginGate } from "./opaque-login";
-import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
-import { stepUpUiFor } from "../security/step-up-ui";
-import { loginRequiresSecondFactor } from "../mfa/policy";
 import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import { recordReputationOutcome } from "../policies/reputation";
 import { policyClientIp } from "../policies/password-entry";
@@ -149,47 +146,35 @@ export function clientIp(context: Context<{ Bindings: Env }>): string {
 }
 
 // ---------------------------------------------------------------------------
-// Per-account failure throttle. The IP bucket alone lets a botnet guess one
-// account's password at 30 tries per minute per address. Failed proofs are
-// counted per account in fixed 15-minute windows; once the limit is reached
-// the account answers every finish with the same 401 a wrong password gets
-// until the window closes. Unknown identifiers never reach this counter and
-// already fail with that 401, so the throttle reveals nothing about whether
-// an account exists. The owner is told once per window.
+// Password tries per account. The IP bucket alone lets a botnet guess one
+// account's password at 30 tries per minute per address.
+//
+// The answer to /auth/start already tells whoever holds it if a password is
+// right: a client that fails there never comes to /auth/finish, and neither
+// does somebody who only wants to know. So the starts are what is counted, per
+// address as it was typed, in fixed 15-minute windows; a finished sign-in
+// clears the count. Past the limit a password is only looked at together with
+// a right code from the account's authenticator app. Known or unknown, with or
+// without an app, every address is counted and answered the same.
 // ---------------------------------------------------------------------------
 
-export const ACCOUNT_FAILURE_LIMIT = 10;
-export const ACCOUNT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+export const PASSWORD_TRY_LIMIT = 10;
+export const PASSWORD_TRY_WINDOW_MS = 15 * 60 * 1000;
+/**
+ * Codes tried in place of the limit above. A guessed code is right three times
+ * in a million and then opens one password try, so this only has to stop a
+ * flood; a low limit would let anyone lock the owner out.
+ */
+const AUTHENTICATOR_TRY_LIMIT = 1000;
 
-function accountFailureKey(userId: string): string {
-  return `opaque_account_failures:${userId}`;
-}
+/** The counter of password tries for an address. */
+export const passwordTryKey = (env: Env, identifier: string): Promise<string> => identifierKey(env, "password_try", identifier);
 
-/** The stored window marker rate-budget.ts uses: the minute the window ends. */
-function accountFailureWindow(now = Date.now()): number {
-  const endsAt = (Math.floor(now / ACCOUNT_FAILURE_WINDOW_MS) + 1) * ACCOUNT_FAILURE_WINDOW_MS;
-  return Math.ceil(endsAt / 60_000);
-}
-
-/** Whether the account is cooling down. A storage failure counts as cooling down. */
-export async function accountCoolingDown(env: Env, userId: string): Promise<boolean> {
-  try {
-    const row = await env.DB.prepare(
-      "SELECT request_count FROM fingerprint_lookup_limits WHERE budget_key = ? AND window_start = ?",
-    ).bind(accountFailureKey(userId), accountFailureWindow()).first<{ request_count: number }>();
-    return (row?.request_count ?? 0) >= ACCOUNT_FAILURE_LIMIT;
-  } catch {
-    return true;
-  }
-}
-
-async function countAccountFailure(env: Env, userId: string): Promise<void> {
-  const counted = await consumeBudget(env, accountFailureKey(userId), ACCOUNT_FAILURE_LIMIT, ACCOUNT_FAILURE_WINDOW_MS);
-  if (counted?.count !== ACCOUNT_FAILURE_LIMIT) return;
+async function tellOwnerOfTries(env: Env, userId: string): Promise<void> {
   await notifySecurity(env, userId, {
     kind: "security_login_failures",
-    title: "비밀번호 로그인 실패가 여러 번 있었어요",
-    body: "잠시 동안 비밀번호 로그인을 막아 두었어요. 직접 시도한 것이 아니라면 로그인 활동을 확인하고 비밀번호를 바꿔 주세요.",
+    title: "비밀번호 로그인 시도가 여러 번 있었어요",
+    body: "잠시 동안 비밀번호만으로는 로그인할 수 없고, 인증 앱 코드도 함께 입력해야 해요. 직접 시도한 것이 아니라면 로그인 활동을 확인하고 비밀번호를 바꿔 주세요.",
     link: "/activity",
   }).catch(() => undefined);
   await insertAuditEvent(env, {
@@ -198,8 +183,15 @@ async function countAccountFailure(env: Env, userId: string): Promise<void> {
     target_user_id: userId,
     event_type: "authentication.opaque.throttled",
     outcome: "failure",
-    request_path: "/api/opaque/auth/finish",
+    request_path: "/api/opaque/auth/start",
   }).catch(() => undefined);
+}
+
+/** Work the caller must not be able to time. */
+export async function afterAnswer(context: Context<{ Bindings: Env }>, work: Promise<unknown>): Promise<void> {
+  const execution = (context as unknown as { executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } }).executionCtx;
+  if (execution?.waitUntil) execution.waitUntil(work);
+  else await work;
 }
 
 // ---------------------------------------------------------------------------
@@ -364,6 +356,8 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": secondsToNextMinute() });
   }
 
+  const authenticatorCode = typeof value.authenticatorCode === "string" ? value.authenticatorCode.trim() : null;
+
   const config = opaqueConfig();
   const { KE1, RegistrationRecord } = await import("@cloudflare/opaque-ts");
   let parsed: InstanceType<typeof KE1>;
@@ -376,6 +370,26 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   const serverIdentity = new URL(context.env.AUTH_BASE_URL).origin;
 
   const user = await lookupUser(context.env, username);
+  // Without the record the exchange still runs to its end and fails like a wrong password.
+  let withheld = false;
+  let authenticator = false;
+  if (authenticatorCode === null) {
+    const tries = await consumeBudget(context.env, await passwordTryKey(context.env, username), PASSWORD_TRY_LIMIT, PASSWORD_TRY_WINDOW_MS);
+    if (!tries) throw new Error("Password tries could not be counted");
+    if (tries.count === PASSWORD_TRY_LIMIT && user) await afterAnswer(context, tellOwnerOfTries(context.env, user.id));
+    if (!tries.allowed) {
+      if (authenticatorAllowed(context.env)) {
+        return context.json({ error: "Enter the password together with an authenticator code", code: "authenticator_required" }, 403);
+      }
+      withheld = true;
+    }
+  } else {
+    const codes = await consumeBudget(context.env, await identifierKey(context.env, "password_code", username), AUTHENTICATOR_TRY_LIMIT, PASSWORD_TRY_WINDOW_MS);
+    if (!codes) throw new Error("Authenticator tries could not be counted");
+    if (!codes.allowed) return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": String(codes.retryAfter) });
+    authenticator = await authenticatorCodeValid(context.env, user?.id ?? null, authenticatorCode);
+    withheld = !authenticator;
+  }
   const stored = user ? await loadCredentialRecord(context.env, user.id) : null;
   // Enumeration resistance: the transcript always binds the identifier the
   // caller typed, and the response echoes only that value. A real record is
@@ -383,7 +397,7 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   // lowercased email); an unknown identifier, an account without an OPAQUE
   // record, or a username entry gets a fake record, so the client-side proof
   // fails identically and no response field reveals whether the account exists.
-  const usable = stored && stored.identity === username ? stored : null;
+  const usable = !withheld && stored && stored.identity === username ? stored : null;
   const record = usable
     ? RegistrationRecord.deserialize(config, Array.from(usable.record))
     : await RegistrationRecord.createFake(config);
@@ -410,6 +424,9 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     expiresAt,
     fingerprintEventId,
   ).run();
+  if (authenticator && usable) {
+    await context.env.DB.prepare("UPDATE opaque_login_transcripts SET authenticator = 1 WHERE id = ?").bind(transcriptId).run();
+  }
 
   return Response.json({
     ke2: base64Encode(new Uint8Array(init.ke2.serialize())),
@@ -441,8 +458,8 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   if (!transcriptId || !username) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   const transcriptRow = await context.env.DB.prepare(
     `DELETE FROM opaque_login_transcripts WHERE id = ? AND expires_at > ?
-     RETURNING user_id, client_identity, expected, fingerprint_event_id`,
-  ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null }>().catch((error) => {
+     RETURNING *`,
+  ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null; authenticator?: number }>().catch((error) => {
     reportRequestFailure(error, "opaque_auth_finish");
     return null;
   });
@@ -450,10 +467,6 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   if (!transcriptRow) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   if (!transcriptRow.user_id) {
     // An unknown or unenrolled identifier: a failed attempt from this source.
-    await recordReputationOutcome(context.env, policyIp, null, false).catch(() => undefined);
-    return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
-  }
-  if (await accountCoolingDown(context.env, transcriptRow.user_id)) {
     await recordReputationOutcome(context.env, policyIp, null, false).catch(() => undefined);
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   }
@@ -472,18 +485,20 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   }
   if (finish instanceof Error) {
     await recordReputationOutcome(context.env, policyIp, transcriptRow.user_id, false).catch(() => undefined);
-    await countAccountFailure(context.env, transcriptRow.user_id).catch(() => undefined);
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   }
 
   // The login gate: account state plus the shared device-risk pipeline, run
   // after the cryptography succeeds and before any session issues. Denials
-  // are indistinguishable to the caller.
+  // are indistinguishable to the caller, except that a refused device is told
+  // when the authenticator app would get it in.
+  const authenticator = transcriptRow.authenticator === 1;
   const gate = await evaluateOpaqueLoginGate(context.env, {
     userId: transcriptRow.user_id,
     eventId: transcriptRow.fingerprint_event_id,
     request: context.req.raw,
     contextPath: "/api/opaque/auth/finish",
+    authenticator,
   });
   if (!gate.allowed) {
     try {
@@ -498,84 +513,23 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     } catch {
       // The denial stands regardless; the audit gap is visible in logs.
     }
+    if (gate.action === "authenticator") {
+      return context.json({ error: "Enter the password together with an authenticator code", code: "authenticator_required" }, 403);
+    }
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   }
 
-  // Where the sign-in comes from: after the proof succeeded, so the reason may be named.
-  const place = await locationGate(context.env, { request: context.req.raw, userId: transcriptRow.user_id, path: "/api/opaque/auth/finish" });
-  if (!place.allowed) {
-    await notifyLocationDenied(context.env, transcriptRow.user_id);
-    return context.json({ error: "Sign-in is not allowed from this location", code: "location_denied" }, 403);
-  }
-
-  const auth = await createAuth(context.env).$context;
-  const user = await auth.internalAdapter.findUserById(transcriptRow.user_id);
-  if (!user) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
-  const rememberMe = rememberLogin(context.env, value.rememberMe);
-  const userAgent = context.req.header("user-agent");
-  const createdAt = new Date();
-  const session = await auth.internalAdapter.createSession(transcriptRow.user_id, !rememberMe, {
-    ipAddress: clientIp(context),
-    ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
-    ...(!rememberMe ? { createdAt, expiresAt: shortSessionExpiry(createdAt) } : {}),
-  }, !rememberMe);
-  if (!session) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
-
-  // Step-up challenge: the gate allowed the login under a step_up decision
-  // because the account has an enrollable second factor; SSO issuance stays
-  // withheld until it is verified. Opening the row failing is fail-closed.
-  let stepUpAnnotation: { methods: string[]; expiresAt: string | null; reasons: string[] } | null = null;
-  // A required second factor the account already has is asked for right here.
-  const mfaRequiredNow = gate.action !== "step_up" && await loginRequiresSecondFactor(context.env, transcriptRow.user_id).catch(() => false);
-  if (gate.action === "step_up" || mfaRequiredNow) {
-    const methods = await usableSecondFactors(context.env, transcriptRow.user_id).catch(() => [] as string[]);
-    const opened = methods.length > 0 &&
-      await openStepUpChallenge({
-        env: context.env,
-        sessionToken: session.token,
-        userId: transcriptRow.user_id,
-        reasons: mfaRequiredNow ? ["mfa_required"] : gate.reasons.slice(0, 5),
-        requestPath: "/api/opaque/auth/finish",
-      }).catch(() => false);
-    if (!opened) {
-      await context.env.DB.prepare('DELETE FROM "session" WHERE token = ?').bind(session.token).run().catch(() => {});
-      await insertAuditEvent(context.env, {
-        id: crypto.randomUUID(),
-        actor_user_id: transcriptRow.user_id,
-        target_user_id: transcriptRow.user_id,
-        event_type: "authentication.opaque.login",
-        outcome: "failure",
-        request_path: "/api/opaque/auth/finish",
-        client_ip: clientIp(context),
-      }).catch(() => {});
-      return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
-    }
-    const challenge = await getStepUpChallenge(context.env, session.token);
-    stepUpAnnotation = { methods, expiresAt: challenge.expiresAt, reasons: challenge.reasons };
-  }
-
-  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, !rememberMe);
-  await insertAuditEvent(context.env, {
-    id: crypto.randomUUID(),
-    actor_user_id: transcriptRow.user_id,
-    target_user_id: transcriptRow.user_id,
-    event_type: "authentication.opaque.login",
-    outcome: "success",
-    request_path: "/api/opaque/auth/finish",
-    client_ip: clientIp(context),
-    event_context: { rememberMe },
+  const response = await issueLogin(context, {
+    userId: transcriptRow.user_id,
+    method: "password",
+    authenticator,
+    gate,
+    rememberMe: value.rememberMe,
+    requestPath: "/api/opaque/auth/finish",
+    eventType: "authentication.opaque.login",
+    unavailable: () => opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503),
   });
-  await recordLogin(context.env, context.req.raw, transcriptRow.user_id, "password", session.token, gate.visitorDigest);
-  await recordReputationOutcome(context.env, policyIp, transcriptRow.user_id, true).catch(() => undefined);
-  await resetBudget(context.env, accountFailureKey(transcriptRow.user_id));
-  const headers = new Headers({
-    "Cache-Control": "no-store",
-    "Content-Type": "application/json",
-  });
-  for (const cookie of cookies.getSetCookie()) headers.append("Set-Cookie", cookie);
-  const responseBody: Record<string, unknown> = { token: session.token };
-  if (stepUpAnnotation) {
-    responseBody.stepUpChallenge = { required: true, ...stepUpAnnotation, ui: await stepUpUiFor(context.env, transcriptRow.user_id, stepUpAnnotation.methods, stepUpAnnotation.reasons) };
-  }
-  return new Response(JSON.stringify(responseBody), { status: 200, headers });
+  // For the address the tries were counted under, never the one this request names.
+  if (response.ok) await resetBudget(context.env, await passwordTryKey(context.env, transcriptRow.client_identity));
+  return response;
 });

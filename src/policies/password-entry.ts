@@ -19,6 +19,8 @@ export class PasswordPolicyViolation extends Error {
   }
 }
 
+export type LoginMethod = "password" | "passkey" | "email" | "sms";
+
 export interface PasswordEntryRuntime {
   clientIp?: string | null;
   context?: Record<string, unknown>;
@@ -26,9 +28,9 @@ export interface PasswordEntryRuntime {
   geo?: PolicyEvaluationContext["geo"];
   /**
    * The credential that proved the login. The unusable-password check only
-   * applies to password proofs: a passkey sign-in never presents the password.
+   * applies to password proofs: a passkey or a code never presents the password.
    */
-  method?: "password" | "passkey";
+  method?: LoginMethod;
 }
 
 /** The edge-derived position Cloudflare attaches to the request, for geoip policies. */
@@ -59,7 +61,7 @@ export function policyClientIp(request: Request | Headers | undefined): string |
 export function loginRuntimeFromRequest(
   request: Request,
   requestPath: string,
-  method: "password" | "passkey",
+  method: LoginMethod,
 ): PasswordEntryRuntime {
   return {
     clientIp: policyClientIp(request),
@@ -115,7 +117,7 @@ export async function evaluateLoginSurface(
   userId: string,
   runtime: PasswordEntryRuntime = {},
 ): Promise<{ passing: boolean; messages: string[] }> {
-  const meta = userId && runtime.method !== "passkey" ? await getPasswordMeta(env, userId) : null;
+  const meta = userId && (runtime.method ?? "password") === "password" ? await getPasswordMeta(env, userId) : null;
   if (meta?.unusable) {
     return { passing: false, messages: ["the password is unusable; set a new one before signing in"] };
   }

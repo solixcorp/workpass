@@ -71,12 +71,12 @@ async function evaluateStepUpGate(env: Env, session: ActingSession): Promise<Ste
     const challenge = await getStepUpChallenge(env, sessionToken);
     if (challenge.state === "satisfied") return { action: "allow" };
     if (challenge.state === "pending" || challenge.state === "expired") {
-      return { action: "challenge", methods: await usableSecondFactors(env, session.user.id) };
+      return { action: "challenge", methods: await usableSecondFactors(env, session.user.id, sessionToken) };
     }
   }
   // No requirement bound to this session: challenge only when the account can
   // actually complete the second factor.
-  const methods = await usableSecondFactors(env, session.user.id);
+  const methods = await usableSecondFactors(env, session.user.id, sessionToken);
   if (methods.length === 0) return { action: "deny", methods: [] };
   return { action: "challenge", methods };
 }
@@ -183,6 +183,16 @@ export async function handleFingerprintRiskAuthorization(input: {
   }
 }
 
+/** How long an authenticator code goes on answering for the device it was typed on. */
+const AUTHENTICATOR_ANSWER_MS = 24 * 60 * 60 * 1000;
+
+async function answeredWithAuthenticator(env: Env, session: ActingSession): Promise<boolean> {
+  const token = actingSessionToken(session);
+  const proof = token ? await getSessionMfaProof(env, token).catch(() => null) : null;
+  return proof !== null && proof.userId === session.user.id && proof.methods.includes("totp")
+    && Date.now() - Date.parse(proof.verifiedAt) < AUTHENTICATOR_ANSWER_MS;
+}
+
 async function handleFingerprintRiskAuthorizationEnabled(
   input: { request: Request; env: Env; auth: AuthInstance },
 ): Promise<Response | null> {
@@ -196,6 +206,9 @@ async function handleFingerprintRiskAuthorizationEnabled(
   }
   if (!session) return null;
 
+  // The authenticator app answered for this device at sign-in, together with the password, so a verdict
+  // about the device is written down here but no longer stops the sign-in it already let through.
+  const answered = await answeredWithAuthenticator(input.env, session);
   const url = new URL(input.request.url);
   const eventId = url.searchParams.get("fingerprint_event_id");
   if (!eventId) {
@@ -223,7 +236,7 @@ async function handleFingerprintRiskAuthorizationEnabled(
       input.env,
       session.user.id,
       eventId,
-      "deny",
+      answered ? "observe" : "deny",
       [verification.error ?? "lookup_rate_limited"],
       url.pathname,
       appSubject,
@@ -231,6 +244,7 @@ async function handleFingerprintRiskAuthorizationEnabled(
     if (!recorded) {
       return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
     }
+    if (answered) return null;
     return Response.json({ error: "Additional device verification is required" }, { status: 403 });
   }
 
@@ -245,7 +259,7 @@ async function handleFingerprintRiskAuthorizationEnabled(
       input.env,
       session.user.id,
       eventId,
-      "deny",
+      answered ? "observe" : "deny",
       ["replayed_event"],
       url.pathname,
       appSubject,
@@ -253,6 +267,7 @@ async function handleFingerprintRiskAuthorizationEnabled(
     if (!recorded) {
       return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
     }
+    if (answered) return null;
     return Response.json({ error: "Additional device verification is required" }, { status: 403 });
   }
 
@@ -261,7 +276,7 @@ async function handleFingerprintRiskAuthorizationEnabled(
     userId: session.user.id,
     event: verification.event,
   });
-  const effectiveAction = risk.action;
+  const effectiveAction = answered && risk.action !== "allow" ? "observe" : risk.action;
   const recorded = await writeRiskDecision(
     input.env,
     session.user.id,
@@ -274,7 +289,7 @@ async function handleFingerprintRiskAuthorizationEnabled(
   if (!recorded) {
     return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
   }
-  if (effectiveAction !== "allow") {
+  if (effectiveAction !== "allow" && effectiveAction !== "observe") {
     if (effectiveAction === "deny") {
       return Response.json({ error: "Authentication could not be completed" }, { status: 403 });
     }

@@ -17,6 +17,8 @@
  *    with a step-up challenge when the account has an enrollable second
  *    factor (src/security/step-up.ts). Without one, a device that is merely
  *    new (isNewDeviceOnly) still signs in; any stronger reason is denied.
+ *    Whoever has an authenticator app is not denied: the password and a code
+ *    from the app, given together, get past every verdict about the device.
  *
  * Decisions are recorded through the shared risk-decision writer so the
  * OPAQUE surface audits exactly like the other login flows.
@@ -37,7 +39,8 @@ import {
 } from "../security/fingerprint";
 import { writeRiskDecision } from "../security/risk-auth-middleware";
 import { usableSecondFactors } from "../security/step-up";
-import { evaluateLoginSurface, loginRuntimeFromRequest } from "../policies/password-entry";
+import { hasAuthenticator } from "../mfa/authenticator-code";
+import { evaluateLoginSurface, loginRuntimeFromRequest, type LoginMethod } from "../policies/password-entry";
 
 export interface OpaqueLoginGateInput {
   /** The acting user, when the login identified one. */
@@ -47,11 +50,16 @@ export interface OpaqueLoginGateInput {
   /** The finish request, for lookup budgets and origin checks. */
   request: Request;
   contextPath: string;
+  /** What proved the person; the password unless said otherwise. */
+  method?: LoginMethod;
+  /** An authenticator code was right as well. It answers for the device, not for the account or the policies. */
+  authenticator?: boolean;
 }
 
 export type OpaqueLoginDecision = {
   allowed: boolean;
-  action: "allow" | "step_up" | "deny";
+  /** `authenticator`: refused on the password alone, and the account has an app to answer with. */
+  action: "allow" | "step_up" | "deny" | "authenticator";
   reasons: string[];
   visitorDigest?: string | null;
 };
@@ -88,7 +96,7 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
     const surface = await evaluateLoginSurface(
       env,
       input.userId,
-      loginRuntimeFromRequest(input.request, input.contextPath, "password"),
+      loginRuntimeFromRequest(input.request, input.contextPath, input.method ?? "password"),
     ).catch(() => ({ passing: false, messages: [] as string[] }));
     if (!surface.passing) return { allowed: false, action: "deny", reasons: ["login_policy"] };
   }
@@ -98,6 +106,13 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   const blocks = fingerprintBlocksSignIn(env);
   const pass = (list: string[], visitorDigest?: string | null): OpaqueLoginDecision =>
     ({ allowed: true, action: "allow", reasons: list, ...(visitorDigest !== undefined ? { visitorDigest } : {}) });
+
+  // A device that is refused on the password alone gets in with the authenticator app beside it.
+  const refuse = async (list: string[], visitorDigest?: string | null): Promise<OpaqueLoginDecision> => {
+    if (input.authenticator) return pass(list, visitorDigest);
+    const app = input.userId !== null && (input.method ?? "password") === "password" && await hasAuthenticator(env, input.userId);
+    return { allowed: false, action: app ? "authenticator" : "deny", reasons: list };
+  };
 
   // 3. Device risk: the shared login pipeline.
   let withinBudget = false;
@@ -115,7 +130,7 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   if (!verified.event) {
     reasons.push(verified.error ?? "invalid_event");
     await recordDecision(env, null, input.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
-    return blocks ? { allowed: false, action: "deny", reasons } : pass(reasons);
+    return blocks ? await refuse(reasons) : pass(reasons);
   }
 
   const event = verified.event;
@@ -133,7 +148,7 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   if (!claimed) {
     reasons.push("replayed_event");
     await recordDecision(env, null, event.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
-    return blocks ? { allowed: false, action: "deny", reasons } : pass(reasons);
+    return blocks ? await refuse(reasons) : pass(reasons);
   }
 
   let risk: FingerprintRisk | null = null;
@@ -145,7 +160,7 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
   if (!risk) {
     reasons.push("risk_evaluation_unavailable");
     await recordDecision(env, input.userId, event.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
-    return blocks ? { allowed: false, action: "deny", reasons } : pass(reasons);
+    return blocks ? await refuse(reasons) : pass(reasons);
   }
 
   try {
@@ -165,11 +180,12 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
 
   if (risk.action !== "allow" || reasons.includes("observation_unavailable")) {
     if (risk.action === "deny" || !input.userId) {
-      return { allowed: false, action: "deny", reasons: [...risk.reasons, ...reasons] };
+      return await refuse([...risk.reasons, ...reasons], risk.visitorDigest);
     }
     // Step-up with the challenge flow: the session issues and SSO issuance
     // stays withheld until a second factor is verified, when the account can
     // complete one. Without any factor this stays fail closed (denied).
+    if (input.authenticator) return pass([...risk.reasons, ...reasons], risk.visitorDigest);
     return await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons]);
   }
   return {

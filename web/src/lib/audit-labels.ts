@@ -1,6 +1,8 @@
 /** A readable title for an audit event type; unknown types are shown as they are. */
 const EXACT: Record<string, string> = {
   'authentication.opaque.login': '비밀번호로 로그인',
+  'authentication.code.requested': '로그인 코드 요청',
+  'authentication.code.login': '코드로 로그인',
   'authentication.workpass.login': '포털 로그인',
   'authentication.passkey.success_or_failure': '패스키로 로그인',
   'authentication.username.success_or_failure': '아이디로 로그인',
@@ -197,7 +199,7 @@ const EXACT: Record<string, string> = {
   'wsfed.relying_party.enable': 'WS-Fed 신뢰 당사자 켜기',
   'wsfed.relying_party.update': 'WS-Fed 신뢰 당사자 수정',
   'wsfed.token.issue': 'WS-Fed 토큰 발급',
-  'authentication.opaque.throttled': '로그인 실패가 많아 잠시 막음',
+  'authentication.opaque.throttled': '비밀번호 시도가 많아 인증 앱 코드도 요구',
   'authentication.device_flow.rate_limited': '기기 로그인 요청이 많아 막음',
   'authentication.device_flow.client_auth_failed': '기기 로그인: 클라이언트 인증 실패',
   'authentication.ciba.rate_limited': '백채널 로그인 요청이 많아 막음',

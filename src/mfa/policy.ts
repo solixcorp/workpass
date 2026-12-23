@@ -41,6 +41,8 @@ function isAdminRole(role: unknown): boolean {
   return typeof role === "string" && role.split(",").includes("admin");
 }
 
+export const isAdministrator = (user: { role?: unknown }): boolean => isAdminRole(user.role);
+
 /** Must this account use a second factor under the current policy? */
 export function userMustUseMfa(env: Env, user: { role?: unknown }): boolean {
   const { require } = mfaPolicy(env);

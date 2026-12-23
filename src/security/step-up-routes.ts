@@ -130,7 +130,7 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
     if (!policy?.requireMfa || !policy.mfaMethods?.length) return context.json({ required: false, state: "none" });
     const satisfied = await (await import("../mfa/second-factor")).sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
     if (satisfied) return context.json({ required: false, state: "satisfied" });
-    return (await import("./step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods);
+    return (await import("./step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
   }
   const token = sessionTokenFromRequest(context.req.raw) ??
     (typeof (session.session as { token?: unknown } | undefined)?.token === "string"
@@ -144,7 +144,7 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
     const proven = await getSessionMfaProof(context.env, token).catch(() => null);
     // Required by policy, or a factor the person enrolled themselves.
     if (!proven && (await loginRequiresSecondFactor(context.env, user.id))) {
-      const available = await usableSecondFactors(context.env, user.id);
+      const available = await usableSecondFactors(context.env, user.id, token);
       if (available.length > 0 && await openStepUpChallenge({
         env: context.env, sessionToken: token, userId: user.id, reasons: ["mfa_required"], requestPath: REQUEST_PATH,
       }).catch(() => false)) {
@@ -163,7 +163,7 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
       satisfiedMethod: challenge.satisfiedMethod,
     });
   }
-  const methods = await usableSecondFactors(context.env, session.user.id);
+  const methods = await usableSecondFactors(context.env, session.user.id, token);
   return context.json({
     required: true,
     state: challenge.state,

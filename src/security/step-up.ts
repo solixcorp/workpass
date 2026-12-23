@@ -187,6 +187,15 @@ export async function satisfyPendingStepUpChallenges(env: Env, userId: string, s
   return result.meta.changes;
 }
 
+/** What opened a session stays true of the one that replaces it. */
+async function transferFirstFactor(env: Env, userId: string, predecessor: string, successor: string): Promise<void> {
+  const { sessionOpenedByCode } = await import("../mfa/second-factor");
+  if (!await sessionOpenedByCode(env, predecessor)) return;
+  await env.DB.prepare(`INSERT INTO session_first_factors (session_token, user_id, method, created_at)
+    SELECT ?, user_id, method, created_at FROM session_first_factors WHERE session_token = ? AND user_id = ?
+    ON CONFLICT(session_token) DO NOTHING`).bind(successor, predecessor, userId).run();
+}
+
 /** Called only at the verified, authenticated rotation boundary, never for ordinary sign-ins. */
 export async function transferVerifiedStepUpChallenge(env: Env, userId: string, predecessor: string, successor: string): Promise<void> {
   if (!userId || !predecessor || !successor || predecessor === successor) return;
@@ -204,6 +213,7 @@ export async function transferVerifiedStepUpChallenge(env: Env, userId: string, 
       WHERE session_token = ? AND user_id = ? AND satisfied_at IS NULL AND challenge_expires_at > ?`)
       .bind(now, predecessor, userId, now),
   ]);
+  await transferFirstFactor(env, userId, predecessor, successor);
   if (results[0]?.meta.changes) {
     const digest = async (token: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))))
       .map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -233,8 +243,11 @@ export async function cleanupStepUpChallenges(env: Env, now: Date): Promise<void
   ]);
 }
 
-/** Risk challenges exclude passkeys: the sign-in being assessed may itself be a passkey. */
-export async function usableSecondFactors(env: Env, userId: string): Promise<string[]> {
+/**
+ * Risk challenges exclude passkeys: the sign-in being assessed may itself be a passkey.
+ * With the acting session, one that a code opened is not offered another code.
+ */
+export async function usableSecondFactors(env: Env, userId: string, sessionToken?: string | null): Promise<string[]> {
   const { mfaPolicy } = await import("../mfa/policy");
   const policy = mfaPolicy(env);
   const methods: string[] = [];
@@ -270,11 +283,15 @@ export async function usableSecondFactors(env: Env, userId: string): Promise<str
   } catch {
     // Duo presence check is best-effort.
   }
+  if (sessionToken && methods.includes("otp")) {
+    const { sessionOpenedByCode } = await import("../mfa/second-factor");
+    if (await sessionOpenedByCode(env, sessionToken)) return methods.filter((method) => method !== "otp");
+  }
   return methods;
 }
 
 /** App policy identifiers are deliberately distinct from the legacy UI keys. */
-export async function appMfaChallenge(env: Env, userId: string, requiredMethods: string[]): Promise<Response> {
+export async function appMfaChallenge(env: Env, userId: string, requiredMethods: string[], sessionToken?: unknown): Promise<Response> {
   const { availableAppMfaMethods } = await import("../mfa/app-methods");
   const enabled = new Set((await availableAppMfaMethods(env)).filter((m) => m.enabledGlobally).map((m) => m.id));
   const legacy = await usableSecondFactors(env, userId);
@@ -283,8 +300,10 @@ export async function appMfaChallenge(env: Env, userId: string, requiredMethods:
   const user = await env.DB.prepare('SELECT email, "phoneNumber" AS phone, "phoneNumberVerified" AS verified FROM "user" WHERE id = ?')
     .bind(userId).first<{ email: string | null; phone: string | null; verified: number | boolean | null }>().catch(() => null);
   // The person chooses the channel, and the proof records the one the code came by.
-  if (user?.email) usable.add("email");
-  if (user?.phone && user.verified) usable.add("sms");
+  const { sessionOpenedByCode } = await import("../mfa/second-factor");
+  const byCode = typeof sessionToken === "string" && await sessionOpenedByCode(env, sessionToken);
+  if (user?.email && !byCode) usable.add("email");
+  if (user?.phone && user.verified && !byCode) usable.add("sms");
   if (requiredMethods.includes("passkey") && enabled.has("passkey")) {
     const passkey = await env.DB.prepare('SELECT id FROM "passkey" WHERE "userId" = ? LIMIT 1')
       .bind(userId).first<{ id: string }>().catch(() => null);

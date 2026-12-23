@@ -12,6 +12,7 @@ import { transactionEmailAvailable } from "../mail/send";
 import { consumeBudget } from "../security/rate-budget";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { smsAvailable } from "../sms/provider";
+import { sessionOpenedByCode } from "./second-factor";
 
 export type OtpChannel = "sms" | "email";
 
@@ -29,7 +30,7 @@ async function destinations(env: Env, userId: string): Promise<Destinations> {
   return { sms: row?.phone && row.verified ? row.phone : null, email: row?.email || null };
 }
 
-const deliverable = (env: Env, channel: OtpChannel) =>
+export const deliverable = (env: Env, channel: OtpChannel) =>
   channel === "sms" ? smsAvailable(env) : Boolean(env.MFA_OTP_EMAIL_WEBHOOK_URL) || transactionEmailAvailable(env);
 
 /** The channels to offer. The email address stays offered even while mail is not set up: asking for a code then says so. */
@@ -40,10 +41,13 @@ export async function otpChannels(env: Env, userId: string): Promise<OtpChannel[
 }
 
 /** The channel a code may go to now, or the answer that refuses it. */
-export async function confirmOtpDestination(env: Env, userId: string, body: unknown): Promise<OtpChannel | Response> {
+export async function confirmOtpDestination(env: Env, userId: string, body: unknown, sessionToken?: string): Promise<OtpChannel | Response> {
   const { channel, confirm } = (body ?? {}) as { channel?: unknown; confirm?: unknown };
   if ((channel !== "sms" && channel !== "email") || typeof confirm !== "string" || confirm.length > 320) {
     return Response.json({ error: "코드를 받을 곳을 먼저 확인해 주세요.", code: "destination_required" }, { status: 400 });
+  }
+  if (sessionToken && await sessionOpenedByCode(env, sessionToken)) {
+    return Response.json({ error: "코드로 로그인했으니 다른 방법으로 확인해 주세요.", code: "same_factor" }, { status: 403 });
   }
   // Counted before comparing: four digits must not be found by trying.
   const budget = await consumeBudget(env, `otp_destination:${userId}`, CONFIRMS_PER_HOUR, HOUR_MS);

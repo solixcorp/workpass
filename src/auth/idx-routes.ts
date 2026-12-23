@@ -5,6 +5,8 @@
  *   POST /idp/idx/introspect             -> stateHandle + identify remediation
  *   POST /idp/idx/identify               -> stateHandle + authenticator remediation
  *   POST /idp/idx/challenge              -> stateHandle + challenge for one authenticator
+ *   POST /idp/idx/code/send              -> sends a sign-in code; stateHandle + the step that takes it
+ *   POST /idp/idx/code/verify            -> the session (the step-up challenge when a second factor is owed)
  *   POST /idp/idx/cancel                 -> restart
  *
  * Every response is a state machine step: `remediation` names what the client
@@ -22,6 +24,8 @@
  * identifier, and `password` is offered to everyone because the OPAQUE
  * handshake already answers identically for known and unknown accounts.
  * The password step itself is OPAQUE (/api/opaque/*); it never travels here.
+ * Codes by email or text message appear only when an administrator turned them
+ * on (login-codes.ts). `challenge` never sends one: clients repeat that request.
  */
 
 import { evaluateLocation, loadLocationPolicy } from "../security/location-policy";
@@ -33,7 +37,14 @@ import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { fingerprintMode } from "../security/fingerprint";
 import { keepSignedInAllowed } from "./login-session";
-import { secondsToNextMinute } from "./opaque-routes";
+import { afterAnswer, secondsToNextMinute } from "./opaque-routes";
+import { deliverLoginCode, loginCodeBudget, loginCodeChannels, redeemLoginCode } from "./login-codes";
+import { evaluateOpaqueLoginGate } from "./opaque-login";
+import { issueLogin } from "./issue-login";
+import { authenticatorAllowed } from "../mfa/authenticator-code";
+import type { OtpChannel } from "../mfa/otp-destination";
+import { policyClientIp } from "../policies/password-entry";
+import { recordReputationOutcome } from "../policies/reputation";
 import { WORKPASS_CLIENT_NAME, WORKPASS_SCOPES, WORKPASS_SLUG, workpassClientId } from "./workpass";
 import { passkeyAllowed } from "../mfa/policy";
 import { organizationName } from "../settings/registry";
@@ -52,14 +63,16 @@ const MAX_IDENTIFIER_LENGTH = 256;
 const ION = "application/ion+json; version=1.0.0";
 const ACCEPTS = "application/json; version=1.0.0";
 
-type AuthenticatorKey = "password" | "webauthn";
+type AuthenticatorKey = "password" | "webauthn" | "sms" | "email";
+
+type MethodIcon = "password" | "passkey" | "sms" | "email";
 
 interface AuthenticatorDefinition {
   key: AuthenticatorKey;
-  type: "password" | "security_key";
+  type: "password" | "security_key" | "phone" | "email";
   displayName: string;
   description?: string;
-  icon: "password" | "passkey";
+  icon: MethodIcon;
   id: string;
   methodType: string;
 }
@@ -67,7 +80,12 @@ interface AuthenticatorDefinition {
 const CATALOG: Record<AuthenticatorKey, AuthenticatorDefinition> = {
   password: { key: "password", type: "password", displayName: "비밀번호", description: "계정 비밀번호 입력", icon: "password", id: "autPasswordWorkPass0001", methodType: "password" },
   webauthn: { key: "webauthn", type: "security_key", displayName: "패스키", description: "기기 잠금 또는 보안 키 사용", icon: "passkey", id: "autWebauthnWorkPass0002", methodType: "webauthn" },
+  sms: { key: "sms", type: "phone", displayName: "문자로 코드 받기", description: "등록된 휴대폰으로 코드를 보내요", icon: "sms", id: "autSmsWorkPass0003", methodType: "sms" },
+  email: { key: "email", type: "email", displayName: "이메일로 코드 받기", description: "이 이메일로 코드를 보내요", icon: "email", id: "autEmailWorkPass0004", methodType: "email" },
 };
+
+/** The password step that also takes a code from the authenticator app. Never listed: the client asks for it when the server wants both. */
+const PASSWORD_AND_APP_ID = "autPasswordAppWorkPass0005";
 
 /**
  * Copy for outcomes that resolve on other endpoints (OPAQUE, WebAuthn).
@@ -77,6 +95,9 @@ const CATALOG: Record<AuthenticatorKey, AuthenticatorDefinition> = {
  */
 const OUTCOME_MESSAGES = {
   invalid_credentials: "로그인 정보가 맞지 않아요. 이메일과 비밀번호를 다시 확인해 주세요.",
+  invalid_pair: "비밀번호나 인증 앱 코드가 맞지 않아요. 둘 다 다시 입력해 주세요.",
+  code_sent_again: "새 코드를 요청했어요. 마지막에 받은 코드를 입력하세요.",
+  code_invalid: "코드가 맞지 않거나 시간이 지났어요. 다시 입력하거나 새 코드를 받아 주세요.",
   passkey_failed: "패스키 확인이 취소됐거나 실패했어요.",
   rate_limited: "시도가 너무 많아요. 잠시 후 다시 시도하세요.",
   denied: "이 계정으로는 로그인할 수 없어요. 관리자에게 문의하세요.",
@@ -102,6 +123,8 @@ interface StatePayload {
   v: 1;
   exp: number;
   identifier?: string;
+  /** A code that was asked for, whether or not one went out. */
+  code?: { id: string; channel: OtpChannel; last4?: string };
 }
 
 const encoder = new TextEncoder();
@@ -173,24 +196,30 @@ async function policyAuthenticators(env: Env): Promise<AuthenticatorKey[]> {
     .map((method) => POLICY_METHOD_TO_KEY[method.trim()])
     .filter((key): key is AuthenticatorKey => key !== undefined);
   const unique = [...new Set(configured)].filter((key) => key !== "webauthn" || passkeyAllowed(env));
-  return unique.length > 0 ? unique : ["password"];
+  const methods = unique.length > 0 ? unique : (["password"] as AuthenticatorKey[]);
+  // A code replaces the password, so it is no way around a policy that stopped accepting one.
+  return methods.includes("password") ? [...methods, ...loginCodeChannels(env)] : methods;
 }
 
 async function authenticatorsFor(env: Env, identifier: string): Promise<AuthenticatorKey[]> {
   const allowed = await policyAuthenticators(env);
-  const user = await env.DB.prepare('SELECT id FROM "user" WHERE lower(email) = ? LIMIT 1')
-    .bind(identifier).first<{ id: string }>().catch(() => null);
+  const user = await env.DB.prepare('SELECT id, "phoneNumber" IS NOT NULL AND "phoneNumberVerified" = 1 AS phone FROM "user" WHERE lower(email) = ? LIMIT 1')
+    .bind(identifier).first<{ id: string; phone: number }>().catch(() => null);
 
   let hasPasskey: boolean;
+  let hasPhone: boolean;
   if (user) {
     const passkeys = await env.DB.prepare('SELECT COUNT(*) AS count FROM "passkey" WHERE userId = ?')
       .bind(user.id).first<{ count: number }>().catch(() => null);
     hasPasskey = (passkeys?.count ?? 0) > 0;
+    hasPhone = Boolean(user.phone);
   } else {
-    hasPasskey = ((await hmac(env, `idx-fake:${identifier}`))[0]! & 1) === 1;
+    const fake = await hmac(env, `idx-fake:${identifier}`);
+    hasPasskey = (fake[0]! & 1) === 1;
+    hasPhone = (fake[1]! & 1) === 1;
   }
 
-  const result = allowed.filter((key) => key === "password" || hasPasskey);
+  const result = allowed.filter((key) => key === "webauthn" ? hasPasskey : key === "sms" ? hasPhone : true);
   return result.length > 0 ? result : [allowed[0]!];
 }
 
@@ -245,20 +274,28 @@ async function authorizationRequest(env: Env, oauthQuery: unknown): Promise<Reco
  * protocol step the primary button performs; the client only implements the
  * protocols themselves (OPAQUE, WebAuthn) and posts to the hrefs given here.
  */
-type UiAction = "identify" | "select-authenticator" | "opaque-password" | "passkey" | "share-location" | "request-link";
+type UiAction = "identify" | "select-authenticator" | "send-code" | "verify-code" | "opaque-password" | "passkey" | "share-location" | "request-link";
 
 interface RemediationUi {
   title: string;
   description?: string;
-  badge?: "password" | "passkey";
-  fields: Array<{ name: string; kind: "email" | "password"; label: string; autocomplete: string; required: boolean }>;
-  options: Array<{ id: string; label: string; description?: string; icon: "password" | "passkey" }>;
+  badge?: MethodIcon;
+  fields: Array<{
+    name: string;
+    /** code: six digits; last4: the last four digits of a phone number. */
+    kind: "email" | "password" | "code" | "last4";
+    label: string;
+    hint?: string;
+    autocomplete: string;
+    required: boolean;
+  }>;
+  options: Array<{ id: string; label: string; description?: string; icon: MethodIcon }>;
   submit?: { label: string };
   action: UiAction;
   alternatives: Array<{
     label: string;
     icon?: "passkey";
-    action: "passkey" | "switch-method" | "cancel" | "skip-location" | "request-link";
+    action: "passkey" | "switch-method" | "resend-code" | "cancel" | "skip-location" | "request-link";
     placement: "before" | "after";
     variant: "outline" | "link";
   }>;
@@ -377,6 +414,7 @@ function challengeRemediation(
   definition: AuthenticatorDefinition,
   identifier: string,
   canSwitch: boolean,
+  withApp = false,
 ) {
   const switchAlternative = canSwitch
     ? [{ label: "다른 방법으로 확인", action: "switch-method" as const, placement: "after" as const, variant: "link" as const }]
@@ -407,6 +445,28 @@ function challengeRemediation(
       }),
     };
   }
+  if (definition.key === "sms" || definition.key === "email") {
+    const sms = definition.key === "sms";
+    return {
+      ...common,
+      href: `${origin}/idp/idx/code/send`,
+      value: [
+        formField("channel", { value: definition.key, visible: false, mutable: false }),
+        ...(sms ? [formField("last4", { label: "휴대폰 번호 뒷자리 4자리", required: true })] : []),
+        stateHandleField(handle),
+      ],
+      ui: ui({
+        title: definition.displayName,
+        // Read after "<app>에 로그인하려면", as every later step is.
+        description: sms ? "등록된 휴대폰 번호의 뒷자리를 먼저 입력하세요" : "위의 이메일로 받은 6자리 코드가 필요해요",
+        badge: definition.icon,
+        action: "send-code",
+        fields: sms ? [{ name: "last4", kind: "last4", label: "휴대폰 번호 뒷자리 4자리", autocomplete: "off", required: true }] : [],
+        submit: { label: "코드 보내기" },
+        alternatives: [...switchAlternative, CANCEL_ALTERNATIVE],
+      }),
+    };
+  }
   // The password is never sent: the client runs the OPAQUE exchange against
   // this endpoint, which carries protocol messages only.
   return {
@@ -419,11 +479,18 @@ function challengeRemediation(
       stateHandleField(handle),
     ],
     ui: ui({
-      title: "비밀번호 입력",
-      description: "계정 비밀번호를 입력하세요",
+      title: withApp ? "비밀번호와 인증 앱 확인" : "비밀번호 입력",
+      // The same for every address, so it speaks of an app the person may not have.
+      description: withApp ? "안전을 위해 비밀번호와 인증 앱 코드를 함께 입력하세요" : "계정 비밀번호를 입력하세요",
       badge: "password",
       action: "opaque-password",
-      fields: [{ name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true }],
+      fields: [
+        { name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true },
+        ...(withApp ? [{
+          name: "authenticatorCode", kind: "code" as const, label: "인증 앱의 6자리 코드", autocomplete: "one-time-code", required: true,
+          hint: "인증 앱을 쓰지 않으면 다른 방법으로 로그인하거나 15분 뒤에 다시 시도하세요.",
+        }] : []),
+      ],
       submit: { label: "확인" },
       alternatives: [
         ...switchAlternative,
@@ -440,7 +507,7 @@ async function authenticatorResponse(
   expiresAt: string,
   identifier: string,
   keys: AuthenticatorKey[],
-  options: { selected?: AuthenticatorKey; forceSelect?: boolean; request?: Record<string, string> | null } = {},
+  options: { selected?: AuthenticatorKey; withApp?: boolean; forceSelect?: boolean; request?: Record<string, string> | null } = {},
 ) {
   const origin = new URL(env.AUTH_BASE_URL).origin;
   const definitions = keys.map((key) => CATALOG[key]);
@@ -494,7 +561,7 @@ async function authenticatorResponse(
   };
 
   const remediation = currentIndex >= 0
-    ? [challengeRemediation(origin, handle, definitions[currentIndex]!, identifier, definitions.length > 1)]
+    ? [challengeRemediation(origin, handle, definitions[currentIndex]!, identifier, definitions.length > 1, options.withApp)]
     : [selectRemediation];
 
   return {
@@ -613,12 +680,140 @@ idxRoutes.post("/idp/idx/challenge", async (context) => {
   if (chosen === undefined) {
     return context.json(await authenticatorResponse(context.env, next.handle, next.expiresAt, state.identifier, keys, { forceSelect: true }));
   }
-  const selected = keys.find((key) => CATALOG[key].id === chosen);
+  const withApp = chosen === PASSWORD_AND_APP_ID && authenticatorAllowed(context.env);
+  const selected = keys.find((key) => CATALOG[key].id === chosen || (withApp && key === "password"));
   if (!selected) {
     const failure = errorBody("사용할 수 없는 로그인 방법입니다.", 400);
     return context.json(failure.body, failure.status);
   }
-  return context.json(await authenticatorResponse(context.env, next.handle, next.expiresAt, state.identifier, keys, { selected }));
+  return context.json(await authenticatorResponse(context.env, next.handle, next.expiresAt, state.identifier, keys, { selected, withApp }));
+});
+
+/** The step that takes a code. It says the same whether or not one is on its way. */
+async function codeResponse(env: Env, identifier: string, code: NonNullable<StatePayload["code"]>) {
+  const { handle, expiresAt } = await sealState(env, { identifier, code });
+  const origin = new URL(env.AUTH_BASE_URL).origin;
+  const sms = code.channel === "sms";
+  return {
+    ...(await baseEnvelope(env, handle, expiresAt)),
+    remediation: {
+      type: "array",
+      value: [{
+        rel: ["create-form"],
+        name: "challenge-authenticator",
+        href: `${origin}/idp/idx/code/verify`,
+        method: "POST",
+        produces: ION,
+        value: [formField("code", { label: "6자리 코드", required: true }), stateHandleField(handle)],
+        accepts: ACCEPTS,
+        ui: ui({
+          title: "코드 입력",
+          description: sms ? "문자로 받은 6자리 코드를 입력하세요" : "이메일로 받은 6자리 코드를 입력하세요",
+          badge: code.channel,
+          action: "verify-code",
+          fields: [{
+            name: "code", kind: "code", label: "6자리 코드", autocomplete: "one-time-code", required: true,
+            hint: sms ? "번호가 맞으면 문자가 도착해요. 3분 안에 입력하세요." : "이 이메일로 등록된 계정이 있으면 코드가 도착해요. 3분 안에 입력하세요.",
+          }],
+          submit: { label: "확인" },
+          alternatives: [
+            { label: "코드 다시 받기", action: "resend-code", placement: "after", variant: "link" },
+            { label: "다른 방법으로 확인", action: "switch-method", placement: "after", variant: "link" },
+            CANCEL_ALTERNATIVE,
+          ],
+        }),
+      }],
+    },
+    user: { type: "object", value: { identifier } },
+  };
+}
+
+const sameOrigin = (context: Context<{ Bindings: Env }>) => context.req.header("origin") === new URL(context.env.AUTH_BASE_URL).origin;
+
+idxRoutes.post("/idp/idx/code/send", async (context) => {
+  const { env } = context;
+  const refuse = (summary: string, status: 400 | 401 | 429) => {
+    const failure = errorBody(summary, status);
+    return context.json(failure.body, failure.status);
+  };
+  if (!sameOrigin(context)) return context.json({ error: "Invalid origin" }, 403);
+  if (!(await withinRateLimit(context))) return refuse(OUTCOME_MESSAGES.rate_limited, 429);
+  const body = await jsonBody(context);
+  const state = await openState(env, body.stateHandle);
+  if (!state?.identifier) return refuse("세션이 만료되었습니다. 처음부터 다시 시도하세요.", 401);
+  const { identifier } = state;
+  // "Send again" repeats the last request; what was typed for it travels in the sealed state.
+  const channel = body.channel === undefined ? state.code?.channel : body.channel;
+  const last4 = body.channel === undefined ? state.code?.last4 : body.last4;
+  if ((channel !== "sms" && channel !== "email") || !(await policyAuthenticators(env)).includes(channel)) {
+    return refuse("사용할 수 없는 로그인 방법입니다.", 400);
+  }
+  if (channel === "sms" && (typeof last4 !== "string" || !/^\d{4}$/.test(last4))) return refuse("휴대폰 번호 뒷자리 4자리를 입력하세요.", 400);
+  const budget = await loginCodeBudget(env, identifier, clientIp(context));
+  if (!budget) return context.json({ error: OUTCOME_MESSAGES.unavailable }, 503);
+  if (!budget.allowed) {
+    context.header("Retry-After", String(budget.retryAfter));
+    return refuse("코드를 너무 많이 요청했어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.", 429);
+  }
+
+  const code = { id: crypto.randomUUID(), channel, ...(channel === "sms" ? { last4: last4 as string } : {}) } satisfies StatePayload["code"];
+  await afterAnswer(context, deliverLoginCode(env, { ...code, identifier })
+    .catch((error: unknown) => {
+      // The person cannot be told; the log and the administrator can.
+      console.error("Sign-in code was not delivered", error instanceof Error ? error.message : "unknown error");
+      return { userId: null, sent: false };
+    })
+    .then(({ userId, sent }) => insertAuditEvent(env, {
+      id: crypto.randomUUID(), actor_user_id: null, target_user_id: userId, event_type: "authentication.code.requested",
+      outcome: sent ? "success" : "failure", request_path: "/idp/idx/code/send", client_ip: clientIp(context), event_context: { method: channel },
+    })).catch(() => undefined));
+  return context.json(await codeResponse(env, identifier, code));
+});
+
+idxRoutes.post("/idp/idx/code/verify", async (context) => {
+  const { env } = context;
+  const refuse = (summary: string, status: 400 | 401 | 429) => {
+    const failure = errorBody(summary, status);
+    return context.json(failure.body, failure.status);
+  };
+  if (!sameOrigin(context)) return context.json({ error: "Invalid origin" }, 403);
+  if (!(await withinRateLimit(context))) return refuse(OUTCOME_MESSAGES.rate_limited, 429);
+  const body = await jsonBody(context);
+  const state = await openState(env, body.stateHandle);
+  if (!state?.identifier || !state.code) return refuse("세션이 만료되었습니다. 처음부터 다시 시도하세요.", 401);
+  const { channel, id } = state.code;
+  if (!(await policyAuthenticators(env)).includes(channel)) return refuse("사용할 수 없는 로그인 방법입니다.", 400);
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  const result = /^\d{6}$/.test(code)
+    ? await redeemLoginCode(env, { id, identifier: state.identifier, channel, code })
+    : { ok: false, userId: null };
+  if (!result.ok || !result.userId) {
+    await recordReputationOutcome(env, policyClientIp(context.req.raw), result.userId, false).catch(() => undefined);
+    return context.json({ ...errorBody(OUTCOME_MESSAGES.code_invalid, 400).body, code: "code_invalid" }, 400);
+  }
+
+  const { userId } = result;
+  const requestPath = "/idp/idx/code/verify";
+  const eventType = "authentication.code.login";
+  const eventId = (body.fingerprint as { event_id?: unknown } | undefined)?.event_id;
+  const gate = await evaluateOpaqueLoginGate(env, {
+    userId,
+    eventId: typeof eventId === "string" && eventId.length > 0 && eventId.length <= 256 ? eventId : null,
+    request: context.req.raw,
+    contextPath: requestPath,
+    method: channel,
+  });
+  if (!gate.allowed) {
+    await insertAuditEvent(env, {
+      id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId, event_type: eventType,
+      outcome: "failure", request_path: requestPath, client_ip: clientIp(context), event_context: { method: channel },
+    }).catch(() => undefined);
+    return context.json({ error: OUTCOME_MESSAGES.denied, code: "denied" }, 403);
+  }
+  return issueLogin(context, {
+    userId, method: channel, gate, rememberMe: body.rememberMe, requestPath, eventType,
+    unavailable: () => context.json({ error: OUTCOME_MESSAGES.unavailable }, 503),
+  });
 });
 
 idxRoutes.post("/idp/idx/request-link", async (context) => {

@@ -38,6 +38,8 @@ function proofSessionToken(session: MfaCheckedSession): string | null {
 /** Record a proof: THIS session token belongs to THIS user and verified a second factor. */
 export async function recordSessionMfaProof(env: Env, sessionToken: string, userId: string, method?: string): Promise<boolean> {
   if (!sessionToken || sessionToken.length > PROOF_TOKEN_MAX_LENGTH || !userId) return false;
+  // A second code to a mailbox or a phone adds nothing to a sign-in that rests on one.
+  if (!["totp", "hotp", "duo", "passkey"].includes(method ?? "") && method !== undefined && await sessionOpenedByCode(env, sessionToken)) return false;
   try {
     await env.DB.prepare(
       `INSERT INTO session_mfa_proofs (session_token, user_id, verified_at, methods)
@@ -60,6 +62,27 @@ export async function recordSessionMfaProof(env: Env, sessionToken: string, user
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Record that a session was opened by a code sent to a mailbox or a phone, not by a password or a passkey. */
+export async function recordSessionFirstFactor(env: Env, sessionToken: string, userId: string, method: "email" | "sms"): Promise<boolean> {
+  if (!sessionToken || sessionToken.length > PROOF_TOKEN_MAX_LENGTH || !userId) return false;
+  try {
+    const result = await env.DB.prepare("INSERT INTO session_first_factors (session_token, user_id, method, created_at) VALUES (?, ?, ?, ?)")
+      .bind(sessionToken, userId, method, new Date().toISOString()).run();
+    return result.meta.changes === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** Was it? Not being able to tell counts as yes; before the table exists no such session does. */
+export async function sessionOpenedByCode(env: Env, sessionToken: string): Promise<boolean> {
+  try {
+    return (await env.DB.prepare("SELECT 1 AS present FROM session_first_factors WHERE session_token = ?").bind(sessionToken).first()) !== null;
+  } catch (error) {
+    return !/no such table/i.test(error instanceof Error ? error.message : "");
   }
 }
 
