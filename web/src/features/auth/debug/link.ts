@@ -55,6 +55,8 @@ export type DebugPage = {
 /** The one thing the page and the panel share. `server` stays null until the panel has loaded. */
 export const debugLink = {
   server: null as DebugServer | null,
+  /** Takes every request of the page, with the browser's own `fetch` to pass it on. */
+  fetch: null as ((real: typeof fetch, input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | null,
   page: null as DebugPage | null,
   listeners: new Set<() => void>(),
   publish(page: DebugPage | null): void {

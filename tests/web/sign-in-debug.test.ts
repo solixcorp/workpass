@@ -99,6 +99,8 @@ describe("its switch", () => {
     const uses = login.split("\n").filter((line) => /\bdebug[.?]/.test(line) && !line.trimStart().startsWith("return debug.server.signIn"));
     for (const line of uses) if (!line.includes("debug.publish({")) expect(line).toContain("import.meta.env.DEV");
     expect(login).toContain("if (!import.meta.env.DEV || !debug) return\n    debug.publish({");
+    expect(await source("features/auth/debug/early.ts")).toContain("\nif (import.meta.env.DEV && debugOn()) {\n");
+    expect((await source("main.tsx")).match(/^import .*/m)![0]).toBe("import './features/auth/debug/early'");
     expect(await source("main.tsx")).toContain("import.meta.env.DEV && debugOn() ? lazy(() => import('@/features/auth/debug/debug-panel')) : null");
   });
 });

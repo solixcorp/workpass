@@ -1,3 +1,5 @@
+// First: it has to be there before anything that keeps the browser's fetch.
+import './features/auth/debug/early'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { lazy, StrictMode, Suspense } from 'react'

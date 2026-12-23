@@ -46,8 +46,7 @@ export function installDebugServer(): DebugServer {
   )
   kept[ONCE] = debugLink.server = server
 
-  const realFetch = window.fetch.bind(window)
-  window.fetch = async (input, init) => {
+  debugLink.fetch = async (realFetch, input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin)
     if (url.origin !== window.location.origin) return realFetch(input, init)
     const path = url.pathname
