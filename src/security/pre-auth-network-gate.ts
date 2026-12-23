@@ -110,7 +110,8 @@ export async function evaluateAdaptiveMfaExemption(env: Env, input: AdaptiveMfaC
   if (["step_up", "deny", "authenticator"].includes(input.riskAction ?? "") || beyondBenign(input.riskReasons ?? [])) return none;
   if ((input.request as unknown as { cf?: { country?: unknown } }).cf?.country === "T1") return none;
   if (env.MFA_EXEMPT_CORPORATE_NETWORK !== "off" &&
-    (input.networkTier === "tier0_corporate" || (await matchCorporateNetwork(env, { request: input.request })).matched)) {
+    // Where a device event was read it has to say the same.
+    (input.networkTier == null || input.networkTier === "tier0_corporate") && (await matchCorporateNetwork(env, { request: input.request })).matched) {
     return { exempt: true, reason: "corporate_network" };
   }
   if (env.MFA_EXEMPT_TRUSTED_DEVICE !== "off" && input.trustedDeviceId &&

@@ -54,12 +54,13 @@ describe("network tiers at interactive authentication and issuance", () => {
     return id;
   }
 
-  async function login(email: string, network: Network) {
+  /** `seen`: where the device check saw the browser, when that is not where the request comes from. */
+  async function login(email: string, network: Network, seen = network) {
     const client = new OpaqueClient(config, ScryptMemHardFn);
     const ke1 = await client.authInit(PASSWORD);
     if (ke1 instanceof Error) throw ke1;
     const start = await call("/api/opaque/auth/start", { network, body: { username: email,
-      ke1: wire(ke1.serialize()), fingerprint: { event_id: event(network) } } });
+      ke1: wire(ke1.serialize()), fingerprint: { event_id: event(seen) } } });
     expect(start.status).toBe(200);
     const result = await start.json() as { ke2: string; serverIdentity: string; credentialIdentifier: string; transcriptId: string };
     const done = await client.authFinish(KE2.deserialize(config, unwire(result.ke2)), result.serverIdentity, result.credentialIdentifier);
@@ -173,6 +174,24 @@ describe("network tiers at interactive authentication and issuance", () => {
 
   test.each([{ ip: office, datacenter: true }, { ip: isp, asn: 64512 }])("corporate CIDR or ASN exempts only baseline MFA %#", async net => {
     await assertBaselineOnly(net, "corporate_network");
+  });
+
+  describe.each(["true", "false"])("one address in the office and the other not (blocking: %s)", blocking => {
+    beforeEach(() => { env.FINGERPRINT_BLOCK_SIGN_IN = blocking; });
+    test.each([
+      ["the device check saw the office, the request comes from outside", { ip: isp }, { ip: office }],
+      ["the request comes from the office, the device check saw another address", { ip: office }, { ip: isp }],
+      ["the same by the provider's number", { ip: isp, asn: 4766 }, { ip: "198.51.100.90", asn: 64512 }],
+      ["and the other way round", { ip: isp, asn: 64512 }, { ip: "198.51.100.90", asn: 4766 }],
+    ] as Array<[string, Network, Network]>)("is not the office: %s", async (_, network, seen) => {
+      const signed = await login(employee, network, seen);
+      expect(signed.status).toBe(200);
+      expect(await signed.json()).toMatchObject({ stepUpChallenge: { required: true } });
+      expect(await db.prepare("SELECT 1 FROM session_adaptive_mfa_exemptions LIMIT 1").first()).toBeNull();
+    });
+    test("both in the office are, also at two of its addresses", async () => {
+      expect(await (await login(employee, { ip: office }, { ip: "203.0.113.99" })).json()).not.toHaveProperty("stepUpChallenge");
+    });
   });
 
   test("an office administrator must verify TOTP before admin access", async () => {
