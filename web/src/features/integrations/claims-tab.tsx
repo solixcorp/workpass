@@ -13,6 +13,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { accountsQuery } from '@/lib/accounts'
 import { apiFetch } from '@/lib/api'
 import type { ClaimPolicy, UnpolicedApp } from './types'
 
@@ -160,6 +161,9 @@ export function ClaimsTab() {
 
 function PolicyDialog({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => Promise<unknown> }) {
   const [flags, setFlags] = useState(editing.policy)
+  // What a token says about organizations is a question only where there are some, or where it is on already.
+  const organizations = useQuery(accountsQuery)
+  const kinds = KINDS.filter(({ key }) => !key.startsWith('allowAccount') || editing.policy[key] || organizations.data?.accounts.length)
   const [limited, setLimited] = useState(editing.policy.attributeAllowlist !== null)
   const [allowlist, setAllowlist] = useState((editing.policy.attributeAllowlist ?? []).join('\n'))
   const [failure, setFailure] = useState<string | null>(null)
@@ -192,7 +196,7 @@ function PolicyDialog({ editing, onClose, onSaved }: { editing: Editing; onClose
           <DialogDescription>이 앱에 내보낼 수 있는 정보를 골라요. 서버에서 꺼 둔 종류는 여기서 켜도 나가지 않아요.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
-          {KINDS.map((kind) => (
+          {kinds.map((kind) => (
             <Field key={kind.key} orientation="horizontal">
               <FieldContent>
                 <FieldLabel htmlFor={`claim-${kind.key}`}>{kind.label}</FieldLabel>

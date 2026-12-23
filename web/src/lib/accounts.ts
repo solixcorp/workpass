@@ -1,3 +1,6 @@
+import { queryOptions } from '@tanstack/react-query'
+import { apiFetch } from '@/lib/api'
+
 export type Account = {
   id: string
   name: string
@@ -24,3 +27,16 @@ export const ORGANIZATION_KIND_LABELS: Record<Account['kind'], string> = {
   internal: '내부 조직',
   external: '외부 조직',
 }
+
+/** The organizations the signed-in person belongs to. */
+export const membershipsQuery = queryOptions({
+  queryKey: ['accounts'],
+  queryFn: () => apiFetch<{ accounts: Membership[]; activeAccountId: string | null }>('/api/accounts'),
+})
+
+/** Every organization, for administrators. */
+export const accountsQuery = queryOptions({
+  queryKey: ['admin', 'accounts'],
+  queryFn: () => apiFetch<{ accounts: Account[] }>('/api/admin/accounts?limit=100'),
+  staleTime: 30_000,
+})

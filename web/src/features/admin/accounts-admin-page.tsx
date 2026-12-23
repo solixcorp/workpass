@@ -35,7 +35,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
-import { ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } from '@/lib/accounts'
+import { accountsQuery, ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } from '@/lib/accounts'
 import { OrganizationApplications, OrganizationAppPicker } from './organization-applications'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
@@ -95,10 +95,7 @@ export function AccountsAdminPage() {
   const [pendingDelete, setPendingDelete] = useState<Account | null>(null)
   const [attrTarget, setAttrTarget] = useState<AttributeTarget | null>(null)
 
-  const { data, isPending, error } = useQuery({
-    queryKey: listKey,
-    queryFn: () => apiFetch<{ accounts: Account[] }>('/api/admin/accounts?limit=100'),
-  })
+  const { data, isPending, error } = useQuery(accountsQuery)
 
   const remove = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/accounts/${id}`, { method: 'DELETE' }),
@@ -562,7 +559,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
             <div className="flex flex-col gap-2">
               <h3 className="text-sm font-semibold text-ink">초대 코드</h3>
               <p className="text-[13px] text-ink-2">
-                코드를 받은 사람은 "조직" 화면에서 입력해 참여해요. 코드는 한 번만 쓸 수 있고, 만든 직후 한 번만 볼 수 있어요.
+                코드를 받은 사람은 로그인한 뒤 {`${window.location.origin}/accounts`} 에서 입력해 참여해요. 코드는 한 번만 쓸 수 있고, 만든 직후 한 번만 볼 수 있어요.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Select value={inviteRole} onValueChange={(role) => setInviteRole(role as 'admin' | 'member')}>

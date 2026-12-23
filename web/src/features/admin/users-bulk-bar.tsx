@@ -7,7 +7,7 @@ import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuS
 import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
-import type { Account } from '@/lib/accounts'
+import { accountsQuery, type Account } from '@/lib/accounts'
 import { clearPicks, usePicked } from '@/lib/selection'
 import type { ManagedUser } from './user-actions'
 
@@ -38,12 +38,7 @@ export function UsersBulkBar({ users, currentUserId }: { users: readonly Managed
     enabled: list.length > 0,
     staleTime: 30_000,
   })
-  const accounts = useQuery({
-    queryKey: ['admin', 'accounts'],
-    queryFn: () => apiFetch<{ accounts: Account[] }>('/api/admin/accounts?limit=100'),
-    enabled: list.length > 0,
-    staleTime: 30_000,
-  })
+  const accounts = useQuery({ ...accountsQuery, enabled: list.length > 0 })
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin'] })
 
@@ -129,34 +124,33 @@ export function UsersBulkBar({ users, currentUserId }: { users: readonly Managed
               </DropdownMenuContent>
             }
           />
-          <BarButton
-            icon={Building2Icon}
-            label="조직"
-            name="조직에 넣기"
-            disabled={bulk.isPending}
-            menu={
-              <DropdownMenuContent side="top" align="start" className="w-60">
-                <DropdownMenuLabel>조직에 넣기</DropdownMenuLabel>
-                {internal.map((account) => (
-                  <DropdownMenuItem key={account.id} onSelect={() => addToAccount(account)}>
-                    <Building2Icon />
-                    <span className="truncate">{account.displayName}</span>
-                  </DropdownMenuItem>
-                ))}
-                {internal.length && external.length ? <DropdownMenuSeparator /> : null}
-                {external.length ? <DropdownMenuLabel>외부 조직</DropdownMenuLabel> : null}
-                {external.map((account) => (
-                  <DropdownMenuItem key={account.id} onSelect={() => addToAccount(account)}>
-                    <Building2Icon />
-                    <span className="truncate">{account.displayName}</span>
-                  </DropdownMenuItem>
-                ))}
-                {!internal.length && !external.length ? (
-                  <DropdownMenuItem disabled>{accounts.isPending ? '불러오는 중이에요' : '조직이 없어요'}</DropdownMenuItem>
-                ) : null}
-              </DropdownMenuContent>
-            }
-          />
+          {internal.length || external.length ? (
+            <BarButton
+              icon={Building2Icon}
+              label="조직"
+              name="조직에 넣기"
+              disabled={bulk.isPending}
+              menu={
+                <DropdownMenuContent side="top" align="start" className="w-60">
+                  <DropdownMenuLabel>조직에 넣기</DropdownMenuLabel>
+                  {internal.map((account) => (
+                    <DropdownMenuItem key={account.id} onSelect={() => addToAccount(account)}>
+                      <Building2Icon />
+                      <span className="truncate">{account.displayName}</span>
+                    </DropdownMenuItem>
+                  ))}
+                  {internal.length && external.length ? <DropdownMenuSeparator /> : null}
+                  {external.length ? <DropdownMenuLabel>외부 조직</DropdownMenuLabel> : null}
+                  {external.map((account) => (
+                    <DropdownMenuItem key={account.id} onSelect={() => addToAccount(account)}>
+                      <Building2Icon />
+                      <span className="truncate">{account.displayName}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              }
+            />
+          ) : null}
           <BarButton
             icon={LogOutIcon}
             label="세션 종료"

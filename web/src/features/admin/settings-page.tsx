@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { Trash2Icon, UploadIcon } from 'lucide-react'
 import { useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
@@ -203,6 +204,20 @@ export function SettingsPage() {
         })
       )}
       <PasswordRulesCard />
+      <section className="flex flex-col gap-3">
+        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">협력사 관리</h2>
+        <div className="rounded-lg border">
+          <Field orientation="horizontal" className="px-4 py-3">
+            <FieldContent>
+              <FieldTitle>외부 조직</FieldTitle>
+              <FieldDescription>협력사 사람들이 정해 준 앱만 쓰게 해요. 조직을 만들면 관리 메뉴에 “조직”이 나타나요.</FieldDescription>
+            </FieldContent>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/admin/accounts">조직 관리</Link>
+            </Button>
+          </Field>
+        </div>
+      </section>
     </div>
   )
 }

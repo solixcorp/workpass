@@ -13,29 +13,19 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, 
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
-import { ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Membership } from '@/lib/accounts'
+import { membershipsQuery, ORGANIZATION_KIND_LABELS, ROLE_LABELS } from '@/lib/accounts'
 import { formatDateTime } from '@/lib/format'
-
-export const accountsKey = ['accounts'] as const
-
-export function useAccounts() {
-  return useQuery({
-    queryKey: accountsKey,
-    queryFn: () =>
-      apiFetch<{ accounts: Membership[]; activeAccountId: string | null }>('/api/accounts'),
-  })
-}
 
 export function AccountsPage() {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useAccounts()
+  const { data, isPending, error } = useQuery(membershipsQuery)
 
   const switchTo = useMutation({
     mutationFn: (accountId: string) =>
       apiFetch('/api/accounts/switch', { method: 'POST', body: JSON.stringify({ accountId }) }),
     onSuccess: async () => {
       toast.success('활성 조직을 바꿨어요.')
-      await queryClient.invalidateQueries({ queryKey: accountsKey })
+      await queryClient.invalidateQueries({ queryKey: membershipsQuery.queryKey })
     },
     onError: () => toast.error('조직을 바꾸지 못했어요.'),
   })
@@ -125,7 +115,7 @@ function JoinSection() {
       toast.success(`${result.account.displayName} 조직에 참여했어요.`)
       setToken('')
       setFailure(null)
-      await queryClient.invalidateQueries({ queryKey: accountsKey })
+      await queryClient.invalidateQueries({ queryKey: membershipsQuery.queryKey })
     },
     // The server answers every bad code the same way; so does the screen.
     onError: () => setFailure('초대 코드를 사용할 수 없어요. 코드를 확인하거나 새 초대를 요청하세요.'),

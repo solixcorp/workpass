@@ -83,7 +83,7 @@ async function deliverInvitation(env: Env, invitation: AccountInvitationRow, acc
     await sendTransactionEmail(env, {
       to, subject: `You are invited to join ${account.displayName}`,
       text: [`You have been invited to join the organization "${account.displayName}" (${account.name}).`, "",
-        "To accept, sign in at the identity provider and redeem this invitation code:", "", invitation.token, "",
+        `To accept, open ${new URL("/accounts", env.AUTH_BASE_URL)}, sign in and enter this invitation code:`, "", invitation.token, "",
         `Membership role: ${invitation.role}`, `The invitation expires at ${invitation.expiresAt}.`].join("\n"),
     });
     await markAccountInvitationDelivered(env, invitation.token, to);

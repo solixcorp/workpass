@@ -57,6 +57,7 @@ import {
 } from '@/components/ui/sidebar'
 import { authClient, isAdministrator } from '@/lib/auth-client'
 import { apiFetch } from '@/lib/api'
+import { accountsQuery, membershipsQuery } from '@/lib/accounts'
 import { myProfileQuery } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
@@ -161,6 +162,12 @@ export function AppShell() {
     enabled: admin,
     staleTime: 30_000,
   })
+  // With one company there is nothing to choose or manage: the pages of organizations come up once there are some.
+  // Until then the settings page leads to them, and an invitation to its own address.
+  const memberships = useQuery({ ...membershipsQuery, enabled: Boolean(session), staleTime: 30_000 })
+  const organizations = useQuery({ ...accountsQuery, enabled: admin })
+  const portalNav = (memberships.data?.accounts.length ?? 0) > 1 ? PORTAL_NAV : PORTAL_NAV.filter((item) => item.to !== '/accounts')
+  const adminNav = organizations.data?.accounts.length || organizations.isError ? ADMIN_NAV : ADMIN_NAV.filter((item) => item.to !== '/admin/accounts')
   const portalCounts: NavCounts = reviews.data?.length ? { '/requests': { count: reviews.data.length } } : {}
   const adminCounts: NavCounts = {}
   for (const task of overview.data?.tasks ?? []) {
@@ -199,8 +206,8 @@ export function AppShell() {
           </SidebarMenu>
         </SidebarHeader>
         <SidebarContent>
-          <NavGroup label="포털" items={PORTAL_NAV} counts={portalCounts} />
-          {admin ? <NavGroup label="관리" items={ADMIN_NAV} counts={adminCounts} /> : null}
+          <NavGroup label="포털" items={portalNav} counts={portalCounts} />
+          {admin ? <NavGroup label="관리" items={adminNav} counts={adminCounts} /> : null}
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
