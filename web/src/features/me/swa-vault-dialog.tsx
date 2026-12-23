@@ -1,147 +1,246 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDownIcon } from 'lucide-react'
+import { useState } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
+import { ownVaultBody, ownVaultFailure, ownVaultForbidden, swaAppId } from '@/lib/swa-own'
+import { hasOwnSelectors, SWA_DEFAULT_SELECTORS, swaVaultDraft, type SwaVault, type SwaVaultDraft } from '@/lib/swa-vault'
 
-type VaultView = {
-  configured: boolean
-  username: string
-  hasPassword: boolean
-  usernameSelector: string
-  passwordSelector: string
-  submitSelector: string
-  allowUserOverride: boolean
-  updatedAt: string | null
+const SELECTOR_FIELDS = [
+  { key: 'usernameSelector', label: '사용자 이름 칸' },
+  { key: 'passwordSelector', label: '비밀번호 칸' },
+  { key: 'submitSelector', label: '로그인 버튼' },
+] as const
+
+function isSelector(value: string): boolean {
+  try {
+    document.createDocumentFragment().querySelector(value)
+    return true
+  } catch {
+    return false
+  }
 }
 
-async function downloadExtensionFile(file: 'manifest.json' | 'content-script.js') {
-  const response = await fetch(`/api/swa/extension/${file}`, { credentials: 'same-origin' })
-  if (!response.ok) throw new Error('download failed')
-  const blob = await response.blob()
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = file
-  link.click()
-  URL.revokeObjectURL(url)
-}
-
-export function SwaVaultDialog({ open, onOpenChange, appId, appName }: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  appId: string
-  appName: string
-}) {
-  const [view, setView] = useState<VaultView | null>(null)
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [usernameSelector, setUsernameSelector] = useState('input[type="email"], input[name="username"], input[type="text"]')
-  const [passwordSelector, setPasswordSelector] = useState('input[type="password"]')
-  const [submitSelector, setSubmitSelector] = useState('button[type="submit"], input[type="submit"]')
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    let alive = true
-    apiFetch<VaultView>(`/api/swa/vault/${encodeURIComponent(appId)}`)
-      .then((result) => {
-        if (!alive) return
-        setFailure(null)
-        setView(result)
-        setUsername(result.username)
-        setPassword('')
-        setUsernameSelector(result.usernameSelector)
-        setPasswordSelector(result.passwordSelector)
-        setSubmitSelector(result.submitSelector)
-      })
-      .catch(() => alive && setFailure('저장한 로그인 정보를 불러오지 못했어요.'))
-    return () => { alive = false }
-  }, [open, appId])
-
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    setPending(true)
-    setFailure(null)
-    try {
-      await apiFetch(`/api/swa/vault/${encodeURIComponent(appId)}`, {
-        method: 'PUT',
-        body: JSON.stringify({ username, ...(password ? { password } : {}), usernameSelector, passwordSelector, submitSelector }),
-      })
-      setPassword('')
-      setView((current) => current ? { ...current, configured: true, username, hasPassword: true } : current)
-      toast.success('로그인 정보를 저장했어요.')
-    } catch {
-      setFailure('로그인 정보를 저장하지 못했어요. 입력한 내용을 확인하고 다시 시도해요.')
-    } finally { setPending(false) }
-  }
-
-  async function remove() {
-    setPending(true)
-    setFailure(null)
-    try {
-      await apiFetch(`/api/swa/vault/${encodeURIComponent(appId)}`, { method: 'DELETE' })
-      setView((current) => current ? { ...current, configured: false, username: '', hasPassword: false } : current)
-      setUsername('')
-      setPassword('')
-      toast.success('저장한 로그인 정보를 삭제했어요.')
-    } catch { setFailure('로그인 정보를 삭제하지 못했어요.') }
-    finally { setPending(false) }
-  }
+/** The person's own account at a site WorkPass signs them in to. */
+export function SwaVaultDialog({ name, site, onClose }: { name: string; site: string; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const app = useQuery({ queryKey: ['me', 'swa-app-id', site], queryFn: () => swaAppId(site), staleTime: Infinity, retry: false })
+  const path = `/api/swa/vault/${encodeURIComponent(app.data ?? '')}`
+  const key = ['me', 'swa-vault', site]
+  // Always read again when opened, so the form never starts from an entry changed elsewhere.
+  const vault = useQuery({ queryKey: key, queryFn: () => apiFetch<SwaVault>(path), enabled: Boolean(app.data), gcTime: 0, retry: false })
+  const forbidden = ownVaultForbidden(vault.error)
 
   return (
-    <Dialog open={open} onOpenChange={(value) => { if (!pending) onOpenChange(value) }}>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={save} className="flex flex-col gap-4" noValidate>
-          <DialogHeader>
-            <DialogTitle>{appName} 로그인 정보</DialogTitle>
-            <DialogDescription>이 앱에서 사용할 개인 로그인 정보를 WorkPass에 암호화해 저장해요.</DialogDescription>
-          </DialogHeader>
-          {pending && !view ? <Spinner className="mx-auto" /> : (
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="swa-vault-username">사용자 이름</FieldLabel>
-                <Input id="swa-vault-username" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="swa-vault-password">비밀번호</FieldLabel>
-                <Input id="swa-vault-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={view?.hasPassword ? '저장된 비밀번호를 유지하려면 비워 두세요' : ''} />
-                <FieldDescription>비밀번호는 다시 화면에 표시하지 않아요. 바꿀 때만 입력해요.</FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="swa-vault-user-selector">사용자 이름 입력란 선택자</FieldLabel>
-                <Input id="swa-vault-user-selector" value={usernameSelector} onChange={(event) => setUsernameSelector(event.target.value)} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="swa-vault-pass-selector">비밀번호 입력란 선택자</FieldLabel>
-                <Input id="swa-vault-pass-selector" value={passwordSelector} onChange={(event) => setPasswordSelector(event.target.value)} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="swa-vault-submit-selector">로그인 버튼 선택자</FieldLabel>
-                <Input id="swa-vault-submit-selector" value={submitSelector} onChange={(event) => setSubmitSelector(event.target.value)} />
-              </Field>
-            </FieldGroup>
-          )}
-          {failure ? <Alert variant="destructive"><AlertDescription>{failure}</AlertDescription></Alert> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadExtensionFile('manifest.json').catch(() => toast.error('manifest.json 파일을 받지 못했어요.'))}>manifest.json 받기</Button>
-            <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadExtensionFile('content-script.js').catch(() => toast.error('content-script.js 파일을 받지 못했어요.'))}>content-script.js 받기</Button>
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{name} 로그인 정보</DialogTitle>
+          <DialogDescription>
+            {forbidden ? '이 앱에는 내 계정을 따로 등록할 수 없어요.' : '이 사이트에 내 계정이 있으면 등록하세요. 앱을 열 때 이 계정으로 로그인해요.'}
+          </DialogDescription>
+        </DialogHeader>
+        {vault.data ? (
+          <VaultForm
+            path={path}
+            site={site}
+            vault={vault.data}
+            onBusy={setBusy}
+            onClose={onClose}
+            onChanged={() => queryClient.invalidateQueries({ queryKey: key })}
+          />
+        ) : forbidden ? (
+          <>
+            <p className="text-sm text-ink-2 break-keep">관리자가 모두 같은 공유 계정을 쓰도록 정했어요. 내 계정이 필요하면 관리자에게 문의하세요.</p>
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose}>
+                닫기
+              </Button>
+            </DialogFooter>
+          </>
+        ) : app.error || vault.error ? (
+          <>
+            <Alert variant="destructive">
+              <AlertDescription>로그인 정보를 불러오지 못했어요. 이 앱을 쓸 수 없는 상태일 수 있어요.</AlertDescription>
+            </Alert>
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose}>
+                닫기
+              </Button>
+              <Button disabled={app.isFetching || vault.isFetching} onClick={() => void (app.error ? app.refetch() : vault.refetch())}>
+                다시 불러오기
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <div className="flex flex-col gap-5" aria-busy="true">
+            <Skeleton className="h-16 w-full" />
+            <Skeleton className="h-16 w-full" />
           </div>
-          <DialogFooter>
-            {view?.configured ? <Button type="button" variant="destructive-ghost" disabled={pending} onClick={() => void remove()}>삭제</Button> : null}
-            <Button type="button" variant="outline" disabled={pending} onClick={() => onOpenChange(false)}>닫기</Button>
-            <Button type="submit" disabled={pending || !username.trim() || (!password && !view?.hasPassword)}>
-              {pending ? <Spinner data-icon="inline-start" /> : null}
-              저장
-            </Button>
-          </DialogFooter>
-        </form>
+        )}
       </DialogContent>
     </Dialog>
+  )
+}
+
+function VaultForm({
+  path,
+  site,
+  vault,
+  onBusy,
+  onClose,
+  onChanged,
+}: {
+  path: string
+  site: string
+  vault: SwaVault
+  onBusy: (busy: boolean) => void
+  onClose: () => void
+  onChanged: () => Promise<unknown>
+}) {
+  const [draft, setDraft] = useState(() => swaVaultDraft(vault))
+  const [special, setSpecial] = useState(() => hasOwnSelectors(vault))
+  const [removing, setRemoving] = useState(false)
+  const patch = (next: Partial<SwaVaultDraft>) => setDraft((current) => ({ ...current, ...next }))
+
+  const save = useMutation({
+    mutationFn: async () => apiFetch(path, { method: 'PUT', body: JSON.stringify(ownVaultBody(draft, vault, isSelector)) }),
+    onMutate: () => onBusy(true),
+    onSettled: () => onBusy(false),
+    onSuccess: async () => {
+      toast.success('로그인 정보를 저장했어요.')
+      await onChanged()
+      onClose()
+    },
+  })
+  const remove = useMutation({
+    mutationFn: () => apiFetch(path, { method: 'DELETE' }),
+    onMutate: () => onBusy(true),
+    onSettled: () => onBusy(false),
+    onSuccess: async () => {
+      toast.success('로그인 정보를 삭제했어요.')
+      await onChanged()
+      onClose()
+    },
+    onError: () => {
+      setRemoving(false)
+      toast.error('로그인 정보를 삭제하지 못했어요.')
+    },
+  })
+
+  return (
+    <>
+      <form
+        id="own-swa-vault"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault()
+          save.mutate()
+        }}
+      >
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="own-swa-username">사용자 이름</FieldLabel>
+            <Input
+              id="own-swa-username"
+              // The dialog opened before there was a field, so its focus is still on the close button.
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={512}
+              disabled={save.isPending}
+              value={draft.username}
+              onChange={(event) => patch({ username: event.target.value })}
+            />
+            <FieldDescription>사이트의 로그인 화면에 넣는 이메일이나 아이디예요.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="own-swa-password">비밀번호</FieldLabel>
+            <Input
+              id="own-swa-password"
+              type="password"
+              autoComplete="new-password"
+              disabled={save.isPending}
+              placeholder={vault.hasPassword ? '저장되어 있어요' : undefined}
+              value={draft.password}
+              onChange={(event) => patch({ password: event.target.value })}
+            />
+            <FieldDescription>
+              {vault.hasPassword ? '비워 두면 저장된 비밀번호를 그대로 써요.' : 'WorkPass 비밀번호가 아니라 이 사이트의 비밀번호예요. 암호화해서 저장하고 다시 보여 주지 않아요.'}
+            </FieldDescription>
+          </Field>
+          <div className="flex flex-col gap-4">
+            <div>
+              <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-ink-2" aria-expanded={special} aria-controls="own-swa-special" onClick={() => setSpecial(!special)}>
+                <ChevronDownIcon data-icon="inline-start" className={special ? 'rotate-180' : undefined} />
+                로그인 칸을 못 찾을 때
+              </Button>
+            </div>
+            <div id="own-swa-special" hidden={!special}>
+              <FieldGroup>
+                <p className="text-[13px] text-ink-2">보통은 비워 두면 돼요. 자동으로 채워지지 않을 때만 관리자가 알려 준 값을 넣으세요.</p>
+                {SELECTOR_FIELDS.map((field) => (
+                  <Field key={field.key}>
+                    <FieldLabel htmlFor={`own-swa-${field.key}`}>{field.label}</FieldLabel>
+                    <Input
+                      id={`own-swa-${field.key}`}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={512}
+                      className="font-mono text-[13px]"
+                      placeholder={SWA_DEFAULT_SELECTORS[field.key]}
+                      disabled={save.isPending}
+                      value={draft[field.key]}
+                      onChange={(event) => patch({ [field.key]: event.target.value })}
+                    />
+                  </Field>
+                ))}
+              </FieldGroup>
+            </div>
+          </div>
+        </FieldGroup>
+      </form>
+      {save.error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{ownVaultFailure(save.error)}</AlertDescription>
+        </Alert>
+      ) : null}
+      <DialogFooter>
+        {vault.configured ? (
+          <Button type="button" variant="destructive-ghost" className="sm:mr-auto" disabled={save.isPending} onClick={() => setRemoving(true)}>
+            삭제
+          </Button>
+        ) : null}
+        <Button type="button" variant="outline" disabled={save.isPending} onClick={onClose}>
+          취소
+        </Button>
+        <Button type="submit" form="own-swa-vault" disabled={save.isPending}>
+          {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+          저장
+        </Button>
+      </DialogFooter>
+      <ConfirmDialog
+        open={removing}
+        title="로그인 정보를 삭제할까요?"
+        description="WorkPass에 저장한 사용자 이름과 비밀번호가 지워지고 되돌릴 수 없어요. 사이트의 계정은 그대로 남아요."
+        details={[
+          { label: '사이트', value: site },
+          { label: '사용자 이름', value: vault.username },
+        ]}
+        confirmLabel="삭제"
+        pending={remove.isPending}
+        onConfirm={() => remove.mutate()}
+        onCancel={() => setRemoving(false)}
+      />
+    </>
   )
 }
