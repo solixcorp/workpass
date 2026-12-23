@@ -1,5 +1,6 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
+import { reportRequestFailure } from "../audit/request-context";
 import type { AuthInstance } from "../auth/config";
 import { evaluateAppAccess, loadAppAccessPolicy } from "./policies";
 import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
@@ -39,7 +40,8 @@ export async function enforceOidcPolicy(request: Request, env: Env, auth: AuthIn
     if (params.getAll("client_id").length !== 1 || !params.get("client_id")) return Response.json({ error: "invalid_request" }, { status: 400 });
     const clientId = params.get("client_id")!;
     return await checkOidcAccess(env, clientId, session);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "oauth_policy_unavailable");
     return Response.json({ error: "Authorization policy unavailable" }, { status: 503 });
   }
 }

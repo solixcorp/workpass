@@ -17,6 +17,10 @@ export const ERROR_KINDS = {
     title: '접근할 수 없어요',
     text: '이 앱을 쓸 권한이 없거나 허용되지 않은 접근이에요. 필요하면 관리자에게 문의하세요.',
   },
+  server_error: {
+    title: '일시적인 문제가 생겼어요',
+    text: '잠시 후 다시 시도해 주세요. 계속되면 관리자에게 아래 추적 코드를 알려 주세요.',
+  },
 } as const
 
 export type ErrorKind = keyof typeof ERROR_KINDS

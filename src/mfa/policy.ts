@@ -6,6 +6,7 @@
  */
 
 import type { Env } from "../env";
+import { reportRequestFailure } from "../audit/request-context";
 import { loadAppAccessPolicy } from "../access/policies";
 import { workpassClientId } from "../auth/workpass";
 
@@ -103,7 +104,10 @@ export async function enforceMfaPolicy(
     // own password check on these: the reverification is the only gate.
     if (path === "/api/auth/two-factor/get-totp-uri") {
       const factor = await env.DB.prepare('SELECT verified FROM "twoFactor" WHERE "userId" = ? LIMIT 1')
-        .bind(session.user.id).first<{ verified: number | boolean | null }>().catch(() => undefined);
+        .bind(session.user.id).first<{ verified: number | boolean | null }>().catch((error) => {
+          reportRequestFailure(error, "mfa_state_unavailable");
+          return undefined;
+        });
       if (factor === undefined) return Response.json({ error: "Factor state could not be checked" }, { status: 503 });
       // A confirmed authenticator's key is never shown again: anyone who could
       // read it could answer every later challenge.

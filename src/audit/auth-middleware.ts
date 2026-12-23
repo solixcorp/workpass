@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { createAuth, type AuthInstance } from "../auth/config";
 import { auditStandaloneOperation, insertAuditEvent, updateAuditEvent } from "./store";
+import { reportRequestFailure } from "./request-context";
 import {
   handleFingerprintRiskLogin,
   handleFingerprintRiskAuthorization,
@@ -23,6 +24,7 @@ import { enforceSessionGeoBinding } from "../security/session-geo-binding";
 import { administratorMfaAllowed } from "../security/authorization";
 import { sessionChallengeBlocks, transferVerifiedStepUpChallenge } from "../security/step-up";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
+import { PASSKEY_LOGIN_PATH, rememberLogin } from "../auth/login-session";
 
 const auditEventTypes: Record<string, string> = {
   "POST /api/auth/sign-up/email": "identity.user.public_registration.denied",
@@ -138,8 +140,11 @@ async function lastAdminConflict(env: Env, path: string, targetUserId: string | 
 }
 
 export async function auditAuthRequest(request: Request, env: Env): Promise<Response> {
-  const auth = createAuth(env);
   const path = new URL(request.url).pathname;
+  const login = request.method === "POST" && isFingerprintRiskLogin(path);
+  const body = login ? await request.clone().json().catch(() => null) as { rememberMe?: unknown } | null : null;
+  const rememberMe = rememberLogin(env, body?.rememberMe);
+  const auth = createAuth(env, path === `/api/auth${PASSKEY_LOGIN_PATH}` && rememberMe);
   const eventType = auditEventTypes[`${request.method} ${path}`];
 
   // The phone-number plugin signs the caller in once a texted code matches.
@@ -216,7 +221,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
         if (enrollment && !await mayEnrollFactor(env, actor)) {
           return Response.json({ error: "Additional verification is required before adding a factor." }, { status: 403 });
         }
-      } catch {
+      } catch (error) {
+        reportRequestFailure(error, "mfa_state_unavailable");
         return Response.json({ error: "Factor enrollment could not be checked" }, { status: 503 });
       }
     }
@@ -230,7 +236,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     return denyPublicRegistration(request, env, auth, eventType!);
   }
 
-  if (request.method === "POST" && isFingerprintRiskLogin(path)) {
+  if (login) {
     let visitorDigest: string | null = null;
     const response = await handleFingerprintRiskLogin(
       request,
@@ -238,6 +244,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       auth,
       eventType ?? "authentication.login.success_or_failure",
       (digest) => { visitorDigest = digest; },
+      rememberMe,
     );
     if (response.ok) {
       try {
@@ -360,7 +367,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       outcome: "started",
       request_path: path,
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
@@ -373,7 +381,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const selfLogout = revokeSession ? await appSessionSnapshot(env, revokeSession.user.id).catch(() => undefined) : undefined;
   try {
     response = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     try {
       await updateAuditEvent(env, eventId, {
         actor_user_id: actorUserId,
@@ -461,7 +470,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
         ...(impersonatedBy ? { impersonatedBy } : {}),
       },
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_finalize_failed");
     return Response.json({ error: "Operation audit finalization failed", eventId }, { status: 503 });
   }
 
@@ -513,7 +523,8 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
   let response: Response;
   try {
     response = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     return { response: Response.json({ error: "Authentication operation failed" }, { status: 500 }) };
   }
   if (!response.ok) return { response };
@@ -560,7 +571,8 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
       if (await sessionUserIdForToken(env, previousToken) === null) {
         await transferVerifiedStepUpChallenge(env, userId, previousToken, token);
       }
-    } catch {
+    } catch (error) {
+      reportRequestFailure(error, "mfa_state_unavailable");
       return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId, method };
     }
   }
@@ -605,14 +617,16 @@ async function auditClientRegistration(
       outcome: "started",
       request_path: "/api/auth/oauth2/register",
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
   let response: Response;
   try {
     response = await auth.handler(request);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "auth_handler_failed");
     try {
       await updateAuditEvent(env, eventId, {
         actor_user_id: actorUserId,
@@ -640,7 +654,8 @@ async function auditClientRegistration(
       target_user_id: registeredClientId,
       outcome: response.ok || response.status === 201 ? "success" : "failure",
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_finalize_failed");
     return Response.json({ error: "Operation audit finalization failed", eventId }, { status: 503 });
   }
   return response;

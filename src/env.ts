@@ -43,6 +43,7 @@ export interface Env extends Partial<WorkerBindings> {
   MFA_ALLOW_DUO?: string;
   /** "off" hides and refuses passkey sign-in everywhere. */
   LOGIN_ALLOW_PASSKEY?: string;
+  LOGIN_ALLOW_KEEP_SIGNED_IN?: string;
   /** Whether people may edit their own name, phone number and Telegram username (admin settings); anything but "on" closes the field. */
   PROFILE_SELF_EDIT_NAME?: string;
   PROFILE_SELF_EDIT_PHONE_NUMBER?: string;

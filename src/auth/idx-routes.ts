@@ -32,6 +32,8 @@ import { sealString, unsealString } from "../crypto/sealed";
 import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { fingerprintMode } from "../security/fingerprint";
+import { keepSignedInAllowed } from "./login-session";
+import { secondsToNextMinute } from "./opaque-routes";
 import { WORKPASS_CLIENT_NAME, WORKPASS_SCOPES, WORKPASS_SLUG, workpassClientId } from "./workpass";
 import { passkeyAllowed } from "../mfa/policy";
 import { organizationName } from "../settings/registry";
@@ -132,7 +134,9 @@ async function withinRateLimit(context: Context<{ Bindings: Env }>): Promise<boo
        window_start = excluded.window_start
      RETURNING request_count`,
   ).bind(`idx:${clientIp(context)}`, nowMinute).first<{ request_count: number }>().catch(() => null);
-  return (row?.request_count ?? Number.POSITIVE_INFINITY) <= 60;
+  const allowed = (row?.request_count ?? Number.POSITIVE_INFINITY) <= 60;
+  if (!allowed) context.header("Retry-After", secondsToNextMinute());
+  return allowed;
 }
 
 function errorBody(summary: string, status: 400 | 401 | 429) {
@@ -727,7 +731,7 @@ idxRoutes.get("/api/config/login", async (context) => {
       icon: (row ? iconDisplayPath(row) : null) ?? "/workpass.svg",
     },
     organization: { name: organizationName(context.env), logo },
-    login: { passkey: passkeyAllowed(context.env) },
+    login: { passkey: passkeyAllowed(context.env), keepSignedIn: keepSignedInAllowed(context.env) },
     fingerprint: mode !== "disabled" && publicKey
       ? { publicKey, region: context.env.FINGERPRINT_REGION ?? "us", endpoint: fingerprintEndpoint(context.env) }
       : null,

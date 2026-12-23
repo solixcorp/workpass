@@ -12,6 +12,7 @@ import { redirectToSignIn } from "../pages/sso-login";
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { verifyOAuth1Request } from "./verify";
 import { externalOrganizationAllows } from "../accounts/external-access";
@@ -85,6 +86,7 @@ oauth1Routes.post("/api/oauth1/consumers", async (context) => {
       consumer_name: consumer.consumerName,
     }, 201);
   } catch (error) {
+    reportRequestFailure(error);
     if (error instanceof Error && error.message === "AEAD_SEALING_KEY must be configured for sealed storage") {
       return context.json({ error: "Sealed storage is not configured" }, 503);
     }
@@ -102,7 +104,10 @@ oauth1Routes.patch("/api/oauth1/consumers/:key", async (context) => {
   try { body = await context.req.json(); } catch { return context.json({ error: "Invalid JSON body" }, 400); }
   const disabled = (body as { disabled?: unknown } | null)?.disabled;
   if (typeof disabled !== "boolean") return context.json({ error: "disabled must be a boolean" }, 400);
-  const updated = await setConsumerDisabled(context.env, context.req.param("key"), disabled).catch(() => null);
+  const updated = await setConsumerDisabled(context.env, context.req.param("key"), disabled).catch((error) => {
+    reportRequestFailure(error);
+    return null;
+  });
   if (updated === null) return context.json({ error: "Consumer update failed" }, 500);
   if (!updated) return context.json({ error: "Consumer not found" }, 404);
   await audit(context.env, { actor_user_id: null, target_user_id: null,
@@ -193,7 +198,8 @@ async function userMayApproveConsumer(env: Env, userId: string, consumerKey: str
       .bind(userId).first<{ banned: number | null }>();
     if (!account || (account.banned !== 0 && account.banned !== null)) return false;
     return await externalOrganizationAllows(env, userId, `oauth1:${consumerKey}`);
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "oauth_policy_unavailable");
     return false;
   }
 }
@@ -353,7 +359,10 @@ oauth1Routes.post("/api/oauth1/token/revoke", async (context) => {
   if (verified === null || !verified.token || !resolved) {
     return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
-  const revoked = await revokeOAuth1AccessToken(context.env, verified.token).catch(() => false);
+  const revoked = await revokeOAuth1AccessToken(context.env, verified.token).catch((error) => {
+    reportRequestFailure(error, "oauth_grant_revocation_failed");
+    return false;
+  });
   await audit(context.env, { actor_user_id: resolved.userId, target_user_id: resolved.userId,
     event_type: "oauth1.access.revoke", outcome: revoked ? "success" : "failure", request_path: "/api/oauth1/token/revoke" });
   return context.json({ status: revoked ? "revoked" : "unknown token" }, revoked ? 200 : 404);

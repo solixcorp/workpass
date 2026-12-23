@@ -86,7 +86,7 @@ Username/password login. JSON body: `username`, `password`, optional `rememberMe
 
 ### `POST /api/auth/sign-out`
 
-Invalidates the current IdP session and clears the session cookie.
+Invalidates the current IdP session and clears the session cookies, including the `dont_remember` cookie.
 
 ### `POST /api/auth/sign-up/email`
 
@@ -103,7 +103,7 @@ Passkey endpoints are implemented by Better Auth and require an authenticated se
 - `GET /api/auth/passkey/generate-register-options` — create credential options; requires a fresh session.
 - `POST /api/auth/passkey/verify-registration` — verify and store a credential; requires the same ceremony cookie/session.
 - `GET /api/auth/passkey/generate-authenticate-options` — create assertion options.
-- `POST /api/auth/passkey/verify-authentication` — verify an assertion and issue an IdP session.
+- `POST /api/auth/passkey/verify-authentication` — verify an assertion and issue an IdP session. Include `rememberMe` as an optional JSON boolean next to `response`.
 - `GET /api/auth/passkey/list-user-passkeys` — list current user's credentials.
 - `POST /api/auth/passkey/delete-passkey` and `POST /api/auth/passkey/update-passkey` — manage current user's credentials.
 
@@ -116,7 +116,13 @@ Password-free login over OPAQUE (RFC 9807) with the plaintext password never rea
 - `POST /api/opaque/register/start` — session-authenticated; body `{registrationRequest}`. The credential identity derives from the acting session's own email (never from the request body); returns `registrationResponse`, `credentialIdentifier`, `serverIdentity`.
 - `POST /api/opaque/register/finish` — session-authenticated; body `{record}` (sealed credential); returns `{registered: true}`.
 - `POST /api/opaque/auth/start` — public, rate-limited; body `{username, ke1}` where `username` is the account email (trimmed, lowercased). Opens a single-use login transcript with a strict expiry. The response is `{ke2, credentialIdentifier, serverIdentity, transcriptId}` and is shape- and value-identical for enrolled, unenrolled and unknown identifiers: `credentialIdentifier` echoes the normalized identifier the caller sent, and unknown or unenrolled identifiers get a fake record, so only the client-side proof can fail. Clients must bind the identifier they typed, never a server-supplied one.
-- `POST /api/opaque/auth/finish` — verifies the transcript and creates the session. The login runs the shared gate (banned accounts, device risk); a `step_up` risk decision issues the session with `stepUpChallenge: { required: true, methods, expiresAt }` in the response body and SSO issuance stays withheld until a second factor is verified (accounts with no enrollable factor fail closed), matching the password/passkey pipeline.
+- `POST /api/opaque/auth/finish` — verifies the transcript and creates the session. JSON body `{username, transcriptId, ke3, rememberMe?}`, with `rememberMe` an optional boolean. The login runs the shared gate (banned accounts, device risk); a `step_up` risk decision issues the session with `stepUpChallenge: { required: true, methods, expiresAt }` in the response body and SSO issuance stays withheld until a second factor is verified (accounts with no enrollable factor fail closed), matching the password/passkey pipeline.
+
+### Keep me signed in
+
+`rememberMe: true` gives the browser a persistent seven-day cookie and the IdP session a seven-day lifetime that extends with use. `false`, a missing field, or a non-boolean value gives the browser a session cookie without `Max-Age` or `Expires`. The IdP session then expires 24 hours after sign-in, even if the browser restores its cookies. Sign-in success audit events record the effective choice as `event_context.rememberMe`.
+
+The administrator setting `login.allow_keep_signed_in` defaults to `on`. When it is `off`, all new interactive sign-ins get the fixed 24-hour session. Existing sessions keep their original lifetimes.
 
 ## OIDC / OAuth 2.0
 
@@ -162,13 +168,19 @@ IdP session revocation does not guarantee immediate termination of an applicatio
 
 ## Security audit events
 
+Every Worker response includes a server-generated `X-Trace-Id` header in the form `WP-XXXX-XXXX-XXXX`. Application JSON 5xx responses include the same value as `traceId`. OAuth/OIDC, SCIM, SAML, WS-Fed, and SSF protocol responses carry the code in the header only.
+
+Paste the code into `GET /api/admin/audit-events?trace=WP-0123-4567-89AB` to find all recorded events for that request. The `system.request.failed` event shows the HTTP status, method, error class, short diagnostic reason, and Cloudflare Ray ID when present. Search for the same code in the Worker server console or in Cloudflare under Workers & Pages → the Worker → Observability → Logs. The `Worker request failed` console entry also lists the code positions of the error and is available when D1 cannot be reached or the recording budget is exhausted. Failure events are recorded in the background, up to five per client address and 100 total per minute.
+
 ### `GET /api/admin/audit-events`
 
 Admin-only query endpoint. Supports optional `actorUserId`, `targetUserId`, `eventType`, `outcome=started|success|failure`, ISO-8601 `from`, `to`, `limit` (1–100; default 50), and an opaque `cursor` (the last event ID returned). Timestamps require a time and explicit timezone (for example `2026-11-09T00:00:00Z`); invalid timestamps, an invalid limit, or a `from` later than `to` return 400. Results contain event ID/time, actor/target IDs, event type, outcome, route path, `client_ip`, `event_context` and `client_geo` (null or `{country, region, city, asn}`, each nullable). Never include request body, password, token, cookie, assertion, or secret. Pagination is ordered by timestamp and event ID descending; `nextCursor` is null when there is no additional row.
 
 Reading by page: `page` (1-based, within the first 100000 events) returns `page` and `total` next to `events`, and replaces the cursor. Further filters: `eventPrefix` (a family such as `authentication.`), `q` (text in the event type, path or address). Every event carries `actor` and `target` (`{ name, email }` or null) next to the ids.
 
-`query` accepts AKQL applied before pagination and counting, ANDed with the other filters including exact `ip` and `country`. Invalid expressions return 400 `{error, position, detail}`. Legacy `search` filters only the fetched page, so it does not change `total`; prefer `query`. List and detail responses include `client_geo`; older events may have no geography. See [audit query](../design/audit-query.md).
+`trace` filters by exact code and accepts lowercase letters and codes with dashes omitted or spaces inserted. An invalid code returns 400 with a Korean error message. List and detail responses include `traceId`, which is null for older events and events written outside a request.
+
+`query` accepts AKQL applied before pagination and counting. It combines with the other filters, including exact `ip` and `country`. Use `trace = "WP-0123-4567-89AB"` to match a request in an expression. Invalid expressions return 400 `{error, position, detail}`. Legacy `search` filters only the fetched page, so it does not change `total`. List and detail responses include `client_geo`, which may be null for older events. See [audit query](../design/audit-query.md).
 
 ### `GET /api/admin/audit-events/fields`
 
@@ -360,7 +372,7 @@ The sign-in screen is defined by the server. Every response carries `stateHandle
 - `POST /idp/idx/challenge` `{stateHandle, authenticator?: {id}}` picks a method; omitting `authenticator` shows the choice again.
 - `POST /idp/idx/cancel` restarts. `POST /api/v1/internal/device/nonce` returns `{nonce, expiresAt}`.
 - Offered methods are the admin policy `oidc:<WorkPass client id>` (`allowed_methods`) intersected with the account's enrolled passkeys. Unknown identifiers receive a deterministic, plausible answer (password always offered), so account existence is not observable. The password step is OPAQUE (`/api/opaque/*`) and never travels through these endpoints.
-- `GET /api/config/login` returns public sign-in configuration with `app`, `organization`, `login` and `fingerprint`. The `organization` object contains `name` and `logo`. The default name is `Solix Corporation`. The logo is a versioned same-origin path such as `/api/config/organization/logo?v=<content hash>`, or `null` if absent or its state cannot be read. The `fingerprint` object contains `publicKey`, `region` and `endpoint` when device assessment is available, or `null` otherwise.
+- `GET /api/config/login` returns public sign-in configuration with `app`, `organization`, `login` and `fingerprint`. The `organization` object contains `name` and `logo`. The default name is `Solix Corporation`. The logo is a versioned same-origin path such as `/api/config/organization/logo?v=<content hash>`, or `null` if absent or its state cannot be read. `login.passkey` and `login.keepSignedIn` are booleans indicating which options are allowed. The `fingerprint` object contains `publicKey`, `region` and `endpoint` when device assessment is available, or `null` otherwise.
 - Second-factor challenges (`stepUpChallenge` on login responses, 403 challenge bodies, `GET /api/security/step-up/challenge`) include a `ui` object with the screen copy, offered methods and messages.
 
 ### Organization logo

@@ -1,10 +1,12 @@
 import { akqlParse } from "../policies/akql";
+import { AUDIT_TRACE_SQL, INVALID_TRACE_ID, normalizeTraceId } from "./trace-code";
 
 const ordinary = ["=", "==", "!=", "<", "<=", ">", ">=", "~", "!~", "in", "not in", "startswith", "not startswith", "endswith", "not endswith"];
 const personOps = ["=", "==", "!=", "~", "!~", "in", "not in", "startswith", "not startswith", "endswith", "not endswith"];
 const field = (name: string, aliases: string[], description: string, operators = ordinary, examples: string[] = []) => ({ name, aliases, description, operators, examples });
 export const auditQueryFields = [
   field("id", [], "감사 이벤트 ID", ordinary, ['id = "event-id"']),
+  field("trace", [], "요청 추적 코드", ["=", "==", "!=", "in", "not in"], ['trace = "WP-0123-4567-89AB"']),
   field("event_type", ["type"], "이벤트 유형", ordinary, ['type startswith "admin."']),
   field("outcome", [], "처리 결과", ordinary, ['outcome = "failure"']),
   field("client_ip", ["ip"], "클라이언트 IP 주소", ordinary, ['ip startswith "203.0.113."']),
@@ -23,6 +25,7 @@ export const auditQueryExamples = [
   { title: "관리자 작업", query: 'type startswith "admin."' },
   { title: "수행자가 없는 이벤트", query: "actor = None" },
   { title: "특정 IP의 모든 이벤트", query: 'ip = "203.0.113.9"' },
+  { title: "한 요청의 모든 이벤트", query: 'trace = "WP-0123-4567-89AB"' },
   { title: "한국에서 발생한 실패", query: 'country = "KR" and outcome = "failure"' },
   { title: "IP 대역 검색", query: 'ip startswith "203.0.113."' },
   { title: "대상 이름 검색", query: 'target.name ~ "kim"' },
@@ -98,7 +101,7 @@ export function compileAuditQuery(input: string, now = new Date()): { sql: strin
   const params: (string | number)[] = [];
   let count = 0;
   const bind = (v: string | number) => { if (params.length >= 50) fail("검색식이 너무 복잡합니다.", null, "maximum parameters exceeded"); params.push(v); return "?"; };
-  const columns: Record<string, string> = { id: "id", event_type: "event_type", outcome: "outcome", client_ip: "client_ip", request_path: "request_path", time: "occurred_at", context: "event_context" };
+  const columns: Record<string, string> = { id: "id", trace: AUDIT_TRACE_SQL, event_type: "event_type", outcome: "outcome", client_ip: "client_ip", request_path: "request_path", time: "occurred_at", context: "event_context" };
   for (const n of ["country", "region", "city", "asn"]) columns[n] = `CASE WHEN json_valid(audit_events.event_context) THEN CAST(json_extract(audit_events.event_context, '$.geo.${n}') AS TEXT) END`;
   const col = (name: string) => columns[name]!.startsWith("CASE") ? columns[name]! : `audit_events.${columns[name]}`;
   const compile = (node: typeof root, depth: number): string => {
@@ -110,6 +113,10 @@ export function compileAuditQuery(input: string, now = new Date()): { sql: strin
     const name = def!.name, op = node.op!;
     if (!def!.operators.includes(op)) fail("이 필드에서 지원하지 않는 연산자입니다.", null, `operator ${op} is not supported for ${name}`);
     const convert = (value: unknown): string | number => {
+      if (name === "trace") {
+        const trace = typeof value === "string" ? normalizeTraceId(value) : null;
+        return trace ?? fail(INVALID_TRACE_ID, null, "expected a WorkPass trace code");
+      }
       if (typeof value !== "string" && typeof value !== "number") fail("값의 형식이 올바르지 않습니다.", null, "expected a string or number");
       if (name !== "time") return value as string | number;
       if (typeof value !== "string") fail("시간 값이 올바르지 않습니다.", null, "expected an ISO date or relative time");

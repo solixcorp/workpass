@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { CircleHelpIcon, SearchIcon, XIcon } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -22,6 +22,8 @@ function lastWord(text: string): string {
  */
 export function QueryBar({ applied, error, onApply }: { applied: string; error: { message: string; position: number | null } | null; onApply: (query: string) => void }) {
   const [draft, setDraft] = useState(applied)
+  // Cleared filters and a trace opened from an event change the search from outside.
+  useEffect(() => setDraft(applied), [applied])
   const [helpOpen, setHelpOpen] = useState(false)
   const [focused, setFocused] = useState(false)
   const help = useQuery({ queryKey: ['admin', 'audit-fields'], queryFn: () => apiFetch<QueryHelp>('/api/admin/audit-events/fields'), staleTime: 3_600_000, retry: false })
@@ -46,7 +48,7 @@ export function QueryBar({ applied, error, onApply }: { applied: string; error: 
             aria-label="검색 조건"
             aria-invalid={error ? true : undefined}
             className="font-mono text-[13px]"
-            placeholder={'검색: outcome = "failure" and ip startswith "203.0.113."'}
+            placeholder={'추적 코드 붙여 넣기, 또는 outcome = "failure"'}
             autoComplete="off"
             spellCheck={false}
             value={draft}

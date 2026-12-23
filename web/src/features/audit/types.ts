@@ -14,6 +14,8 @@ export type AuditEvent = {
   /** Where the address is, as the edge saw it when the event happened; null for older events. */
   client_geo?: { country: string | null; region: string | null; city: string | null; asn: string | null } | null
   event_context: string | null
+  /** Shared by every event of one request; null for older events. */
+  traceId?: string | null
 }
 
 export type AuditPage = { events: AuditEvent[]; page?: number; total?: number; limit: number; nextCursor: string | null }

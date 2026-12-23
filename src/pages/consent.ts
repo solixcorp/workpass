@@ -9,6 +9,7 @@
 
 import { Hono } from "hono";
 import type { Env } from "../env";
+import { reportRequestFailure } from "../audit/request-context";
 import { createAuth } from "../auth/config";
 import { evaluateAppAccess, hasRecentAppIssuance, loadAppAccessPolicy } from "../access/policies";
 import { externalOrganizationAllows } from "../accounts/external-access";
@@ -36,7 +37,8 @@ consentRoutes.get("/api/consent/context", async (context) => {
       await hasRecentAppIssuance(context.env, subject, session.user.id, policy.bypassWindowSeconds);
       allowed = allowed && evaluation.allowed;
     }
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "oauth_policy_unavailable");
     return context.json({ error: "Authorization policy unavailable" }, 503);
   }
 

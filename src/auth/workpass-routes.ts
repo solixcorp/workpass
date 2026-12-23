@@ -21,7 +21,9 @@ import type { Env } from "../env";
 import { createAuth } from "./config";
 import { insertAuditEvent } from "../audit/store";
 import { auditAuthRequest } from "../audit/auth-middleware";
+import { reportRequestFailure } from "../audit/request-context";
 import { rebuildRequest } from "./routes";
+import { authorizeAnswerFor } from "../pages/sign-in";
 import { WORKPASS_CALLBACK_PATH, WORKPASS_SCOPES, workpassClientId, workpassRedirectUri } from "./workpass";
 
 export const workpassRoutes = new Hono<{ Bindings: Env }>();
@@ -91,9 +93,8 @@ async function audit(env: Env, userId: string | null, outcome: "success" | "fail
       outcome,
       request_path: path,
     });
-  } catch {
-    // The redirect outcome stands; the gap is visible in logs.
-    console.error("WorkPass login audit event could not be recorded");
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
   }
 }
 
@@ -133,10 +134,11 @@ workpassRoutes.get("/auth/login", async (context) => {
   return new Response(null, { status: 302, headers });
 });
 
-workpassRoutes.get("/oauth2/v1/authorize", (context) => {
+workpassRoutes.get("/oauth2/v1/authorize", async (context) => {
   const target = new URL(context.req.url);
   target.pathname = "/api/auth/oauth2/authorize";
-  return auditAuthRequest(rebuildRequest(context.req.raw, target, context.req.raw as unknown as RequestInit), context.env);
+  const response = await auditAuthRequest(rebuildRequest(context.req.raw, target, context.req.raw as unknown as RequestInit), context.env);
+  return authorizeAnswerFor(context.req.raw, context.env, response);
 });
 
 workpassRoutes.get(WORKPASS_CALLBACK_PATH, async (context) => {
@@ -155,7 +157,10 @@ workpassRoutes.get(WORKPASS_CALLBACK_PATH, async (context) => {
   if (!flow || !code || !state || state !== flow.s || code.length > 512) return fail(null);
 
   const auth = createAuth(context.env);
-  const session = await auth.api.getSession({ headers: context.req.raw.headers }).catch(() => null);
+  const session = await auth.api.getSession({ headers: context.req.raw.headers }).catch((error) => {
+    reportRequestFailure(error, "oauth_callback_session_failed");
+    return null;
+  });
   if (!session) return fail(null);
 
   const tokenResponse = await auth.handler(new Request(`${origin}/api/auth/oauth2/token`, {
@@ -168,12 +173,22 @@ workpassRoutes.get(WORKPASS_CALLBACK_PATH, async (context) => {
       client_id: await workpassClientId(context.env),
       code_verifier: flow.v,
     }),
-  })).catch(() => null);
-  if (!tokenResponse?.ok) return fail(session.user.id);
+  })).catch((error) => {
+    reportRequestFailure(error, "oauth_callback_exchange_failed");
+    return null;
+  });
+  if (!tokenResponse) return fail(session.user.id);
+  if (!tokenResponse.ok) {
+    reportRequestFailure(undefined, "oauth_callback_exchange_failed");
+    return fail(session.user.id);
+  }
 
   const tokens = await tokenResponse.json().catch(() => ({})) as { id_token?: unknown };
   // A code minted for someone else's session must never log this browser in.
-  if (decodeJwtSubject(tokens.id_token) !== session.user.id) return fail(session.user.id);
+  if (decodeJwtSubject(tokens.id_token) !== session.user.id) {
+    reportRequestFailure(undefined, "oauth_callback_invalid_response");
+    return fail(session.user.id);
+  }
 
   await audit(context.env, session.user.id, "success", WORKPASS_CALLBACK_PATH);
   const headers = new Headers({ Location: `${origin}${safePath(flow.r)}`, "Cache-Control": "no-store" });

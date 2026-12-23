@@ -16,6 +16,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "./config";
+import { opaqueLoginCookies, rememberLogin, shortSessionExpiry } from "./login-session";
 import {
   base64Decode,
   base64Encode,
@@ -26,6 +27,7 @@ import {
 } from "./opaque";
 import { sealString, unsealString } from "../crypto/sealed";
 import { insertAuditEvent } from "../audit/store";
+import { reportRequestFailure } from "../audit/request-context";
 import { recordLogin } from "../users/login-history";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { auditStandaloneOperation } from "../audit/store";
@@ -43,65 +45,6 @@ import { notifySecurity } from "../users/notifications";
 export const opaqueRoutes = new Hono<{ Bindings: Env }>();
 
 const TRANSCRIPT_TTL_MS = 2 * 60 * 1000;
-
-interface AuthContext {
-  secret: string;
-  sessionTokenCookieName: string;
-  secureCookie: boolean;
-  createSession: (userId: string, device?: { ipAddress?: string; userAgent?: string }) => Promise<{ token: string } | null>;
-}
-
-async function authContext(env: Env): Promise<AuthContext> {
-  const auth = createAuth(env);
-  const context = await (auth as unknown as {
-    $context: Promise<{
-      secret: string;
-      session?: { expiresIn?: number };
-      authCookies: Record<string, { name: string; attributes: Record<string, unknown> }>;
-      internalAdapter: {
-        createSession(
-          userId: string,
-          dontRememberMe?: boolean,
-          override?: Record<string, unknown>,
-          overrideAll?: boolean,
-        ): Promise<{ token: string; user: { name: string; email: string } } & Record<string, unknown> | null>;
-      };
-    }>;
-  }).$context;
-  const sessionCookie = context.authCookies.sessionToken as { name: string; attributes: Record<string, unknown> };
-  return {
-    secret: context.secret as unknown as string,
-    sessionTokenCookieName: sessionCookie.name,
-    secureCookie: sessionCookie.name.startsWith("__Secure-"),
-    createSession: async (userId, device) =>
-      await context.internalAdapter.createSession(userId, false, device ? { ...device } : undefined),
-  };
-}
-
-/** Replicate Better Auth's signed session cookie (HMAC-SHA256 value.signature). */
-async function sessionCookieHeader(
-  context: Context<{ Bindings: Env }>,
-  auth: AuthContext,
-  token: string,
-): Promise<string> {
-  const encodedSecret = new TextEncoder().encode(auth.secret);
-  const key = await crypto.subtle.importKey("raw", encodedSecret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)));
-  let base64 = "";
-  for (const byte of signature) base64 += String.fromCharCode(byte);
-  const value = JSON.parse(JSON.stringify({
-    signed: encodeURIComponent(`${token}.${btoa(base64)}`),
-  })) as { signed: string };
-  const parts = [
-    `${auth.sessionTokenCookieName}=${value.signed}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    `Max-Age=${60 * 60 * 24 * 7}`,
-  ];
-  if (auth.secureCookie) parts.push("Secure");
-  return parts.join("; ");
-}
 
 // ---------------------------------------------------------------------------
 // Wire helpers: opaque messages travel as base64url strings inside JSON.
@@ -175,6 +118,11 @@ async function lookupUser(
     `SELECT id, email FROM "user" WHERE lower(username) = ? OR lower(email) = ? LIMIT 1`,
   ).bind(normalized, normalized).first<{ id: string; email: string }>().catch(() => null);
   return row ?? null;
+}
+
+/** Seconds until the per-minute budgets start again. */
+export function secondsToNextMinute(): string {
+  return String(60 - Math.floor((Date.now() / 1000) % 60));
 }
 
 export async function rateBucket(env: Env, ip: string): Promise<boolean> {
@@ -413,11 +361,17 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
   }
   if (!(await rateBucket(context.env, clientIp(context)))) {
-    return context.json({ error: "Too many authentication attempts; retry later" }, 429);
+    return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": secondsToNextMinute() });
   }
 
   const config = opaqueConfig();
   const { KE1, RegistrationRecord } = await import("@cloudflare/opaque-ts");
+  let parsed: InstanceType<typeof KE1>;
+  try {
+    parsed = KE1.deserialize(config, Array.from(base64Decode(ke1Wire)));
+  } catch {
+    return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
+  }
   const { server } = await opaqueServer(context.env);
   const serverIdentity = new URL(context.env.AUTH_BASE_URL).origin;
 
@@ -434,9 +388,11 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     ? RegistrationRecord.deserialize(config, Array.from(usable.record))
     : await RegistrationRecord.createFake(config);
 
-  const parsed = KE1.deserialize(config, Array.from(base64Decode(ke1Wire)));
   const init = await server.authInit(parsed, record, username, username);
-  if (init instanceof Error) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
+  if (init instanceof Error) {
+    reportRequestFailure(init, "opaque_auth_start");
+    return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
+  }
 
   await context.env.DB.prepare("DELETE FROM opaque_login_transcripts WHERE expires_at < ?")
     .bind(new Date().toISOString()).run();
@@ -462,8 +418,10 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     transcriptId,
   });
   } catch (error) {
-    console.error("opaque auth start failure", error instanceof Error ? error.message : String(error));
-    return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
+    // Nothing the caller sent can end here, for a known or an unknown address:
+    // the server failed, and the person may simply try again.
+    reportRequestFailure(error, "opaque_auth_start");
+    return context.json({ error: "Sign-in is temporarily unavailable" }, 503);
   }
 });
 
@@ -477,14 +435,17 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   let ke3Bytes: Uint8Array;
   try { ke3Bytes = base64Decode(wireToBase64(value.ke3)); } catch { return opaqueBadRequest(context, "The OPAQUE authentication could not be processed"); }
   if (!(await rateBucket(context.env, clientIp(context)))) {
-    return context.json({ error: "Too many authentication attempts; retry later" }, 429);
+    return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": secondsToNextMinute() });
   }
 
   if (!transcriptId || !username) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   const transcriptRow = await context.env.DB.prepare(
     `DELETE FROM opaque_login_transcripts WHERE id = ? AND expires_at > ?
      RETURNING user_id, client_identity, expected, fingerprint_event_id`,
-  ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null }>().catch(() => null);
+  ).bind(transcriptId, new Date().toISOString()).first<{ user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null }>().catch((error) => {
+    reportRequestFailure(error, "opaque_auth_finish");
+    return null;
+  });
   const policyIp = policyClientIp(context.req.raw);
   if (!transcriptRow) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
   if (!transcriptRow.user_id) {
@@ -547,12 +508,17 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     return context.json({ error: "Sign-in is not allowed from this location", code: "location_denied" }, 403);
   }
 
-  const auth = await authContext(context.env);
+  const auth = await createAuth(context.env).$context;
+  const user = await auth.internalAdapter.findUserById(transcriptRow.user_id);
+  if (!user) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
+  const rememberMe = rememberLogin(context.env, value.rememberMe);
   const userAgent = context.req.header("user-agent");
-  const session = await auth.createSession(transcriptRow.user_id, {
+  const createdAt = new Date();
+  const session = await auth.internalAdapter.createSession(transcriptRow.user_id, !rememberMe, {
     ipAddress: clientIp(context),
     ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
-  });
+    ...(!rememberMe ? { createdAt, expiresAt: shortSessionExpiry(createdAt) } : {}),
+  }, !rememberMe);
   if (!session) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
 
   // Step-up challenge: the gate allowed the login under a step_up decision
@@ -588,7 +554,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     stepUpAnnotation = { methods, expiresAt: challenge.expiresAt, reasons: challenge.reasons };
   }
 
-  const cookie = await sessionCookieHeader(context, auth, session.token);
+  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, !rememberMe);
   await insertAuditEvent(context.env, {
     id: crypto.randomUUID(),
     actor_user_id: transcriptRow.user_id,
@@ -597,6 +563,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     outcome: "success",
     request_path: "/api/opaque/auth/finish",
     client_ip: clientIp(context),
+    event_context: { rememberMe },
   });
   await recordLogin(context.env, context.req.raw, transcriptRow.user_id, "password", session.token, gate.visitorDigest);
   await recordReputationOutcome(context.env, policyIp, transcriptRow.user_id, true).catch(() => undefined);
@@ -604,8 +571,8 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   const headers = new Headers({
     "Cache-Control": "no-store",
     "Content-Type": "application/json",
-    "Set-Cookie": cookie,
   });
+  for (const cookie of cookies.getSetCookie()) headers.append("Set-Cookie", cookie);
   const responseBody: Record<string, unknown> = { token: session.token };
   if (stepUpAnnotation) {
     responseBody.stepUpChallenge = { required: true, ...stepUpAnnotation, ui: stepUpUi(stepUpAnnotation.methods, stepUpAnnotation.reasons) };

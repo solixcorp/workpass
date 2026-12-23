@@ -329,7 +329,7 @@ describe("self-service profile lock", () => {
     try {
       const response = await selfPut({ name: "Never Written", telegramUsername: "never_written", phoneNumber: "01099990000" });
       expect(response.status).toBe(500);
-      expect(await json(response)).toEqual({ error: UNAVAILABLE, reason: "settings_unavailable" });
+      expect(await json(response)).toEqual({ error: UNAVAILABLE, reason: "settings_unavailable", traceId: response.headers.get("X-Trace-Id") });
       expect((await selfPut({})).status).toBe(500);
     } finally {
       h.failReads(false);

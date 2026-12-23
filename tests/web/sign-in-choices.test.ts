@@ -94,7 +94,7 @@ describe("public error page", () => {
   test("any other code reads as an invalid request, and nothing from the address is shown", async () => {
     expect(errorKind("access_denied")).toBe("access_denied");
     for (const code of ["nope", "", undefined, 5, "constructor", "__proto__", "<b>x</b>"]) expect(errorKind(code)).toBe("invalid_request");
-    expect(Object.keys(ERROR_KINDS)).toEqual(["invalid_request", "request_expired", "app_misconfigured", "access_denied"]);
+    expect(Object.keys(ERROR_KINDS)).toEqual(["invalid_request", "request_expired", "app_misconfigured", "access_denied", "server_error"]);
     const route = (await source("router.tsx")).match(/const errorRoute = [\s\S]*?\n\}\)/)![0];
     expect([...route.matchAll(/search\.(\w+)/g)].map((match) => match[1])).toEqual(["trace", "code"]);
     expect(await source("features/auth/error-page.tsx")).not.toMatch(/location\.search|description=\{[^t]|dangerouslySetInnerHTML/);

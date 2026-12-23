@@ -122,7 +122,13 @@ describe("sign-in privacy", () => {
       expect(response.status).toBe(302);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-      return response.headers.get("location");
+      // The one thing added to the kind is the code of this very response, never one from the address.
+      const target = new URL(response.headers.get("location")!);
+      if (target.pathname === "/error") {
+        expect(target.searchParams.get("trace")).toBe(response.headers.get("X-Trace-Id"));
+        target.searchParams.delete("trace");
+      }
+      return target.toString();
     };
 
     async function signedRequest(): Promise<string> {
@@ -148,10 +154,10 @@ describe("sign-in privacy", () => {
       }
     });
 
-    test("the provider's errors become one of four kinds, and nothing else of the address goes along", async () => {
+    test("the provider's errors become one of a few kinds, and nothing else of the address goes along", async () => {
       const kinds: Record<string, string> = {
         invalid_client: "app_misconfigured", invalid_redirect: "app_misconfigured", client_disabled: "app_misconfigured",
-        access_denied: "access_denied", request_expired: "request_expired", something_new: "invalid_request", "": "invalid_request",
+        access_denied: "access_denied", server_error: "server_error", request_expired: "request_expired", something_new: "invalid_request", "": "invalid_request",
       };
       for (const [code, kind] of Object.entries(kinds)) {
         expect(await to(`/api/auth/error?error=${code}&error_description=Call+0800+EVIL&redirect_uri=https://evil.test&client_id=secret-app&trace=WP-0000-0000-0000`))

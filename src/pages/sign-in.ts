@@ -9,13 +9,14 @@
 
 import { Hono } from "hono";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
+import { auditRequestContext, reportRequestFailure } from "../audit/request-context";
 import type { Env } from "../env";
 import { signInBrandForClient } from "../applications/sign-in-brand";
 
 export const oidcSignInRoutes = new Hono<{ Bindings: Env }>();
 
-/** The four things the public error page (web, /error) can say. */
-type ErrorKind = "invalid_request" | "request_expired" | "app_misconfigured" | "access_denied";
+/** The things the public error page (web, /error) can say. */
+export type ErrorKind = "invalid_request" | "request_expired" | "app_misconfigured" | "access_denied" | "server_error";
 
 /**
  * The provider's error codes behind each kind. An unknown client and an
@@ -33,6 +34,8 @@ const ERROR_KINDS: ReadonlyMap<string, ErrorKind> = new Map([
   ["request_expired", "request_expired"],
   ["expired_token", "request_expired"],
   ["access_denied", "access_denied"],
+  ["server_error", "server_error"],
+  ["temporarily_unavailable", "server_error"],
 ]);
 
 export function errorKind(code: string | null): ErrorKind {
@@ -45,24 +48,33 @@ export function isBrowserNavigation(request: Request): boolean {
 }
 
 /**
- * The code an administrator can look this response up with. Nothing hands one
- * out yet: once the request context does, return it here and both ways to the
- * error page carry it. The page shows it only in the form WP-XXXX-XXXX-XXXX.
+ * Sends the browser to the error page with the kind and the trace code alone:
+ * no description, client or address goes along. The request is recorded, so the
+ * code the person reads out leads to something.
  */
-function traceCode(): string | null {
-  return null;
-}
-
-/** Sends the browser to the error page with the kind alone: no description, client or address goes along. */
 export function errorPageRedirect(env: Env, kind: ErrorKind): Response {
   const target = new URL("/error", env.AUTH_BASE_URL);
   target.searchParams.set("code", kind);
-  const trace = traceCode();
+  reportRequestFailure(undefined, `page_${kind}`);
+  const trace = auditRequestContext.getStore()?.traceId;
   if (trace) target.searchParams.set("trace", trace);
   return new Response(null, {
     status: 302,
     headers: { Location: target.toString(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
   });
+}
+
+/**
+ * The authorization endpoint refuses in JSON. A person who followed a link there
+ * gets the error page; a program, and an answer that asks for one more proof,
+ * stay as they are.
+ */
+export async function authorizeAnswerFor(request: Request, env: Env, response: Response): Promise<Response> {
+  if (request.method !== "GET" || response.status < 400 || !isBrowserNavigation(request)) return response;
+  if (!/^application\/json\b/i.test(response.headers.get("Content-Type") ?? "")) return response;
+  const body = await response.clone().json<{ required?: unknown; requiredMethods?: unknown } | null>().catch(() => null);
+  if (body?.required || body?.requiredMethods) return response;
+  return errorPageRedirect(env, response.status >= 500 ? "server_error" : response.status === 403 ? "access_denied" : "invalid_request");
 }
 
 oidcSignInRoutes.get("/sign-in", async (context) => {

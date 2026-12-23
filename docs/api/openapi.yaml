@@ -6,6 +6,8 @@ info:
     Partial OpenAPI contract for application-owned endpoints. Better Auth plugin
     routes and OIDC discovery metadata are also served by the Worker; see
     backend-api-v1.md and the runtime discovery document for those contracts.
+    Every Worker response carries X-Trace-Id. Application JSON 5xx responses also
+    carry traceId. Protocol responses carry the code in the header only.
 servers:
   - url: https://{idpHost}
     variables:
@@ -40,6 +42,8 @@ paths:
       responses:
         "200":
           description: Worker is responding.
+          headers:
+            X-Trace-Id: { $ref: "#/components/headers/TraceId" }
           content:
             application/json:
               schema:
@@ -123,6 +127,14 @@ paths:
           name: eventType
           schema: { type: string }
         - in: query
+          name: trace
+          description: Exact request trace code. Case, dashes, and spaces are ignored.
+          schema: { type: string, example: WP-0123-4567-89AB }
+        - in: query
+          name: query
+          description: Audit query expression. The trace field supports exact code matching.
+          schema: { type: string, example: 'trace = "WP-0123-4567-89AB"' }
+        - in: query
           name: outcome
           schema:
             type: string
@@ -149,6 +161,8 @@ paths:
       responses:
         "200":
           description: Matching events. Secrets and request bodies are excluded.
+          headers:
+            X-Trace-Id: { $ref: "#/components/headers/TraceId" }
           content:
             application/json:
               schema:
@@ -162,6 +176,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/AuditEvent"
+        "400":
+          description: Invalid filter. Invalid trace codes return a Korean error message.
         "401":
           description: No valid IdP session.
         "403":
@@ -181,7 +197,7 @@ paths:
               properties:
                 email: { type: string, format: email }
                 password: { type: string, format: password }
-                rememberMe: { type: boolean }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
                 callbackURL: { type: string, format: uri }
       responses:
         "200":
@@ -217,7 +233,7 @@ paths:
               properties:
                 username: { type: string }
                 password: { type: string, format: password }
-                rememberMe: { type: boolean }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
                 callbackURL: { type: string, format: uri }
       responses:
         "200":
@@ -228,6 +244,46 @@ paths:
               schema: { type: string }
         "401":
           description: Invalid credentials.
+  /api/opaque/auth/finish:
+    post:
+      operationId: finishOpaqueAuthentication
+      security: []
+      summary: Complete password sign-in with OPAQUE
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, transcriptId, ke3]
+              properties:
+                username: { type: string, format: email }
+                transcriptId: { type: string }
+                ke3: { type: string, description: Base64url-encoded OPAQUE KE3 proof. }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
+      responses:
+        "200": { description: The IdP session and a step-up challenge if required. }
+        "401": { description: Authentication failed. }
+        "403": { description: Sign-in was denied. }
+  /api/auth/passkey/verify-authentication:
+    post:
+      operationId: verifyPasskeyAuthentication
+      security: []
+      summary: Verify a WebAuthn assertion and issue an IdP session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [response]
+              properties:
+                response: { type: object, description: WebAuthn authentication response. }
+                rememberMe: { $ref: '#/components/schemas/RememberMe' }
+      responses:
+        "200": { description: The IdP session and a step-up challenge if required. }
+        "400": { description: Invalid WebAuthn challenge or assertion. }
+        "403": { description: Sign-in was denied. }
   /api/auth/admin/create-user:
     post:
       operationId: createEmployee
@@ -293,6 +349,15 @@ paths:
       responses:
         "200":
           description: The event.
+          headers:
+            X-Trace-Id: { $ref: "#/components/headers/TraceId" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event]
+                properties:
+                  event: { $ref: "#/components/schemas/AuditEvent" }
         "404": { description: Not found. }
   /api/admin/saml-service-providers:
     get:
@@ -684,9 +749,10 @@ paths:
                         description: Versioned same-origin path, or null when the logo is absent or its state cannot be read.
                   login:
                     type: object
-                    required: [passkey]
+                    required: [passkey, keepSignedIn]
                     properties:
                       passkey: { type: boolean }
+                      keepSignedIn: { type: boolean, description: Whether the administrator allows persistent sign-in sessions. }
                   fingerprint:
                     type: [object, "null"]
                     required: [publicKey, region, endpoint]
@@ -900,6 +966,10 @@ paths:
                   counts: { type: object, additionalProperties: { type: integer } }
 
 components:
+  headers:
+    TraceId:
+      description: Server-generated code identifying this HTTP request.
+      schema: { $ref: "#/components/schemas/TraceId" }
   securitySchemes:
     inboundScimBearer:
       type: http
@@ -921,6 +991,14 @@ components:
       scheme: bearer
       description: Short-lived first-administrator bootstrap token.
   schemas:
+    TraceId:
+      type: string
+      pattern: '^WP-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$'
+      example: WP-0123-4567-89AB
+    RememberMe:
+      type: boolean
+      default: false
+      description: True requests a persistent seven-day session that extends with use. False, missing, or non-boolean values use a browser session cookie and a fixed 24-hour server expiry. The administrator can disable persistent sign-in with login.allow_keep_signed_in.
     AuditEvent:
       type: object
       required:
@@ -939,3 +1017,8 @@ components:
           type: string
           enum: [started, success, failure]
         request_path: { type: string }
+        traceId:
+          description: The trace code of the request that generated the event, when available.
+          anyOf:
+            - $ref: "#/components/schemas/TraceId"
+            - type: 'null'

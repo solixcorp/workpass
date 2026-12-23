@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 import { notifySecurityEvent } from "../users/security-notices";
-import { auditRequestContext } from "./request-context";
+import { auditRequestContext, reportRequestFailure } from "./request-context";
 import {
   AuditRangeHasher,
   auditChainKey,
@@ -99,12 +99,13 @@ export async function insertAuditEvent<T>(
   const impersonatedBy = event.event_context?.impersonatedBy === undefined
     ? await requestImpersonator(env)
     : null;
-  const eventContext = request?.geo || request?.device || impersonatedBy
+  const eventContext = request?.traceId || request?.geo || request?.device || impersonatedBy
     ? {
       ...event.event_context,
       ...(impersonatedBy ? { impersonatedBy } : {}),
       ...(request?.geo ? { geo: request.geo } : {}),
       ...(request?.device ? { device: request.device } : {}),
+      ...(request?.traceId ? { traceId: request.traceId } : {}),
     }
     : event.event_context ?? undefined;
   const contentHash = await auditContentHash({ ...event, occurred_at: occurredAt, client_ip: clientIp, event_context: eventContext }, 2);
@@ -160,7 +161,10 @@ export async function updateAuditEvent(
   ).bind(id).first<AuditEvent & { client_ip: string | null; event_context: string | null; hash_version: number }>();
   if (!row) throw new Error("Audit event is missing");
   const eventContext = row.event_context === null ? null : JSON.parse(row.event_context) as Record<string, unknown>;
-  const mergedContext = update.event_context ? { ...eventContext, ...update.event_context } : eventContext;
+  const traceId = eventContext?.traceId;
+  const mergedContext = update.event_context
+    ? { ...eventContext, ...update.event_context, ...(traceId ? { traceId } : {}) }
+    : eventContext;
   const contentHash = await auditContentHash({
     ...row,
     event_context: mergedContext,
@@ -396,7 +400,8 @@ export async function auditStandaloneOperation(
       request_path: requestPath,
       event_context: eventContext,
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_write_failed");
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
@@ -404,7 +409,7 @@ export async function auditStandaloneOperation(
   try {
     result = await operation();
   } catch (operationError) {
-    console.error("audit standalone operation failed", operationError instanceof Error ? (operationError.stack ?? operationError.message) : String(operationError));
+    reportRequestFailure(operationError);
     try {
       await updateAuditEvent(env, id, {
         actor_user_id: null,
@@ -424,7 +429,8 @@ export async function auditStandaloneOperation(
       outcome: result.response.ok ? "success" : "failure",
       event_context: result.eventContext,
     });
-  } catch {
+  } catch (error) {
+    reportRequestFailure(error, "audit_finalize_failed");
     return Response.json(
       { error: "Operation audit finalization failed", eventId: id },
       { status: 503 },

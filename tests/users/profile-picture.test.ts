@@ -281,7 +281,7 @@ describe("profile pictures", () => {
     const names = (response: Response) => [...response.headers.keys()].filter((name) => name !== "content-length").sort();
     expect(names(got)).toEqual([
       "cache-control", "content-security-policy", "content-type", "cross-origin-resource-policy", "referrer-policy",
-      "strict-transport-security", "x-content-type-options", "x-frame-options", "x-robots-tag", "x-xss-protection",
+      "strict-transport-security", "x-content-type-options", "x-frame-options", "x-robots-tag", "x-trace-id", "x-xss-protection",
     ]);
     for (const [name, value] of got.headers) {
       expect(value).not.toContain(ids.ana);
@@ -290,7 +290,8 @@ describe("profile pictures", () => {
     const head = await anonymous(path, { method: "HEAD" });
     expect(head.status).toBe(200);
     expect(names(head)).toEqual(names(got));
-    for (const name of names(got)) expect(head.headers.get(name)).toBe(got.headers.get(name));
+    for (const name of names(got).filter((name) => name !== "x-trace-id")) expect(head.headers.get(name)).toBe(got.headers.get(name));
+    expect(head.headers.get("x-trace-id")).not.toBe(got.headers.get("x-trace-id"));
     expect((await head.arrayBuffer()).byteLength).toBe(0);
   });
 
@@ -346,7 +347,7 @@ describe("profile pictures", () => {
     b.failPut = true;
     const response = await selfPost(JPEG, "image/jpeg");
     expect(response.status).toBe(500);
-    expect(await json(response)).toEqual({ error: MESSAGES.storage_failed, reason: "storage_failed" });
+    expect(await json(response)).toEqual({ error: MESSAGES.storage_failed, reason: "storage_failed", traceId: response.headers.get("X-Trace-Id") });
     expect(await imageOf(ids.ana)).toBe(first);
     expect(objectsOf(b)).toEqual([keyOf(first)]);
   });
@@ -367,7 +368,7 @@ describe("profile pictures", () => {
     hooks.imageUpdate = "throw_before";
     const response = await selfPost(JPEG, "image/jpeg");
     expect(response.status).toBe(500);
-    expect(await json(response)).toEqual({ error: MESSAGES.storage_failed, reason: "storage_failed" });
+    expect(await json(response)).toEqual({ error: MESSAGES.storage_failed, reason: "storage_failed", traceId: response.headers.get("X-Trace-Id") });
     expect(await imageOf(ids.ana)).toBe(first);
     expect(objectsOf(b)).toEqual([keyOf(first)]);
   });
@@ -518,7 +519,7 @@ describe("profile pictures", () => {
     try {
       for (const response of [await selfPost(PNG), await h.ana("/api/me/picture", { method: "DELETE" })]) {
         expect(response.status).toBe(500);
-        expect(await json(response)).toEqual({ error: MESSAGES.settings_unavailable, reason: "settings_unavailable" });
+        expect(await json(response)).toEqual({ error: MESSAGES.settings_unavailable, reason: "settings_unavailable", traceId: response.headers.get("X-Trace-Id") });
       }
     } finally { hooks.failSettingsRead = false; }
     expect(b.objects.size).toBe(0);
@@ -598,7 +599,7 @@ describe("profile pictures without the binding", () => {
     await h.bootstrap();
     for (const response of [await h.selfPost(PNG), await h.adminPost(h.ids.ana, PNG), await h.ana("/api/me/picture", { method: "DELETE" }), await h.admin(`/api/admin/users/${h.ids.ana}/picture`, { method: "DELETE" })]) {
       expect(response.status).toBe(503);
-      expect(await h.json(response)).toEqual({ error: MESSAGES.storage_unavailable, reason: "storage_unavailable" });
+      expect(await h.json(response)).toEqual({ error: MESSAGES.storage_unavailable, reason: "storage_unavailable", traceId: response.headers.get("X-Trace-Id") });
     }
     expect(await h.imageOf(h.ids.ana)).toBeNull();
     const got = await h.client()(`/profile-picture/${"a".repeat(32)}`);

@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { isAPIError } from "better-auth/api";
 import { jwt, phoneNumber, twoFactor, username } from "better-auth/plugins";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
@@ -19,6 +20,8 @@ import { backchannelFailureEvent } from "../oidc/logout-logging";
 import { jwtPayloadRelease } from "../claims/protocol-claims";
 import { claimReleaseExtension } from "../claims/extension";
 import { STANDARD_SCOPES, WORKPASS_SCOPES } from "./workpass";
+import { auditRequestContext, reportRequestFailure } from "../audit/request-context";
+import { isPlaintextLogin, isSessionRotation, isShortSession, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, shortSessionExpiry } from "./login-session";
 
 export type AuthInstance = ReturnType<typeof createAuth>;
 
@@ -26,7 +29,7 @@ export function oidcIssuer(env: Env): string {
   return `${new URL(env.AUTH_BASE_URL).origin}/api/auth`;
 }
 
-export function createAuth(env: Env) {
+export function createAuth(env: Env, passkeyRememberMe = false) {
   validateAuthEnvironment(env);
   const authBaseUrl = new URL(env.AUTH_BASE_URL);
   const baseURL = authBaseUrl.origin;
@@ -36,6 +39,13 @@ export function createAuth(env: Env) {
     baseURL,
     basePath: "/api/auth",
     secret: env.AUTH_SECRET,
+    onAPIError: {
+      onError(error) {
+        if ((!isAPIError(error) || error.statusCode >= 500) && !auditRequestContext.getStore()?.failure) {
+          reportRequestFailure(error, "auth_handler_failed");
+        }
+      },
+    },
     logger: {
       level: "warn",
       log(level, message, ...args) {
@@ -69,6 +79,23 @@ export function createAuth(env: Env) {
     databaseHooks: {
       session: {
         create: {
+          before: async (session, context) => {
+            const path = context?.path;
+            if ((path === PASSKEY_LOGIN_PATH && !passkeyRememberMe) ||
+                (isPlaintextLogin(path) && context?.body?.rememberMe === false)) {
+              return { data: { expiresAt: shortSessionExpiry(session.createdAt) } };
+            }
+            if (isSessionRotation(path) && context) {
+              const prior = context.context.session?.session;
+              if (prior?.userId === session.userId && isShortSession(prior)) {
+                return { data: { createdAt: prior.createdAt, expiresAt: prior.expiresAt } };
+              }
+              const { dontRememberToken } = context.context.authCookies;
+              if (!prior && await context.getSignedCookie(dontRememberToken.name, context.context.secret)) {
+                return { data: { expiresAt: shortSessionExpiry(session.createdAt) } };
+              }
+            }
+          },
           after: async (session, context) => {            try {
               const sessionToken = (session as { token?: unknown }).token;
               const sessionUserId = (session as { userId?: unknown }).userId;
@@ -91,6 +118,14 @@ export function createAuth(env: Env) {
                 name: error instanceof Error ? error.name : "UnknownError",
               });
             }
+          },
+        },
+        update: {
+          before: async (update, context) => {
+            const current = context?.context.session?.session;
+            // get-session skips refresh with the signed dont_remember cookie.
+            // Reject the refresh if only the short session token was restored.
+            if (update.expiresAt && current && isShortSession(current)) return false;
           },
         },
       },
@@ -157,7 +192,7 @@ export function createAuth(env: Env) {
         // nesting it inside `jwt:` silently falls back to EdDSA signing.
         jwks: { keyPairConfig: { alg: "ES256" } },
       }),
-      passkey({ rpID: authBaseUrl.hostname, rpName: "Internal Auth", authenticatorSelection: { userVerification: "required" } }),
+      passkey({ rpID: authBaseUrl.hostname, rpName: "Internal Auth", advanced: { webAuthnChallengeCookie: PASSKEY_CHALLENGE_COOKIE }, authenticatorSelection: { userVerification: "required" } }),
       phoneNumber({
         // sms OTP delivery: the dev/mock webhook records the code; production
         // gateways are wired through env credentials per deployment decision.
@@ -183,6 +218,7 @@ export function createAuth(env: Env) {
           },
         },
       }),
+      loginSessionPlugin(env, passkeyRememberMe),
       oauthProvider({
         // /sign-in verifies the signed query, then hands the browser to the SPA
         // sign-in screen (web/src/features/auth/login-page.tsx).
