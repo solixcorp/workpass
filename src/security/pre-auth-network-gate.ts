@@ -5,6 +5,9 @@ import { reputationScore, validateReputationConfig } from "../policies/reputatio
 import { matchCorporateNetwork } from "./cidr";
 import { parseAdminRoles, ROLE_DEFINITIONS } from "./delegated-rbac";
 
+/** The owner's rule for an address whose sign-ins keep failing, unless an administrator chose another. */
+const DEFAULT_IP_REPUTATION_THRESHOLD = -3;
+
 type NetworkGateReason = "ok" | "tor_network" | "blocked_country" | "ip_reputation";
 
 async function loginNetworkBindings(env: Env) {
@@ -55,10 +58,15 @@ export async function evaluatePreAuthNetworkGate(env: Env, request: Request, opt
     if (configured && /^[+-]?\d+$/.test(configured) && Number.isSafeInteger(Number(configured))) {
       threshold ??= Number(configured);
     }
-    if (options?.enforceDefaultIpReputation) threshold ??= -3;
+    const chosen = threshold !== undefined;
+    if (options?.enforceDefaultIpReputation) threshold ??= DEFAULT_IP_REPUTATION_THRESHOLD;
     if (threshold !== undefined) {
       const score = await reputationScore(env, "ip", ip).catch(() => null);
-      if (score !== null && score <= threshold) return { allowed: false, reason: "ip_reputation" };
+      // A registered company network has many people behind one address: the default record does not
+      // close it. A threshold an administrator chose holds there as well.
+      if (score !== null && score <= threshold && (chosen || !(await matchCorporateNetwork(env, { request })).matched)) {
+        return { allowed: false, reason: "ip_reputation" };
+      }
     }
   }
   return { allowed: true, reason: "ok" };
