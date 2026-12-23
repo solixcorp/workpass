@@ -57,8 +57,13 @@ describe("sign-in page", () => {
     const source = await Bun.file(new URL("../../web/src/features/auth/login-page.tsx", import.meta.url)).text();
     expect(source).not.toContain("startFingerprint");
     // The password is cleared from the form before the first event id is requested.
-    const handler = source.slice(source.indexOf("action === 'opaque-password'"));
+    // Only tryPassword asks for one with a password, and the step calls it after emptying the form.
+    expect(source.split("'login.password'")).toHaveLength(2);
+    const exchange = source.slice(source.indexOf("async function tryPassword"), source.indexOf("function refusePassword"));
+    expect(exchange).toContain("deviceEvent(attempt, 'login.password'");
+    const handler = source.slice(source.indexOf("action === 'opaque-password'"), source.indexOf("action === 'authenticator-code'"));
     expect(handler.indexOf("setValues({})")).toBeGreaterThan(-1);
-    expect(handler.indexOf("setValues({})")).toBeLessThan(handler.indexOf("fingerprintEventId("));
+    expect(handler.indexOf("setValues({})")).toBeLessThan(handler.indexOf("tryPassword("));
+    expect(handler).not.toContain("deviceEvent(");
   });
 });
