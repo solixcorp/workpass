@@ -37,6 +37,7 @@ import {
   type Integration,
   type OidcClient,
 } from '@/lib/integrations'
+import { NAME_ID_LABELS, samlBody, samlDraftFrom, samlDraftProblem, type SamlDraft, type SamlSettings } from '@/lib/saml-draft'
 import {
   draftFromClient,
   OidcFields,
@@ -47,6 +48,7 @@ import {
 import { SecretDialog } from './new-integration-page'
 import { CopyField, Section, SettingRow } from './parts'
 import { SamlAttributesPanel } from './saml-attributes-panel'
+import { SamlFields } from './saml-fields'
 
 function explain(error: unknown, fallback: string) {
   return error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : fallback
@@ -365,24 +367,49 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
         <SettingRow title="로그인 주소 (SSO)">
           <CopyField label="로그인 주소" value={endpoints.sso ?? ''} />
         </SettingRow>
+        <SettingRow title="로그아웃 주소 (SLO)" description="앱에서 로그아웃하면 이 주소로 알려요.">
+          <CopyField label="로그아웃 주소" value={endpoints.slo ?? ''} />
+        </SettingRow>
+        <SettingRow title="로그인 시작 주소" description="이 주소를 열면 WorkPass가 로그인을 시작해 앱으로 바로 들어가요. 실행 주소를 비워 두면 포털 타일도 이 주소를 써요.">
+          <CopyField label="로그인 시작 주소" value={endpoints.login ?? ''} />
+        </SettingRow>
       </Section>
       <Section title="앱의 정보">
         {saml ? (
           <>
             <SettingRow title="엔티티 ID">
               <CopyField label="엔티티 ID" value={saml.entityId} />
-            </SettingRow>
-            <SettingRow title="ACS 주소">
-              <CopyField label="ACS 주소" value={saml.acsUrl} />
-            </SettingRow>
-            <SettingRow title="서명 인증서">
-              <Textarea aria-label="서명 인증서" readOnly rows={4} className="rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
               <div>
                 <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                   <PencilIcon data-icon="inline-start" />
                   편집
                 </Button>
               </div>
+            </SettingRow>
+            <SettingRow title="ACS 주소" description={saml.acsUrls.length > 1 ? '첫 번째 주소를 기본으로 써요.' : undefined}>
+              {saml.acsUrls.map((url, index) => (
+                <CopyField key={url} label={saml.acsUrls.length > 1 ? `ACS 주소 ${index + 1}` : 'ACS 주소'} value={url} />
+              ))}
+            </SettingRow>
+            <SettingRow title="앱의 로그아웃 주소">
+              {saml.sloUrl ? <CopyField label="앱의 로그아웃 주소" value={saml.sloUrl} /> : <span className="text-sm text-ink-2">없음</span>}
+            </SettingRow>
+            <SettingRow title="NameID 형식">
+              <div>
+                <Badge variant="secondary">{NAME_ID_LABELS[saml.nameIdFormat]}</Badge>
+              </div>
+            </SettingRow>
+            <SettingRow title="로그인 요청 서명">
+              <div>
+                <Badge variant="secondary">{saml.wantAuthnRequestsSigned ? '서명된 요청만 받음' : '서명 없는 요청도 받음'}</Badge>
+              </div>
+            </SettingRow>
+            <SettingRow title="서명 인증서">
+              {saml.signingCertificate ? (
+                <Textarea aria-label="서명 인증서" readOnly rows={4} className="rounded-md border-transparent bg-tint font-mono text-xs" value={saml.signingCertificate} />
+              ) : (
+                <span className="text-sm text-ink-2">없음</span>
+              )}
             </SettingRow>
           </>
         ) : (
@@ -393,19 +420,71 @@ function SamlPanel({ slug, data }: { slug: string; data: Integration }) {
       </Section>
       {saml ? <SamlAttributesPanel slug={slug} /> : null}
       {saml ? (
-        <ProviderEditDialog
+        <SamlEditDialog
           open={editing}
           onOpenChange={setEditing}
           slug={slug}
-          title="SAML 설정 편집"
-          fields={[
-            { key: 'acsUrl', label: 'ACS 주소', value: saml.acsUrl },
-            { key: 'signingCertificate', label: '서명 인증서', value: saml.signingCertificate, multiline: true },
-          ]}
+          saml={saml}
           onSaved={() => queryClient.invalidateQueries({ queryKey: integrationKey(slug) })}
         />
       ) : null}
     </div>
+  )
+}
+
+function SamlEditDialog({ open, onOpenChange, ...form }: { open: boolean; onOpenChange: (open: boolean) => void; slug: string; saml: SamlSettings; onSaved: () => unknown }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
+        {open ? <SamlEditForm {...form} onClose={() => onOpenChange(false)} /> : null}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function SamlEditForm({ slug, saml, onClose, onSaved }: { slug: string; saml: SamlSettings; onClose: () => void; onSaved: () => unknown }) {
+  const [draft, setDraft] = useState<SamlDraft>(() => samlDraftFrom(saml))
+  const [failure, setFailure] = useState<string | null>(null)
+  const save = useMutation({
+    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/integration`, { method: 'PUT', body: JSON.stringify(samlBody(draft)) }),
+    onSuccess: async () => {
+      toast.success('SAML 설정을 저장했어요.')
+      await onSaved()
+      onClose()
+    },
+    onError: (cause: unknown) => setFailure(explain(cause, '저장하지 못했어요.')),
+  })
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>SAML 설정 편집</DialogTitle>
+        <DialogDescription>엔티티 ID는 바꿀 수 없어요. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
+      </DialogHeader>
+      <div className="divide-y">
+        <SamlFields draft={draft} onChange={setDraft} registered={saml.entityId} />
+      </div>
+      {failure ? (
+        <Alert variant="destructive">
+          <AlertDescription>{failure}</AlertDescription>
+        </Alert>
+      ) : null}
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose} disabled={save.isPending}>
+          취소
+        </Button>
+        <Button
+          disabled={save.isPending}
+          onClick={() => {
+            const problem = samlDraftProblem(draft)
+            setFailure(problem)
+            if (!problem) save.mutate()
+          }}
+        >
+          {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+          저장
+        </Button>
+      </DialogFooter>
+    </>
   )
 }
 
@@ -460,7 +539,7 @@ function WsfedPanel({ slug, data }: { slug: string; data: Integration }) {
   )
 }
 
-type EditableField = { key: string; label: string; value: string; multiline?: boolean }
+type EditableField = { key: string; label: string; value: string }
 
 function ProviderEditDialog({
   open,
@@ -502,7 +581,7 @@ function ProviderEditDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>식별 값(엔티티 ID, Realm)은 바꿀 수 없어요. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
+          <DialogDescription>Realm은 바꿀 수 없어요. 바꾸려면 앱을 새로 만드세요.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
           {fields.map((field) => (
@@ -510,11 +589,7 @@ function ProviderEditDialog({
               <label htmlFor={`edit-${field.key}`} className="text-sm font-medium text-ink">
                 {field.label}
               </label>
-              {field.multiline ? (
-                <Textarea id={`edit-${field.key}`} rows={6} spellCheck={false} className="font-mono text-xs" value={values[field.key] ?? ''} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} />
-              ) : (
-                <Input id={`edit-${field.key}`} autoComplete="off" spellCheck={false} value={values[field.key] ?? ''} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} />
-              )}
+              <Input id={`edit-${field.key}`} autoComplete="off" spellCheck={false} value={values[field.key] ?? ''} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} />
             </div>
           ))}
         </div>

@@ -8,6 +8,7 @@ import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { ApprovalsTab } from './approvals-tab'
 import { ClaimsTab } from './claims-tab'
+import { IdentityProvidersTab } from './identity-providers-tab'
 import { ProvisioningTab } from './provisioning-tab'
 import { SignalsTab } from './signals-tab'
 import type { Status } from './types'
@@ -101,16 +102,18 @@ function Overview() {
 export function IntegrationsPage() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
-      <PageHeader title="연동" description="외부 시스템과의 사용자 동기화, 보안 이벤트 교환, 앱에 내보내는 정보를 확인해요." />
+      <PageHeader title="연동" description="외부 계정 로그인, 외부 시스템과의 사용자 동기화, 보안 이벤트 교환, 앱에 내보내는 정보를 확인해요." />
       <Tabs defaultValue="overview" className="gap-6">
         <TabsList>
           <TabsTrigger value="overview">현황</TabsTrigger>
+          <TabsTrigger value="identity-providers">외부 로그인</TabsTrigger>
           <TabsTrigger value="provisioning">프로비저닝 기록</TabsTrigger>
           <TabsTrigger value="signals">보안 이벤트</TabsTrigger>
           <TabsTrigger value="claims">클레임 발급</TabsTrigger>
           <TabsTrigger value="approvals">로그아웃 주소 승인</TabsTrigger>
         </TabsList>
         <TabsContent value="overview"><Overview /></TabsContent>
+        <TabsContent value="identity-providers"><IdentityProvidersTab /></TabsContent>
         <TabsContent value="provisioning"><ProvisioningTab /></TabsContent>
         <TabsContent value="signals"><SignalsTab /></TabsContent>
         <TabsContent value="claims"><ClaimsTab /></TabsContent>

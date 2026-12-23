@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
@@ -25,6 +25,19 @@ type View = {
   counts: { pending: number; in_progress: number; succeeded: number; failed: number; outcome_unknown: number }
   lastSyncAt: string | null
   canStoreSecrets: boolean
+  syncGroups: boolean
+  /** Groups that exist on the other side by now. */
+  groupCount: number
+}
+
+type SyncOutcome = { processed: number; succeeded: number; failed: number; remaining: number; groupsSynced: number; groupsFailed: number }
+
+function syncText(outcome: SyncOutcome, groups: boolean): string {
+  return [
+    `사용자 ${outcome.processed}명 처리: 성공 ${outcome.succeeded}, 실패 ${outcome.failed}.`,
+    ...(groups || outcome.groupsSynced || outcome.groupsFailed ? [`그룹 동기화: 성공 ${outcome.groupsSynced}, 실패 ${outcome.groupsFailed}.`] : []),
+    ...(outcome.remaining ? [`아직 ${outcome.remaining}명이 남았어요. 다시 누르세요.`] : []),
+  ].join(' ')
 }
 
 const COUNT_LABELS: Array<[keyof View['counts'], string]> = [
@@ -50,19 +63,20 @@ export function ProvisioningPanel({ slug }: { slug: string }) {
       </Alert>
     )
   }
-  return <Body key={JSON.stringify([query.data.baseUrl, query.data.enabled, query.data.tokenSet])} slug={slug} view={query.data} refresh={() => queryClient.invalidateQueries({ queryKey: key })} />
+  return <Body key={JSON.stringify([query.data.baseUrl, query.data.enabled, query.data.syncGroups, query.data.tokenSet])} slug={slug} view={query.data} refresh={() => queryClient.invalidateQueries({ queryKey: key })} />
 }
 
 function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () => Promise<unknown> }) {
   const [baseUrl, setBaseUrl] = useState(view.baseUrl ?? '')
   const [token, setToken] = useState('')
   const [enabled, setEnabled] = useState(view.enabled)
+  const [syncGroups, setSyncGroups] = useState(view.syncGroups)
   const [failure, setFailure] = useState<string | null>(null)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [removing, setRemoving] = useState(false)
 
   const save = useMutation({
-    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/provisioning`, { method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim(), ...(token ? { bearerToken: token } : {}), enabled }) }),
+    mutationFn: () => apiFetch(`/api/admin/applications/${slug}/provisioning`, { method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim(), ...(token ? { bearerToken: token } : {}), enabled, syncGroups }) }),
     onSuccess: async () => {
       setFailure(null)
       setToken('')
@@ -80,12 +94,9 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
     onError: (error) => setResult({ ok: false, text: message(error, '연결하지 못했어요.') }),
   })
   const sync = useMutation({
-    mutationFn: () => apiFetch<{ processed: number; succeeded: number; failed: number; remaining: number }>(`/api/admin/applications/${slug}/provisioning/sync`, { method: 'POST', body: '{}' }),
+    mutationFn: () => apiFetch<SyncOutcome>(`/api/admin/applications/${slug}/provisioning/sync`, { method: 'POST', body: '{}' }),
     onSuccess: async (outcome) => {
-      setResult({
-        ok: outcome.failed === 0,
-        text: `${outcome.processed}명 처리: 성공 ${outcome.succeeded}, 실패 ${outcome.failed}.${outcome.remaining ? ` 아직 ${outcome.remaining}명이 남았어요. 다시 누르세요.` : ''}`,
-      })
+      setResult({ ok: outcome.failed === 0 && outcome.groupsFailed === 0, text: syncText(outcome, view.syncGroups) })
       await refresh()
     },
     onError: (error) => setResult({ ok: false, text: message(error, '동기화하지 못했어요.') }),
@@ -130,6 +141,13 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
           <Switch id="prov-enabled" checked={enabled} onCheckedChange={setEnabled} />
           <FieldLabel htmlFor="prov-enabled">사용</FieldLabel>
         </Field>
+        <Field orientation="horizontal">
+          <Switch id="prov-groups" checked={syncGroups} onCheckedChange={setSyncGroups} />
+          <FieldContent>
+            <FieldLabel htmlFor="prov-groups">그룹도 동기화</FieldLabel>
+            <FieldDescription>앱에 할당한 그룹과 구성원을 앱에도 만들고 갱신해요. 모두에게 허용한 앱이면 동기화한 사용자가 속한 그룹을 보내요.</FieldDescription>
+          </FieldContent>
+        </Field>
         {failure ? (
           <Alert variant="destructive">
             <AlertDescription>{failure}</AlertDescription>
@@ -172,6 +190,7 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
                 {label} {view.counts[countKey]}
               </span>
             ))}
+            {view.syncGroups || view.groupCount ? <span>동기화한 그룹 {view.groupCount}</span> : null}
           </div>
           <p className="text-xs text-ink-3">
             {view.lastTestAt ? `마지막 테스트 ${formatDateTime(view.lastTestAt)}. ` : ''}

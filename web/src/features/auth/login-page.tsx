@@ -1,7 +1,7 @@
 import { startAuthentication } from '@simplewebauthn/browser'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
-import { EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
+import { Building2Icon, EyeIcon, EyeOffIcon, KeyRoundIcon, RectangleEllipsisIcon } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { AuthWait, SignInShell, type AuthMotion } from '@/components/auth-shell'
@@ -29,6 +29,7 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
 import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type Task } from '@/lib/attempt'
 import type { AuthSession } from '@/lib/auth-client'
+import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, takeDenied, type FederationProvider } from '@/lib/federation'
 import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
 import { authorizeAddress, freshSignedRequest, onceMore, signInAgain } from '@/lib/fresh-request'
 import {
@@ -77,6 +78,12 @@ const TYPE_AGAIN = '안전을 위해 비밀번호를 지웠어요. 다시 입력
 const SECRET_KEPT_MS = 60_000
 /** The first page load shows its card only when it takes longer than this. */
 const QUIET_MS = 400
+/** The first step waits this long at most for the outside services; later they still appear, on their own. */
+const PROVIDERS_MS = 1500
+
+const FEDERATION_DENIED = '이 외부 계정으로는 로그인할 수 없어요. 비밀번호나 패스키로 로그인하거나 관리자에게 문의하세요.'
+const FEDERATION_DOWN = '외부 로그인에 연결할 수 없어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.'
+const FEDERATION_GONE = '지금은 쓸 수 없는 외부 로그인이에요. 다른 방법으로 로그인하세요.'
 
 /** Requests that change nothing on the server, so a slow one may be sent a second time by itself. */
 const REPEAT = { repeat: true }
@@ -97,6 +104,9 @@ export function LoginPage() {
   // Both are read by the first load, on its clock.
   const { data: loginConfig } = useQuery({ ...loginConfigQuery, enabled: false })
   const { data: app } = useQuery({ ...appBrandQuery(routeRequest ?? ''), enabled: false })
+  const { data: providers = [] } = useQuery({ ...federationProvidersQuery, enabled: false })
+  /** The outside service the typed address's domain belongs to. */
+  const [match, setMatch] = useState<FederationProvider | null>(null)
   const fingerprintConfig = loginConfig?.fingerprint ?? null
 
   const [idx, setIdx] = useState<IdxState | null>(null)
@@ -151,6 +161,7 @@ export function LoginPage() {
     setIdentifier('')
     setRecognized('')
     setProof([])
+    setMatch(null)
     setPassedOver(new Set())
   }
 
@@ -202,6 +213,11 @@ export function LoginPage() {
         if (cause instanceof ApiError) return null
         throw cause
       }),
+      // Off the clock: an extra way in must not hold up the others, nor fail them.
+      Promise.race([
+        queryClient.fetchQuery(federationProvidersQuery).catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, PROVIDERS_MS)),
+      ]),
     ]).catch((cause: unknown) => refuse(cause, undefined))
     messages.current = first.ui.messages
     if (session) {
@@ -212,6 +228,10 @@ export function LoginPage() {
     }
     if (Date.now() - began >= QUIET_MS) await attempt.answered()
     showIdx(first)
+    if (takeDenied()) {
+      passOver('federation')
+      throw new Refusal({ text: FEDERATION_DENIED, place: 'box' })
+    }
   }
 
   useEffect(() => {
@@ -400,6 +420,22 @@ export function LoginPage() {
     return attempt.next(afterSignIn)
   }
 
+  /** On to an outside service. The person comes back signed in, at the address this sign-in began with. */
+  const federate = (provider: FederationProvider): Task => async (attempt) => {
+    const returnTo = authorizeAddress(oq ?? '')
+    const address = federationStart(provider, returnTo)
+    await attempt
+      .request((signal) => checkFederationStart(address, signal))
+      .catch((cause: unknown) => {
+        if (!(cause instanceof ApiError) || cause.status === 429) return refuse(cause, undefined)
+        passOver('federation')
+        throw new Refusal({ text: cause.status === 404 ? FEDERATION_GONE : FEDERATION_DOWN, place: 'box' })
+      })
+    rememberReturn(returnTo)
+    window.location.assign(address)
+    return attempt.hold()
+  }
+
   function refusePasskey(cause: unknown): never {
     if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
     passOver('passkey')
@@ -431,12 +467,17 @@ export function LoginPage() {
       if (action === 'identify') {
         const email = normalizeIdentifier(values.identifier ?? '')
         setIdentifier(email)
-        const identify = async (signal: AbortSignal) => {
-          const next = await idxIdentify(stateHandle, email, signal)
-          // With one method the server skips the list; the preview needs it for its row.
-          return import.meta.env.DEV && appPreview && next.ui.options.length === 0 ? idxChallenge(next.stateHandle, undefined, signal) : next
-        }
-        attempts.start('submit', (attempt) => idxStep(attempt, identify, email))
+        attempts.start('submit', (attempt) => {
+          const lookup = providers.length > 0 ? federationFor(email) : Promise.resolve(null)
+          const identify = async (signal: AbortSignal) => {
+            const [next, found] = await Promise.all([idxIdentify(stateHandle, email, signal), lookup])
+            setMatch(found)
+            // With one method the server skips the list, where the service (and the preview) has its row.
+            const listed = found || (import.meta.env.DEV && appPreview)
+            return listed && next.ui.options.length === 0 ? idxChallenge(next.stateHandle, undefined, signal) : next
+          }
+          return idxStep(attempt, identify, email)
+        })
       } else if (action === 'passkey') {
         attempts.start('submit', passkey)
       } else if (action === 'share-location') {
@@ -729,19 +770,38 @@ export function LoginPage() {
     )
   }
 
-  const offered = ui.options.map((option) => ({
-    ...option,
-    kind: option.icon,
-    icon: ICONS[option.icon],
-    proceed: PROCEED[option.icon],
-    onPress: () => attempts.start(methodName(option.id), (attempt) => idxStep(attempt, (signal) => idxChallenge(idx.stateHandle, option.id, signal))),
-  }))
+  const offered = [
+    ...(match && ui.options.length > 0
+      ? [{
+          id: `federation:${match.slug}`,
+          kind: 'federation' as const,
+          icon: <Building2Icon />,
+          label: `${shortName(match.name)} 계정`,
+          description: '이 이메일 도메인은 이 계정으로 로그인해요',
+          proceed: `${shortName(match.name)} 계정으로 계속`,
+          onPress: () => attempts.start(methodName(`federation:${match.slug}`), federate(match)),
+        }]
+      : []),
+    ...ui.options.map((option) => ({
+      ...option,
+      kind: option.icon,
+      icon: ICONS[option.icon],
+      proceed: PROCEED[option.icon],
+      onPress: () => attempts.start(methodName(option.id), (attempt) => idxStep(attempt, (signal) => idxChallenge(idx.stateHandle, option.id, signal))),
+    })),
+  ]
   const methods =
     import.meta.env.DEV && appPreview && offered.length > 0
       ? [{ ...APP_METHOD, icon: <BrandMark className="h-auto w-5.5" />, onPress: () => { attempts.abandon(); show(() => setAppOpen(true)) } }, ...offered]
       : offered
   const recommended = recommendedMethod<(typeof offered)[number] | (typeof methods)[number]>(methods, { passkeyWorked, passedOver })
-  const links = after.filter((alternative) => alternative.variant === 'link')
+  const outside = later ? [] : providers
+  const separator = ui.separator ?? (outside.length > 0 ? '또는' : undefined)
+  // A step the server thinks is the only one still has the service beside it.
+  const back: IdxUiAlternative[] = match && later && ui.options.length === 0 && ui.action !== 'share-location' && !ui.alternatives.some((alternative) => alternative.action === 'switch-method')
+    ? [{ label: '다른 방법으로 확인', action: 'switch-method', placement: 'after', variant: 'link' }]
+    : []
+  const links = [...back, ...after.filter((alternative) => alternative.variant === 'link')]
 
   return (
     <SignInShell
@@ -753,7 +813,21 @@ export function LoginPage() {
       account={account ? { identifier: account, action: cancel ? change('cancel', leave) : undefined } : undefined}
     >
       {before.map(button)}
-      {ui.separator ? <FieldSeparator>{ui.separator}</FieldSeparator> : null}
+      {outside.map((provider) => (
+        <ActionButton
+          {...controls}
+          key={provider.slug}
+          name={`federation:${provider.slug}`}
+          icon={<Building2Icon />}
+          label={`${shortName(provider.name)} 계정으로 계속하기`}
+          type="button"
+          variant="outline"
+          size="lg"
+          className="w-full"
+          onPress={() => attempts.start(`federation:${provider.slug}`, federate(provider))}
+        />
+      ))}
+      {separator ? <FieldSeparator>{separator}</FieldSeparator> : null}
 
       {recommended ? <MethodList {...controls} methods={methods} recommended={recommended.id} /> : null}
 

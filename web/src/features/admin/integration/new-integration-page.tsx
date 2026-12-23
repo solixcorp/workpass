@@ -30,6 +30,7 @@ import {
   type ClientType,
   type Method,
 } from '@/lib/integrations'
+import { emptySamlDraft, samlBody, samlDraftProblem, type SamlDraft } from '@/lib/saml-draft'
 import {
   defaultOidcDraft,
   OidcFields,
@@ -38,6 +39,7 @@ import {
   type OidcDraft,
 } from './oidc-fields'
 import { AssignmentChooser, CopyField, Section, SettingRow, type AssignChoice } from './parts'
+import { SamlFields } from './saml-fields'
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/
 
@@ -114,7 +116,7 @@ export function Form({
   const [slugTouched, setSlugTouched] = useState(false)
   const [launchUrl, setLaunchUrl] = useState('')
   const [oidc, setOidc] = useState<OidcDraft>(() => defaultOidcDraft(clientType))
-  const [saml, setSaml] = useState({ entityId: '', acsUrl: '', certificate: '' })
+  const [saml, setSaml] = useState<SamlDraft>(emptySamlDraft)
   const [wsfed, setWsfed] = useState({ realm: '', replyUrl: '' })
   const [swaOrigin, setSwaOrigin] = useState('')
   const [choice, setChoice] = useState<AssignChoice>('everyone')
@@ -131,9 +133,8 @@ export function Form({
     if (!SLUG.test(slug)) return '식별자는 영문 소문자, 숫자, 하이픈만 쓸 수 있고 글자나 숫자로 시작해야 해요.'
     if (usesOidc) return oidcDraftProblem(clientType, oidc)
     if (method === 'saml') {
-      if (!saml.entityId.trim()) return '서비스 제공자의 엔티티 ID를 넣으세요.'
-      if (!saml.acsUrl.trim()) return 'ACS(어서션 소비자) 주소를 넣으세요.'
-      if (!saml.certificate.trim()) return '서명 인증서(PEM)를 넣으세요.'
+      const problem = samlDraftProblem(saml)
+      if (problem) return problem
     }
     if (method === 'wsfed' && (!wsfed.realm.trim() || !wsfed.replyUrl.trim())) return 'Realm과 회신 주소를 넣으세요.'
     if (method === 'swa' && !swaOrigin.trim()) return '로그인 화면이 있는 사이트 주소(origin)를 넣으세요.'
@@ -159,7 +160,7 @@ export function Form({
     if (method === 'saml') {
       const result = await apiFetch<{ provider: { id: string; entityId: string } }>('/api/admin/saml-service-providers', {
         method: 'POST',
-        body: JSON.stringify({ entityId: saml.entityId.trim(), acsUrl: saml.acsUrl.trim(), signingCertificate: saml.certificate.trim(), verifyCertificate: true }),
+        body: JSON.stringify({ ...samlBody(saml), verifyCertificate: true }),
       })
       return {
         binding: result.provider.entityId,
@@ -348,7 +349,9 @@ export function Form({
                   ? '포털에서 이 앱을 누르면 열리는 주소예요.'
                   : method === 'oidc'
                     ? '포털에서 이 앱을 누르면 이 주소로 이동하며, 발급자(iss) 값이 함께 붙어요. 앱이 이 주소에서 로그인 요청을 시작하면 비밀번호 입력 없이 바로 들어가요. 비워 두면 타일을 눌러도 아무 데도 가지 않아요.'
-                    : '포털에서 이 앱을 누르면 열리는 주소예요. 선택 사항이에요.'
+                    : method === 'saml'
+                      ? '포털에서 이 앱을 누르면 열리는 주소예요. 비워 두면 WorkPass가 바로 로그인을 시작해 앱으로 들어가요.'
+                      : '포털에서 이 앱을 누르면 열리는 주소예요. 선택 사항이에요.'
               }
             >
               <Input id="new-app-launch" aria-label={method === 'oidc' ? '로그인 시작 주소' : '실행 주소'} type="url" autoComplete="off" spellCheck={false} placeholder="https://" value={launchUrl} onChange={(event) => setLaunchUrl(event.target.value)} />
@@ -387,16 +390,7 @@ export function Form({
 
         {method === 'saml' ? (
           <Section title="SAML 설정">
-            <SettingRow title="엔티티 ID" description="서비스 제공자(앱)가 자신을 부르는 이름이에요.">
-              <Input id="saml-entity" aria-label="엔티티 ID" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/saml/metadata" value={saml.entityId} onChange={(event) => setSaml({ ...saml, entityId: event.target.value })} />
-            </SettingRow>
-            <SettingRow title="ACS 주소" description="로그인 결과(어서션)를 받는 주소예요. https여야 해요.">
-              <Input id="saml-acs" aria-label="ACS 주소" autoComplete="off" spellCheck={false} placeholder="https://app.example.com/saml/acs" value={saml.acsUrl} onChange={(event) => setSaml({ ...saml, acsUrl: event.target.value })} />
-            </SettingRow>
-            <SettingRow title="서명 인증서" description="앱이 로그인 요청에 서명할 때 쓰는 RSA 인증서(PEM)예요.">
-              <Textarea id="saml-cert" aria-label="서명 인증서" rows={6} spellCheck={false} className="font-mono text-xs" placeholder={'-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----'} value={saml.certificate} onChange={(event) => setSaml({ ...saml, certificate: event.target.value })} />
-              <FieldDescription>이 시스템의 메타데이터 주소와 로그인 주소는 앱을 만든 뒤 상세 화면에 나와요.</FieldDescription>
-            </SettingRow>
+            <SamlFields draft={saml} onChange={setSaml} />
           </Section>
         ) : null}
 

@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
+import type { SamlSettings } from '@/lib/saml-draft'
 
 /** How an app signs users in. `api` is an OAuth client with no user (machine to machine). */
 export type Method = 'oidc' | 'saml' | 'wsfed' | 'swa' | 'api' | 'bookmark'
@@ -101,7 +102,7 @@ export type Integration = {
   binding: string | null
   issuer: string
   oidc?: OidcClient | null
-  saml?: { entityId: string; acsUrl: string; signingCertificate: string } | null
+  saml?: SamlSettings | null
   wsfed?: { realm: string; replyUrl: string } | null
   swa?: { name: string; origin: string } | null
   endpoints?: Record<string, string>

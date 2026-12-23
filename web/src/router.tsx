@@ -7,6 +7,7 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { AppShell } from '@/components/app-shell'
+import { federationDenied } from '@/lib/federation'
 import { enrollmentQuery } from '@/lib/mfa'
 import { GroupsPage } from '@/features/admin/groups-page'
 import { LoadingScreen } from '@/components/loading-screen'
@@ -78,7 +79,11 @@ function safeRedirect(value: unknown): string | undefined {
  * the never-settling promise keeps the loading screen up until the browser leaves.
  */
 function startWorkpassLogin(returnTo: string | undefined): Promise<never> {
-  window.location.replace(workpassLoginUrl(returnTo))
+  return leaveFor(workpassLoginUrl(returnTo))
+}
+
+function leaveFor(address: string): Promise<never> {
+  window.location.replace(address)
   return new Promise<never>(() => undefined)
 }
 
@@ -102,14 +107,18 @@ const loginRoute = createRoute({
     return {
       ...(target ? { redirect: target } : {}),
       ...(oq ? { oq } : {}),
-      ...(search.error === 'oauth' ? { error: 'oauth' } : {}),
+      ...(search.error === 'oauth' || search.error === 'denied' ? { error: search.error } : {}),
     }
   },
   beforeLoad: async ({ search }) => {
     // The sign-in screen only exists inside an authorization request. A bare
     // visit starts the fixed WorkPass OAuth2 flow, which comes back here
     // with the signed request attached.
-    if (!search.oq) await startWorkpassLogin(search.redirect)
+    if (search.oq) return
+    // Back from an outside service whose account was refused: begin the same sign-in again, which says so.
+    const again = search.error === 'denied' ? federationDenied() : null
+    if (again) await leaveFor(again)
+    await startWorkpassLogin(search.redirect)
   },
   pendingComponent: LoadingScreen,
   component: LoginPage,
