@@ -200,7 +200,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
 
   return (
     <Dialog open={app !== null} onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="top-[5svh] flex max-h-[90svh] flex-col overflow-hidden sm:max-w-lg max-sm:top-auto">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{app?.name} 접근 정책</DialogTitle>
           <DialogDescription>이 앱이 목록에 보이고 로그인할 수 있는 조건이에요. 정책이 없으면 로그인한 모든 사용자가 쓸 수 있어요.</DialogDescription>
@@ -213,7 +213,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         ) : !draft ? (
           <Skeleton className="h-48 rounded-lg" />
         ) : (
-          <form id="app-policy" onSubmit={submit} noValidate className="relative -mx-1 min-h-0 overflow-y-auto px-1 py-1">
+          <form id="app-policy" onSubmit={submit} noValidate>
             <FieldGroup>
               {note ? (
                 <Alert>

@@ -198,7 +198,7 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
           <DialogTitle>{editing ? `${editing.name} 편집` : '정책 추가'}</DialogTitle>
           <DialogDescription>{TYPE_INFO[type].description}</DialogDescription>
         </DialogHeader>
-        <form id="policy-form" onSubmit={submit} noValidate className="max-h-[60vh] overflow-y-auto pr-1">
+        <form id="policy-form" onSubmit={submit} noValidate>
           <FieldGroup>
             {editing ? null : (
               <>

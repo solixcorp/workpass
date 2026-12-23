@@ -77,7 +77,7 @@ function Scopes({ scopes }: { scopes: string[] }) {
 export function UserAppsDialog({ user, onClose }: { user: ActivityUser | null; onClose: () => void }) {
   return (
     <Dialog open={user !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-4xl">
+      <DialogContent className="sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>{user?.name} 연결된 앱</DialogTitle>
           <DialogDescription>

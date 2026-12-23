@@ -132,7 +132,7 @@ export function PlaceDialog({ open, place, onClose }: { open: boolean; place: Pl
             <Field>
               <FieldLabel htmlFor="place-asns">사내 네트워크 ASN (선택)</FieldLabel>
               <Input id="place-asns" value={asns} onChange={(event) => setAsns(event.target.value)} placeholder="예: 4766, AS9318" />
-              <FieldDescription>등록된 사내 고정 IP 대역(CIDR)이나 ASN에서 접속하면 브라우저 위치 공유 없이 사내 신뢰망(Tier 0)으로 확인해요.</FieldDescription>
+              <FieldDescription>등록된 사내 고정 IP 대역(CIDR)이나 ASN에서 접속하면 브라우저 위치 공유 없이 사내 접속으로 확인해요.</FieldDescription>
             </Field>
           </FieldGroup>
           {failure ? (

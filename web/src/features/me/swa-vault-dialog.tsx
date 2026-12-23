@@ -42,7 +42,7 @@ export function SwaVaultDialog({ name, site, onClose }: { name: string; site: st
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{name} 로그인 정보</DialogTitle>
           <DialogDescription>

@@ -5,7 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 import { IconButton } from "noon-ui"
 import { XIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { DIALOG_SURFACE, OVERLAY } from "@/components/ui/surfaces"
+import { DIALOG_FOOT, DIALOG_HEAD, DIALOG_SURFACE, OVERLAY } from "@/components/ui/surfaces"
 import { useRestoreFocus } from "@/lib/restore-focus"
 
 function Dialog({
@@ -75,11 +75,14 @@ function DialogContent({
       >
         {children}
         {showCloseButton && (
-          <DialogPrimitive.Close data-slot="dialog-close" asChild>
-            <IconButton className="absolute top-5 right-5" aria-label="닫기">
-              <XIcon />
-            </IconButton>
-          </DialogPrimitive.Close>
+          // First in place and last in the tab order. It takes no room, and stays while the rest scrolls.
+          <div className="sticky top-0 z-20 -order-1 -mb-4 h-0 self-end">
+            <DialogPrimitive.Close data-slot="dialog-close" asChild>
+              <IconButton className="absolute -top-1 -right-1" aria-label="닫기">
+                <XIcon />
+              </IconButton>
+            </DialogPrimitive.Close>
+          </div>
         )}
       </DialogPrimitive.Content>
     </DialogPortal>
@@ -90,7 +93,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-1.5 pr-8", className)}
+      className={cn(DIALOG_HEAD, "flex flex-col gap-1.5 pr-14 max-sm:pr-13", className)}
       {...props}
     />
   )
@@ -108,7 +111,8 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "mt-1 flex flex-wrap items-center justify-end gap-2",
+        DIALOG_FOOT,
+        "flex flex-wrap items-center justify-end gap-2",
         className
       )}
       {...props}

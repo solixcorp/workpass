@@ -88,7 +88,7 @@ export function QueryBar({ applied, error, onApply }: { applied: string; error: 
       ) : null}
 
       <Dialog open={helpOpen} onOpenChange={setHelpOpen}>
-        <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>검색 문법</DialogTitle>
             <DialogDescription>

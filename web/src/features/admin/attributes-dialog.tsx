@@ -151,7 +151,7 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
         ) : stored.isPending ? (
           <Skeleton className="h-32 rounded-lg" />
         ) : (
-          <form id="attributes" onSubmit={submit} noValidate className="flex max-h-[55vh] flex-col gap-2 overflow-y-auto pr-1">
+          <form id="attributes" onSubmit={submit} noValidate className="flex flex-col gap-2">
             {rows.length === 0 ? <p className="text-sm text-ink-2">속성이 없어요.</p> : null}
             {rows.map((row, index) => (
               <div

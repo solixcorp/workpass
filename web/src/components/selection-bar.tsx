@@ -306,12 +306,12 @@ export async function runBulk<T>(
 
 /**
  * The same bar for a list inside a sheet or a dialog, where the page's dock would sit under the
- * overlay: it floats at the bottom of the panel's scroll area instead.
+ * overlay: it floats over the end of the scroll area, above the dialog's buttons. Render it right before them.
  */
 export function SelectionFooter({ count, children }: { count: number; children: ReactNode }) {
   if (!count) return null
   return (
-    <div className="@container pointer-events-none sticky bottom-0 z-10 mt-auto flex justify-center bg-linear-to-t from-surface from-60% to-transparent px-2 pt-6 pb-4">
+    <div className="@container pointer-events-none sticky bottom-12 z-10 flex justify-center px-2">
       <div className="selection-dock flex max-w-full justify-center">
         <InPanel value>{children}</InPanel>
       </div>

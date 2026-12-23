@@ -151,7 +151,7 @@ function FingerprintDetail({ entry }: { entry: Fingerprint }) {
 function FingerprintDialog({ entry, onClose }: { entry: Fingerprint | null; onClose: () => void }) {
   return (
     <Dialog open={entry !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>기기 지문 상세</DialogTitle>
           <DialogDescription>로그인 순간 기록한 기기 판정과 지문 신호예요.</DialogDescription>
@@ -176,7 +176,7 @@ function DeviceFingerprintsDialog({
   const matching = device ? fingerprints.filter((entry) => device.digests.includes(entry.visitorDigest)) : []
   return (
     <Dialog open={device !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{device?.label ?? '기기'}</DialogTitle>
           <DialogDescription>이 기기로 로그인할 때 기록한 지문 판정이에요.</DialogDescription>

@@ -175,7 +175,7 @@ function SecurityDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>추가 보안 편집</DialogTitle>
           <DialogDescription>앱이 지원하는 항목만 켜세요. 앱의 라이브러리 문서에서 괄호 안의 이름을 찾아보면 알 수 있어요.</DialogDescription>

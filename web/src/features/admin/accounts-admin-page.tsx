@@ -268,7 +268,7 @@ function CreateAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <DialogTitle>조직 추가</DialogTitle>
           <DialogDescription>만든 사람이 첫 관리자 멤버가 돼요. 외부 조직은 허용할 앱을 선택해 주세요.</DialogDescription>
         </DialogHeader>
-        <form id="create-account" className="max-h-[60vh] overflow-y-auto pr-1" onSubmit={submit} noValidate>
+        <form id="create-account" onSubmit={submit} noValidate>
           <FieldGroup>
             <Field data-invalid={failure?.field === 'displayName' || undefined}>
               <FieldLabel htmlFor="account-display-name">조직 이름</FieldLabel>
@@ -468,7 +468,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
         ) : detail.isPending ? (
           <Skeleton className="h-40 rounded-lg" />
         ) : (
-          <div className="flex max-h-[60vh] flex-col gap-6 overflow-y-auto pr-1">
+          <div className="flex flex-col gap-6">
             {detail.data.account.kind === 'external' ? (
               <OrganizationApplications key={`${accountId}-${detail.data.applicationIds.join(',')}`} accountId={detail.data.account.id} applicationIds={detail.data.applicationIds} />
             ) : null}
@@ -538,7 +538,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
               {candidates.length === 0 ? (
                 <p className="text-sm text-ink-2">추가할 수 있는 사용자가 없어요.</p>
               ) : (
-                <ItemGroup className="max-h-40 gap-2 overflow-y-auto">
+                <ItemGroup className="gap-2">
                   {candidates.map((user) => (
                     <Item key={user.id} variant="outline" size="sm">
                       <ItemContent>
@@ -707,7 +707,7 @@ function EditAccountDialog({ open, onOpenChange, account, onSaved }: { open: boo
     <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
       <DialogContent className="sm:max-w-lg">
         <form
-          className="flex max-h-[80vh] flex-col gap-4 overflow-y-auto"
+          className="flex flex-col gap-4"
           noValidate
           onSubmit={(event) => {
             event.preventDefault()

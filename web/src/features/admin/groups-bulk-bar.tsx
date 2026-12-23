@@ -69,7 +69,7 @@ export function GroupsBulkBar({ groups }: { groups: readonly BulkGroup[] }) {
 
 /**
  * The bar inside a group's member dialog: takes the picked members out of the group. Render it as
- * the dialog's last child: it floats at the foot of the dialog's scroll area instead of the page's
+ * right before the dialog's footer: it floats at the foot of the scroll area instead of the page's
  * dock, and listens for the Delete key itself (the page's keys stand aside while a dialog is open).
  */
 export function MembersBulkBar({ groupId, groupName, members }: { groupId: string; groupName: string; members: readonly BulkMember[] }) {

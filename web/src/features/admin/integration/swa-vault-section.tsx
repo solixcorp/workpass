@@ -182,7 +182,7 @@ function VaultDialog({ path, vault, onClose, onSaved }: { path: string; vault: S
 
   return (
     <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{vault.configured ? '공유 계정 편집' : '공유 계정 등록'}</DialogTitle>
           <DialogDescription>

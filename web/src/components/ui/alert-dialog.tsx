@@ -3,7 +3,7 @@ import { cn } from "cn"
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
-import { DIALOG_SURFACE, OVERLAY } from "@/components/ui/surfaces"
+import { DIALOG_FOOT, DIALOG_SURFACE, OVERLAY } from "@/components/ui/surfaces"
 import { useRestoreFocus } from "@/lib/restore-focus"
 
 function AlertDialog({
@@ -99,7 +99,8 @@ function AlertDialogFooter({
     <div
       data-slot="alert-dialog-footer"
       className={cn(
-        "mt-1 flex flex-wrap items-center justify-end gap-2",
+        DIALOG_FOOT,
+        "flex flex-wrap items-center justify-end gap-2",
         className
       )}
       {...props}

@@ -217,7 +217,7 @@ function GroupsDialog({ slug, entry, onClose, onSaved }: { slug: string; entry: 
           <DialogTitle>{entry.name} 권한을 줄 그룹</DialogTitle>
           <DialogDescription>이 그룹에 속하고 앱을 열 수 있는 사람이 이 권한을 가져요.</DialogDescription>
         </DialogHeader>
-        <div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+        <div className="flex flex-col gap-2">
           {groups.isPending ? <Skeleton className="h-20 w-full rounded-md" /> : groups.error ? <p className="text-sm text-danger-text">그룹을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.</p> : (groups.data ?? []).length === 0 ? <p className="text-sm text-ink-2">그룹이 없어요.</p> : (groups.data ?? []).map((group) => (
             <Field key={group.id} orientation="horizontal">
               <Checkbox id={`ent-group-${group.id}`} checked={picked.includes(group.id)} onCheckedChange={(on) => setPicked(on === true ? [...picked, group.id] : picked.filter((id) => id !== group.id))} />

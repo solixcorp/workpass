@@ -69,7 +69,7 @@ export function ApplicationEditDialog({
 }) {
   return (
     <Dialog open={app !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="top-[5svh] flex max-h-[90svh] flex-col overflow-hidden sm:max-w-lg max-sm:top-auto">
+      <DialogContent className="sm:max-w-lg">
         {app ? <EditForm key={app.slug} app={app} onClose={onClose} /> : null}
       </DialogContent>
     </Dialog>
@@ -191,7 +191,7 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
           식별자 <code className="font-mono text-xs">{app.slug}</code>와 방식은 바꿀 수 없어요.
         </DialogDescription>
       </DialogHeader>
-      <form id="application-edit" onSubmit={submit} noValidate className="relative -mx-1 min-h-0 overflow-y-auto px-1 py-1">
+      <form id="application-edit" onSubmit={submit} noValidate>
         <FieldGroup>
           {failure ? (
             <Alert variant="destructive">

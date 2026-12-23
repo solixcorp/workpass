@@ -502,7 +502,7 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
                 ) : candidates.length === 0 ? (
                   <p className="text-sm text-ink-2">추가할 수 있는 사용자가 없어요.</p>
                 ) : (
-                  <ItemGroup className="max-h-48 gap-2 overflow-y-auto">
+                  <ItemGroup className="gap-2">
                     {candidates.map((user) => (
                       <Item key={user.id} variant="outline" size="sm" role="listitem">
                         <ItemContent>
@@ -522,10 +522,10 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
             ) : null}
           </div>
         )}
+        {canEdit && detail.data ? <MembersBulkBar groupId={detail.data.group.id} groupName={detail.data.group.name} members={bulkMembers} /> : null}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>닫기</Button>
         </DialogFooter>
-        {canEdit && detail.data ? <MembersBulkBar groupId={detail.data.group.id} groupName={detail.data.group.name} members={bulkMembers} /> : null}
       </DialogContent>
     </Dialog>
   )
@@ -536,7 +536,8 @@ function MemberItem({ id, label, pickable, children }: { id: string; label: stri
   const pick = usePickRow(id)
   return (
     <Item variant="muted" size="sm" role="listitem" {...(pickable ? pick : {})}>
-      {pickable ? <PickCheckbox id={id} label={label} /> : null}
+      {/* Out at all times, under the one that picks everybody. */}
+      {pickable ? <PickCheckbox id={id} label={label} className="opacity-100!" /> : null}
       {children}
     </Item>
   )
