@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import worker from "../../src/index";
 import type { Env } from "../../src/env";
 import { ensureAccountLifecycleGuards } from "../../src/db/account-lifecycle";
+import { recordSessionMfaProof } from "../../src/mfa/second-factor";
+import { recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { createTestD1 } from "../test-d1";
 import { buildCertificateDer, derToPem, fromBase64Url } from "./saml-x509";
 import { createIdp } from "./signature-verifier";
@@ -130,6 +132,24 @@ describe("POST binding pages", () => {
 });
 
 describe("issuance withheld", () => {
+  test("SWA waits for a factor the person holds, or for what takes its place", async () => {
+    await db.prepare("INSERT INTO mfa_hotp_tokens (id, user_id, label, secret_base32, verified, created_at) VALUES ('guard', ?, 'key', 'x', 1, 'x')").bind(userId).run();
+    const token = await userSessionToken();
+    try {
+      expect((await swaGrant()).status).toBe(403);
+      const now = new Date().toISOString();
+      await db.prepare("INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at) VALUES ('guard', ?, 'd', 'Laptop', ?, ?, '2099-01-01')").bind(userId, now, now).run();
+      expect(await recordAdaptiveMfaExemption(env, token, userId, { reason: "trusted_device", sourceId: "guard" })).toBeTrue();
+      expect((await swaGrant()).status).toBe(201);
+      await db.prepare("UPDATE trusted_devices SET revoked_at = ?").bind(now).run();
+      expect((await swaGrant()).status).toBe(403);
+      expect(await recordSessionMfaProof(env, token, userId, "hotp")).toBeTrue();
+      expect((await swaGrant()).status).toBe(201);
+    } finally {
+      for (const table of ["mfa_hotp_tokens", "trusted_devices", "session_mfa_proofs", "session_step_up_requirements", "session_adaptive_mfa_exemptions"]) await db.prepare(`DELETE FROM ${table}`).run();
+    }
+  });
+
   test("a person who owes a second factor is taken to where it is asked and back, a program is refused", async () => {
     const page = { accept: "text/html,*/*;q=0.8" };
     await db.prepare("INSERT INTO mfa_hotp_tokens (id, user_id, label, secret_base32, verified, created_at) VALUES ('guard', ?, 'key', 'x', 1, 'x')").bind(userId).run();
