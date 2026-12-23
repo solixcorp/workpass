@@ -6,20 +6,25 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { RequestAppDialog } from '@/features/me/request-app-dialog'
-import { applicationsQuery, sessionQuery, type PortalApplication } from '@/lib/queries'
+import { applicationsQuery, type PortalApplication } from '@/lib/queries'
 import { findApplications, groupApplications, monogram, SEARCH_FROM } from './launcher'
 
-/** Three tiles on a phone, then as many 136px ones as fit (six on a desktop). The tiles' own padding hangs
-    outside the column, so the icons line up with the page title. */
-const GRID = '-mx-3 grid grid-cols-3 gap-y-2 sm:grid-cols-[repeat(auto-fill,minmax(136px,1fr))] sm:gap-x-1'
+/** Three tiles on a phone, then as many 120px ones as fit (seven on a desktop). The tiles' own padding hangs
+    outside the column, so the icons line up with the category names. */
+const GRID = '-mx-3 grid grid-cols-3 gap-y-2 sm:grid-cols-[repeat(auto-fill,minmax(120px,1fr))]'
 const TILE = 'flex h-full min-w-0 flex-col items-start gap-2.5 rounded-lg p-3'
+/** The category names, and the page title where there are none: the strongest text on the page. */
+const HEADING = 'text-[22px] leading-[1.25] font-semibold tracking-[-0.02em] text-ink sm:text-display'
+/** The tab that shows every category. No category has an empty name. */
+const ALL = ''
 
 function AppIcon({ application }: { application: PortalApplication }) {
   const [broken, setBroken] = useState(false)
   return (
-    <span className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-2 text-xl font-medium text-ink-2 after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1px_var(--border)] has-[img]:bg-transparent">
+    <span className="relative flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-2 text-2xl font-medium text-ink-2 after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1px_var(--border)] has-[img]:bg-transparent">
       {application.icon && !broken ? (
         <img src={application.icon} alt="" className="size-full object-contain" onError={() => setBroken(true)} />
       ) : (
@@ -92,26 +97,42 @@ function AppGrid({ items, next, label }: { items: PortalApplication[]; next?: Po
   )
 }
 
-function LoadingGrid() {
+/** The categories one under the other: a big name, close to its own apps and far from the ones before. */
+function Chapters({ groups }: { groups: ReturnType<typeof groupApplications> }) {
   return (
-    <div className={GRID} role="status" aria-label="앱을 불러오는 중">
-      {Array.from({ length: 6 }, (_, index) => (
-        <div key={index} className={TILE}>
-          <Skeleton className="size-14 rounded-lg" />
-          <Skeleton className="my-[3px] h-3 w-20 max-w-full sm:my-1" />
-        </div>
+    <div className="flex flex-col gap-10 sm:gap-12">
+      {groups.map(({ heading, items }) => (
+        <section key={heading ?? ''} className="flex flex-col gap-2 sm:gap-3">
+          {heading ? <h2 className={`${HEADING} break-words`}>{heading}</h2> : null}
+          <AppGrid items={items} label={heading ?? '앱'} />
+        </section>
       ))}
     </div>
   )
 }
 
+function LoadingChapter() {
+  return (
+    <div className="flex flex-col gap-2 sm:gap-3" role="status" aria-label="앱을 불러오는 중">
+      <Skeleton className="my-[3px] h-[22px] w-16 sm:h-[29px] sm:w-20" />
+      <div className={GRID}>
+        {Array.from({ length: 6 }, (_, index) => (
+          <div key={index} className={TILE}>
+            <Skeleton className="size-16 rounded-lg" />
+            <Skeleton className="my-[3px] h-3 w-20 max-w-full sm:my-1" />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function PortalHomePage() {
-  const { data: session } = useQuery(sessionQuery)
   const { data: applications, isPending, refetch, isFetching } = useQuery(applicationsQuery)
   const [requesting, setRequesting] = useState(false)
   const [query, setQuery] = useState('')
+  const [category, setCategory] = useState(ALL)
   const field = useRef<HTMLInputElement>(null)
-  const firstName = session?.user.name?.split(' ')[0] ?? ''
 
   const searchable = (applications?.length ?? 0) >= SEARCH_FROM
   const searching = searchable && query.trim() !== ''
@@ -136,53 +157,103 @@ export function PortalHomePage() {
     </Button>
   )
   const empty = applications?.length === 0
+  const groups = groupApplications(applications ?? [])
+  const switchable = searchable && groups.length > 1
+  // A search goes through every category, and so does a category that is gone since it was chosen.
+  const shown = switchable && !searching && groups.some(({ heading }) => heading === category) ? category : ALL
+
+  const apps = searching ? (
+    found.length ? (
+      <AppGrid items={found} next={next} label="찾은 앱" />
+    ) : (
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle className="break-all">‘{query.trim()}’에 맞는 앱이 없어요</EmptyTitle>
+          <EmptyDescription>이름을 다시 확인하거나 관리자에게 앱을 요청하세요.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setCategory(ALL)
+              clear()
+            }}
+          >
+            전체 앱 보기
+          </Button>
+        </EmptyContent>
+      </Empty>
+    )
+  ) : (
+    <Chapters groups={shown === ALL ? groups : groups.filter(({ heading }) => heading === shown)} />
+  )
 
   return (
-    <div className="group/launcher mx-auto flex w-full max-w-4xl flex-col gap-5 pt-5 sm:gap-6 sm:pt-10">
-      {/* One row; on a phone the search takes the row under it. */}
-      <header className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-4">
-        <h1 className="min-w-0 flex-1 truncate text-xl leading-[1.3] font-semibold tracking-[-0.01em] text-ink">
-          {firstName ? `${firstName}님, 안녕하세요` : '내 앱'}
-        </h1>
-        {searchable ? (
-          <form role="search" onSubmit={openNext} className="order-last w-full sm:order-none sm:w-60">
-            <InputGroup>
-              <InputGroupAddon>
-                <SearchIcon />
-              </InputGroupAddon>
-              <InputGroupInput
-                ref={field}
-                className="text-base sm:text-sm"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape' && !event.nativeEvent.isComposing) setQuery('')
-                }}
-                aria-label="앱 이름으로 찾기"
-                placeholder="앱 이름으로 찾기"
-                autoComplete="off"
-                spellCheck={false}
-                enterKeyHint="go"
-              />
-              {query ? (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton size="icon-xs" aria-label="지우기" onClick={clear}>
-                    <XIcon />
-                  </InputGroupButton>
+    <Tabs
+      value={shown}
+      onValueChange={(value) => {
+        setCategory(value)
+        setQuery('')
+      }}
+      className={`group/launcher @container mx-auto w-full max-w-4xl pt-3 sm:pt-10 ${isPending || groups.length > 1 ? 'gap-6 sm:gap-10' : 'gap-3 sm:gap-4'}`}
+    >
+      {/* Categories on the left, search on the right. On a narrow page the search has the row above to itself, so it
+          comes first in the source. */}
+      <header className={`flex min-h-9 flex-row-reverse flex-wrap items-center gap-x-4 ${isPending || switchable ? 'gap-y-4' : 'gap-y-6'}`}>
+        <div className={`flex items-center gap-2 ${searchable || isPending ? 'w-full @3xl:w-auto' : ''}`}>
+          {isPending ? <Skeleton className="h-9 min-w-0 flex-1 rounded-md @3xl:w-60 @3xl:flex-none" /> : null}
+          {searchable ? (
+            <form role="search" onSubmit={openNext} className="min-w-0 flex-1 @3xl:w-60 @3xl:flex-none">
+              <InputGroup>
+                <InputGroupAddon>
+                  <SearchIcon />
                 </InputGroupAddon>
-              ) : null}
-            </InputGroup>
-            <span className="sr-only" role="status">
-              {searching ? (found.length ? `앱 ${found.length}개` : '맞는 앱이 없어요') : ''}
-            </span>
-          </form>
+                <InputGroupInput
+                  ref={field}
+                  className="text-base sm:text-sm"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && !event.nativeEvent.isComposing) setQuery('')
+                  }}
+                  aria-label="앱 이름으로 찾기"
+                  placeholder="앱 이름으로 찾기"
+                  autoComplete="off"
+                  spellCheck={false}
+                  enterKeyHint="go"
+                />
+                {query ? (
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton size="icon-xs" aria-label="지우기" onClick={clear}>
+                      <XIcon />
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                ) : null}
+              </InputGroup>
+              <span className="sr-only" role="status">
+                {searching ? (found.length ? `앱 ${found.length}개` : '맞는 앱이 없어요') : ''}
+              </span>
+            </form>
+          ) : null}
+          {empty ? null : request}
+        </div>
+        {/* The title is seen only where no categories stand in its place, and stays quiet above category names. */}
+        <h1 className={isPending || switchable ? 'sr-only' : `mr-auto ${groups.length > 1 ? 'text-md font-medium text-ink-2' : HEADING}`}>내 앱</h1>
+        {isPending ? <Skeleton className="mr-auto h-9 w-72 max-w-full rounded-full" /> : null}
+        {switchable ? (
+          <TabsList aria-label="카테고리" className="mr-auto">
+            {[ALL, ...groups.map(({ heading }) => heading ?? '')].map((name) => (
+              <TabsTrigger key={name} value={name}>
+                <span className="max-w-40 truncate">{name || '전체'}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
         ) : null}
-        {empty ? null : request}
       </header>
       <RequestAppDialog open={requesting} onOpenChange={setRequesting} />
 
       {isPending ? (
-        <LoadingGrid />
+        <LoadingChapter />
       ) : !applications ? (
         <Alert variant="destructive">
           <AlertDescription>앱 목록을 불러오지 못했어요.</AlertDescription>
@@ -200,32 +271,14 @@ export function PortalHomePage() {
           </EmptyHeader>
           <EmptyContent>{request}</EmptyContent>
         </Empty>
-      ) : searching ? (
-        found.length ? (
-          <AppGrid items={found} next={next} label="찾은 앱" />
-        ) : (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle className="break-all">‘{query.trim()}’에 맞는 앱이 없어요</EmptyTitle>
-              <EmptyDescription>이름을 다시 확인하거나 관리자에게 앱을 요청하세요.</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button variant="outline" onClick={clear}>
-                전체 앱 보기
-              </Button>
-            </EmptyContent>
-          </Empty>
-        )
+      ) : switchable ? (
+        // The links inside take the focus themselves, so the panel is no stop of its own.
+        <TabsContent key={shown} value={shown} tabIndex={-1}>
+          {apps}
+        </TabsContent>
       ) : (
-        <div className="flex flex-col gap-8">
-          {groupApplications(applications).map(({ heading, items }) => (
-            <section key={heading ?? ''} className="flex flex-col gap-1">
-              {heading ? <h2 className="text-[13px] font-medium text-ink-2">{heading}</h2> : null}
-              <AppGrid items={items} label={heading ?? '앱'} />
-            </section>
-          ))}
-        </div>
+        apps
       )}
-    </div>
+    </Tabs>
   )
 }
