@@ -76,7 +76,7 @@ accessRequestAdminRoutes.delete("/access-request-rules/:id", async (context) => 
     try {
       const removed = await deleteRequestRule(context.env, id);
       return {
-        response: removed === 1 ? Response.json({ deleted: true }) : Response.json({ error: "Rule not found or still bound" }, { status: 404 }),
+        response: removed > 0 ? Response.json({ deleted: true }) : Response.json({ error: "Rule not found or still bound" }, { status: 404 }),
         actorUserId: admin.userId,
         targetUserId: id,
       };
@@ -129,7 +129,7 @@ accessRequestAdminRoutes.delete("/access-request-bindings/:id", async (context) 
   return auditStandaloneOperation(context.env, "access.request_binding.delete", context.req.path, async () => {
     const removed = await deleteRequestBinding(context.env, id);
     return {
-      response: removed === 1 ? Response.json({ deleted: true }) : Response.json({ error: "Binding not found" }, { status: 404 }),
+      response: removed > 0 ? Response.json({ deleted: true }) : Response.json({ error: "Binding not found" }, { status: 404 }),
       actorUserId: admin.userId,
       targetUserId: id,
     };

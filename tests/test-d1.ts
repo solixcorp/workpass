@@ -26,6 +26,9 @@ export function createTestD1(): TestD1 {
     values: () => Promise<unknown>;
   };
 
+  const total = sqlite.prepare("SELECT total_changes() AS n");
+  const totalChanges = () => (total.get() as { n: number }).n;
+
   const execute = (sql: string, params: unknown[]) => {
     const statement = sqlite.prepare(sql);
     if (!MUTATION.test(sql) || /\bRETURNING\b/i.test(sql)) {
@@ -33,8 +36,10 @@ export function createTestD1(): TestD1 {
       return { success: true, results, meta: { changes: 0, last_row_id: 0 } };
     }
     try {
+      const before = totalChanges();
       const result = statement.run(...(params as never[]));
-      return { success: true, results: [] as Record<string, unknown>[], meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+      // Like D1, count the rows that cascades and triggers changed as well, not only the statement's own.
+      return { success: true, results: [] as Record<string, unknown>[], meta: { changes: totalChanges() - before, last_row_id: Number(result.lastInsertRowid) } };
     } catch (error) {
       throw new Error(`${(error as Error).message} | sql=${sql} ${JSON.stringify(params)}`);
     }

@@ -70,7 +70,7 @@ notificationRuleRoutes.delete("/notification-rules/:id", async (context) => {
   return auditStandaloneOperation(context.env, "policy.notification_rule.delete", context.req.path, async () => {
     const removed = await context.env.DB.prepare("DELETE FROM notification_rules WHERE id = ?").bind(id).run();
     return {
-      response: removed.meta.changes === 1 ? Response.json({ deleted: true }) : Response.json({ error: "Rule not found" }, { status: 404 }),
+      response: removed.meta.changes > 0 ? Response.json({ deleted: true }) : Response.json({ error: "Rule not found" }, { status: 404 }),
       actorUserId: admin.userId,
       targetUserId: id,
     };

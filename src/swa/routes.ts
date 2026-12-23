@@ -94,7 +94,7 @@ swaAdminRoutes.delete("/swa-applications/:id", async (context) => {
       "DELETE FROM swa_applications WHERE id = ? AND enabled = 0",
     ).bind(id).run();
     return {
-      response: removed.meta.changes === 1
+      response: removed.meta.changes > 0
         ? Response.json({ deleted: true })
         : Response.json({ error: "Application not found" }, { status: 404 }),
       actorUserId: actor.userId,

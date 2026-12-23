@@ -213,4 +213,34 @@ describe("app integrations", () => {
     expect((await call("/api/admin/applications/erp/assignment", { method: "PUT", body: { mode: "everyone" } })).status).toBe(200);
     expect((await db.prepare("SELECT COUNT(*) AS n FROM app_policy_groups").first<any>()).n).toBe(0);
   });
+
+  test("deleting something with rows hanging off it says it was deleted", async () => {
+    // D1 adds the rows removed by ON DELETE CASCADE to meta.changes, so one deleted parent can count as several.
+    const now = new Date().toISOString();
+    const { account } = await json(await call("/api/admin/accounts", { method: "POST", body: { name: "leaving" } }));
+    expect((await call(`/api/admin/accounts/${account.id}/invitations`, { method: "POST", body: { role: "member" } })).status).toBe(201);
+
+    await db.prepare("INSERT INTO swa_applications (id, origin, name, enabled, created_by, created_at) VALUES ('swa-used', 'https://used.example.com', 'used', 0, 'admin', ?)").bind(now).run();
+    await db.prepare("INSERT INTO swa_grants (nonce, application_id, user_id, created_at, expires_at) VALUES ('n1', 'swa-used', 'u', ?, ?)").bind(now, now).run();
+
+    const event = await db.prepare("SELECT id FROM audit_events LIMIT 1").first<{ id: string }>();
+    await db.prepare("INSERT INTO notification_rules (id, name, created_by, created_at) VALUES ('rule-used', 'used', 'admin', ?)").bind(now).run();
+    await db.prepare("INSERT INTO pending_event_notifications (id, rule_id, event_id, created_at) VALUES ('p1', 'rule-used', ?, ?)").bind(event!.id, now).run();
+
+    // Two rules: one is still bound (its binding goes first), one stands alone; both have reviewers.
+    for (const rule of ["asked", "alone"]) {
+      await db.prepare("INSERT INTO request_rules (id, name, created_by, created_at) VALUES (?, ?, 'admin', ?)").bind(rule, rule, now).run();
+      await db.prepare("INSERT INTO request_rule_reviewers (rule_id, user_id) VALUES (?, 'r1'), (?, 'r2')").bind(rule, rule).run();
+    }
+    await db.prepare("INSERT INTO request_rule_bindings (id, subject, rule_id, pending_expiry_seconds, max_granted_expiry_seconds, created_by, created_at) VALUES ('bound', 'app:none', 'asked', 3600, 3600, 'admin', ?)").bind(now).run();
+    await db.prepare("INSERT INTO request_binding_requesters (binding_id, user_id) VALUES ('bound', 'u1')").run();
+
+    for (const path of [
+      `accounts/${account.id}`, "swa-applications/swa-used", "notification-rules/rule-used",
+      "access-request-bindings/bound", "access-request-rules/asked", "access-request-rules/alone",
+    ]) {
+      expect([path, (await call(`/api/admin/${path}`, { method: "DELETE" })).status]).toEqual([path, 200]);
+      expect([path, (await call(`/api/admin/${path}`, { method: "DELETE" })).status]).toEqual([path, 404]);
+    }
+  });
 });

@@ -133,7 +133,7 @@ export async function deleteAccount(env: Env, id: string): Promise<boolean> {
     env.DB.prepare("DELETE FROM account_applications WHERE account_id = ?").bind(id),
     env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(id),
   ]);
-  return removed[4]!.meta.changes === 1;
+  return removed[4]!.meta.changes > 0;
 }
 
 export interface AccountMemberRow {
