@@ -441,7 +441,8 @@ describe("released attributes", () => {
 describe("administrator routes", () => {
   test("GET lists the sources and the mappings in position order, PUT replaces and clears", async () => {
     const empty = await json(await call(`/api/admin/applications/${A.slug}/saml-attributes`));
-    expect(empty).toEqual({ sources: ["name", "email", "phoneNumber", "telegramUsername", "picture"], mappings: [], sharedWith: [] });
+    const sources = ["name", "email", "phoneNumber", "telegramUsername", "picture", "groups", "userId"];
+    expect(empty).toEqual({ sources, mappings: [], sharedWith: [] });
     const put = await putMapping(A.slug, [
       { source: "telegramUsername", name: "tg" },
       { source: "name", name: " displayName " },
@@ -449,7 +450,7 @@ describe("administrator routes", () => {
     ]);
     expect(put.status).toBe(200);
     const expected = {
-      sources: ["name", "email", "phoneNumber", "telegramUsername", "picture"],
+      sources,
       mappings: [{ source: "telegramUsername", name: "tg" }, { source: "name", name: "displayName" }, { source: "name", name: "urn:oid:2.5.4.42" }],
       sharedWith: [],
     };

@@ -16,7 +16,15 @@ import { claimNamespace, type SamlReleasedAttribute } from "../claims/protocol-c
 import { recognizedPicture } from "../users/picture";
 import { ATTRIBUTE_NAME_FORMAT_BASIC, ATTRIBUTE_NAME_FORMAT_URI } from "./assertion";
 
-export const MAPPING_SOURCES = ["name", "email", "phoneNumber", "telegramUsername", "picture"] as const;
+export const MAPPING_SOURCES = [
+  "name",
+  "email",
+  "phoneNumber",
+  "telegramUsername",
+  "picture",
+  "groups",
+  "userId",
+] as const;
 export type MappingSource = (typeof MAPPING_SOURCES)[number];
 
 export interface MappingEntry {
@@ -138,7 +146,7 @@ function releasableText(value: unknown): string | null {
   return XML_CHARACTERS.test(value) && !LINE_END_VARIANTS.test(value) ? value : null;
 }
 
-/** A stored 010 number goes out in international form; anything else is not a number we can state. */
+/** Only a stored Korean 010 mobile number is released, in E.164 form. */
 function releasablePhone(value: unknown): string | null {
   return typeof value === "string" && STORED_PHONE.test(value) ? `+82${value.slice(1)}` : null;
 }
@@ -167,23 +175,51 @@ export async function mappedSamlAttributes(
     'SELECT name, email, "phoneNumber", image, telegramUsername FROM "user" WHERE id = ?',
   ).bind(userId).first<{ name: unknown; email: unknown; phoneNumber: unknown; image: unknown; telegramUsername: unknown }>();
   if (!user) return existing;
-  const values: Record<MappingSource, string | null> = {
+
+  let groupValues: string[] = [];
+  if (rows.some((row) => row.source === "groups")) {
+    const groupRows = await env.DB.prepare(
+      `SELECT g.name AS name
+       FROM directory_group_members m
+       JOIN directory_groups g ON g.id = m.group_id
+       WHERE m.user_id = ?
+       ORDER BY g.name ASC`,
+    ).bind(userId).all<{ name: unknown }>();
+    groupValues = groupRows.results
+      .map((entry) => releasableText(entry.name))
+      .filter((name): name is string => name !== null);
+  }
+
+  const scalarValues: Record<Exclude<MappingSource, "groups">, string | null> = {
     name: releasableText(user.name),
     email: releasableText(user.email),
     phoneNumber: releasablePhone(user.phoneNumber),
     telegramUsername: releasableText(user.telegramUsername),
     picture: releasableText(recognizedPicture(env, user.image)),
+    userId: releasableText(userId),
   };
 
   const added: SamlReleasedAttribute[] = [];
   const used = new Set<string>();
   for (const row of rows) {
-    const value = values[row.source as MappingSource];
-    if (value === null || used.has(row.name)) continue;
+    if (used.has(row.name)) continue;
     // The existing release wins. A Name the attribute statement's sort cannot
     // tell apart from an existing one (localeCompare ignores some characters)
     // could be interleaved into that attribute's values, so it is dropped too.
     if (existing.some((attribute) => attribute.name === row.name || attribute.name.localeCompare(row.name) === 0)) continue;
+
+    if (row.source === "groups") {
+      if (groupValues.length === 0) continue;
+      used.add(row.name);
+      const format = nameFormatFor(row.name);
+      for (const groupName of groupValues) {
+        added.push({ name: row.name, value: groupName, nameFormat: format });
+      }
+      continue;
+    }
+
+    const value = scalarValues[row.source as Exclude<MappingSource, "groups">];
+    if (value === null) continue;
     used.add(row.name);
     added.push({ name: row.name, value, nameFormat: nameFormatFor(row.name) });
   }

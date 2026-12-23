@@ -1,14 +1,16 @@
 /**
  * SAML Response/Assertion construction and signing for the POST binding.
- * The XML is built canonically by construction so the signed byte ranges are
- * exactly the strings produced here: attributes are emitted in canonical
- * sorted order, namespaces the signed element visibly uses are declared
- * directly on it, and no whitespace is introduced inside signed elements.
+ * Both the outer <samlp:Response> and the inner <saml:Assertion> carry
+ * enveloped RSA-SHA256 XML-DSig signatures under Exclusive XML Canonicalization
+ * (xml-exc-c14n#). Attributes are emitted in canonical code-unit order,
+ * namespaces are declared where first visibly utilized, and no self-closing
+ * tags appear inside signed subtrees.
  */
 
 import { escapeSamlAttribute, escapeSamlText, escapeSamlXml } from "./request-binding";
 import { pemCertificateDerBase64 } from "./certificates";
 import { autoSubmitScript, postPageNonce } from "./post-page";
+import { NAME_ID_FORMATS, type SamlNameIdFormat } from "./service-providers";
 
 const ASSERTION_URN = "urn:oasis:names:tc:SAML:2.0:assertion";
 const PROTOCOL_URN = "urn:oasis:names:tc:SAML:2.0:protocol";
@@ -18,7 +20,6 @@ const ENVELOPED_TRANSFORM_URN = "http://www.w3.org/2000/09/xmldsig#enveloped-sig
 const SHA256_DIGEST_URN = "http://www.w3.org/2001/04/xmlenc#sha256";
 const RSA_SHA256_URN = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
 const STATUS_SUCCESS = "urn:oasis:names:tc:SAML:2.0:status:Success";
-const NAMEID_EMAIL_URN = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress";
 const BEARER_URN = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 const UNSPECIFIED_AUTHN_CONTEXT = "urn:oasis:names:tc:SAML:2.0:ac:classes:unspecified";
 export const ATTRIBUTE_NAME_FORMAT_URI = "urn:oasis:names:tc:SAML:2.0:attrname-format:uri";
@@ -28,6 +29,7 @@ const XS_URN = "http://www.w3.org/2001/XMLSchema";
 const ATTRIBUTE_VALUE_TYPE = "xs:string";
 /** The prefix of the xsi:type QName value, which canonicalization cannot see as used. */
 const XS_INCLUSIVE_PREFIXES = "xs";
+const MAX_BEARER_WINDOW_SECONDS = 300;
 
 export interface SamlSigningMaterial {
   entityId: string;
@@ -42,12 +44,15 @@ export interface SamlSigningMaterial {
 export interface SamlResponseSubject {
   /** NameID value, typically the verified account email address. */
   nameId: string;
+  nameIdFormat?: SamlNameIdFormat;
+  sessionIndex?: string;
   sessionId: string;
   authenticatedAt: Date;
 }
 
 export interface SamlResponseParams {
-  requestId: string;
+  /** SP AuthnRequest ID, or null/undefined for IdP-initiated unsolicited SSO. */
+  requestId?: string | null;
   /** Assertion consumer destination copied from the verified registration. */
   acsUrl: string;
   /** SP entity id used as the valid Audience. */
@@ -58,13 +63,13 @@ export interface SamlResponseParams {
   /** Default sign-in method class; overridable once MFA policy is decided. */
   authnClass?: string;
   now?: Date;
-  /** Per-application token lifetime override (clamped by the caller). */
+  /** Per-application session lifetime override (clamped by the caller). */
   lifetimeSeconds?: number;
   /**
-   * Attribute release (active account, custom user attributes); simple
-   * string values, sorted by name for canonical construction. Omitted when
-   * claim release is disabled or nothing matches. `nameFormat` defaults to
-   * the `uri` format.
+   * Attribute release (active account, custom user attributes, groups); simple
+   * string values, sorted by code-unit order for canonical construction.
+   * Omitted when claim release is disabled or nothing matches. `nameFormat`
+   * defaults to the `uri` format.
    */
   attributes?: Array<{ name: string; value: string; nameFormat?: string }>;
 }
@@ -87,6 +92,16 @@ function generateXmlId(): string {
   return value;
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 /**
  * Build the attribute statement for released claims. An attribute without a
  * `nameFormat` uses the SAML `uri` NameFormat. Exclusive canonicalization
@@ -95,12 +110,12 @@ function generateXmlId(): string {
  * is declared on the values, and `xmlns:xs` stays on the statement and is
  * named in the reference's InclusiveNamespaces PrefixList (see
  * XS_INCLUSIVE_PREFIXES) so it survives canonicalization. Entries are sorted
- * by name so the built bytes stay canonical.
+ * by code-unit order so the built bytes stay canonical across locales.
  */
 function buildAttributeStatement(
   attributes: NonNullable<SamlResponseParams["attributes"]>,
 ): string {
-  const entries = [...attributes].sort((left, right) => left.name.localeCompare(right.name));
+  const entries = [...attributes].sort((left, right) => compareCodeUnits(left.name, right.name));
   if (entries.length === 0) return "";
   return (
     `<saml:AttributeStatement xmlns:xs="${XS_URN}">` +
@@ -118,9 +133,8 @@ function buildAttributeStatement(
 }
 
 /**
- * Build the full signed Response with an enveloped signature over the
- * Assertion. The assertion is signed, not the response itself; interop with a
- * real service provider is verified in a dedicated task before enablement.
+ * Build the full signed Response with enveloped RSA-SHA256 signatures over BOTH
+ * the inner <saml:Assertion> and the outer <samlp:Response>.
  */
 export async function buildSignedSamlResponse(
   params: SamlResponseParams,
@@ -128,27 +142,31 @@ export async function buildSignedSamlResponse(
   const now = params.now ?? new Date();
   const issueInstant = formatSamlInstant(now);
   const notBefore = formatSamlInstant(new Date(now.getTime() - 30_000));
-  const notOnOrAfter = formatSamlInstant(new Date(now.getTime() + (params.lifetimeSeconds ?? 5 * 60) * 1000));
-  const responseId = generateXmlId();
+  const lifetimeSeconds = params.lifetimeSeconds ?? MAX_BEARER_WINDOW_SECONDS;
+  const bearerSeconds = Math.min(lifetimeSeconds, MAX_BEARER_WINDOW_SECONDS);
+  const bearerNotOnOrAfter = formatSamlInstant(new Date(now.getTime() + bearerSeconds * 1000));
+  const sessionNotOnOrAfter = formatSamlInstant(new Date(now.getTime() + lifetimeSeconds * 1000));
   const assertionId = generateXmlId();
   const authnClass = params.authnClass ?? UNSPECIFIED_AUTHN_CONTEXT;
   const attributeStatement = params.attributes ? buildAttributeStatement(params.attributes) : "";
+  const requestId = params.requestId && params.requestId.length > 0 ? params.requestId : null;
+  const inResponseToAttr = requestId !== null ? `InResponseTo="${escapeSamlAttribute(requestId)}" ` : "";
 
   const coreAssertion =
     `<saml:Assertion xmlns:saml="${ASSERTION_URN}" ID="${assertionId}" IssueInstant="${issueInstant}" Version="2.0">` +
     `<saml:Issuer>${escapeSamlText(params.signing.entityId)}</saml:Issuer>` +
     `<saml:Subject>` +
-    `<saml:NameID Format="${NAMEID_EMAIL_URN}">${escapeSamlText(params.subject.nameId)}</saml:NameID>` +
+    `<saml:NameID Format="${NAME_ID_FORMATS[params.subject.nameIdFormat ?? "emailAddress"]}">${escapeSamlText(params.subject.nameId)}</saml:NameID>` +
     `<saml:SubjectConfirmation Method="${BEARER_URN}">` +
-    `<saml:SubjectConfirmationData InResponseTo="${escapeSamlAttribute(params.requestId)}" NotOnOrAfter="${notOnOrAfter}" Recipient="${escapeSamlAttribute(params.acsUrl)}"></saml:SubjectConfirmationData>` +
+    `<saml:SubjectConfirmationData ${inResponseToAttr}NotOnOrAfter="${bearerNotOnOrAfter}" Recipient="${escapeSamlAttribute(params.acsUrl)}"></saml:SubjectConfirmationData>` +
     `</saml:SubjectConfirmation>` +
     `</saml:Subject>` +
-    `<saml:Conditions NotBefore="${notBefore}" NotOnOrAfter="${notOnOrAfter}">` +
+    `<saml:Conditions NotBefore="${notBefore}" NotOnOrAfter="${sessionNotOnOrAfter}">` +
     `<saml:AudienceRestriction><saml:Audience>${escapeSamlText(params.serviceProviderEntityId)}</saml:Audience></saml:AudienceRestriction>` +
     `</saml:Conditions>` +
     attributeStatement +
-    `<saml:AuthnStatement AuthnInstant="${formatSamlInstant(params.subject.authenticatedAt)}" SessionIndex="${assertionId}">` +
-    `<saml:AuthnContext><saml:AuthnContextClassRef>${authnClass}</saml:AuthnContextClassRef></saml:AuthnContext>` +
+    `<saml:AuthnStatement AuthnInstant="${formatSamlInstant(params.subject.authenticatedAt)}" SessionIndex="${escapeSamlAttribute(params.subject.sessionIndex ?? assertionId)}" SessionNotOnOrAfter="${sessionNotOnOrAfter}">` +
+    `<saml:AuthnContext><saml:AuthnContextClassRef>${escapeSamlText(authnClass)}</saml:AuthnContextClassRef></saml:AuthnContext>` +
     `</saml:AuthnStatement>` +
     `</saml:Assertion>`;
 
@@ -157,7 +175,7 @@ export async function buildSignedSamlResponse(
     : "";
 
   const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(coreAssertion));
-  const digestValue = btoa(String.fromCharCode(...new Uint8Array(digestBytes)));
+  const digestValue = bytesToBase64(new Uint8Array(digestBytes));
   const signedInfo =
     `<ds:SignedInfo xmlns:ds="${DS_URN}">` +
     `<ds:CanonicalizationMethod Algorithm="${C14N_URN}"></ds:CanonicalizationMethod>` +
@@ -177,41 +195,107 @@ export async function buildSignedSamlResponse(
     params.signing.privateKey,
     new TextEncoder().encode(signedInfo),
   );
-  const signatureValue = btoa(String.fromCharCode(...new Uint8Array(signatureBytes)));
+  const signatureValue = bytesToBase64(new Uint8Array(signatureBytes));
   const certificateBase64 = pemCertificateDerBase64(params.signing.certificate);
-  const signature =
+  const assertionSignature =
     `<ds:Signature xmlns:ds="${DS_URN}">` +
     signedInfo +
     `<ds:SignatureValue>${signatureValue}</ds:SignatureValue>` +
     `<ds:KeyInfo><ds:X509Data><ds:X509Certificate>${certificateBase64}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>` +
     `</ds:Signature>`;
 
-  // The enveloped-signature transform removes exactly this Signature element,
-  // so the SP recomputes the digest over coreAssertion's canonical form.
   const signedAssertion = coreAssertion.replace(
     "</saml:Issuer>",
-    `</saml:Issuer>${signature}`,
+    `</saml:Issuer>${assertionSignature}`,
   );
+
+  // When Exclusive C14N canonicalizes <samlp:Response>, <ds:Signature> already
+  // declares xmlns:ds, so the redundant xmlns:ds on child <ds:SignedInfo> is
+  // omitted in the canonical byte stream of <samlp:Response>.
+  const canonicalSignedAssertion = signedAssertion.replace(
+    `<ds:SignedInfo xmlns:ds="${DS_URN}">`,
+    "<ds:SignedInfo>",
+  );
+
+  return signedPostResponse({
+    kind: "Response", destination: params.acsUrl, requestId, signing: params.signing,
+    relayState: params.relayState, issueInstant, signedAssertion, canonicalSignedAssertion, inclusiveNamespaces,
+  });
+}
+
+export function buildSignedLogoutResponse(params: {
+  destination: string; requestId: string; signing: SamlSigningMaterial; relayState: string | null;
+}): Promise<IssuedSamlResponse> {
+  return signedPostResponse({ ...params, kind: "LogoutResponse", issueInstant: formatSamlInstant(new Date()) });
+}
+
+/** Both SAML status response types use the same enveloped signature and POST binding. */
+async function signedPostResponse(params: {
+  kind: "Response" | "LogoutResponse"; destination: string; requestId: string | null;
+  signing: SamlSigningMaterial; relayState: string | null; issueInstant: string;
+  signedAssertion?: string; canonicalSignedAssertion?: string; inclusiveNamespaces?: string;
+}): Promise<IssuedSamlResponse> {
+  const { kind, issueInstant, signedAssertion = "", canonicalSignedAssertion = "", inclusiveNamespaces = "" } = params;
+  const responseId = generateXmlId();
+  const certificateBase64 = pemCertificateDerBase64(params.signing.certificate);
+  const inResponseToAttr = params.requestId ? `InResponseTo="${escapeSamlAttribute(params.requestId)}" ` : "";
+  const responsePrefix =
+    `<samlp:${kind} xmlns:samlp="${PROTOCOL_URN}" ` +
+    `Destination="${escapeSamlAttribute(params.destination)}" ID="${responseId}" ` +
+    `${inResponseToAttr}IssueInstant="${issueInstant}" Version="2.0">` +
+    `<saml:Issuer xmlns:saml="${ASSERTION_URN}">${escapeSamlText(params.signing.entityId)}</saml:Issuer>`;
+  const responseStatus =
+    `<samlp:Status><samlp:StatusCode Value="${STATUS_SUCCESS}"></samlp:StatusCode></samlp:Status>`;
+  const canonicalCoreResponse =
+    responsePrefix + responseStatus + canonicalSignedAssertion + `</samlp:${kind}>`;
+
+  const responseDigestBytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonicalCoreResponse),
+  );
+  const responseDigestValue = bytesToBase64(new Uint8Array(responseDigestBytes));
+  const responseSignedInfoBody =
+    `<CanonicalizationMethod Algorithm="${C14N_URN}"></CanonicalizationMethod>` +
+    `<SignatureMethod Algorithm="${RSA_SHA256_URN}"></SignatureMethod>` +
+    `<Reference URI="#${responseId}">` +
+    `<Transforms>` +
+    `<Transform Algorithm="${ENVELOPED_TRANSFORM_URN}"></Transform>` +
+    `<Transform Algorithm="${C14N_URN}">${inclusiveNamespaces}</Transform>` +
+    `</Transforms>` +
+    `<DigestMethod Algorithm="${SHA256_DIGEST_URN}"></DigestMethod>` +
+    `<DigestValue>${responseDigestValue}</DigestValue>` +
+    `</Reference>`;
+  const canonicalResponseSignedInfo = `<SignedInfo xmlns="${DS_URN}">${responseSignedInfoBody}</SignedInfo>`;
+  const responseSigBytes = await crypto.subtle.sign(
+    { name: "RSASSA-PKCS1-v1_5" },
+    params.signing.privateKey,
+    new TextEncoder().encode(canonicalResponseSignedInfo),
+  );
+  const responseSignatureValue = bytesToBase64(new Uint8Array(responseSigBytes));
+  const responseSignature =
+    `<Signature xmlns="${DS_URN}">` +
+    `<SignedInfo>${responseSignedInfoBody}</SignedInfo>` +
+    `<SignatureValue>${responseSignatureValue}</SignatureValue>` +
+    `<KeyInfo><X509Data><X509Certificate>${certificateBase64}</X509Certificate></X509Data></KeyInfo>` +
+    `</Signature>`;
+
   const response =
-    `<samlp:Response xmlns:samlp="${PROTOCOL_URN}" xmlns:saml="${ASSERTION_URN}" ` +
-    `Destination="${escapeSamlAttribute(params.acsUrl)}" ID="${responseId}" ` +
-    `InResponseTo="${escapeSamlAttribute(params.requestId)}" IssueInstant="${issueInstant}" Version="2.0">` +
-    `<saml:Issuer>${escapeSamlText(params.signing.entityId)}</saml:Issuer>` +
-    `<samlp:Status><samlp:StatusCode Value="${STATUS_SUCCESS}"/></samlp:Status>` +
-    signedAssertion +
-    `</samlp:Response>`;
+    responsePrefix + responseSignature + responseStatus + signedAssertion + `</samlp:${kind}>`;
   const scriptNonce = postPageNonce();
-  return { samlResponse: encodeUtf8Base64(response), postPage: buildPostBindingPage(params, response, scriptNonce), scriptNonce };
+  const samlResponse = encodeUtf8Base64(response);
+  return {
+    samlResponse,
+    postPage: buildPostBindingPage(params, samlResponse, scriptNonce),
+    scriptNonce,
+  };
 }
 
 function encodeUtf8Base64(value: string): string {
-  let binary = "";
-  for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return bytesToBase64(new TextEncoder().encode(value));
 }
 
-function buildPostBindingPage(params: SamlResponseParams, responseXml: string, nonce: string): string {
-  const acs = escapeSamlXml(params.acsUrl);
+function buildPostBindingPage(params: { destination: string; relayState: string | null }, samlResponse: string, nonce: string): string {
+  const acs = escapeSamlXml(params.destination);
   const relay = params.relayState === null
     ? ""
     : `<input type="hidden" name="RelayState" value="${escapeSamlXml(params.relayState)}"/>`;
@@ -221,7 +305,7 @@ function buildPostBindingPage(params: SamlResponseParams, responseXml: string, n
     '<title>Continue to your application</title>',
     "</head><body>",
     `<form method="post" action="${acs}">`,
-    `<input type="hidden" name="SAMLResponse" value="${encodeUtf8Base64(responseXml)}"/>`,
+    `<input type="hidden" name="SAMLResponse" value="${samlResponse}"/>`,
     relay,
     "<noscript><button type=\"submit\">Continue</button></noscript>",
     "</form>",
