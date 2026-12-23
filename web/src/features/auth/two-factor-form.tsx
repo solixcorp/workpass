@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ApiError, apiFetch } from '@/lib/api'
@@ -10,6 +11,8 @@ import { Abandoned, isBusy, Refusal, type Attempt, type Attempts, type AttemptSt
 import type { StepUpMethodUi, StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
 import { ActionButton, ALERT_ID, AttemptStatus } from './attempt-controls'
+import { PushApproval } from './push-approval'
+import { useWithPush } from './use-with-push'
 
 /** The person closed the browser's passkey prompt, or it timed out. The library wraps the browser's error. */
 function isPasskeyDeclined(cause: unknown): boolean {
@@ -41,20 +44,26 @@ const post = <T,>(attempt: Attempt, path: string, body: unknown = {}) =>
  * `alreadyDone`: asked before a retry. A code works once, so when the answer to a right one was lost,
  * sending it again would be refused; the server is asked first whether it already counted.
  */
-export function TwoFactorForm({
-  ui,
-  onVerified,
-  onCancel,
-  shared,
-  alreadyDone,
-}: {
+export function TwoFactorForm({ ui: sent, ...props }: Props) {
+  const ui = useWithPush(sent)
+  if (ui.methods.length > 0) return <MethodForm {...props} ui={ui} />
+  return (
+    <Alert>
+      <AlertDescription>지금 쓸 수 있는 인증 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
+    </Alert>
+  )
+}
+
+type Props = {
   ui: StepUpUi
   /** Runs under the same button, with the name of the method that was used. */
   onVerified: (attempt: Attempt, method: string) => ReturnType<Task> | void
   onCancel?: () => void
   shared?: [AttemptState, Attempts]
   alreadyDone?: (signal: AbortSignal) => Promise<boolean>
-}) {
+}
+
+function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone }: Props) {
   const own = useAttempts()
   const [state, attempts] = shared ?? own
   const [methodKey, setMethodKey] = useState(ui.methods[0]?.key ?? 'backup_code')
@@ -125,7 +134,7 @@ export function TwoFactorForm({
     event.preventDefault()
     // Enter in the field: the same as the button, so nothing to send means nothing happens.
     const again = state.key === name && (state.stage === 'waiting' || state.stage === 'failed')
-    if (method.input === 'passkey' || method.input === 'push' || needsSend || (!again && !ready)) return
+    if (method.input === 'passkey' || method.input === 'push' || method.input === 'number' || needsSend || (!again && !ready)) return
     attempts.press(name, () => {
       const typed = code.trim()
       verify(async (attempt) => {
@@ -185,7 +194,17 @@ export function TwoFactorForm({
             </TabsList>
           </Tabs>
         ) : null}
-        {direct ? (
+        {method.input === 'number' ? (
+          <PushApproval
+            state={state}
+            attempts={attempts}
+            name={name}
+            method={method}
+            refuse={(cause, message) => refuse(cause, 'box', message)}
+            // The server has recorded the proof by now, so only what follows it is left to do.
+            onApproved={() => verify(async () => undefined)}
+          />
+        ) : direct ? (
           <Field>
             <FieldDescription>{direct.hint}</FieldDescription>
             <ActionButton

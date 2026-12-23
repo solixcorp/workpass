@@ -27,6 +27,7 @@ import { authClient } from '@/lib/auth-client'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { PushDevicesSection } from './push-devices-section'
+import { PushRequests } from './push-requests'
 import { DbscSection } from './dbsc-section'
 import { PamAccessSection } from './pam-access-section'
 import { TrustedDevicesSection } from './devices-section'
@@ -132,7 +133,7 @@ function SessionsSection() {
                     {isCurrent ? <Badge variant="secondary">이 기기</Badge> : null}
                     {entry.trust.trusted ? <Badge variant="outline">신뢰한 기기</Badge> : null}
                   </ItemTitle>
-                  <ItemDescription>
+                  <ItemDescription className="line-clamp-none">
                     {location ? <span className="block">{location}</span> : null}
                     {entry.ipAddress ? <span className="block">{entry.ipAddress}</span> : null}
                     {!location && !entry.ipAddress ? <span className="block">IP/위치 정보 없음</span> : null}
@@ -484,13 +485,15 @@ export function SecurityPage() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="보안" description="로그인 방법과 로그인된 기기를 관리해요." />
+      {/* What waits for an answer now, then what is used every day, then what is set up once. */}
+      <PushRequests />
+      <PamAccessSection />
       <MfaSection />
       <PasskeysGate />
       <PushDevicesSection />
-      <DbscSection />
-      <PamAccessSection />
       <SessionsSection />
       <TrustedDevicesSection />
+      <DbscSection />
       <LockdownSection />
       <SecurityBulkBar />
     </div>

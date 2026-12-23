@@ -76,8 +76,10 @@ const ICONS: Record<IdxIcon, ReactNode> = {
 
 /** The second-factor screen an app's access policy asks for, when the server sent one. */
 function appChallenge(body: unknown): StepUpUi | null {
-  const ui = (body as { ui?: StepUpUi } | null)?.ui
-  return ui && Array.isArray(ui.methods) && ui.methods.length > 0 ? ui : null
+  const { ui, requiredMethods } = (body ?? {}) as { ui?: StepUpUi; requiredMethods?: string[] }
+  if (!ui || !Array.isArray(ui.methods) || ui.methods.length === 0) return null
+  // An approval on another device is recorded as an authenticator-app proof, so it counts only where that does.
+  return { ...ui, push: !requiredMethods || requiredMethods.includes('totp') }
 }
 
 const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속' }

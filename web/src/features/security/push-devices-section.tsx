@@ -1,63 +1,162 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { PlusIcon, SmartphoneIcon, Trash2Icon } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { apiFetch } from '@/lib/api'
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/ui/spinner'
+import { ApiError } from '@/lib/api'
+import { formatDateTime } from '@/lib/format'
+import { browserLabel } from '@/lib/push-challenge'
+import { enrollThisBrowser, pushDevicesQuery, revokeDevice, type PushDevice } from '@/lib/push-device'
+import { useReverification } from './reverify'
 
-type Device = { id: string; label: string; createdAt: string; lastUsedAt: string | null }
-type Challenge = { id: string; options: number[]; nonce: string; contextLabel: string; createdAt: string; expiresAt: string }
-const keyName = (id: string) => `workpass:push-device-key:${id}`
-const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+function enrollError(cause: unknown): string {
+  if (cause instanceof ApiError && cause.status === 409) return '승인 기기는 10대까지 등록할 수 있어요. 쓰지 않는 기기를 먼저 해제하세요.'
+  if (cause instanceof ApiError && cause.status === 403) return '본인 확인이 끝나지 않았거나 시간이 지났어요. 창을 닫고 다시 시도하세요.'
+  if (cause instanceof ApiError) return '이 브라우저를 등록하지 못했어요. 잠시 후 다시 시도하세요.'
+  return '이 브라우저에 승인 키를 저장하지 못했어요. 시크릿 창이라면 일반 창에서 등록하세요.'
+}
 
+/** The browsers that may answer a sign-in on another device. Their requests show at the top of the page (push-requests.tsx). */
 export function PushDevicesSection() {
-  const client = useQueryClient()
-  const [label, setLabel] = useState('')
-  const [open, setOpen] = useState(false)
-  const devices = useQuery({ queryKey: ['push-devices'], queryFn: () => apiFetch<{ devices: Device[] }>('/api/mfa/push/devices') })
-  const pending = useQuery({ queryKey: ['push-challenges'], queryFn: () => apiFetch<{ challenges: Challenge[] }>('/api/mfa/push/challenges/pending'), refetchInterval: 5000 })
-  const localDevice = devices.data?.devices.find((device) => localStorage.getItem(keyName(device.id)))
-  const refresh = () => Promise.all([client.invalidateQueries({ queryKey: ['push-devices'] }), client.invalidateQueries({ queryKey: ['push-challenges'] })])
-  const enroll = useMutation({
-    mutationFn: async () => {
-      const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
-      const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey)
-      const privateKey = await crypto.subtle.exportKey('jwk', pair.privateKey)
-      const result = await apiFetch<{ device: Device }>('/api/mfa/push/devices', { method: 'POST', body: JSON.stringify({ label, publicKeyJwk }) })
-      try { localStorage.setItem(keyName(result.device.id), JSON.stringify(privateKey)) } catch (error) {
-        await apiFetch(`/api/mfa/push/devices/${encodeURIComponent(result.device.id)}`, { method: 'DELETE' })
-        throw error
-      }
-    },
-    onSuccess: async () => { setOpen(false); setLabel(''); await refresh() },
-  })
+  const queryClient = useQueryClient()
+  const { data, isPending, error } = useQuery(pushDevicesQuery)
+  const [adding, setAdding] = useState(false)
+  const [target, setTarget] = useState<PushDevice | null>(null)
+  const reverify = useReverification()
+
   const revoke = useMutation({
-    mutationFn: async (id: string) => { await apiFetch(`/api/mfa/push/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }); localStorage.removeItem(keyName(id)) },
-    onSuccess: refresh,
-  })
-  const respond = useMutation({
-    mutationFn: async ({ challenge, action, selectedNumber }: { challenge: Challenge; action: 'approve' | 'deny'; selectedNumber?: number }) => {
-      if (!localDevice) throw new Error('등록한 기기가 없어요.')
-      const stored = localStorage.getItem(keyName(localDevice.id))
-      if (!stored) throw new Error('기기 키가 없어요.')
-      const key = await crypto.subtle.importKey('jwk', JSON.parse(stored), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])
-      const message = `workpass:push:v1:${challenge.id}:${action}:${action === 'approve' ? selectedNumber : 'deny'}:${challenge.nonce}`
-      const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(message))
-      await apiFetch(`/api/mfa/push/challenges/${encodeURIComponent(challenge.id)}/respond`, { method: 'POST', body: JSON.stringify({ deviceId: localDevice.id, action, selectedNumber, signature: encode(new Uint8Array(signature)) }) })
+    mutationFn: (id: string) => revokeDevice(id),
+    onSuccess: () => toast.success('승인 기기를 해제했어요.'),
+    onError: (cause: unknown) =>
+      toast.error(cause instanceof ApiError && cause.status === 403 ? '추가 인증을 마친 뒤 해제할 수 있어요.' : '승인 기기를 해제하지 못했어요.'),
+    onSettled: () => {
+      setTarget(null)
+      return queryClient.invalidateQueries({ queryKey: ['push'] })
     },
-    onSuccess: refresh,
   })
+
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between"><h2 className="text-md font-semibold">승인 기기</h2><Button size="sm" onClick={() => setOpen(true)}>이 기기 등록</Button></div>
-      {devices.error || pending.error || enroll.error || revoke.error || respond.error ? <Alert variant="destructive"><AlertDescription>요청을 처리하지 못했어요. 본인 확인 상태를 확인하고 다시 시도해 주세요.</AlertDescription></Alert> : null}
-      {devices.data?.devices.length === 0 ? <p className="text-sm text-ink-3">등록한 승인 기기가 없어요.</p> : null}
-      {devices.data?.devices.map((device) => <Card key={device.id}><CardContent className="flex items-center justify-between gap-3 py-4"><span>{device.label} {localDevice?.id === device.id ? <Badge>이 기기</Badge> : null}</span><Button variant="destructive-ghost" size="sm" disabled={revoke.isPending} onClick={() => revoke.mutate(device.id)}>해제</Button></CardContent></Card>)}
-      {localDevice ? pending.data?.challenges.map((challenge) => <Card key={challenge.id}><CardHeader><CardTitle>승인 요청</CardTitle></CardHeader><CardContent className="flex flex-col gap-3"><p>화면에 표시된 숫자를 누르세요</p>{challenge.contextLabel ? <p className="text-sm text-ink-3">{challenge.contextLabel}</p> : null}<div className="flex gap-2">{challenge.options.map((number) => <Button key={number} variant="outline" disabled={respond.isPending} onClick={() => respond.mutate({ challenge, action: 'approve', selectedNumber: number })}>{number}</Button>)}<Button variant="destructive-ghost" disabled={respond.isPending} onClick={() => respond.mutate({ challenge, action: 'deny' })}>거절</Button></div></CardContent></Card>) : null}
-      <Dialog open={open} onOpenChange={setOpen}><DialogContent><DialogHeader><DialogTitle>승인 기기 등록</DialogTitle><DialogDescription>이 브라우저에서 승인 요청을 확인해요. 등록하려면 먼저 본인 확인을 마쳐 주세요.</DialogDescription></DialogHeader><Input aria-label="기기 이름" placeholder="기기 이름" maxLength={64} value={label} onChange={(event) => setLabel(event.target.value)} /><DialogFooter><Button onClick={() => enroll.mutate()} disabled={!label.trim() || enroll.isPending}>등록</Button></DialogFooter></DialogContent></Dialog>
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">승인 기기</h2>
+          <p className="text-[13px] text-ink-2 break-keep">다른 곳에서 로그인할 때 여기 등록한 기기에서 숫자를 눌러 확인해요.</p>
+        </div>
+        {data && !data.here ? (
+          <Button variant="outline" size="sm" onClick={() => void reverify.ask(() => setAdding(true))}>
+            <PlusIcon data-icon="inline-start" />이 브라우저 등록
+          </Button>
+        ) : null}
+      </div>
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>승인 기기를 불러오지 못했어요.</AlertDescription>
+        </Alert>
+      ) : isPending ? (
+        <Skeleton className="h-16 rounded-lg" />
+      ) : data.devices.length === 0 ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>등록한 승인 기기가 없어요</EmptyTitle>
+            <EmptyDescription>늘 로그인해 두는 휴대폰이나 컴퓨터의 브라우저를 등록하세요.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <ItemGroup className="gap-2">
+          {data.devices.map((device) => (
+            <Item key={device.id} variant="outline">
+              <ItemMedia variant="icon">
+                <SmartphoneIcon />
+              </ItemMedia>
+              <ItemContent>
+                <ItemTitle>
+                  {device.label}
+                  {device.id === data.here?.id ? <Badge variant="secondary">이 브라우저</Badge> : null}
+                </ItemTitle>
+                <ItemDescription>
+                  {formatDateTime(device.createdAt)} 등록
+                  {device.lastUsedAt ? ` · 마지막 승인 ${formatDateTime(device.lastUsedAt)}` : ' · 아직 승인한 적 없음'}
+                </ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <Button variant="destructive-ghost" size="icon-sm" aria-label={`${device.label} 해제`} disabled={revoke.isPending} onClick={() => setTarget(device)}>
+                  <Trash2Icon />
+                </Button>
+              </ItemActions>
+            </Item>
+          ))}
+        </ItemGroup>
+      )}
+      {reverify.dialog}
+      {adding ? <EnrollDialog onClose={() => setAdding(false)} /> : null}
+      <ConfirmDialog
+        open={target !== null}
+        title="이 승인 기기를 해제할까요?"
+        description="해제하면 이 기기에서는 더 이상 로그인을 승인할 수 없어요. 그 기기에서 로그아웃되지는 않아요."
+        details={target ? [{ label: '이름', value: target.label }, { label: '등록일', value: formatDateTime(target.createdAt) }] : []}
+        confirmLabel="해제"
+        pending={revoke.isPending}
+        onConfirm={() => target && revoke.mutate(target.id)}
+        onCancel={() => setTarget(null)}
+      />
     </section>
+  )
+}
+
+function EnrollDialog({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [label, setLabel] = useState(() => browserLabel(navigator.userAgent))
+  const enroll = useMutation({
+    mutationFn: () => enrollThisBrowser(label.trim()),
+    onSuccess: async () => {
+      toast.success('이 브라우저를 승인 기기로 등록했어요.')
+      await queryClient.invalidateQueries({ queryKey: ['push'] })
+      onClose()
+    },
+  })
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (label.trim() && !enroll.isPending) enroll.mutate()
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !enroll.isPending && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <DialogHeader>
+            <DialogTitle>승인 기기 등록</DialogTitle>
+            <DialogDescription>본인만 쓰는 브라우저에서만 등록하세요. 승인하려면 이 브라우저에 로그인되어 있어야 해요.</DialogDescription>
+          </DialogHeader>
+          <FieldGroup>
+            <Field data-invalid={enroll.isError ? true : undefined}>
+              <FieldLabel htmlFor="push-device-label">기기 이름</FieldLabel>
+              <Input id="push-device-label" autoFocus maxLength={64} value={label} onChange={(event) => setLabel(event.target.value)} onFocus={(event) => event.target.select()} />
+              <FieldDescription>예: 내 휴대폰, 회사 노트북</FieldDescription>
+              {enroll.isError ? <FieldError>{enrollError(enroll.error)}</FieldError> : null}
+            </Field>
+          </FieldGroup>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={enroll.isPending} onClick={onClose}>
+              취소
+            </Button>
+            <Button type="submit" disabled={enroll.isPending || !label.trim()}>
+              {enroll.isPending ? <Spinner data-icon="inline-start" /> : null}
+              등록
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

@@ -34,6 +34,7 @@ import { authClient } from '@/lib/auth-client'
 import { opaqueConfirmPassword } from '@/lib/opaque'
 import { formatDateTime } from '@/lib/format'
 import { enrollmentKey, enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
+import { useWithPush } from '@/features/auth/use-with-push'
 import { TwoFactorForm } from '@/features/auth/two-factor-form'
 
 type Flow =
@@ -183,7 +184,8 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
   const [sent, setSent] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { ui, blockedReason, steps } = view.verification
+  const { blockedReason, steps } = view.verification
+  const ui = useWithPush({ ...view.verification.ui, push: open && steps.secondMode === 'existing' })
   const method = ui.methods.find((entry) => entry.key === selected) ?? null
 
   function close() {
@@ -323,7 +325,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
         ) : method ? (
           <TwoFactorForm
             key={method.key}
-            ui={{ ...ui, methods: [method], alternatives: [{ label: '다른 방법 선택', action: 'cancel' }] }}
+            ui={{ ...ui, methods: [method], push: false, alternatives: [{ label: '다른 방법 선택', action: 'cancel' }] }}
             onVerified={async () => {
               setSelected(null)
               await refresh()
