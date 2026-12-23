@@ -213,7 +213,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         ) : !draft ? (
           <Skeleton className="h-48 rounded-lg" />
         ) : (
-          <form id="app-policy" onSubmit={submit} noValidate className="-mx-1 min-h-0 overflow-y-auto px-1 py-1">
+          <form id="app-policy" onSubmit={submit} noValidate className="relative -mx-1 min-h-0 overflow-y-auto px-1 py-1">
             <FieldGroup>
               {note ? (
                 <Alert>

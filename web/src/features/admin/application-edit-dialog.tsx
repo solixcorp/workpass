@@ -191,7 +191,7 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
           식별자 <code className="font-mono text-xs">{app.slug}</code>와 방식은 바꿀 수 없어요.
         </DialogDescription>
       </DialogHeader>
-      <form id="application-edit" onSubmit={submit} noValidate className="-mx-1 min-h-0 overflow-y-auto px-1 py-1">
+      <form id="application-edit" onSubmit={submit} noValidate className="relative -mx-1 min-h-0 overflow-y-auto px-1 py-1">
         <FieldGroup>
           {failure ? (
             <Alert variant="destructive">

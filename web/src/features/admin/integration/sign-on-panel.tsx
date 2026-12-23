@@ -350,7 +350,7 @@ function OidcEditForm({
         <DialogTitle>클라이언트 설정 편집</DialogTitle>
         <DialogDescription>{CLIENT_TYPE_LABELS[client.applicationType]}의 유형은 바꿀 수 없어요.</DialogDescription>
       </DialogHeader>
-      <div ref={fields} className="-mx-1 min-h-0 divide-y overflow-y-auto px-1">
+      <div ref={fields} className="relative -mx-1 min-h-0 divide-y overflow-y-auto px-1">
         <OidcFields
           type={client.applicationType}
           draft={draft}
@@ -500,7 +500,7 @@ function SamlEditDialog({
           <DialogTitle>SAML 설정 편집</DialogTitle>
           <DialogDescription>앱의 메타데이터를 불러오거나 설정을 직접 수정할 수 있어요.</DialogDescription>
         </DialogHeader>
-        <div ref={fields} className="-mx-1 min-h-0 divide-y overflow-y-auto px-1">
+        <div ref={fields} className="relative -mx-1 min-h-0 divide-y overflow-y-auto px-1">
           <SamlFields
             draft={draft}
             setDraft={(next) => {
