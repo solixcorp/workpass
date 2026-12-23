@@ -202,7 +202,7 @@ const EXACT: Record<string, string> = {
   'oauth1.authorize.approved': 'OAuth 1.0 앱 승인',
   'oauth1.access.revoke': 'OAuth 1.0 토큰 폐기',
   'wsfed.signout': 'WS-Fed 로그아웃',
-  'system.request.failed': '요청 처리 실패(서버 오류)',
+  'system.request.failed': '요청 처리 실패',
 }
 
 /** The families the log can be narrowed to; `prefix` is what the server matches. */
@@ -217,7 +217,7 @@ export const EVENT_FAMILIES: Array<{ value: string; label: string; prefix: strin
   { value: 'access_request', label: '접근 요청', prefix: 'access_request.' },
   { value: 'security', label: '보안', prefix: 'security.' },
   { value: 'admin', label: '설정·운영', prefix: 'admin.' },
-  { value: 'system', label: '시스템 오류', prefix: 'system.' },
+  { value: 'system', label: '요청 처리 실패', prefix: 'system.' },
 ]
 
 export function eventLabel(type: string): string {
