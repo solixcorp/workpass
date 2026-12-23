@@ -488,7 +488,7 @@ function challengeRemediation(
         { name: "passcode", kind: "password", label: "비밀번호", autocomplete: "current-password", required: true },
         ...(withApp ? [{
           name: "authenticatorCode", kind: "code" as const, label: "인증 앱의 6자리 코드", autocomplete: "one-time-code", required: true,
-          hint: "인증 앱을 쓰지 않으면 다른 방법으로 로그인하거나 15분 뒤에 다시 시도하세요.",
+          hint: "인증 앱이 없으면 다른 방법을 쓰거나 15분 뒤에 다시 하세요.",
         }] : []),
       ],
       submit: { label: "확인" },
@@ -713,7 +713,7 @@ async function codeResponse(env: Env, identifier: string, code: NonNullable<Stat
           action: "verify-code",
           fields: [{
             name: "code", kind: "code", label: "6자리 코드", autocomplete: "one-time-code", required: true,
-            hint: sms ? "번호가 맞으면 문자가 도착해요. 3분 안에 입력하세요." : "이 이메일로 등록된 계정이 있으면 코드가 도착해요. 3분 안에 입력하세요.",
+            hint: sms ? "번호가 맞으면 문자가 가요. 3분 안에 입력하세요." : "등록된 이메일이면 코드가 가요. 3분 안에 입력하세요.",
           }],
           submit: { label: "확인" },
           alternatives: [
