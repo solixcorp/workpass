@@ -1,0 +1,8 @@
+schema = 1
+id = "REQ-1797653502-rol"
+type = "requirement"
+title = "A production rollout, including a schema migration, runs unattended and demonstrably loses nothing"
+description = "One command deploys main, runs the schema migration only when the live database lacks something the code creates, and ends with the migration flag off. Before it changes anything it checks that the tree is clean at origin/main, that the login can read the Worker and D1, that no live variable would be deleted or changed by the deploy and that production is healthy, and it saves a before snapshot. The migration token is generated fresh, held in memory only, and never appears in a command line, file, log line or record. The flag is observed only with requests that carry no token. Whatever fails after the flag may be on, the run deploys with the flag off and observes it, or says in its last line that the flag may still be on and how to turn it off. Afterwards it compares an after snapshot with the before one and fails when a secret, variable, binding, table, column, index or row count was lost, printing the rollback command without running it. Output stays within about 40 lines."
+status = "active"
+created_at = 2026-12-19T04:11:42+00:00
+updated_at = 2026-12-19T04:11:42+00:00
