@@ -1,4 +1,5 @@
 import { Hono, type Context, type Handler } from "hono";
+import { enforceAppAuthorization } from "../access/oidc-gate";
 import { auditStandaloneOperation } from "../audit/store";
 import { createAuth, idTokenProfileClaims } from "../auth/config";
 import { decodeBase64Url } from "../auth/routes";
@@ -9,7 +10,7 @@ import { getObjectAttributes } from "../objects/attributes";
 import { authenticateClientSecret, clientAllowsGrant, loadRegisteredClient, readClientCredentials } from "../oauth/client-registry";
 import { requireAdministrator } from "../security/authorization";
 import { issuanceAllowed, userIsActive } from "../security/issuance-guard";
-import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
+import { usableSecondFactors } from "../security/step-up";
 import { constantTimeTokenMatches } from "../security/tokens";
 
 type Bindings = { Bindings: Env };
@@ -468,15 +469,23 @@ async function authorize(c: CasContext, server: ServerRow): Promise<Response> {
   if (!audience) return reject("invalid_target");
   const allowed = await c.env.DB.prepare(matchingClientPolicy).bind(server.id, clientId, "authorization_code").first();
   if (!allowed) return reject("access_denied");
-  const session = await createAuth(c.env).api.getSession({ headers: c.req.raw.headers });
-  if (!session || !await userIsActive(c.env, session.user.id)) {
-    if (prompt === "none") return reject("login_required");
-    const login = new URL("/auth/login", issuer(c.env, server.slug));
-    login.searchParams.set("redirect", returnTo);
-    return c.redirect(`${login.pathname}${login.search}`, 302);
+  const auth = createAuth(c.env);
+  const session = await auth.api.getSession({ headers: c.req.raw.headers });
+  // WorkPass's own sign-in: it asks for what is missing, a second factor too, and comes back here.
+  const signIn = () => c.redirect(`/auth/login?${new URLSearchParams({ redirect: returnTo })}`, 302);
+  if (!session || !await userIsActive(c.env, session.user.id)) return prompt === "none" ? reject("login_required") : signIn();
+  const refused = await enforceAppAuthorization(c.req.raw, c.env, auth, clientId, session);
+  if (refused) {
+    if (refused.status === 401) return prompt === "none" ? reject("login_required") : refused;
+    if (refused.status >= 500) return reject("temporarily_unavailable");
+    if (refused.status < 400) return prompt === "none" ? reject("interaction_required") : refused;
+    const { reason } = await refused.json<{ reason?: unknown }>().catch(() => ({ reason: undefined }));
+    // Someone with no factor to show would only come round again: WorkPass lets them in to set one up.
+    if (reason === "step_up_required" || (reason === "mfa_required" && (await usableSecondFactors(c.env, session.user.id)).length > 0)) {
+      return prompt === "none" ? reject("interaction_required") : signIn();
+    }
+    return reject("access_denied");
   }
-  const geoViolation = await enforceAuthenticatedSessionGeoBinding(c.env, c.req.raw, session);
-  if (geoViolation) return geoViolation;
   if (!await issuanceAllowed(c.env, session)) return reject("access_denied");
 
   const code = base64Url(crypto.getRandomValues(new Uint8Array(32)));

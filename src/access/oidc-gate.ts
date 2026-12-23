@@ -10,6 +10,7 @@ import { workpassClientId } from "../auth/workpass";
 import { externalOrganizationAllows } from "../accounts/external-access";
 import { loadRegisteredClient } from "../oauth/client-registry";
 import { locationGate } from "../security/location-gate";
+import { handleFingerprintRiskAuthorization } from "../security/risk-auth-middleware";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 
 const claimScopes = new Map([
@@ -158,4 +159,48 @@ export async function checkOidcAccess(
     return Response.json({ error: "access_denied" }, { status: 403 });
   }
   return null;
+}
+
+/**
+ * Starting an app sign-in from a place the policy does not allow. A browser
+ * that could still prove its position is sent to the page that asks for it
+ * and then back here; anything else ends at the access-denied page.
+ */
+async function enforceLocationAtAuthorize(request: Request, env: Env, session: { user: { id: string } }): Promise<Response | null> {
+  const path = new URL(request.url).pathname.replace(/\/+$/, "");
+  let verdict = await locationGate(env, { request, userId: session.user.id, path });
+  const clientId = new URL(request.url).searchParams.get("client_id");
+  if (verdict.allowed && clientId) verdict = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${clientId}` });
+  if (verdict.allowed) return null;
+  const origin = new URL(env.AUTH_BASE_URL).origin;
+  const url = new URL(request.url);
+  if (verdict.needsBrowser) {
+    return Response.redirect(`${origin}/location?${new URLSearchParams({ redirect: `${url.pathname}${url.search}` })}`, 302);
+  }
+  return Response.redirect(`${origin}/api/auth/error?error=access_denied`, 302);
+}
+
+/** The place and the device behind a signed-in browser that opens an authorization address. */
+export async function enforcePlaceAndDevice(request: Request, env: Env, auth: AuthInstance): Promise<Response | null> {
+  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  const located = session && await enforceLocationAtAuthorize(request, env, session);
+  return located || handleFingerprintRiskAuthorization({ request, env, auth });
+}
+
+/**
+ * All of the above for an authorization endpoint outside the provider's own:
+ * the session's network, the app's rules with the second factor, the place and
+ * the device. The callers translate the answer for their protocol.
+ */
+export async function enforceAppAuthorization(
+  request: Request, env: Env, auth: AuthInstance, clientId: string, session: Parameters<typeof checkOidcAccess>[2] & Parameters<typeof enforceAuthenticatedSessionGeoBinding>[2],
+): Promise<Response | null> {
+  try {
+    return await enforceAuthenticatedSessionGeoBinding(env, request, session)
+      ?? await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip") })
+      ?? await enforcePlaceAndDevice(request, env, auth);
+  } catch (error) {
+    reportRequestFailure(error, "oauth_policy_unavailable");
+    return Response.json({ error: "Authorization policy unavailable" }, { status: 503 });
+  }
 }

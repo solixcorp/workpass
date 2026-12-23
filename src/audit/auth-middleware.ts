@@ -4,15 +4,13 @@ import { auditStandaloneOperation, insertAuditEvent, updateAuditEvent } from "./
 import { reportRequestFailure } from "./request-context";
 import {
   handleFingerprintRiskLogin,
-  handleFingerprintRiskAuthorization,
   isInteractiveAuthorization,
   isFingerprintRiskLogin,
 } from "../security/risk-auth-middleware";
 import { revokeTrustedDevices } from "../security/trusted-device-store";
-import { enforceOidcPolicy } from "../access/oidc-gate";
+import { enforceOidcPolicy, enforcePlaceAndDevice } from "../access/oidc-gate";
 import { recordOAuthGrant } from "../security/app-grants";
 import { recordLogin } from "../users/login-history";
-import { locationGate } from "../security/location-gate";
 import { notifySecurity } from "../users/notifications";
 import { mfaEnrolledNotice, mfaRemovedNotice } from "../users/security-notices";
 import { mayEnrollFactor, recordSessionMfaProof } from "../mfa/second-factor";
@@ -271,10 +269,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   }
 
   if (isInteractiveAuthorization(path)) {
-    const located = await enforceLocationAtAuthorize(request, env, auth, path);
-    if (located) return located;
-    const riskResponse = await handleFingerprintRiskAuthorization({ request, env, auth });
-    if (riskResponse) return riskResponse;
+    const refused = await enforcePlaceAndDevice(request, env, auth);
+    if (refused) return refused;
   }
 
   if (path === "/api/auth/oauth2/register" && eventType) {
@@ -707,24 +703,4 @@ async function denyPublicRegistration(
   }
 
   return Response.json({ error: "Not Found" }, { status: 404 });
-}
-
-/**
- * Starting an app sign-in from a place the policy does not allow. A browser
- * that could still prove its position is sent to the page that asks for it
- * and then back here; anything else ends at the access-denied page.
- */
-async function enforceLocationAtAuthorize(request: Request, env: Env, auth: AuthInstance, path: string): Promise<Response | null> {
-  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session) return null;
-  let verdict = await locationGate(env, { request, userId: session.user.id, path });
-  const clientId = new URL(request.url).searchParams.get("client_id");
-  if (verdict.allowed && clientId) verdict = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${clientId}` });
-  if (verdict.allowed) return null;
-  const origin = new URL(env.AUTH_BASE_URL).origin;
-  const url = new URL(request.url);
-  if (verdict.needsBrowser) {
-    return Response.redirect(`${origin}/location?${new URLSearchParams({ redirect: `${url.pathname}${url.search}` })}`, 302);
-  }
-  return Response.redirect(`${origin}/api/auth/error?error=access_denied`, 302);
 }
