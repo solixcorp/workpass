@@ -110,7 +110,7 @@ export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup 
     title: "추가 인증",
     description: owed
       ? `${owed.screen} 인증을 마치면 계속할 수 있어요.`
-      : "새로운 기기나 위치에서 로그인했어요. 2차 인증을 마치면 계속할 수 있어요.",
+      : "새로운 기기나 위치에서 로그인했어요. 한 번 더 인증하면 계속할 수 있어요.",
     submit: { label: "확인" },
     methods: offered.map((key) => METHOD_UI[key]),
     alternatives: [{ label: "로그인 화면으로 돌아가기", action: "cancel" }],
@@ -118,7 +118,7 @@ export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup 
       title: "추가 인증이 필요해요",
       description: owed
         ? `${owed.banner} 앱을 열기 전에 인증을 마치세요.`
-        : "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 2차 인증을 마치세요.",
+        : "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 한 번 더 인증하세요.",
       expiredDescription: "추가 인증 기한이 지났어요. 다시 로그인하세요.",
       action: "인증하기",
       dialogTitle: "추가 인증",
