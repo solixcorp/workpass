@@ -8,7 +8,7 @@
  */
 
 import type { Env } from "../env";
-import { transactionEmailAvailable } from "../mail/send";
+import { otpEmailAvailable } from "../mail/send";
 import { consumeBudget } from "../security/rate-budget";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { smsOtpAvailable } from "../sms/verification";
@@ -31,7 +31,7 @@ async function destinations(env: Env, userId: string): Promise<Destinations> {
 }
 
 export const deliverable = (env: Env, channel: OtpChannel) =>
-  channel === "sms" ? smsOtpAvailable(env) : Boolean(env.MFA_OTP_EMAIL_WEBHOOK_URL) || transactionEmailAvailable(env);
+  channel === "sms" ? smsOtpAvailable(env) : otpEmailAvailable(env);
 
 /** The channels to offer. The email address stays offered even while mail is not set up: asking for a code then says so. */
 export async function otpChannels(env: Env, userId: string): Promise<OtpChannel[]> {

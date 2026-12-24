@@ -47,9 +47,9 @@ export function AdvancedBindings({ bindings, rules, apps }: { bindings: readonly
             <TableRow>
               <PickAllHead ids={ids} label="적용 모두 선택" />
               <TableHead>적용한 곳</TableHead>
-              <TableHead>정책</TableHead>
-              <TableHead>순서</TableHead>
-              <TableHead>검사 방식</TableHead>
+              <TableHead className="max-md:hidden">정책</TableHead>
+              <TableHead className="max-md:hidden">순서</TableHead>
+              <TableHead className="max-md:hidden">검사 방식</TableHead>
               <TableHead className="bg-background md:sticky md:right-0">사용</TableHead>
             </TableRow>
           </TableHeader>
@@ -58,10 +58,15 @@ export function AdvancedBindings({ bindings, rules, apps }: { bindings: readonly
               const place = placeText(binding, { rules, apps })
               return (
                 <PickRow key={binding.id} id={binding.id} label={`${place} ${bindingPolicy(binding)}`}>
-                  <TableCell className="max-w-72 whitespace-normal">{place}</TableCell>
-                  <TableCell>{bindingPolicy(binding)}</TableCell>
-                  <TableCell className="tabular-nums">{binding.orderIndex}</TableCell>
-                  <TableCell className="whitespace-nowrap text-ink-2">
+                  <TableCell className="max-w-72 whitespace-normal wrap-anywhere">
+                    {place}
+                    <span className="block text-xs text-ink-2 md:hidden">
+                      {bindingPolicy(binding)} · 순서 {binding.orderIndex}
+                    </span>
+                  </TableCell>
+                  <TableCell className="max-md:hidden">{bindingPolicy(binding)}</TableCell>
+                  <TableCell className="tabular-nums max-md:hidden">{binding.orderIndex}</TableCell>
+                  <TableCell className="whitespace-nowrap text-ink-2 max-md:hidden">
                     {[binding.mode === 'any' ? '하나만 맞아도 통과' : null, binding.negate ? '결과 뒤집기' : null, `오류 나면 ${binding.failureResult === 'pass' ? '통과' : '차단'}`]
                       .filter(Boolean)
                       .join(' · ')}

@@ -66,6 +66,7 @@ export function channelState(kind: Kind, view: KindView): { text: string; troubl
     return view.available ? { text: '개발용 메일함으로 보내요.', trouble: null } : { text: CHANNELS[kind].missing, trouble: 'unset' }
   }
   const to = providerTo(view.provider)
+  if (!view.available && view.provider === 'cloudflare') return { text: '보내는 주소가 없거나 서버에 Cloudflare 메일이 연결되지 않아서 보낼 수 없어요.', trouble: 'broken' }
   if (!view.available) return { text: `${to} 보내려고 하지만 빠진 값이 있어요. 서비스와 키를 확인해 주세요.`, trouble: 'broken' }
   const { from, url } = view.values
   const target = view.provider === 'webhook' ? hostOf(url) : from

@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { OTP_CHANNEL_HEADER } from "../../src/mfa/otp-destination";
+import type { Env } from "../../src/env";
+import { deliverable } from "../../src/mfa/otp-destination";
 import { harness } from "./hardening-harness";
 
 /** A code goes out only after the person has named where: the last four digits of the phone, or the account's email. */
@@ -77,6 +79,13 @@ describe("one-time code destination", () => {
     delete (h.env as { MFA_SMS_WEBHOOK_URL?: string }).MFA_SMS_WEBHOOK_URL;
     expect(await outcome(await send({ channel: "sms", confirm: "5678" }))).toEqual([409, "delivery_unavailable"]);
     expect(sent).toEqual([]);
+  });
+
+  test("a Cloudflare deployment offers email only when Cloudflare can send, whatever test receiver is left over", () => {
+    const env = { MFA_OTP_EMAIL_WEBHOOK_URL: "https://otp.test/mail", MAIL_PROVIDER: "cloudflare" } as unknown as Env;
+    expect(deliverable(env, "email")).toBeFalse();
+    expect(deliverable({ ...env, ENABLE_DEV_MOCKS: "true" } as Env, "email")).toBeTrue();
+    expect(deliverable({ ...env, MAIL_FROM: "a@a.example", EMAIL: { send: async () => ({}) } } as unknown as Env, "email")).toBeTrue();
   });
 
   test("without a session nothing is said about any account", async () => {
