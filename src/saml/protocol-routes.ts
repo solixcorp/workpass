@@ -49,6 +49,7 @@ import { mappedSamlAttributes, nameFormatFor } from "./attribute-mapping";
 import { cachedProtocolDocument, storeProtocolDocument } from "../web/protocol-cache";
 import { redirectToSignIn } from "../pages/sso-login";
 import { issuanceAllowed } from "../security/issuance-guard";
+import { askForOwedFactor } from "../security/owed-factor";
 import { enforceAuthenticatedSessionGeoBinding, revokeBoundSession } from "../security/session-geo-binding";
 import { autoSubmitScript, postPageCsp, postPageNonce } from "./post-page";
 
@@ -194,15 +195,16 @@ async function authorizeAndIssueSamlResponse(options: {
     return redirectToSignIn(context);
   }
 
-  if (!(await issuanceAllowed(context.env, session))) return reject(context, "step-up-or-inactive");
+  const askFactor = async () => request?.isPassive ? null : askForOwedFactor(context.env, context.req.raw, session);
+  if (!(await issuanceAllowed(context.env, session))) return await askFactor() ?? reject(context, "step-up-or-inactive");
   const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
   if (geoViolation) return geoViolation;
 
   const sessionUser = session.user as { id: string; role?: unknown };
   const usable = await usableSecondFactors(context.env, sessionUser.id);
   const holdsFactor = heldSecondFactors(usable).length > 0;
-  if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session))) {
-    return reject(context, "mfa-required");
+  if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
+    return await askFactor() ?? reject(context, "mfa-required");
   }
 
   const policySubject = `saml:${provider.entityId}`;

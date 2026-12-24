@@ -279,7 +279,7 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
     return context.json({ error: "You cannot give this application access" }, 403);
   }
   const holdsFactor = heldSecondFactors(await usableSecondFactors(context.env, session.user.id)).length > 0;
-  if ((holdsFactor || userMustUseMfa(context.env, session.user)) && !(await sessionSatisfiesBaselineMfa(context.env, session))) {
+  if ((holdsFactor || userMustUseMfa(context.env, session.user)) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
     return context.json({ error: "Additional verification is required" }, 403);
   }
   const approved = await approveTemporaryToken(context.env, pending.token, session.user.id);

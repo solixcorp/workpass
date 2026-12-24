@@ -7,12 +7,12 @@
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
-import { heldSecondFactors, isAdministrator, loginRequiresSecondFactor, workpassMfaRequired } from "../mfa/policy";
+import { heldSecondFactors, loginRequiresSecondFactor, owedFactorReason, workpassMfaRequired } from "../mfa/policy";
 import { recordSessionFirstFactor, recordSessionMfaProof } from "../mfa/second-factor";
 import { policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
-import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from "../security/pre-auth-network-gate";
+import { deviceRiskReasons, evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
 import { bindSessionNetwork } from "../security/session-geo-binding";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
@@ -41,15 +41,15 @@ const ipOf = (context: Context<{ Bindings: Env }>) =>
 /**
  * A code sent to a mailbox or a phone, and nothing else, does not open every
  * account. Whoever owes a second factor must be able to show one that is not a
- * code of the same kind, and an administrator always owes one. Someone without
- * it still has the password.
+ * code of the same kind, and an administrator, a delegated one too, always owes
+ * one. Someone without it still has the password.
  */
 async function codeNeedsSecond(env: Env, userId: string, risky: boolean): Promise<{ owed: boolean; methods: string[] }> {
   const user = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1').bind(userId).first<{ role: string | null }>();
   if (!user) throw new Error("The account could not be read");
   const usable = await usableSecondFactors(env, userId);
   const methods = usable.filter((method) => method !== "otp");
-  const owed = risky || isAdministrator(user) || heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, user);
+  const owed = risky || hasPrivilegedMfaRole(user.role) || heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, user);
   return { owed, methods: heldSecondFactors(methods).length > 0 ? methods : [] };
 }
 
@@ -69,8 +69,11 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   }
 
   const risky = gate.action === "step_up";
+  // Why the factor is owed comes first, it words the screen. What the device check found stands beside
+  // it also where it blocks nothing: the screen offers to trust the browser only when there is nothing.
+  const askedBecause = async () => [await owedFactorReason(env, userId), ...deviceRiskReasons(gate.reasons)].slice(0, 5);
   let owed: { reasons: string[]; methods: string[] } | null = null;
-  let exempt: "corporate_network" | "trusted_device" | null = null;
+  let exempt: HeldExemption | null = null;
   if (login.method !== "password") {
     const second = await codeNeedsSecond(env, userId, risky).catch(() => null);
     if (!second) return login.unavailable();
@@ -78,7 +81,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
       await audit("failure").catch(() => undefined);
       return context.json({ error: "이 계정은 코드만으로 로그인할 수 없어요. 비밀번호로 로그인하세요.", code: "code_not_enough" }, 403);
     }
-    if (second.owed) owed = { reasons: risky ? gate.reasons.slice(0, 5) : ["mfa_required"], methods: second.methods };
+    if (second.owed) owed = { reasons: risky ? gate.reasons.slice(0, 5) : await askedBecause(), methods: second.methods };
   } else if (!login.authenticator) {
     // A required second factor the account already has is asked for right here.
     // Only here can the company network or a trusted device stand in for it: a
@@ -87,12 +90,15 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     if (!risky) {
       const wanted = await loginRequiresSecondFactor(env, userId).catch(() => null);
       if (wanted === null) return login.unavailable();
-      exempt = (await evaluateAdaptiveMfaExemption(env, { userId, request: context.req.raw, trustedDeviceId: gate.trustedDeviceId,
-        riskAction: "allow", riskReasons: gate.reasons, networkTier: gate.networkTier })).reason;
-      required = wanted && !exempt;
+      if (wanted) {
+        const exemption = await evaluateAdaptiveMfaExemption(env, { userId, request: context.req.raw, trustedDeviceId: gate.trustedDeviceId,
+          riskAction: "allow", riskReasons: gate.reasons, networkTier: gate.networkTier });
+        if (exemption.exempt) exempt = exemption;
+        else required = true;
+      }
     }
     if (risky || required) {
-      owed = { reasons: required ? ["mfa_required"] : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };
+      owed = { reasons: required ? await askedBecause() : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };
     }
   }
 

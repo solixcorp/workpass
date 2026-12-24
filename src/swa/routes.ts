@@ -18,9 +18,10 @@ import {
   policyTtlSeconds,
 } from "../access/policies";
 import { auditStandaloneOperation } from "../audit/store";
-import { sessionSatisfiesRequireMfa } from "../mfa/second-factor";
-import { userMustUseMfa } from "../mfa/policy";
+import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
 import { issuanceAllowed } from "../security/issuance-guard";
+import { usableSecondFactors } from "../security/step-up";
 import { locationGate } from "../security/location-gate";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import {
@@ -192,7 +193,9 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
     return context.json({ error: GENERIC_REJECTION }, 403);
   }
   // The per-application access policy gates grant issuance.
-  if (userMustUseMfa(context.env, session.user as { role?: unknown }) && !(await sessionSatisfiesRequireMfa(context.env, session))) {
+  // A factor the person enrolled themselves counts here as it does for every other kind of app.
+  const holdsFactor = heldSecondFactors(await usableSecondFactors(context.env, session.user.id)).length > 0;
+  if ((holdsFactor || userMustUseMfa(context.env, session.user as { role?: unknown })) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
     console.error("SWA grant rejected", { stage: "mfa-required" });
     return context.json({ error: GENERIC_REJECTION }, 403);
   }

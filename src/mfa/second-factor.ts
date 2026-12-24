@@ -114,9 +114,10 @@ export async function sessionSatisfiesRequireMfa(env: Env, session: MfaCheckedSe
     (requiredMethods.length === 0 || requiredMethods.some((method) => proof.methods.includes(method)));
 }
 
-export async function sessionSatisfiesBaselineMfa(env: Env, session: MfaCheckedSession & { user: { id: string; role?: unknown } }): Promise<boolean> {
+/** The factor sign-in asks for: verified in this session, or something still takes its place (see hasAdaptiveMfaExemption). */
+export async function sessionSatisfiesBaselineMfa(env: Env, session: MfaCheckedSession & { user: { id: string; role?: unknown } }, request: Request | null): Promise<boolean> {
   if (await sessionSatisfiesRequireMfa(env, session)) return true;
-  return !hasPrivilegedMfaRole(session.user.role) && await hasAdaptiveMfaExemption(env, proofSessionToken(session), session.user.id);
+  return !hasPrivilegedMfaRole(session.user.role) && await hasAdaptiveMfaExemption(env, proofSessionToken(session), session.user.id, request);
 }
 
 /** How long a password or second-factor reverification stays valid for adding a factor. */

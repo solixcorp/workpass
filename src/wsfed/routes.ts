@@ -29,6 +29,7 @@ import { requestClientIp } from "../security/rate-budget";
 import { loadSamlIdpSigningMaterial } from "../saml/protocol-routes";
 import { postPageCsp } from "../saml/post-page";
 import { issuanceAllowed } from "../security/issuance-guard";
+import { askForOwedFactor } from "../security/owed-factor";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { digestVisitorId } from "../security/fingerprint";
 import { constantTimeTokenMatches } from "../security/tokens";
@@ -205,7 +206,8 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     if (!session) return redirectToSignIn(context);
     // A deactivated account or an open step-up challenge withholds the token,
     // the same answer as an unmet MFA requirement.
-    if (!(await issuanceAllowed(context.env, session))) return rejectSignin(context, "step-up-or-inactive");
+    const askFactor = () => askForOwedFactor(context.env, context.req.raw, session);
+    if (!(await issuanceAllowed(context.env, session))) return await askFactor() ?? rejectSignin(context, "step-up-or-inactive");
     const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
     if (geoViolation) return geoViolation;
     const email = session.user.email;
@@ -214,8 +216,8 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     const sessionUser = session.user as { id: string; role?: unknown };
     const usable = await usableSecondFactors(context.env, sessionUser.id);
     const holdsFactor = heldSecondFactors(usable).length > 0;
-    if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session))) {
-      return rejectSignin(context, "mfa-required");
+    if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
+      return await askFactor() ?? rejectSignin(context, "mfa-required");
     }
     const policySubject = `wsfed:${party.realm}`;
     if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) {

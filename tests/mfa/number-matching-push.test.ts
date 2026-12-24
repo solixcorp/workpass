@@ -6,6 +6,8 @@ import type { Env } from "../../src/env";
 import { ensurePushMfaSchema } from "../../src/mfa/push-schema";
 import { base64url } from "../../src/mfa/push-store";
 import { pushMfaRoutes } from "../../src/mfa/push-routes";
+import { recordSessionMfaProof } from "../../src/mfa/second-factor";
+import { recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { createTestD1 } from "../test-d1";
 
 const ORIGIN = "https://auth.example.com";
@@ -110,6 +112,23 @@ describe("number matching push", () => {
   const owe = (user: string, expiresAt = "2999-01-01T00:00:00.000Z") => sqlite.query("INSERT OR REPLACE INTO session_step_up_requirements (session_token, user_id, reasons, request_path, created_at, challenge_expires_at) VALUES (?, ?, '[]', '/test', ?, ?)")
     .run(sessions.get(user)!.token, sessions.get(user)!.userId, new Date().toISOString(), expiresAt);
   const settle = (user: string) => sqlite.query("DELETE FROM session_step_up_requirements WHERE session_token = ?").run(sessions.get(user)!.token);
+
+  test("a session let off the second factor cannot remove an approval device; one that showed it can", async () => {
+    const { token, userId } = sessions.get("phone")!;
+    sqlite.query("INSERT INTO mfa_push_devices (id, user_id, label, public_key_jwk, key_thumbprint, created_at) VALUES ('spare', ?, 'Spare', '{}', 'spare', 'x')").run(userId);
+    sqlite.query("INSERT INTO mfa_hotp_tokens (id, user_id, label, secret_base32, verified, created_at) VALUES ('held', ?, 'key', 'x', 1, 'x')").run(userId);
+    sqlite.query("INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at) VALUES ('t', ?, 'd', 'Laptop', 'x', 'x', '2099-01-01')").run(userId);
+    try {
+      expect(await recordAdaptiveMfaExemption(env, token, userId, { reason: "trusted_device", sourceId: "t" })).toBeTrue();
+      expect((await request("/mfa/push/devices/spare", "DELETE", undefined, "phone")).status).toBe(403);
+      expect(sqlite.query("SELECT revoked_at FROM mfa_push_devices WHERE id = 'spare'").get()).toEqual({ revoked_at: null });
+      expect(await recordSessionMfaProof(env, token, userId, "hotp")).toBeTrue();
+      expect((await request("/mfa/push/devices/spare", "DELETE", undefined, "phone")).status).toBe(200);
+    } finally {
+      for (const table of ["mfa_hotp_tokens", "trusted_devices", "session_adaptive_mfa_exemptions", "session_mfa_proofs"]) sqlite.query(`DELETE FROM ${table}`).run();
+      sqlite.query("DELETE FROM mfa_push_devices WHERE id = 'spare'").run();
+    }
+  });
 
   test("the session that asked can neither see nor answer its own request", async () => {
     owe("u1");

@@ -156,6 +156,45 @@ describe('inbound SAML federation', () => {
     expect(app.sqlite.query('SELECT id FROM federated_saml_identities WHERE user_id = ?').get(app.adminId)).toBeNull();
   });
 
+  test('denies automatic linking to a delegated administrator, and keeps a link made before', async () => {
+    const now = new Date().toISOString();
+    const add = (id: string, role: string) => app.sqlite.query(`INSERT INTO "user" (id, name, email, emailVerified, role, banned, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, 0, ?, ?)`).run(id, id, `${id}@partner.test`, role, now, now);
+    const sign = async (id: string) => { const flow = await samlFlow(); return submitSaml(await samlResponse(flow.id, `${id}@partner.test`), flow.cookie); };
+    for (const role of ['auditor', 'helpdesk', 'app_admin']) {
+      const id = `saml-${role.replace('_', '-')}`;
+      add(id, role);
+      expect((await sign(id)).headers.get('location')).toBe('/login?error=denied');
+      expect(app.sqlite.query('SELECT id FROM federated_saml_identities WHERE user_id = ?').get(id)).toBeNull();
+    }
+    add('saml-promoted', 'user');
+    expect((await sign('saml-promoted')).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
+    app.sqlite.query(`UPDATE "user" SET role = 'auditor' WHERE id = 'saml-promoted'`).run();
+    expect((await sign('saml-promoted')).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
+  });
+
+  test('a refused network is stopped at the start and at the answer, in the sign-in page', async () => {
+    const rules = app.env as unknown as Record<string, unknown>;
+    const from = (path: string, country: string, init: RequestInit = {}) => {
+      const request = new Request(`${ORIGIN}${path}`, init);
+      Object.defineProperty(request, 'cf', { value: { country } });
+      return saml.fetch(request, app.env);
+    };
+    const flow = await samlFlow();
+    const xml = await samlResponse(flow.id, 'saml-travel@partner.test');
+    rules.PRE_AUTH_BLOCKED_COUNTRIES = 'KP';
+    try {
+      const start = await from(`${samlPath}/start`, 'KP');
+      expect([start.status, start.headers.get('location'), start.headers.getSetCookie()]).toEqual([302, '/login?error=denied', []]);
+      const answer = { method: 'POST', headers: { cookie: flow.cookie }, body: new URLSearchParams({ SAMLResponse: base64(encoder.encode(xml)) }) };
+      const denied = await from(`${samlPath}/acs`, 'KP', answer);
+      expect([denied.status, denied.headers.get('location'), cookiePairs(denied)]).toEqual([302, '/login?error=denied', 'wp_saml_fed=']);
+      expect(app.sqlite.query('SELECT 1 FROM "user" WHERE email = ?').get('saml-travel@partner.test')).toBeNull();
+      expect((await from(`${samlPath}/acs`, 'KR', answer)).headers.get('location')).toBe(`${ORIGIN}/dashboard`);
+    } finally {
+      delete rules.PRE_AUTH_BLOCKED_COUNTRIES;
+    }
+  });
+
   test('opens a local MFA challenge when a SAML user has an enrolled factor', async () => {
     const email = 'saml-mfa@partner.test';
     const now = new Date().toISOString();
@@ -166,7 +205,7 @@ describe('inbound SAML federation', () => {
     expect(result.headers.get('location')).toBe(`${ORIGIN}/dashboard`);
     const session = app.sqlite.query<{ token: string }, []>(`SELECT token FROM "session" WHERE userId = 'saml-mfa'`).get();
     expect(session).not.toBeNull();
-    expect(await getStepUpChallenge(app.env, session!.token)).toMatchObject({ state: 'pending', reasons: ['mfa_required'] });
+    expect(await getStepUpChallenge(app.env, session!.token)).toMatchObject({ state: 'pending', reasons: ['mfa_enrolled'] });
   });
 
   test('accepts a response-level signature when the IdP allows it and cleans up expired requests', async () => {
@@ -243,7 +282,7 @@ test('an inbound OIDC session with an enrolled factor cannot authorize until its
   const session = app.sqlite.query<{ token: string }, [string]>('SELECT token FROM "session" WHERE userId = ?').get(member.id);
   expect(session).not.toBeNull();
   const token = session!.token;
-  expect(await getStepUpChallenge(app.env, token)).toMatchObject({ state: 'pending', reasons: ['mfa_required'] });
+  expect(await getStepUpChallenge(app.env, token)).toMatchObject({ state: 'pending', reasons: ['mfa_enrolled'] });
   const status = await app.call('/api/security/step-up/challenge');
   expect(await status.json()).toMatchObject({ required: true, ui: { methods: [{ key: 'email' }] } });
   expect(app.sqlite.query(`SELECT event_type FROM audit_events WHERE target_user_id = ? AND event_type LIKE 'authentication.federation.%' ORDER BY event_type`).all(member.id)).toEqual([

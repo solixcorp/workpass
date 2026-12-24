@@ -8,14 +8,8 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
-import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
-import { loginRequiresSecondFactor } from "../mfa/policy";
-import {
-  openStepUpChallenge,
-  getStepUpChallenge,
-  usableSecondFactors,
-  type StepUpChallenge,
-} from "./step-up";
+import { usableSecondFactors } from "./step-up";
+import { owedChallenge } from "./owed-factor";
 import { sessionTokenFromRequest } from "./session-geo-binding";
 import { stepUpUiFor } from "./step-up-ui";
 import { generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
@@ -24,8 +18,6 @@ import { auditStandaloneOperation } from "../audit/store";
 import { recordSessionMfaProof } from "../mfa/second-factor";
 
 export const stepUpRoutes = new Hono<{ Bindings: Env }>();
-
-const REQUEST_PATH = "/api/security/step-up/challenge";
 
 stepUpRoutes.use("/step-up/passkey/*", async (context, next) => {
   context.header("Cache-Control", "no-store");
@@ -136,22 +128,7 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
     (typeof (session.session as { token?: unknown } | undefined)?.token === "string"
       ? ((session.session as { token: string }).token)
       : null);
-  let challenge: StepUpChallenge = await getStepUpChallenge(context.env, token ?? "");
-  // A required second factor opens its own challenge the first time the
-  // session is looked at, whichever sign-in path created it (OPAQUE, passkey).
-  if ((challenge.state === "none" || challenge.state === "expired") && token) {
-    const user = session.user as { id: string; role?: unknown };
-    const baselineOk = await sessionSatisfiesBaselineMfa(context.env, session);
-    // Required by policy, or a factor the person enrolled themselves.
-    if (!baselineOk && (await loginRequiresSecondFactor(context.env, user.id))) {
-      const available = await usableSecondFactors(context.env, user.id, token);
-      if (available.length > 0 && await openStepUpChallenge({
-        env: context.env, sessionToken: token, userId: user.id, reasons: ["mfa_required"], requestPath: REQUEST_PATH,
-      }).catch(() => false)) {
-        challenge = await getStepUpChallenge(context.env, token);
-      }
-    }
-  }
+  const challenge = await owedChallenge(context.env, session as { user: { id: string; role?: unknown } }, token, context.req.raw);
   if (challenge.state === "none") {
     return context.json({ required: false, state: "none" });
   }

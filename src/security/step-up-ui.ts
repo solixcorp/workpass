@@ -5,6 +5,7 @@
  */
 
 import type { Env } from "../env";
+import type { OwedFactorReason } from "../mfa/policy";
 import { otpChannels } from "../mfa/otp-destination";
 
 export interface StepUpMethodUi {
@@ -88,8 +89,11 @@ const METHOD_UI: Record<StepUpMethodUi["key"], StepUpMethodUi> = {
   },
 };
 
-/** The sign-in was not risky; the administrator requires a second factor. */
-const POLICY_REASON = "mfa_required";
+/** Why it is asked for, by reason: required by an administrator, or turned on by the person. Any other reason is about the device. */
+const OWED: Record<OwedFactorReason, { screen: string; banner: string }> = {
+  mfa_required: { screen: "관리자가 이 계정에 2차 인증을 필수로 정했어요.", banner: "관리자가 2차 인증을 필수로 정했어요." },
+  mfa_enrolled: { screen: "이 계정에는 2차 인증이 켜져 있어요.", banner: "이 계정에는 2차 인증이 켜져 있어요." },
+};
 
 /** The screen for one account: "otp" becomes the channels a code can really reach it by. */
 export async function stepUpUiFor(env: Env, userId: string, methods: string[], reasons: string[] = []): Promise<StepUpUi> {
@@ -98,22 +102,22 @@ export async function stepUpUiFor(env: Env, userId: string, methods: string[], r
 }
 
 export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup = true): StepUpUi {
-  const policy = reasons.includes(POLICY_REASON);
+  const owed = reasons.includes("mfa_required") ? OWED.mfa_required : reasons.includes("mfa_enrolled") ? OWED.mfa_enrolled : null;
   const offered = methods.filter((method): method is StepUpMethodUi["key"] => method in METHOD_UI);
   // Backup codes ride on the authenticator-app enrollment.
   if (allowBackup && offered.includes("totp") && !offered.includes("backup_code")) offered.push("backup_code");
   return {
     title: "추가 인증",
-    description: policy
-      ? "관리자가 이 계정에 2차 인증을 필수로 정했어요. 인증을 마치면 계속할 수 있어요."
+    description: owed
+      ? `${owed.screen} 인증을 마치면 계속할 수 있어요.`
       : "새로운 기기나 위치에서 로그인했어요. 2차 인증을 마치면 계속할 수 있어요.",
     submit: { label: "확인" },
     methods: offered.map((key) => METHOD_UI[key]),
     alternatives: [{ label: "로그인 화면으로 돌아가기", action: "cancel" }],
     banner: {
       title: "추가 인증이 필요해요",
-      description: policy
-        ? "관리자가 2차 인증을 필수로 정했어요. 앱을 열기 전에 인증을 마치세요."
+      description: owed
+        ? `${owed.banner} 앱을 열기 전에 인증을 마치세요.`
         : "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 2차 인증을 마치세요.",
       expiredDescription: "추가 인증 기한이 지났어요. 다시 로그인하세요.",
       action: "인증하기",

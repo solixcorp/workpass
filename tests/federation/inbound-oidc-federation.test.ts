@@ -100,6 +100,46 @@ describe('inbound OIDC federation', () => {
     await db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind('existing').run();
     expect((await flow({sub:'existing-sub',email:'existing@partner.com'})).headers.get('location')).toBe('/login?error=denied');
   });
+  test('an email never claims a delegated administrator, and a link made before stays', async () => {
+    const now = new Date().toISOString();
+    for (const role of ['auditor','helpdesk','app_admin','user,auditor']) {
+      const id = `delegated-${role}`;
+      await db.prepare('INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)').bind(id,id,`${id.replace(',','-')}@partner.com`,1,role,0,now,now).run();
+      expect((await flow({sub:id,email:`${id.replace(',','-')}@partner.com`})).headers.get('location')).toBe('/login?error=denied');
+      expect(await db.prepare('SELECT 1 FROM federated_identities WHERE user_id = ?').bind(id).first()).toBeNull();
+    }
+    await db.prepare('INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)').bind('promoted','P','promoted@partner.com',1,'user',0,now,now).run();
+    expect((await flow({sub:'promoted-sub',email:'promoted@partner.com'})).headers.get('location')).toBe(origin+'/dashboard');
+    await db.prepare(`UPDATE "user" SET role = 'helpdesk' WHERE id = 'promoted'`).run();
+    expect((await flow({sub:'promoted-sub',email:'promoted@partner.com'})).headers.get('location')).toBe(origin+'/dashboard');
+  });
+  test('a refused network is stopped at the start and on the way back, in the sign-in page', async () => {
+    const from = (path:string, cf:Record<string,unknown>, headers:Record<string,string> = {}) => {
+      const request = new Request(origin+path,{headers:{'cf-connecting-ip':'198.51.100.9',...headers}});
+      Object.defineProperty(request,'cf',{value:cf});
+      return app.fetch(request,env);
+    };
+    const start = '/auth/federation/test-idp/start';
+    const refused = await from(start,{country:'T1'});
+    expect([refused.status,refused.headers.get('location'),refused.headers.getSetCookie()]).toEqual([302,'/login?error=denied',[]]);
+    const rules = env as unknown as Record<string,unknown>;
+    rules.PRE_AUTH_BLOCKED_COUNTRIES = 'KP';
+    expect((await from(start,{country:'KP'})).headers.get('location')).toBe('/login?error=denied');
+    // Begun at home, brought back from elsewhere: right in everything else, refused all the same.
+    const begun = await from(start,{country:'KR'}), auth = new URL(begun.headers.get('location')!);
+    expect(auth.origin).toBe(issuer);
+    tokenClaims = { sub:'travel-sub',email:'travel@partner.com',email_verified:true,nonce:auth.searchParams.get('nonce') };
+    const back = `/auth/federation/test-idp/callback?code=abc&state=${auth.searchParams.get('state')}`, cookie = begun.headers.get('set-cookie')!.split(';')[0]!;
+    const denied = await from(back,{country:'KP'},{cookie});
+    expect([denied.status,denied.headers.get('location')]).toEqual([302,'/login?error=denied']);
+    expect(denied.headers.getSetCookie()[0]).toStartWith('wp_fed=;');
+    expect(await db.prepare('SELECT 1 FROM "user" WHERE email = ?').bind('travel@partner.com').first()).toBeNull();
+    // The address's own record closes the entry, not a sign-in under way.
+    await db.prepare("INSERT INTO reputation_scores (kind, identifier, score, updated_at) VALUES ('ip', '198.51.100.9', -3, ?)").bind(new Date().toISOString()).run();
+    expect((await from(start,{country:'KR'})).headers.get('location')).toBe('/login?error=denied');
+    expect((await from(back,{country:'KR'},{cookie})).headers.get('location')).toBe(origin+'/');
+    delete rules.PRE_AUTH_BLOCKED_COUNTRIES;
+  });
   test('requires disabling before deletion', async () => {
     expect((await admin('/test-idp/disable','POST')).status).toBe(200);
     expect((await admin('/test-idp','DELETE')).status).toBe(200);

@@ -34,8 +34,11 @@ export async function hasAuthenticator(env: Env, userId: string): Promise<boolea
   return authenticatorAllowed(env) && (await confirmedSecret(env, userId).catch(() => null)) !== null;
 }
 
-/** False for a wrong code, an account without an app, no account at all, and anything that went wrong. */
-export async function authenticatorCodeValid(env: Env, userId: string | null, code: string): Promise<boolean> {
+/**
+ * False for a wrong code, an account without an app, no account at all, and anything that went wrong.
+ * `uses`: how often one code may count, with every place that asks together. Once where the code is the only proof.
+ */
+export async function authenticatorCodeValid(env: Env, userId: string | null, code: string, uses = TRIES_PER_CODE): Promise<boolean> {
   try {
     if (!authenticatorAllowed(env)) return false;
     const sealed = await confirmedSecret(env, userId ?? "");
@@ -52,7 +55,7 @@ export async function authenticatorCodeValid(env: Env, userId: string | null, co
     }
     if (matched === null) return false;
     // The counter outlives the code by far: a code is good for 90 seconds, a window is ten minutes or more.
-    const used = await consumeBudget(env, `totp_with_password:${userId}:${matched}`, TRIES_PER_CODE, 24 * 60 * 60 * 1000);
+    const used = await consumeBudget(env, `totp_with_password:${userId}:${matched}`, uses, 24 * 60 * 60 * 1000);
     return used?.allowed === true;
   } catch {
     return false;

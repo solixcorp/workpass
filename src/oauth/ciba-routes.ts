@@ -234,7 +234,7 @@ cibaRoutes.post("/api/ciba/decide", async (context) => {
       const pending = await listPendingCibaRequests(env, session.user.id);
       const target = pending.find((item) => item.id === requestId);
       if (!target) return cibaError(context, 409, "invalid_request");
-      const denied = await checkOidcAccess(env, target.clientId, session, { clientIp: request.headers.get("cf-connecting-ip") });
+      const denied = await checkOidcAccess(env, target.clientId, session, { clientIp: request.headers.get("cf-connecting-ip"), request });
       if (denied) return denied;
       const location = await locationGate(env, { request, userId: session.user.id, path: context.req.path, subject: `oidc:${target.clientId}` });
       if (!location.allowed) return cibaError(context, 403, "access_denied", "Sign-in is not allowed from this location");

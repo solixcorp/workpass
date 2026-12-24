@@ -61,7 +61,8 @@ pushMfaRoutes.post("/mfa/push/devices", async (c) => {
 pushMfaRoutes.delete("/mfa/push/devices/:id", async (c) => {
   const origin = requireSameOrigin(c); if (origin) return origin;
   const auth = await authenticate(c); if (auth instanceof Response) return auth;
-  if (await sessionChallengeBlocks(c.env, auth.token)) return fail("Additional verification is required", 403);
+  // What takes the place of the factor for sign-in does not do so here.
+  if (await owesSecondFactor(c.env, auth.session, auth.token)) return fail("Additional verification is required", 403);
   const result = await c.env.DB.prepare("UPDATE mfa_push_devices SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL").bind(new Date().toISOString(), c.req.param("id"), auth.userId).run();
   if (!result.meta.changes) return fail("Not found", 404);
   await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: auth.userId, target_user_id: auth.userId, event_type: "mfa.push.device.revoke", outcome: "success", request_path: "/api/mfa/push/devices/:id" });

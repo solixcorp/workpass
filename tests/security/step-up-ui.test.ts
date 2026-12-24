@@ -33,6 +33,16 @@ describe("step-up screen definition", () => {
     expect(policy.banner.description).toContain("관리자가");
   });
 
+  test("a factor the person turned on is not called the administrator's requirement", () => {
+    for (const reasons of [["mfa_enrolled"], ["mfa_enrolled", "vpn_detected"]]) {
+      const { description, banner } = stepUpUi(["totp"], reasons);
+      for (const text of [description, banner.description]) {
+        expect(text).toStartWith("이 계정에는 2차 인증이 켜져 있어요.");
+        expect(text).not.toMatch(/관리자|새로운/);
+      }
+    }
+  });
+
   test("carries the banner and error copy the client renders", () => {
     const ui = stepUpUi(["totp"]);
     expect(ui.banner.title && ui.banner.expiredDescription && ui.banner.action).toBeTruthy();

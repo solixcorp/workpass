@@ -427,6 +427,21 @@ export async function digestVisitorId(env: Env, visitorId: string): Promise<stri
  */
 export const INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(["incognito_detected", "developer_tools_detected"]);
 
+/**
+ * On a registered company network by both accounts: the address the device check
+ * saw and the one this request came from. Either alone could be somewhere else.
+ * What the edge knows of the request speaks for the event only where the event
+ * names no other address.
+ */
+async function cameFromCompanyNetwork({ env, event, request }: { env: Env; event: FingerprintEvent; request?: Request | null }): Promise<boolean> {
+  const own = request?.headers.get("cf-connecting-ip")?.trim() ?? null;
+  const elsewhere = event.networkAddress != null && event.networkAddress !== own;
+  const seen = await matchCorporateNetwork(env, {
+    ip: event.networkAddress ?? own, asns: [event.asnV4, event.asnV6], request: elsewhere ? null : request,
+  });
+  return seen.matched && (!request || (await matchCorporateNetwork(env, { request })).matched);
+}
+
 export async function evaluateFingerprintRisk(input: {
   env: Env;
   userId: string;
@@ -439,13 +454,7 @@ export async function evaluateFingerprintRisk(input: {
   const minimumConfidence = Number(input.env.FINGERPRINT_MIN_CONFIDENCE ?? "0.7");
   const reasons: string[] = [];
 
-  const corporate = input.event.torNode || input.event.countryCode === "T1"
-    ? { matched: false, placeId: null, placeName: null, matchedBy: null }
-    : await matchCorporateNetwork(input.env, {
-      ip: input.event.networkAddress ?? input.request?.headers.get("cf-connecting-ip")?.trim() ?? null,
-      asns: [input.event.asnV4, input.event.asnV6],
-      request: input.request,
-    });
+  const onCompanyNetwork = !input.event.torNode && input.event.countryCode !== "T1" && await cameFromCompanyNetwork(input);
 
   if (input.event.bot === "bad") reasons.push("bot_detected");
   if (input.event.tampering) reasons.push("tampering_detected");
@@ -461,7 +470,7 @@ export async function evaluateFingerprintRisk(input: {
     [input.event.rareDevice, "rare_device_detected"],
     [input.event.highActivityDevice, "high_activity_device_detected"],
     [input.event.simulator, "simulator_detected"],
-    [input.event.datacenterIp === true && !corporate.matched, "datacenter_ip_detected"],
+    [input.event.datacenterIp === true && !onCompanyNetwork, "datacenter_ip_detected"],
   ] as const;
   for (const [detected, reason] of signals) if (detected === true) reasons.push(reason);
   const suspectThreshold = input.env.FINGERPRINT_SUSPECT_SCORE_THRESHOLD
@@ -582,8 +591,8 @@ export async function evaluateFingerprintRisk(input: {
     action = "step_up";
     networkTier = "tier2_degraded";
   } else {
-    networkTier = corporate.matched ? "tier0_corporate" : "tier1_clean";
-    const exempt = corporate.matched && !input.isPrivilegedUser && input.env.MFA_EXEMPT_CORPORATE_NETWORK !== "off";
+    networkTier = onCompanyNetwork ? "tier0_corporate" : "tier1_clean";
+    const exempt = onCompanyNetwork && !input.isPrivilegedUser && input.env.MFA_EXEMPT_CORPORATE_NETWORK !== "off";
     if (!exempt && reasons.includes("untrusted_device")) action = "step_up";
   }
 

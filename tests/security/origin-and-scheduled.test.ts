@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import worker from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
@@ -41,7 +42,8 @@ describe("security route origins", () => {
       expect(wrong.status).toBe(403);
       expect(await wrong.json()).toEqual({ error: "Invalid origin" });
     }
-    // Enrollment proceeds to the disabled-risk policy; device operations succeed.
+    // Enrollment, once a second check was made, proceeds to the disabled-risk policy; device operations succeed.
+    await grantEnrollGate(env.DB);
     expect((await call(routes[0][1], routes[0][0], routes[0][2])).status).toBe(404);
     for (const [method, path, body] of routes.slice(1, -1)) {
       expect((await call(path, method, body)).status).toBe(200);

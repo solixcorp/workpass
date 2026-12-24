@@ -35,6 +35,7 @@ import { evaluateOpaqueLoginGate } from "./opaque-login";
 import { evaluatePreAuthNetworkGate } from "../security/pre-auth-network-gate";
 import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import { recordReputationOutcome } from "../policies/reputation";
+import { sentByAnotherSite } from "../security/request-origin";
 import { policyClientIp } from "../policies/password-entry";
 import { consumeBudget, resetBudget } from "../security/rate-budget";
 import { hashSessionToken } from "../users/login-history";
@@ -331,6 +332,7 @@ opaqueRoutes.post("/api/opaque/register/finish", async (context) => {
 
 opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   context.header("Cache-Control", "no-store");
+  if (sentByAnotherSite(context.env, context.req.raw.headers)) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   const pre = await evaluatePreAuthNetworkGate(context.env, context.req.raw, { enforceDefaultIpReputation: false });
   if (!pre.allowed) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   try {
@@ -447,6 +449,8 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
 
 opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   context.header("Cache-Control", "no-store");
+  // A page elsewhere can carry a transcript its own server started, so the failure would be counted here.
+  if (sentByAnotherSite(context.env, context.req.raw.headers)) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   let body: unknown;
   try { body = await context.req.json(); } catch { return opaqueBadRequest(context, "The OPAQUE authentication could not be processed"); }
   const value = (body ?? {}) as Record<string, unknown>;

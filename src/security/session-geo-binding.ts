@@ -90,7 +90,7 @@ const enforcedPaths = new Set([
 ]);
 
 export function isSessionBindingEnforcedPath(path: string): boolean {
-  return enforcedPaths.has(path) || path === "/saml/sso" || path.startsWith("/saml/login/") ||
+  return enforcedPaths.has(path) || /^\/oauth2\/(?!v1\/)[^/]+\/authorize$/.test(path) || path === "/saml/sso" || path.startsWith("/saml/login/") ||
     path === "/wsfed/signin" || path.startsWith("/api/admin/") ||
     path.startsWith("/api/me/") || path.startsWith("/api/security/") ||
     path.startsWith("/api/mfa/push/") || path.startsWith("/api/swa/vault/") ||

@@ -5,13 +5,15 @@ import { describeDevice } from "../users/device";
 import { auditStandaloneOperation } from "../audit/store";
 import { revokeTrustedDevices } from "./trusted-device-store";
 import { requireAdministrator, requireSameOrigin } from "./authorization";
-import { sessionChallengeBlocks } from "./step-up";
+import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
+import { showsDeviceRisk } from "./pre-auth-network-gate";
 import { latestObservations } from "./device-trust";
-import { enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
+import { ENROLL_GATE_TTL_MS, enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
 import {
   consumeFingerprintLookupBudget,
   digestVisitorId,
+  evaluateFingerprintRisk,
   fingerprintMode,
   verifyFingerprintEvent,
 } from "./fingerprint";
@@ -122,7 +124,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
           ? { level: observed.level, score: observed.score, observedAt: observed.observedAt }
           : { level: "unknown", score: 0, observedAt: null }),
         trusted: digest ? trustedDigests.has(digest) : false,
-        canTrust: Boolean(digest) && !(digest && trustedDigests.has(digest)),
+        canTrust: Boolean(digest) && !(digest && trustedDigests.has(digest)) && !showsDeviceRisk(observed?.reasons ?? []),
       },
     };
   }) });
@@ -204,6 +206,10 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
   }
   const confirmation = await passwordConfirmation(context.env, session, password);
   if (confirmation instanceof Response) return confirmation;
+  // Trust takes the second factor away for weeks, so the password alone does not give it.
+  if (!await verifiedSecondRecently(context.env, session)) {
+    return context.json({ error: "추가 인증이 필요해요.", code: "verification_required" }, 403);
+  }
   const label = (requestedLabel ?? "Trusted device").trim().slice(0, 80) || "Trusted device";
 
   return auditStandaloneOperation(
@@ -248,24 +254,9 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         };
       }
       const event = verified.event;
-      const minimumConfidence = Number(context.env.FINGERPRINT_MIN_CONFIDENCE ?? "0.7");
-      const suspectThreshold = context.env.FINGERPRINT_SUSPECT_SCORE_THRESHOLD
-        ? Number(context.env.FINGERPRINT_SUSPECT_SCORE_THRESHOLD)
-        : null;
-      if (
-        event.confidence < minimumConfidence ||
-        (event.bot !== undefined && event.bot !== "not_detected") ||
-        event.tampering ||
-        event.torNode ||
-        event.attackSource ||
-        (suspectThreshold !== null &&
-          event.suspectScore !== undefined &&
-          event.suspectScore >= suspectThreshold)
-      ) {
-        return {
-          response: Response.json({ error: "Device verification failed" }, { status: 403 }),
-          actorUserId: session.user.id,
-        };
+      const risk = await evaluateFingerprintRisk({ env: context.env, userId: session.user.id, event, request: context.req.raw });
+      if ((event.bot !== undefined && event.bot !== "not_detected") || showsDeviceRisk(risk.reasons)) {
+        return { response: riskyDevice(), actorUserId: session.user.id, eventContext: { reasons: risk.reasons } };
       }
 
       if (!await confirmation(auth, context.req.raw)) {
@@ -348,8 +339,10 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
   );
 });
 
-/** Reasons that mean the device's identity itself cannot be believed; a password and a code do not change that. */
-const NEVER_TRUSTABLE = new Set(["bot_detected", "tampering_detected", "tor_network_detected", "ip_blocklisted"]);
+const riskyDevice = () => Response.json({
+  error: "VPN이나 프록시 같은 위험 신호가 확인되어 이 기기를 신뢰할 수 없어요. VPN이나 프록시를 끄고 다시 로그인한 뒤 시도하세요.",
+  code: "device_risk",
+}, { status: 403 });
 
 trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
   const originFailure = requireSameOrigin(context);
@@ -385,9 +378,7 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
     return context.json({ error: "이 기기는 기기 확인 기록이 없어 신뢰할 수 없습니다. 다시 로그인한 뒤 시도하세요." }, 409);
   }
   const observed = (await latestObservations(context.env, session.user.id, [linked.visitor_digest])).get(linked.visitor_digest);
-  if (observed?.reasons.some((reason) => NEVER_TRUSTABLE.has(reason))) {
-    return context.json({ error: "이 기기는 조작되었거나 신뢰할 수 없는 네트워크로 확인되어 신뢰할 수 없습니다." }, 403);
-  }
+  if (observed && showsDeviceRisk(observed.reasons)) return riskyDevice();
 
   const label = describeDevice(target.userAgent ?? linked.user_agent).label.slice(0, 80);
   return auditStandaloneOperation(
@@ -544,6 +535,21 @@ async function passwordConfirmation(
     };
   }
   return Response.json({ error: "비밀번호를 다시 확인하세요.", code: "password_confirmation_required" }, { status: 403 });
+}
+
+/**
+ * The other half of what adding a factor takes: this session verified a second
+ * factor (or, for an account that has none, an emailed code) in the last ten
+ * minutes. An answered challenge says the same, as only a proof answers one.
+ */
+async function verifiedSecondRecently(env: Env, session: { user: { id: string }; session: { token: string } }): Promise<boolean> {
+  try {
+    if ((await enrollGateState(env, session)).secondOk) return true;
+    const { state, satisfiedAt } = await getStepUpChallenge(env, session.session.token, true);
+    return state === "satisfied" && Date.now() - Date.parse(satisfiedAt ?? "") <= ENROLL_GATE_TTL_MS;
+  } catch {
+    return false;
+  }
 }
 
 async function revokeDevices(

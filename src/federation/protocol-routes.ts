@@ -5,8 +5,8 @@ import { createAuth } from '../auth/config';
 import { safePath } from '../auth/workpass-routes';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { locationGate } from '../security/location-gate';
-import { loginRequiresSecondFactor } from '../mfa/policy';
-import { evaluateAdaptiveMfaExemption, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
+import { loginRequiresSecondFactor, owedFactorReason } from '../mfa/policy';
+import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
@@ -22,6 +22,16 @@ const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 const cookieAttrs = (env: Env, age: number) => `Path=/auth/federation; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(env.AUTH_BASE_URL).protocol === 'https:' ? '; Secure' : ''}`;
 const key = (env: Env) => crypto.subtle.importKey('raw', enc.encode(env.AUTH_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign','verify']);
 
+/**
+ * The network rules a password sign-in meets before anyone is identified, for a browser on its way to or
+ * back from an outside service. As there, the default address record counts at the start alone.
+ */
+export async function refusedByNetwork(c: Context<{ Bindings: Env }>, start: boolean, headers = new Headers({ 'Cache-Control': 'no-store' })): Promise<Response | null> {
+  if ((await evaluatePreAuthNetworkGate(c.env, c.req.raw, { enforceDefaultIpReputation: start })).allowed) return null;
+  headers.set('Location', '/login?error=denied');
+  return new Response(null, { status: 302, headers });
+}
+
 export async function finishFederatedLogin(
   c: Context<{ Bindings: Env }>, userId: string, redirect: string, headers: Headers,
   markUsed: () => Promise<unknown>,
@@ -36,8 +46,9 @@ export async function finishFederatedLogin(
       !(await locationGate(c.env, { request: c.req.raw, userId, path: c.req.path })).allowed) return denied();
 
   const mfaContext = { request: c.req.raw, riskReasons: gate.reasons, riskAction: gate.action };
-  const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up'])
-    : await loginRequiresSecondFactor(c.env, userId, mfaContext) ? ['mfa_required'] : null;
+  const exemption = gate.action !== 'step_up' && await loginRequiresSecondFactor(c.env, userId)
+    ? await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext }) : null;
+  const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up']) : exemption && !exemption.exempt ? [await owedFactorReason(c.env, userId)] : null;
   if (reasons && (await usableSecondFactors(c.env, userId)).length === 0) return denied();
 
   const auth = await createAuth(c.env).$context;
@@ -50,10 +61,7 @@ export async function finishFederatedLogin(
       env: c.env, sessionToken: session.token, userId, reasons, requestPath: c.req.path,
     })) throw new Error('Could not open the federation step-up challenge');
     await bindSessionNetwork({ env: c.env, sessionToken: session.token, userId, request: c.req.raw });
-    if (!reasons) {
-      const exemption = await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext });
-      if (exemption.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption.reason);
-    }
+    if (exemption?.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption);
     await markUsed();
     const audit = (eventType: string) => insertAuditEvent(c.env, {
       id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId,
@@ -127,7 +135,13 @@ async function verifyToken(token: unknown, p: ProviderRow, nonce: string, jwks: 
 federationProtocolRoutes.use('/api/federation/*', async (c, next) => { c.header('Cache-Control','no-store'); await next(); });
 federationProtocolRoutes.use('/auth/federation/*', async (c, next) => { c.header('Cache-Control','no-store'); await next(); });
 federationProtocolRoutes.get('/api/federation/providers', async c => c.json({ providers: (await listProviders(c.env)).filter(p => p.enabled).map(publicProvider) }));
+/** One per address typed at a sign-in, and an office signs in from one address: wide enough for that, no wider. */
+export async function lookupRefused(c: Context<{ Bindings: Env }>): Promise<Response | null> {
+  const budget = await consumeBudget(c.env, `federation:lookup:${requestClientIp(c.req.raw)}`, 240, 60_000);
+  return budget?.allowed ? null : c.json({ error: 'Too many requests' }, 429, { 'Retry-After': String(budget?.retryAfter ?? 60) });
+}
 federationProtocolRoutes.get('/api/federation/lookup', async c => {
+  const refused = await lookupRefused(c); if (refused) return refused;
   const email = c.req.query('email')?.trim().toLowerCase() ?? '';
   const domain = /^[^@\s]+@([^@\s]+)$/.exec(email)?.[1];
   const p = domain && (await listProviders(c.env)).find(p => p.enabled && (JSON.parse(p.email_domains) as string[]).includes(domain));
@@ -136,6 +150,7 @@ federationProtocolRoutes.get('/api/federation/lookup', async c => {
 federationProtocolRoutes.get('/auth/federation/:slug/start', async c => {
   const budget = await consumeBudget(c.env, `federation:start:${requestClientIp(c.req.raw)}`, 30, 60_000);
   if (!budget?.allowed) return c.json({ error: 'Too many requests' }, 429);
+  const refused = await refusedByNetwork(c, true); if (refused) return refused;
   const p = await loadProvider(c.env, c.req.param('slug')); if (!p?.enabled) return c.json({ error: 'Not found' }, 404);
   try {
     await openSecret(c.env, p);
@@ -152,6 +167,7 @@ federationProtocolRoutes.get('/auth/federation/:slug/callback', async c => {
   const fail = (status = 400) => new Response('Authentication failed', { status, headers });
   const denied = () => { headers.set('Location','/login?error=denied'); return new Response(null,{status:302,headers}); };
   try {
+    const refused = await refusedByNetwork(c, false, headers); if (refused) return refused;
     const flow = await readFlow(c.env,c.req.header('cookie') ?? '');
     const state = c.req.query('state') ?? '';
     // Use HMAC verification for the state comparison instead of string equality.
@@ -170,8 +186,8 @@ federationProtocolRoutes.get('/auth/federation/:slug/callback', async c => {
     let userId = linked?.user_id;
     if (!userId) {
       const existing = await c.env.DB.prepare('SELECT id, role, banned FROM "user" WHERE lower(email) = lower(?) LIMIT 1').bind(email).first<{id:string;role:string|null;banned:number|null}>();
-      // A verified external email can never claim a platform administrator account.
-      if (existing && (!p.auto_link_by_email || (existing.role ?? '').split(',').some(r => r.trim().toLowerCase() === 'admin') || Number(existing.banned ?? 0) !== 0)) return denied();
+      // A verified external email can never claim an administrator's account, a delegated one's included.
+      if (existing && (!p.auto_link_by_email || hasPrivilegedMfaRole(existing.role?.toLowerCase()) || Number(existing.banned ?? 0) !== 0)) return denied();
       if (!existing && !p.jit_provisioning) return denied();
       userId = existing?.id ?? crypto.randomUUID();
       const now = new Date().toISOString();

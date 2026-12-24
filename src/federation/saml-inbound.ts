@@ -7,8 +7,9 @@ import { importSamlServiceProviderTrustedKey } from '../saml/certificates';
 import { escapeSamlAttribute, escapeSamlText } from '../saml/request-binding';
 import { parseSamlXml } from '../saml/sp-metadata-parser';
 import { requireAdministrator } from '../security/authorization';
+import { hasPrivilegedMfaRole } from '../security/pre-auth-network-gate';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
-import { finishFederatedLogin } from './protocol-routes';
+import { finishFederatedLogin, lookupRefused, refusedByNetwork } from './protocol-routes';
 
 const PROTOCOL = 'urn:oasis:names:tc:SAML:2.0:protocol';
 const ASSERTION = 'urn:oasis:names:tc:SAML:2.0:assertion';
@@ -288,6 +289,8 @@ inboundSamlProtocolRoutes.use(`${PATH}/*`, noStore);
 inboundSamlProtocolRoutes.get('/api/federation/saml/providers', async c =>
   c.json({ providers: (await listProviders(c.env, true)).map(publicProvider) }));
 inboundSamlProtocolRoutes.get('/api/federation/saml/lookup', async c => {
+  const refused = await lookupRefused(c);
+  if (refused) return refused;
   const domain = emailPattern.exec(c.req.query('email')?.trim().toLowerCase() ?? '')?.[1];
   const row = domain && (await listProviders(c.env, true)).find(provider => emailDomains(provider).includes(domain));
   return c.json({ provider: row ? publicProvider(row) : null });
@@ -306,6 +309,8 @@ inboundSamlProtocolRoutes.get(`${PATH}/:slug/metadata`, async c => {
 inboundSamlProtocolRoutes.get(`${PATH}/:slug/start`, async c => {
   const budget = await consumeBudget(c.env, `saml-federation:start:${requestClientIp(c.req.raw)}`, 30, 60_000);
   if (!budget?.allowed) return c.json({ error: 'Too many requests' }, 429);
+  const refused = await refusedByNetwork(c, true);
+  if (refused) return refused;
   const provider = await loadProvider(c.env, c.req.param('slug'));
   if (!provider?.enabled) return c.json({ error: 'Not found' }, 404);
   try {
@@ -609,7 +614,7 @@ async function linkIdentity(env: Env, provider: Provider, identity: { nameId: st
   const existing = await env.DB.prepare('SELECT id, role, banned FROM "user" WHERE lower(email) = ? LIMIT 1')
     .bind(identity.email).first<{ id: string; role: string | null; banned: number | null }>();
   if (existing && (!provider.auto_link_by_email || Number(existing.banned ?? 0) !== 0 ||
-      existing.role?.split(',').some(role => role.trim().toLowerCase() === 'admin'))) return null;
+      hasPrivilegedMfaRole(existing.role?.toLowerCase()))) return null;
   if (!existing && !provider.jit_provisioning) return null;
 
   const userId = existing?.id ?? crypto.randomUUID();
@@ -639,6 +644,8 @@ inboundSamlProtocolRoutes.post(`${PATH}/:slug/acs`, async c => {
   const headers = new Headers({ 'Cache-Control': 'no-store', 'Set-Cookie': flowCookie(c.env, '', 0) });
   const fail = (status: number) => new Response('Authentication failed', { status, headers });
   try {
+    const refused = await refusedByNetwork(c, false, headers);
+    if (refused) return refused;
     const slug = c.req.param('slug');
     const flow = await readFlow(c.env, slug, c.req.header('cookie') ?? '', Date.now());
     const provider = await loadProvider(c.env, slug);

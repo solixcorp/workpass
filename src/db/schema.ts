@@ -591,9 +591,15 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       user_id TEXT NOT NULL,
       reason TEXT NOT NULL CHECK (reason IN ('corporate_network', 'trusted_device')),
       created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL
+      expires_at TEXT NOT NULL,
+      source_id TEXT
     )`,
   ).run();
+  // The place or the device an exemption rests on, looked at again whenever it is used.
+  const exemptionColumns = await env.DB.prepare("PRAGMA table_info(session_adaptive_mfa_exemptions)").all<{ name: string }>();
+  if (!exemptionColumns.results.some((column) => column.name === "source_id")) {
+    await env.DB.prepare("ALTER TABLE session_adaptive_mfa_exemptions ADD COLUMN source_id TEXT").run();
+  }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS session_adaptive_mfa_exemptions_user_idx ON session_adaptive_mfa_exemptions (user_id, expires_at)",
   ).run();

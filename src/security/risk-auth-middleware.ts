@@ -3,6 +3,7 @@ import type { AuthInstance } from "../auth/config";
 import { updateAuditEvent, insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
 import { getSessionMfaProof } from "../mfa/second-factor";
+import { loginRequiresSecondFactor } from "../mfa/policy";
 import { stepUpUiFor } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
 import { bindSessionNetwork } from "./session-geo-binding";
@@ -10,6 +11,7 @@ import { alertRiskyLogin, isBlockingRisk } from "./risky-login-alert";
 import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, loadUserHasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "./pre-auth-network-gate";
 import { evaluateLoginSurface, loginRuntimeFromRequest, policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
+import { sentByAnotherSite, sentByOwnPage } from "./request-origin";
 import {
   getStepUpChallenge,
   openStepUpChallenge,
@@ -146,6 +148,24 @@ async function annotateStepUpChallenge(
 }
 
 
+/**
+ * Only a passkey assertion that was complete and did not verify says anything
+ * about its sender. A lapsed challenge, a passkey that was removed here or a
+ * body that is no assertion at all does not.
+ */
+async function passkeyProofFailed(body: unknown, response: Response): Promise<boolean> {
+  try {
+    const { response: assertion } = body as { response?: { id?: unknown; rawId?: unknown; type?: unknown; response?: Record<string, unknown> } };
+    const filled = (value: unknown) => typeof value === "string" && value.length > 0;
+    if (!assertion || !filled(assertion.id) || !filled(assertion.rawId) || assertion.type !== "public-key" ||
+      !["clientDataJSON", "authenticatorData", "signature"].every((name) => filled(assertion.response?.[name]))) return false;
+    const { code } = await response.clone().json() as { code?: unknown };
+    return code === "AUTHENTICATION_FAILED";
+  } catch {
+    return false;
+  }
+}
+
 export function isFingerprintRiskLogin(path: string): boolean {
   return riskLoginPaths.has(path);
 }
@@ -155,7 +175,7 @@ export function isFingerprintRiskLogin(path: string): boolean {
  * it to the page that collects one (and, when asked, a second factor) and
  * back, instead of showing it raw JSON. Only page navigations are redirected.
  */
-function deviceCheckRedirect(env: Env, request: Request, challenge = false): Response | null {
+export function deviceCheckRedirect(env: Env, request: Request, challenge = false): Response | null {
   const isPage = request.method === "GET" &&
     (request.headers.get("sec-fetch-mode") === "navigate" || (request.headers.get("accept") ?? "").includes("text/html"));
   if (!isPage) return null;
@@ -328,6 +348,7 @@ export async function handleFingerprintRiskLogin(
   onVisitorDigest?: (digest: string | null) => void,
   rememberMe = false,
 ): Promise<Response> {
+  if (sentByAnotherSite(env, request.headers)) return Response.json({ error: "Invalid origin" }, { status: 403 });
   const mode = fingerprintMode(env);
   // The verdict is still read and recorded; it only refuses or challenges when blocking is on.
   const enforcing = fingerprintBlocksSignIn(env);
@@ -449,6 +470,8 @@ export async function handleFingerprintRiskLogin(
   }
 
   let authResponse: Response;
+  // Read once more when a passkey does not verify.
+  const assertion = path === PASSKEY_LOGIN_PATH ? await request.clone().json().catch(() => null) as unknown : null;
   try {
     authResponse = await auth.handler(request);
   } catch (error) {
@@ -463,7 +486,7 @@ export async function handleFingerprintRiskLogin(
     await finalizeAudit(env, auditId, null, null, "failure");
     // Plaintext logins are counted by the better-auth after-hook; a failed
     // passkey assertion names no account, so only the source IP moves.
-    if (path === PASSKEY_LOGIN_PATH) {
+    if (path === PASSKEY_LOGIN_PATH && sentByOwnPage(env, request.headers) && await passkeyProofFailed(assertion, authResponse)) {
       await recordReputationOutcome(env, policyClientIp(request), null, false).catch(() => undefined);
     }
     if (mode !== "disabled" && signalError) {
@@ -660,11 +683,11 @@ export async function handleFingerprintRiskLogin(
   if (sessionToken && userId) {
     const visitorDigest = evaluatedRisk?.visitorDigest;
     await bindSessionNetwork({ env, sessionToken, userId, request, ...(visitorDigest ? { visitorDigest } : {}) }).catch(() => false);
-    const exemption = await evaluateAdaptiveMfaExemption(env, { userId, request,
+    const exemption = await loginRequiresSecondFactor(env, userId).catch(() => false) && await evaluateAdaptiveMfaExemption(env, { userId, request,
       trustedDeviceId: evaluatedRisk?.trustedDeviceId, riskAction: evaluatedRisk?.action,
       riskReasons: signalError ? [...(evaluatedRisk?.reasons ?? []), signalError] : evaluatedRisk?.reasons,
       networkTier: evaluatedRisk?.networkTier });
-    if (exemption.exempt) await recordAdaptiveMfaExemption(env, sessionToken, userId, exemption.reason);
+    if (exemption && exemption.exempt) await recordAdaptiveMfaExemption(env, sessionToken, userId, exemption);
   }
   return authResponse;
 }

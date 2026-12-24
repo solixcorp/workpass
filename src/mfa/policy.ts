@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import { reportRequestFailure } from "../audit/request-context";
 import { loadAppAccessPolicy } from "../access/policies";
 import { workpassClientId } from "../auth/workpass";
-import { evaluateAdaptiveMfaExemption, type AdaptiveMfaContext } from "../security/pre-auth-network-gate";
+import { hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 
 export type MfaMethod = "totp" | "otp" | "hotp" | "duo";
 export type MfaRequirement = "off" | "admins" | "everyone";
@@ -38,17 +38,11 @@ export function passkeyAllowed(env: Env): boolean {
   return on(env.LOGIN_ALLOW_PASSKEY);
 }
 
-function isAdminRole(role: unknown): boolean {
-  return typeof role === "string" && role.split(",").includes("admin");
-}
-
-export const isAdministrator = (user: { role?: unknown }): boolean => isAdminRole(user.role);
-
-/** Must this account use a second factor under the current policy? */
+/** Must this account use a second factor under the current policy? Delegated administrators are administrators here. */
 export function userMustUseMfa(env: Env, user: { role?: unknown }): boolean {
   const { require } = mfaPolicy(env);
   if (require === "everyone") return true;
-  return require === "admins" && isAdminRole(user.role);
+  return require === "admins" && hasPrivilegedMfaRole(user.role);
 }
 
 export async function userMustUseMfaById(env: Env, userId: string): Promise<boolean> {
@@ -159,15 +153,23 @@ export function heldSecondFactors(usable: string[]): string[] {
  * administrator's default; otherwise the password alone would still open the
  * account.
  */
-export async function loginRequiresSecondFactor(env: Env, userId: string, context?: Partial<AdaptiveMfaContext>): Promise<boolean> {
+export async function loginRequiresSecondFactor(env: Env, userId: string): Promise<boolean> {
   const row = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1')
     .bind(userId).first<{ role: string | null }>().catch(() => null);
   if (!row) return false;
   const { usableSecondFactors } = await import("../security/step-up");
   const usable = await usableSecondFactors(env, userId);
   if (usable.length === 0) return false;
-  const required = heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, row);
-  if (!required || !context?.request) return required;
-  const exemption = await evaluateAdaptiveMfaExemption(env, { ...context, userId, request: context.request });
-  return !exemption.exempt;
+  return heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, row);
+}
+
+/** Why a second factor is owed: an administrator requires it, or the person turned it on. It words the screen and decides nothing. */
+export type OwedFactorReason = "mfa_required" | "mfa_enrolled";
+
+/** An administrator always owes one, whatever the setting says. What cannot be read claims no requirement. */
+export async function owedFactorReason(env: Env, userId: string): Promise<OwedFactorReason> {
+  try {
+    const user = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1').bind(userId).first<{ role: string | null }>();
+    return user && (hasPrivilegedMfaRole(user.role) || await workpassMfaRequired(env, user)) ? "mfa_required" : "mfa_enrolled";
+  } catch { return "mfa_enrolled"; }
 }
