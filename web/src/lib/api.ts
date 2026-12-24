@@ -34,6 +34,20 @@ function retryAfterOf(headers: Headers): number | null {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds), 3600) : null
 }
 
+/** The server's words when it ends a session itself (src/security/session-geo-binding.ts). Any address can answer so. */
+const SESSION_MOVED = 'Session was terminated because the network or location changed'
+let whenMoved: () => void = () => undefined
+
+/** What to do about it. The router sets this: it knows the page and the way to the sign-in. */
+export function onSessionMoved(run: () => void): void {
+  whenMoved = run
+}
+
+/** Every refused answer passes here, also of requests that do not use `apiFetch`. The server says it only once. */
+export function noticeRefusal(status: number, body: unknown): void {
+  if (status === 401 && (body as { error?: unknown } | null)?.error === SESSION_MOVED) whenMoved()
+}
+
 function errorMessage(body: unknown, status: number): string {
   if (body && typeof body === 'object') {
     const { error, message, errorSummary } = body as {
@@ -76,6 +90,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     }
   }
   if (!response.ok) {
+    noticeRefusal(response.status, body)
     throw new ApiError(response.status, errorMessage(body, response.status), body, response.headers)
   }
   return body as T

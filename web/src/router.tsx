@@ -7,6 +7,7 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { AppShell } from '@/components/app-shell'
+import { onSessionMoved } from '@/lib/api'
 import { signInRefused, type LoginRedirectError } from '@/lib/federation'
 import { enrollmentQuery } from '@/lib/mfa'
 import { GroupsPage } from '@/features/admin/groups-page'
@@ -39,6 +40,7 @@ import { UsersPage } from '@/features/admin/users-page'
 import { ActivationPage } from '@/features/auth/activation-page'
 import { LoggedOutPage, LogoutConfirmPage } from '@/features/auth/logout-pages'
 import { ErrorPage } from '@/features/auth/error-page'
+import { NotFoundInConsole, NotFoundPage } from '@/features/auth/not-found-page'
 import { errorKind, type ErrorKind } from '@/lib/error-kind'
 import { LoginPage } from '@/features/auth/login-page'
 import { VerifyDevicePage } from '@/features/auth/verify-device-page'
@@ -273,6 +275,7 @@ const adminRoute = createRoute({
     if (location.pathname.startsWith('/admin/') && !canViewAdminNavPath(context.session, location.pathname)) throw redirect({ to: '/admin' })
   },
   component: Outlet,
+  notFoundComponent: NotFoundInConsole,
 })
 
 const adminIndexRoute = createRoute({
@@ -455,6 +458,17 @@ export const router = createRouter({
   defaultPendingMs: 120,
   defaultPendingMinMs: 700,
   defaultPendingComponent: LoadingScreen,
+  defaultNotFoundComponent: NotFoundPage,
+})
+
+// The server ended the session because the network or the place changed: the sign-in says so. On a public
+// page only the reason is kept, for whenever the person signs in next.
+onSessionMoved(() => {
+  signInRefused('moved')
+  if (router.state.matches.some((match) => match.routeId === authenticatedRoute.id)) {
+    const { pathname, search, hash } = window.location
+    void startWorkpassLogin(`${pathname}${search}${hash}`)
+  }
 })
 
 declare module '@tanstack/react-router' {

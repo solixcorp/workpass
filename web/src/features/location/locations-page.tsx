@@ -17,7 +17,8 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
-import { shareLocation } from '@/lib/location'
+import { loginConfigQuery } from '@/lib/fingerprint'
+import { CLOCK_WRONG, shareLocation } from '@/lib/location'
 import { useSelectAll } from '@/lib/selection'
 import { PlacesBulkBar } from './places-bulk-bar'
 import { PlaceDialog } from './places-dialog'
@@ -67,6 +68,7 @@ function describe(verdict: Verdict): { good: boolean; text: string } {
 export function LocationsPage() {
   const queryClient = useQueryClient()
   const query = useQuery({ queryKey: ['admin', 'location'], queryFn: () => apiFetch<LocationView>('/api/admin/location') })
+  const { data: loginConfig } = useQuery(loginConfigQuery)
   const [editing, setEditing] = useState<Place | 'new' | null>(null)
   const [removing, setRemoving] = useState<Place | null>(null)
   const places = query.data?.places
@@ -91,10 +93,10 @@ export function LocationsPage() {
     onError: () => toast.error('지우지 못했어요.'),
   })
   const check = useMutation({
-    mutationFn: shareLocation,
+    mutationFn: () => shareLocation(loginConfig?.fingerprint ?? null),
     onSuccess: async (outcome) => {
       if (outcome === 'ok') toast.success('이 브라우저의 위치가 허용된 장소 안이에요.')
-      else toast.error({ outside: '이 브라우저가 허용된 장소 안이라는 걸 확인하지 못했어요.', inaccurate: '위치가 충분히 정확하지 않아요.', blocked: '브라우저가 위치 공유를 허용하지 않았어요.', rate_limited: '시도가 너무 많아요.', unavailable: '위치를 확인하지 못했어요. 정책이 브라우저 위치를 쓰도록 켜져 있는지 확인하세요.' }[outcome])
+      else toast.error({ outside: '이 브라우저가 허용된 장소 안이라는 걸 확인하지 못했어요.', inaccurate: '위치가 충분히 정확하지 않아요.', blocked: '브라우저가 위치 공유를 허용하지 않았어요.', rate_limited: '시도가 너무 많아요.', unavailable: '위치를 확인하지 못했어요. 정책이 브라우저 위치를 쓰도록 켜져 있는지 확인하세요.', clock: CLOCK_WRONG }[outcome])
       await refresh()
     },
   })

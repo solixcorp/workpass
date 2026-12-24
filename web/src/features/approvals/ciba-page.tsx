@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, apiFetch } from '@/lib/api'
-import { ScopeList } from './approval-card'
+import { ScopeList } from './scope-list'
 
 type Request = { id: string; clientName: string; scopes: string[]; bindingMessage: string | null; expiresAt: number }
 

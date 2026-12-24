@@ -4,7 +4,8 @@ import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
 import { generatePKCEPair, jwtVerify } from "./oidc-crypto";
 
-test("OIDC sign-out sends a signed logout token to an approved RP", async () => {
+// The SAML single logout ends the session too, so it owes the OIDC apps and the audit log the same.
+test.each(["/api/auth/sign-out", "/api/saml/slo/idp"])("%s sends a signed logout token to an approved RP and names the person", async (signOut) => {
   const { db, sqlite } = createTestD1();
   const base = "http://127.0.0.1:8787";
   const uri = "https://rp.example.test/logout";
@@ -62,7 +63,12 @@ test("OIDC sign-out sends a signed logout token to an approved RP", async () => 
       logoutToken = new URLSearchParams(String(init?.body)).get("logout_token") ?? "";
       return new Response(null, { status: 204 });
     }) as typeof fetch;
-    expect((await call("/api/auth/sign-out", { method: "POST", body: {} })).status).toBe(200);
+    const token = cookies.get("better-auth.session_token");
+    expect(token).toBeTruthy();
+    const ended = await call(signOut, { method: "POST", body: {} });
+    expect(ended.status).toBe(200);
+    if (signOut === "/api/saml/slo/idp") expect(await ended.json()).toEqual({ targets: [] });
+    expect(ended.headers.getSetCookie().some((line) => /^better-auth\.session_token=;.*Max-Age=0/i.test(line))).toBe(true);
   } finally { globalThis.fetch = originalFetch; }
   expect(logoutToken).not.toBe("");
   const claims = await jwtVerify(logoutToken, jwks.keys) as (Record<string, unknown> | null);
@@ -72,5 +78,10 @@ test("OIDC sign-out sends a signed logout token to an approved RP", async () => 
   expect(claims?.events).toEqual({ "http://schemas.openid.net/event/backchannel-logout": {} });
   expect(claims?.nonce).toBeUndefined();
   expect(Number(claims?.exp)).toBeGreaterThan(Math.floor(Date.now() / 1000));
+  const admin = sqlite.query('SELECT id FROM "user" WHERE username = ?').get("logoutadmin") as { id: string };
+  expect(sqlite.query("SELECT actor_user_id, outcome FROM audit_events WHERE event_type = 'authentication.session.sign_out'").all())
+    .toEqual([{ actor_user_id: admin.id, outcome: "success" }]);
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM session WHERE userId = ?").get(admin.id)).toEqual({ n: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM audit_events WHERE event_type = 'system.request.failed'").get()).toEqual({ n: 0 });
   sqlite.close();
 });

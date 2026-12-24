@@ -23,7 +23,7 @@ import { PickItem } from '@/components/pick'
 import { ApiError, apiFetch } from '@/lib/api'
 import { opaqueConfirmPassword } from '@/lib/opaque'
 import { formatDateTime } from '@/lib/format'
-import { devicePick, isActiveDevice, trustedDevicesQuery } from './lists'
+import { devicePick, isActiveDevice, trustedDevicesQuery, TRUST_NOTE } from './lists'
 
 /** Browsers the user chose to trust, with revocation (the server asks for the account password). */
 export function TrustedDevicesSection() {
@@ -42,6 +42,7 @@ export function TrustedDevicesSection() {
           </Button>
         ) : null}
       </div>
+      <p className="text-[13px] text-ink-2">{TRUST_NOTE}</p>
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>신뢰한 기기를 불러오지 못했어요.</AlertDescription>
@@ -52,7 +53,7 @@ export function TrustedDevicesSection() {
         <Empty>
           <EmptyHeader>
             <EmptyTitle>신뢰한 기기가 없어요</EmptyTitle>
-            <EmptyDescription>로그인할 때 이 기기를 신뢰하면 한동안 추가 인증을 건너뛰어요.</EmptyDescription>
+            <EmptyDescription>로그인할 때 이 브라우저를 신뢰하거나, 위의 로그인된 기기에서 ‘신뢰하기’를 누르면 여기에 나와요.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (

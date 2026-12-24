@@ -8,6 +8,7 @@ import { totp } from "../../web/src/features/auth/debug/accounts";
 import { debugOn } from "../../web/src/features/auth/debug/link";
 import { replaceMethod } from "../../web/src/features/auth/debug/replace";
 import { DebugServer, PASSWORD_PATH, screen, secondFactor, type Op } from "../../web/src/features/auth/debug/server";
+import { sealPosition } from "../../web/src/lib/location-envelope";
 import { stepUpUi } from "../../src/security/step-up-ui";
 import { saveLocationPolicy } from "../../src/security/location-policy";
 import { harness, hotp } from "../security/hardening-harness";
@@ -171,6 +172,25 @@ describe("its answers", () => {
         seen.add(outcome);
       }
     }
+  });
+
+  test("a position is encrypted for a challenge of the panel's own, and its answer comes with the second request", async () => {
+    const position = { timestamp: Date.now(), coords: { latitude: 0, longitude: 0, accuracy: 10 } };
+    const ask = "/api/location/challenge";
+    for (const outcome of ["ok", "outside", "unavailable"]) {
+      const server = new DebugServer();
+      server.set({ armed: { op: "location", outcome } });
+      const challenge = await server.answer(ask, {})!.json();
+      expect(Date.parse(challenge.expiresAt)).toBeGreaterThan(Date.now());
+      expect(await sealPosition({ position, fingerprintEventId: null, origin: "http://localhost", challenge, now: Date.now() })).toBeInstanceOf(Uint8Array);
+      expect(server.armed?.outcome).toBe(outcome);
+      expect((await server.answer(PATHS.location, {})!.json()).ok).toBe(outcome === "ok");
+      expect(server.armed).toBeNull();
+    }
+    const server = new DebugServer();
+    server.set({ armed: { op: "location", outcome: "limit" } });
+    expect(server.answer(ask, {})!.status).toBe(429);
+    expect(server.armed).toBeNull();
   });
 
   test("the end of a sign-in goes as chosen, once", async () => {

@@ -16,6 +16,15 @@ const LEADING = [
 export const AUTHORIZE_PATH = '/oauth2/v1/authorize'
 
 /**
+ * The authorization request a check (device, place) was asked for, to go on with it. Only an
+ * authorization endpoint of this site, WorkPass's own or one of the custom authorization servers':
+ * never an address that leaves it.
+ */
+export function resumableRequest(value: unknown): string | null {
+  return typeof value === 'string' && value.length <= 8192 && /^\/(?:api\/auth\/oauth2|oauth2\/[a-z0-9][a-z0-9-]*)\/authorize\?/.test(value) ? value : null
+}
+
+/**
  * The address of a sign-in request as an app would have sent it:
  * `/oauth2/v1/authorize?client_id=…&scope=openid%20profile…`. The signature
  * and expiry are left out; reloading this address makes the server start a

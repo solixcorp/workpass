@@ -36,6 +36,9 @@ export const PROVIDER: FederationProvider = { slug: 'debug', name: 'Microsoft', 
 const TRACE = 'WP-7K3Q-9FXM-2BTR'
 const WAIT = 20
 
+/** Any point of the curve will do: the generator. */
+const LOCATION_KEY = 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU'
+
 const LIST: ScreenKey[] = ['password', 'passkey', 'sms', 'email']
 const OP_OF: Record<string, Op> = {
   '/idp/idx/introspect': 'start',
@@ -46,6 +49,7 @@ const OP_OF: Record<string, Op> = {
   '/idp/idx/request-link': 'link',
   '/api/auth/passkey/generate-authenticate-options': 'passkey',
   '/api/auth/passkey/verify-authentication': 'passkey',
+  '/api/location/challenge': 'location',
   '/api/location/proof': 'location',
   '/api/auth/two-factor/send-otp': 'second-send',
   '/api/auth/two-factor/verify-totp': 'second',
@@ -195,6 +199,10 @@ export class DebugServer {
   private one(op: Op, path: string, body: Record<string, unknown>): Response {
     // The first of two requests: what was chosen happens later, in the browser's dialog or at the second one.
     const early = path.endsWith('options') && ['ok', 'cancel', 'refused', 'location'].includes(this.armed?.op === op ? this.armed.outcome : 'ok')
+    // The position is encrypted for real; nobody opens it. A failure happens here already, an answer at the second request.
+    if (path === '/api/location/challenge' && !['limit', 'error', 'offline'].includes(this.armed?.op === op ? this.armed.outcome : 'ok')) {
+      return json({ challengeId: 'ZGVidWctbG9jYXRpb24tMQ', publicKey: LOCATION_KEY, expiresAt: new Date(Date.now() + 60_000).toISOString() })
+    }
     if (early) return json({ challenge: 'ZGVidWc', rpId: 'localhost', allowCredentials: [], userVerification: 'preferred', timeout: 60_000 })
     if (op === 'identify' && typeof body.identifier === 'string') this.account = body.identifier
     const outcome = this.take(op)
