@@ -86,6 +86,12 @@ export function waitingFirst<T extends { status: string; createdAt: string }>(re
   return [...requests].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt))
 }
 
+/** Whether what was typed is in any of these, however it is capitalized; nothing typed matches all. */
+export function matchesText(term: string, ...values: Array<string | null | undefined>): boolean {
+  const wanted = term.trim().toLowerCase()
+  return !wanted || values.some((value) => value?.toLowerCase().includes(wanted))
+}
+
 export type AppFilters = { term: string; category: string; kind: string; state: string }
 
 /** The applications list after its search and choices; `all` leaves a choice open, `none` is "no category". */
@@ -93,13 +99,12 @@ export function filterApps<T extends { name: string; slug: string; binding: stri
   apps: readonly T[],
   { term, category, kind, state }: AppFilters,
 ): T[] {
-  const wanted = term.trim().toLowerCase()
   return apps.filter(
     (app) =>
       (category === 'all' || (category === 'none' ? !app.categoryGroup : app.categoryGroup === category)) &&
       (kind === 'all' || app.protocol === kind) &&
       (state === 'all' || app.enabled === (state === 'on')) &&
-      (!wanted || [app.name, app.slug, app.binding ?? ''].some((value) => value.toLowerCase().includes(wanted))),
+      matchesText(term, app.name, app.slug, app.binding),
   )
 }
 

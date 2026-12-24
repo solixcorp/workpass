@@ -16,16 +16,17 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { apiFetch } from '@/lib/api'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatWhen } from '@/lib/format'
 import { describeCondition, type GroupRule, type ReconcileResult } from '@/lib/group-rules'
 import { GroupRuleDialog } from './group-rule-dialog'
+import { OpenRow, RowMenu } from './list-parts'
 import { directoryGroupsQuery, groupRulesKey, serverText } from './people-data'
 
 /** What a run did, in memberships: one person can enter several groups. */
@@ -142,13 +143,15 @@ export function GroupRulesSection({ createOpen, onCreateOpenChange }: { createOp
               <TableHead>사용</TableHead>
               <TableHead>규칙</TableHead>
               <TableHead>넣을 그룹</TableHead>
-              <TableHead>마지막 적용</TableHead>
-              <TableHead className="w-24" />
+              <TableHead className="max-md:hidden">마지막 적용</TableHead>
+              <TableHead className="w-px">
+                <span className="sr-only">더 보기</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {list.map((entry) => (
-              <TableRow key={entry.id}>
+              <OpenRow key={entry.id} pickable={false} id={entry.id} label={entry.name} onOpen={() => groups.data && setEditing(entry)}>
                 <TableCell className="w-14">
                   <Switch
                     checked={entry.enabled}
@@ -157,9 +160,11 @@ export function GroupRulesSection({ createOpen, onCreateOpenChange }: { createOp
                     onCheckedChange={(next) => ask({ kind: next ? 'on' : 'off', rule: entry })}
                   />
                 </TableCell>
-                <TableCell className="min-w-64 whitespace-normal">
-                  <div className="flex flex-col gap-0.5">
-                    <span className="font-medium text-ink">{entry.name}</span>
+                <TableCell className="min-w-44 whitespace-normal sm:min-w-64">
+                  <div className="flex flex-col items-start gap-0.5">
+                    <button type="button" disabled={!groups.data} className="text-left font-medium text-ink underline-offset-4 hover:underline" onClick={() => setEditing(entry)}>
+                      {entry.name}
+                    </button>
                     <span className="text-xs break-words text-ink-2">
                       {entry.conditions.map(describeCondition).join(entry.matchMode === 'all' ? ' 그리고 ' : ' 또는 ')}
                     </span>
@@ -177,30 +182,26 @@ export function GroupRulesSection({ createOpen, onCreateOpenChange }: { createOp
                     </span>
                   )}
                 </TableCell>
-                <TableCell className="text-ink-2 tabular-nums">{entry.lastEvaluatedAt ? formatDateTime(entry.lastEvaluatedAt) : '아직 없음'}</TableCell>
-                <TableCell>
-                  <div className="flex items-center justify-end gap-1">
-                    <Button variant="ghost" size="icon-sm" aria-label={`${entry.name} 수정`} disabled={!groups.data} onClick={() => setEditing(entry)}>
-                      <PencilIcon />
-                    </Button>
-                    {entry.enabled ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          {/* aria-disabled rather than disabled, so the reason can be reached by pointer and keyboard. */}
-                          <Button variant="destructive-ghost" size="icon-sm" className="cursor-not-allowed opacity-50" aria-disabled="true" aria-label={`${entry.name} 삭제. 먼저 꺼야 삭제할 수 있어요.`}>
-                            <Trash2Icon />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>먼저 꺼야 삭제할 수 있어요.</TooltipContent>
-                      </Tooltip>
-                    ) : (
-                      <Button variant="destructive-ghost" size="icon-sm" aria-label={`${entry.name} 삭제`} onClick={() => ask({ kind: 'delete', rule: entry })}>
-                        <Trash2Icon />
-                      </Button>
-                    )}
-                  </div>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums max-md:hidden" title={entry.lastEvaluatedAt ? formatDateTime(entry.lastEvaluatedAt) : undefined}>
+                  {entry.lastEvaluatedAt ? formatWhen(entry.lastEvaluatedAt) : '아직 없음'}
                 </TableCell>
-              </TableRow>
+                <TableCell className="w-px text-right">
+                  <RowMenu label={entry.name}>
+                    <DropdownMenuItem disabled={!groups.data} onSelect={() => setEditing(entry)}>
+                      <PencilIcon />
+                      수정
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" disabled={entry.enabled} onSelect={() => ask({ kind: 'delete', rule: entry })}>
+                      <Trash2Icon />
+                      <span className="flex flex-col">
+                        삭제
+                        {entry.enabled ? <span className="text-xs">먼저 꺼야 삭제할 수 있어요.</span> : null}
+                      </span>
+                    </DropdownMenuItem>
+                  </RowMenu>
+                </TableCell>
+              </OpenRow>
             ))}
           </TableBody>
         </Table>

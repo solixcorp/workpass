@@ -34,8 +34,7 @@ import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { UserActions } from './user-actions'
 import { UsersBulkBar } from './users-bulk-bar'
 import { PickAllHead, usePrunePicks } from '@/components/pick'
-import { userSearchFields } from './list-logic'
-import { Day, OpenRow, SearchField } from './list-parts'
+import { Day, findUsers, OpenRow, SearchField } from './list-parts'
 import { UserAppsDialog, type ActivityUser } from './user-apps-dialog'
 import { UserMfaDialog, type MfaUser } from './user-mfa-dialog'
 import {
@@ -47,7 +46,6 @@ import {
   type ActivationOutcome,
 } from './activation-link-dialog'
 import { apiFetch } from '@/lib/api'
-import { authClient } from '@/lib/auth-client'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
 import { clearPicks, useSelectAll } from '@/lib/selection'
@@ -107,25 +105,7 @@ function UserDirectory() {
 
   const { data, isPending, error } = useQuery({
     queryKey: ['admin', 'users', search, page],
-    queryFn: async () => {
-      const list = async (field?: 'email' | 'name') => {
-        const result = await authClient.admin.listUsers({
-          query: {
-            limit: PAGE_SIZE,
-            offset: page * PAGE_SIZE,
-            sortBy: 'createdAt',
-            sortDirection: 'desc',
-            ...(field ? { searchField: field, searchOperator: 'contains' as const, searchValue: search } : {}),
-          },
-        })
-        if (result.error) throw new Error(result.error.message ?? 'Failed to load users')
-        return result.data as { users: AdminUser[]; total: number }
-      }
-      if (!search) return list()
-      const [first, second] = userSearchFields(search)
-      const found = await list(first)
-      return found.total || !second ? found : list(second)
-    },
+    queryFn: () => findUsers<AdminUser>(search, PAGE_SIZE, page * PAGE_SIZE),
     placeholderData: keepPreviousData,
   })
 

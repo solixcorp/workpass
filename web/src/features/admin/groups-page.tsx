@@ -1,6 +1,6 @@
 import { ConfirmAction } from '@/components/confirm-dialog'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon, TagsIcon, Trash2Icon, UserMinusIcon } from 'lucide-react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { PlusIcon, TagsIcon, Trash2Icon, UserMinusIcon, UsersIcon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
@@ -27,7 +27,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
@@ -35,17 +36,17 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
-import { authClient } from '@/lib/auth-client'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
-import { PickCheckbox, usePickRow, usePrunePicks } from '@/components/pick'
+import { PickAllHead, PickCheckbox, usePickRow, usePrunePicks } from '@/components/pick'
 import { clearPicks, enterScope, getPicked, setPicked, unpick, usePicked, useSelectAll } from '@/lib/selection'
 import { GroupsBulkBar, MembersBulkBar, type BulkMember } from './groups-bulk-bar'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { GroupRulesSection } from './group-rules-section'
 import { directoryGroupsQuery, groupDetailQuery, MEMBER_LIMIT, serverText, usePeople, useUrlValue, type Group } from './people-data'
-import { ListPickHead, ListRow } from './pickable'
+import { matchesText } from './list-logic'
+import { Day, findUsers, OpenRow, RowMenu, SearchField } from './list-parts'
 
 type DirectoryUser = { id: string; name: string; email: string }
 
@@ -53,6 +54,8 @@ const groupsKey = directoryGroupsQuery.queryKey
 
 /** Rows of the member dialog shown at first; more come with a button, since every name is a request. */
 const MEMBERS_SHOWN = 50
+/** People offered to add at once; typing narrows them down. */
+const CANDIDATES_SHOWN = 8
 
 /**
  * Groups. The full administrator manages them and the rules that fill them; every other role reads the
@@ -99,14 +102,14 @@ export function GroupsPage() {
             <TabsTrigger value="rules">자동 배정 규칙</TabsTrigger>
           </TabsList>
           <TabsContent value="groups">
-            <GroupList canEdit={canEdit} />
+            <GroupList canEdit={canEdit} onCreate={() => setCreateOpen(true)} />
           </TabsContent>
           <TabsContent value="rules">
             <GroupRulesSection createOpen={createRuleOpen} onCreateOpenChange={setCreateRuleOpen} />
           </TabsContent>
         </Tabs>
       ) : (
-        <GroupList canEdit={canEdit} />
+        <GroupList canEdit={canEdit} onCreate={() => setCreateOpen(true)} />
       )}
 
       {canEdit ? <CreateGroupDialog open={createOpen} onOpenChange={setCreateOpen} /> : null}
@@ -114,7 +117,7 @@ export function GroupsPage() {
   )
 }
 
-function GroupList({ canEdit }: { canEdit: boolean }) {
+function GroupList({ canEdit, onCreate }: { canEdit: boolean; onCreate: () => void }) {
   const queryClient = useQueryClient()
   const [openId, setOpenId] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<Group | null>(null)
@@ -134,8 +137,10 @@ function GroupList({ canEdit }: { canEdit: boolean }) {
     },
   })
 
+  const [term = '', setTerm] = useUrlValue('q')
   const groups = useMemo(() => data?.groups ?? [], [data])
-  const ids = useMemo(() => groups.map((group) => group.id), [groups])
+  const shown = useMemo(() => groups.filter((group) => matchesText(term, group.name, group.description)), [groups, term])
+  const ids = useMemo(() => shown.map((group) => group.id), [shown])
   useSelectAll(() => (canEdit ? ids : []))
   // While a group's member dialog is open its members are what is picked; closing it lets them go here.
   usePrunePicks(data && openId === null ? ids : undefined)
@@ -164,55 +169,82 @@ function GroupList({ canEdit }: { canEdit: boolean }) {
             <EmptyTitle>그룹이 없어요</EmptyTitle>
             <EmptyDescription>{canEdit ? '그룹을 만들면 앱 접근 정책에서 사용할 수 있어요.' : '최고 관리자가 그룹을 만들면 여기에 보여요.'}</EmptyDescription>
           </EmptyHeader>
+          {canEdit ? (
+            <EmptyContent>
+              <Button variant="outline" onClick={onCreate}>
+                <PlusIcon data-icon="inline-start" />그룹 추가
+              </Button>
+            </EmptyContent>
+          ) : null}
         </Empty>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <ListPickHead pickable={canEdit} ids={ids} label="그룹 모두 선택" />
-              <TableHead>이름</TableHead>
-              <TableHead>설명</TableHead>
-              <TableHead>만든 날짜</TableHead>
-              <TableHead className={canEdit ? 'w-32 sticky right-0 bg-background' : 'w-20 sticky right-0 bg-background'} />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {groups.map((group) => (
-              <ListRow key={group.id} pickable={canEdit} id={group.id} label={group.name}>
-                <TableCell className="font-medium">{group.name}</TableCell>
-                <TableCell className="max-w-xs truncate text-ink-2">{group.description || '—'}</TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(group.createdAt)}</TableCell>
-                <TableCell className="whitespace-nowrap sticky right-0 bg-background">
-                  <div className="flex items-center justify-end gap-1">
-                    <Button variant="outline" size="sm" aria-label={`${group.name} 멤버`} onClick={() => openMembers(group.id)}>
-                      멤버
-                    </Button>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SearchField label="이름이나 설명으로 검색" value={term} onSearch={(text) => setTerm(text || undefined)} />
+            <span className="text-[13px] text-ink-2 tabular-nums" aria-live="polite">
+              {term ? `${groups.length}개 중 ${shown.length}개` : `${groups.length}개`}
+            </span>
+          </div>
+          {shown.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>찾는 그룹이 없어요</EmptyTitle>
+                <EmptyDescription>검색어를 바꿔 보세요.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  {canEdit ? <PickAllHead ids={ids} label="그룹 모두 선택" /> : null}
+                  <TableHead>이름</TableHead>
+                  <TableHead className="max-sm:hidden">설명</TableHead>
+                  <TableHead className="max-md:hidden">만든 날짜</TableHead>
+                  {canEdit ? (
+                    <TableHead className="w-px">
+                      <span className="sr-only">더 보기</span>
+                    </TableHead>
+                  ) : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {shown.map((group) => (
+                  <OpenRow key={group.id} pickable={canEdit} id={group.id} label={group.name} onOpen={() => openMembers(group.id)}>
+                    <TableCell className="max-sm:w-full max-sm:max-w-0">
+                      <button type="button" className="block max-w-full truncate font-medium text-ink underline-offset-4 hover:underline" onClick={() => openMembers(group.id)}>
+                        {group.name}
+                      </button>
+                      {group.description ? <span className="block truncate text-xs text-ink-2 sm:hidden">{group.description}</span> : null}
+                    </TableCell>
+                    <TableCell className="w-full max-w-0 truncate text-ink-2 max-sm:hidden">{group.description || '—'}</TableCell>
+                    <TableCell className="text-ink-2 max-md:hidden">
+                      <Day value={group.createdAt} />
+                    </TableCell>
                     {canEdit ? (
-                      <>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`${group.name} 속성`}
-                          onClick={() => setAttrTarget({ type: 'group', id: group.id, label: group.name })}
-                        >
-                          <TagsIcon />
-                        </Button>
-                        <Button
-                          variant="destructive-ghost"
-                          size="icon-sm"
-                          aria-label={`${group.name} 삭제`}
-                          onClick={() => setPendingDelete(group)}
-                        >
-                          <Trash2Icon />
-                        </Button>
-                      </>
+                      <TableCell className="w-px text-right">
+                        <RowMenu label={group.name}>
+                          <DropdownMenuItem onSelect={() => openMembers(group.id)}>
+                            <UsersIcon />
+                            멤버 관리
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setAttrTarget({ type: 'group', id: group.id, label: group.name })}>
+                            <TagsIcon />
+                            속성
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem variant="destructive" onSelect={() => setPendingDelete(group)}>
+                            <Trash2Icon />
+                            삭제
+                          </DropdownMenuItem>
+                        </RowMenu>
+                      </TableCell>
                     ) : null}
-                  </div>
-                </TableCell>
-              </ListRow>
-            ))}
-          </TableBody>
-        </Table>
+                  </OpenRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </div>
       )}
 
       {openId ? <MembersDialog key={openId} groupId={openId} canEdit={canEdit} onClose={() => setOpenId(null)} /> : null}
@@ -243,7 +275,7 @@ function GroupList({ canEdit }: { canEdit: boolean }) {
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
-          <GroupsBulkBar groups={groups} />
+          <GroupsBulkBar groups={shown} />
         </>
       ) : null}
     </>
@@ -323,7 +355,6 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
   const { can } = useAdminAccess()
   // An app administrator may read who belongs by id only: no names, so no list of people either.
   const canSeePeople = can('GET', '/api/admin/users/id/detail')
-  const [term, setTerm] = useState('')
   const [search, setSearch] = useState('')
   const [limit, setLimit] = useState(MEMBERS_SHOWN)
 
@@ -335,18 +366,8 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
   const users = useQuery({
     queryKey: ['admin', 'group-users', search],
     enabled: canEdit,
-    queryFn: async () => {
-      const result = await authClient.admin.listUsers({
-        query: {
-          limit: 100,
-          sortBy: 'createdAt',
-          sortDirection: 'desc',
-          ...(search ? { searchField: 'email' as const, searchOperator: 'contains' as const, searchValue: search } : {}),
-        },
-      })
-      if (result.error) throw new Error('users')
-      return (result.data as { users: DirectoryUser[] }).users
-    },
+    queryFn: async () => (await findUsers<DirectoryUser>(search, 100)).users,
+    placeholderData: keepPreviousData,
   })
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'group', groupId] })
@@ -483,16 +504,7 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
             {canEdit ? (
               <div className="flex flex-col gap-2">
                 <h3 className="text-sm font-semibold text-ink">멤버 추가</h3>
-                <form
-                  className="flex gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    setSearch(term.trim())
-                  }}
-                >
-                  <Input aria-label="이메일 검색" placeholder="이메일로 검색" value={term} onChange={(event) => setTerm(event.target.value)} />
-                  <Button type="submit" variant="outline">검색</Button>
-                </form>
+                <SearchField label="추가할 사람을 이름이나 이메일로 검색" value={search} onSearch={setSearch} className="sm:max-w-none" />
                 {users.error ? (
                   <Alert variant="destructive">
                     <AlertDescription>추가할 사용자를 불러오지 못했어요.</AlertDescription>
@@ -500,10 +512,10 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
                 ) : users.isPending ? (
                   <Skeleton className="h-14 rounded-lg" />
                 ) : candidates.length === 0 ? (
-                  <p className="text-sm text-ink-2">추가할 수 있는 사용자가 없어요.</p>
+                  <p className="text-sm text-ink-2">{search ? '찾는 사람이 없거나 이미 멤버예요.' : '추가할 수 있는 사용자가 없어요.'}</p>
                 ) : (
                   <ItemGroup className="gap-2">
-                    {candidates.map((user) => (
+                    {candidates.slice(0, CANDIDATES_SHOWN).map((user) => (
                       <Item key={user.id} variant="outline" size="sm" role="listitem">
                         <ItemContent>
                           <ItemTitle>{user.name}</ItemTitle>
@@ -518,6 +530,7 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
                     ))}
                   </ItemGroup>
                 )}
+                {candidates.length > CANDIDATES_SHOWN ? <p className="text-[13px] text-ink-2">더 있어요. 이름이나 이메일을 입력해 좁혀 보세요.</p> : null}
               </div>
             ) : null}
           </div>
