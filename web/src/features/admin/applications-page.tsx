@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { CopyIcon, PencilIcon, PlusIcon, PowerIcon, PowerOffIcon, SlidersHorizontalIcon, Trash2Icon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ComponentProps, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
@@ -27,7 +27,7 @@ import { useSelectAll } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { PickAllHead, usePrunePicks } from '@/components/pick'
 import { ApplicationsBulkBar } from './applications-bulk-bar'
-import { AppPolicyDialog, type PolicyApp } from './app-policy-dialog'
+import { AppPolicyDialog } from './app-policy-dialog'
 import { ApplicationEditDialog } from './application-edit-dialog'
 import { TURN_OFF_FIRST } from './integration/delete-button'
 import { filterApps, TURN_OFF_EFFECT } from './list-logic'
@@ -62,7 +62,7 @@ export function ApplicationsPage() {
   const policies = can('PUT', '/api/admin/app-access-policies')
   const [pendingDelete, setPendingDelete] = useState<AdminApplication | null>(null)
   const [pendingOff, setPendingOff] = useState<AdminApplication | null>(null)
-  const [policyApp, setPolicyApp] = useState<PolicyApp | null>(null)
+  const [policyApp, setPolicyApp] = useState<ComponentProps<typeof AppPolicyDialog>['app']>(null)
   const [editing, setEditing] = useState<AdminApplication | null>(null)
   // The search and the choices stay in the address, so coming back from an app finds the list as it was.
   const [term = '', setTerm] = useUrlValue('q')
@@ -259,7 +259,7 @@ export function ApplicationsPage() {
                         {policies ? (
                           <DropdownMenuItem onSelect={() => setPolicyApp(app)}>
                             <SlidersHorizontalIcon />
-                            접근 정책
+                            로그인 조건
                           </DropdownMenuItem>
                         ) : null}
                         <DropdownMenuItem
@@ -324,7 +324,7 @@ export function ApplicationsPage() {
   )
 }
 
-function Choice({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string | undefined) => void; children: React.ReactNode }) {
+function Choice({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string | undefined) => void; children: ReactNode }) {
   return (
     <Select value={value} onValueChange={(next) => onChange(next === 'all' ? undefined : next)}>
       <SelectTrigger aria-label={label} className="w-full sm:w-40">
