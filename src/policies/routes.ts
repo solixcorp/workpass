@@ -121,11 +121,14 @@ policyRoutes.delete("/policies/:id", async (context) => {
     if ((bound?.count ?? 0) > 0) {
       return { response: Response.json({ error: "The policy is still bound; unbind it first" }, { status: 409 }), actorUserId: admin.userId };
     }
+    // The name goes with the row, so the event keeps it.
+    const policy = await context.env.DB.prepare("SELECT name FROM policies WHERE id = ?").bind(id).first<{ name: string }>();
     const removed = await context.env.DB.prepare("DELETE FROM policies WHERE id = ?").bind(id).run();
     return {
       response: removed.meta.changes > 0 ? Response.json({ deleted: true }) : Response.json({ error: "Policy not found" }, { status: 404 }),
       actorUserId: admin.userId,
       targetUserId: id,
+      ...(policy ? { eventContext: { targetName: policy.name } } : {}),
     };
   });
 });
@@ -225,10 +228,12 @@ policyRoutes.post("/policy-bindings", async (context) => {
   const negate = value.negate === true;
   const failureResult = value.failureResult === "pass" ? "pass" : "fail";
   const enabled = value.enabled === undefined ? true : value.enabled === true;
+  let policyName: string | null = null;
   if (policyId) {
     const policy = await context.env.DB.prepare("SELECT id, name FROM policies WHERE id = ?").bind(policyId)
       .first<{ id: string; name: string }>();
     if (!policy) return context.json({ error: "Unknown policy" }, 404);
+    policyName = policy.name;
   }
   return auditStandaloneOperation(context.env, "policy.bind", "/api/admin/policy-bindings", async () => {
     const id = crypto.randomUUID();
@@ -243,6 +248,7 @@ policyRoutes.post("/policy-bindings", async (context) => {
       response: Response.json({ binding: { id, target, targetRef, policyId, bindUserId, bindGroupId, order: orderIndex, mode, negate, failureResult, enabled } }, { status: 201 }),
       actorUserId: admin.userId,
       targetUserId: targetRef,
+      ...(policyName ? { eventContext: { targetName: policyName } } : {}),
     };
   });
 });
@@ -288,11 +294,14 @@ policyRoutes.delete("/policy-bindings/:id", async (context) => {
   if (admin instanceof Response) return admin;
   const id = context.req.param("id");
   return auditStandaloneOperation(context.env, "policy.unbind", context.req.path, async () => {
+    const bound = await context.env.DB.prepare("SELECT p.name FROM policy_bindings b JOIN policies p ON p.id = b.policy_id WHERE b.id = ?")
+      .bind(id).first<{ name: string }>();
     const removed = await context.env.DB.prepare("DELETE FROM policy_bindings WHERE id = ?").bind(id).run();
     return {
       response: removed.meta.changes === 1 ? Response.json({ deleted: true }) : Response.json({ error: "Binding not found" }, { status: 404 }),
       actorUserId: admin.userId,
       targetUserId: id,
+      ...(bound ? { eventContext: { targetName: bound.name } } : {}),
     };
   });
 });

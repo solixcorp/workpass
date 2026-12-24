@@ -73,6 +73,7 @@ applicationAdminRoutes.post("/applications", async (context) => {
       response: Response.json({ application }, { status: 201 }),
       actorUserId: actor.userId,
       targetUserId: application.slug,
+      eventContext: { targetName: application.name },
     };
   });
 });
@@ -106,6 +107,7 @@ applicationAdminRoutes.patch("/applications/:slug", async (context) => {
       response: Response.json({ application }),
       actorUserId: actor.userId,
       targetUserId: application.slug,
+      eventContext: { targetName: application.name },
     };
   });
 });
@@ -255,6 +257,8 @@ applicationAdminRoutes.delete("/applications/:slug", async (context) => {
         : Response.json({ error: "Application not found" }, { status: 404 }),
       actorUserId: actor.userId,
       targetUserId: slug,
+      // The name goes with the row, so the event keeps it.
+      eventContext: { targetName: existing.name },
     };
   });
 });

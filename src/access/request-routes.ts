@@ -144,11 +144,14 @@ accessRequestAdminRoutes.get("/access-requests", async (context) => {
   if (status !== undefined && !/^[a-z_]{1,20}$/.test(status)) {
     return context.json({ error: "Invalid status filter" }, 400);
   }
+  // Who asked, by name, in the same read; both are null once the account is gone.
   const rows = await context.env.DB.prepare(
-    `SELECT id, subject, user_id AS userId, justification, status, requested_expiry_seconds AS requestedExpirySeconds,
-            granted_expires_at AS grantedExpiresAt, pending_expires_at AS pendingExpiresAt,
-            decided_at AS decidedAt, decided_by AS decidedBy, decision_note AS decisionNote, created_at AS createdAt
-     FROM access_requests ${status ? "WHERE status = ?" : ""} ORDER BY created_at DESC LIMIT 500`,
+    `SELECT r.id, r.subject, r.user_id AS userId, r.justification, r.status, r.requested_expiry_seconds AS requestedExpirySeconds,
+            r.granted_expires_at AS grantedExpiresAt, r.pending_expires_at AS pendingExpiresAt,
+            r.decided_at AS decidedAt, r.decided_by AS decidedBy, r.decision_note AS decisionNote, r.created_at AS createdAt,
+            u.name AS userName, u.email AS userEmail
+     FROM access_requests r LEFT JOIN "user" u ON u.id = r.user_id
+     ${status ? "WHERE r.status = ?" : ""} ORDER BY r.created_at DESC LIMIT 500`,
   ).bind(...(status ? [status] : [])).all();
   return context.json({ requests: rows.results });
 });

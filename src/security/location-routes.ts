@@ -98,7 +98,7 @@ locationAdminRoutes.post("/location/places", async (context) => {
     await context.env.DB.prepare(
       "INSERT INTO location_places (id, name, latitude, longitude, radius_m, enabled, allowed_cidrs, allowed_asns, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).bind(id, place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), admin.userId, now, now).run();
-    return { response: Response.json({ place: { id, ...place } }, { status: 201 }), actorUserId: admin.userId, targetUserId: null };
+    return { response: Response.json({ place: { id, ...place } }, { status: 201 }), actorUserId: admin.userId, targetUserId: null, eventContext: { targetName: place.name } };
   });
 });
 
@@ -113,7 +113,7 @@ locationAdminRoutes.put("/location/places/:id", async (context) => {
       "UPDATE location_places SET name = ?, latitude = ?, longitude = ?, radius_m = ?, enabled = ?, allowed_cidrs = ?, allowed_asns = ?, updated_at = ? WHERE id = ?",
     ).bind(place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), new Date().toISOString(), id).run();
     const found = (result.meta?.changes ?? 0) > 0;
-    return { response: found ? Response.json({ place: { id, ...place } }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
+    return { response: found ? Response.json({ place: { id, ...place } }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null, ...(found ? { eventContext: { targetName: place.name } } : {}) };
   });
 });
 
@@ -122,6 +122,8 @@ locationAdminRoutes.delete("/location/places/:id", async (context) => {
   if (admin instanceof Response) return admin;
   const id = context.req.param("id");
   return auditStandaloneOperation(context.env, "location.place.delete", context.req.path, async () => {
+    // The name goes with the row, so the event keeps it.
+    const place = await context.env.DB.prepare("SELECT name FROM location_places WHERE id = ?").bind(id).first<{ name: string }>();
     const result = await context.env.DB.prepare("DELETE FROM location_places WHERE id = ?").bind(id).run();
     await context.env.DB.prepare("DELETE FROM location_proofs WHERE place_id = ?").bind(id).run().catch(() => null);
     for (const [table, key] of [["location_group_rules", "group_id"], ["location_app_rules", "subject"]] as const) {
@@ -133,7 +135,7 @@ locationAdminRoutes.delete("/location/places/:id", async (context) => {
       }
     }
     const found = (result.meta?.changes ?? 0) > 0;
-    return { response: found ? Response.json({ deleted: true }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
+    return { response: found ? Response.json({ deleted: true }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null, ...(place ? { eventContext: { targetName: place.name } } : {}) };
   });
 });
 

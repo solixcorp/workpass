@@ -27,7 +27,7 @@ test("display-name migration preserves organization identifiers, memberships, ac
   expect(renamed).toMatchObject({ id: org.id, name: "sigmoid-inc", displayName: "시그모이드 주식회사" });
   await ensureApplicationTables(env);
   expect(await getAccount(env, org.id)).toEqual(renamed);
-  expect((await listAccounts(env, 100, null)).accounts.find((row) => row.id === org.id)).toEqual(renamed);
+  expect((await listAccounts(env, 100, null)).accounts.find((row) => row.id === org.id)).toEqual({ ...renamed!, memberCount: 2 });
   expect((await listUserAccountMemberships(env, "member", "member-token")).memberships[0]).toMatchObject({
     active: true, role: "member", account: renamed,
   });

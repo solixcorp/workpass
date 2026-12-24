@@ -53,8 +53,14 @@ directoryRoutes.get("/directory-groups", async (context) => {
     id: string; name: string; description: string; createdBy: string; createdAt: string;
   }>();
   const rows = result.results.slice(0, limit);
+  // One grouped read for the whole page.
+  const counted = await context.env.DB.prepare(
+    `SELECT group_id AS id, COUNT(*) AS n FROM directory_group_members
+     WHERE group_id IN (SELECT value FROM json_each(?)) GROUP BY group_id`,
+  ).bind(JSON.stringify(rows.map((row) => row.id))).all<{ id: string; n: number }>();
+  const members = new Map(counted.results.map((row) => [row.id, row.n]));
   return context.json({
-    groups: rows,
+    groups: rows.map((row) => ({ ...row, memberCount: members.get(row.id) ?? 0 })),
     nextCursor: result.results.length > limit ? rows.at(-1)?.id ?? null : null,
   });
 });
@@ -86,6 +92,7 @@ directoryRoutes.post("/directory-groups", async (context) => {
         }, { status: 201 }),
         actorUserId: actor.userId,
         targetUserId: id,
+        eventContext: { targetName: name },
       };
     } catch (error) {
       // Only the unique NAME violation is a duplicate. A new NOT NULL or
@@ -127,6 +134,8 @@ directoryRoutes.delete("/directory-groups/:id", async (context) => {
   const id = context.req.param("id");
   if (!id || id.length > ID_LIMIT) return context.json({ error: "Group not found" }, 404);
   return auditStandaloneOperation(context.env, "directory.group.delete", context.req.path, async () => {
+    // The name goes with the row, so the event keeps it.
+    const group = await context.env.DB.prepare("SELECT name FROM directory_groups WHERE id = ?").bind(id).first<{ name: string }>();
     const removed = await context.env.DB.batch([
       ...["oauthAccessToken", "oauthRefreshToken", "oauthConsent"].map((table) => context.env.DB.prepare(
         `DELETE FROM "${table}" WHERE "userId" IN (SELECT user_id FROM directory_group_members WHERE group_id = ?)
@@ -141,7 +150,12 @@ directoryRoutes.delete("/directory-groups/:id", async (context) => {
     if (removed[5]!.meta.changes < 1) {
       return { response: Response.json({ error: "Group not found" }, { status: 404 }), actorUserId: actor.userId };
     }
-    return { response: Response.json({ deleted: true }), actorUserId: actor.userId, targetUserId: id };
+    return {
+      response: Response.json({ deleted: true }),
+      actorUserId: actor.userId,
+      targetUserId: id,
+      ...(group ? { eventContext: { targetName: group.name } } : {}),
+    };
   });
 });
 
@@ -157,7 +171,7 @@ directoryRoutes.post("/directory-groups/:id/members", async (context) => {
   if (typeof userId !== "string" || userId.length < 1 || userId.length > 256) {
     return badRequest(context, "userId is required");
   }
-  const group = await context.env.DB.prepare("SELECT id FROM directory_groups WHERE id = ?").bind(groupId).first();
+  const group = await context.env.DB.prepare("SELECT id, name FROM directory_groups WHERE id = ?").bind(groupId).first<{ id: string; name: string }>();
   if (!group) return context.json({ error: "Group not found" }, 404);
   const user = await context.env.DB.prepare('SELECT id FROM "user" WHERE id = ?').bind(userId).first();
   if (!user) return context.json({ error: "User not found" }, 404);
@@ -174,6 +188,8 @@ directoryRoutes.post("/directory-groups/:id/members", async (context) => {
       response: Response.json({ membership: { groupId, userId, grantedBy: actor.userId, grantedAt: now } }, { status: 201 }),
       actorUserId: actor.userId,
       targetUserId: userId,
+      // The group may be deleted later; who was put in it must stay readable.
+      eventContext: { targetName: group.name },
     };
   });
 });
@@ -187,6 +203,7 @@ directoryRoutes.delete("/directory-groups/:id/members/:userId", async (context) 
     return context.json({ error: "Group not found" }, 404);
   }
   return auditStandaloneOperation(context.env, "directory.member.remove", context.req.path, async () => {
+    const group = await context.env.DB.prepare("SELECT name FROM directory_groups WHERE id = ?").bind(groupId).first<{ name: string }>();
     const clients = await context.env.DB.prepare(
       "SELECT substr(subject, 6) AS clientId FROM app_policy_groups WHERE group_id = ? AND substr(subject, 1, 5) = 'oidc:'",
     ).bind(groupId).all<{ clientId: string }>();
@@ -202,6 +219,11 @@ directoryRoutes.delete("/directory-groups/:id/members/:userId", async (context) 
     if (removed.meta.changes !== 1) {
       return { response: Response.json({ error: "Membership not found" }, { status: 404 }), actorUserId: actor.userId };
     }
-    return { response: Response.json({ deleted: true }), actorUserId: actor.userId, targetUserId: userId };
+    return {
+      response: Response.json({ deleted: true }),
+      actorUserId: actor.userId,
+      targetUserId: userId,
+      ...(group ? { eventContext: { targetName: group.name } } : {}),
+    };
   });
 });

@@ -154,6 +154,7 @@ wsfedAdminRoutes.delete("/wsfed-relying-parties/:id", async (context) => {
         : Response.json({ error: "Relying party not found" }, { status: 404 }),
       actorUserId: actor.userId,
       targetUserId: id,
+      eventContext: { targetName: party.realm },
     };
   });
 });

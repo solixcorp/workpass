@@ -215,7 +215,7 @@ function parseNewUser(body: Record<string, unknown>): ParsedNewUser | null {
   return { email, name, username: userName || null };
 }
 
-function audit(context: Context<{ Bindings: Env }>, operation: string, path: string, body: () => Promise<{ response: Response; actorUserId?: string; targetUserId?: string }>): Promise<Response> {
+function audit(context: Context<{ Bindings: Env }>, operation: string, path: string, body: () => Promise<{ response: Response; actorUserId?: string; targetUserId?: string; eventContext?: Record<string, unknown> }>): Promise<Response> {
   return auditStandaloneOperation(context.env, operation, path, body);
 }
 
@@ -491,7 +491,7 @@ inboundScimRoutes.post(`${SCIM_PATH}/Groups`, async (c) => {
         ...ids.map((userId) => c.env.DB.prepare("INSERT INTO directory_group_members (group_id, user_id, granted_by, granted_at) VALUES (?, ?, 'scim', ?)").bind(id, userId, now)),
       ]);
     } catch (error) { if (error instanceof Error && error.message.includes("UNIQUE")) return { response: scimError("409", "Group already exists") }; throw error; }
-    return { response: Response.json(await groupResource(c.env, { id, name }), { status: 201 }), targetUserId: id };
+    return { response: Response.json(await groupResource(c.env, { id, name }), { status: 201 }), targetUserId: id, eventContext: { targetName: name } };
   });
 });
 inboundScimRoutes.patch(`${SCIM_PATH}/Groups/:id`, async (c) => {
@@ -528,7 +528,7 @@ inboundScimRoutes.delete(`${SCIM_PATH}/Groups/:id`, async (c) => {
   if (!group) return scimError("404", "Group not found");
   return audit(c, "scim.inbound.group.delete", c.req.path, async () => {
     await c.env.DB.batch([...withdrawGroupMembers(c.env, group.id), c.env.DB.prepare("DELETE FROM directory_group_members WHERE group_id = ?").bind(group.id), c.env.DB.prepare("DELETE FROM object_attributes WHERE object_type = 'group' AND object_id = ?").bind(group.id), c.env.DB.prepare("DELETE FROM directory_groups WHERE id = ?").bind(group.id)]);
-    return { response: new Response(null, { status: 204 }), targetUserId: group.id };
+    return { response: new Response(null, { status: 204 }), targetUserId: group.id, eventContext: { targetName: group.name } };
   });
 });
 inboundScimRoutes.get(`${SCIM_PATH}/Schemas`, (c) => c.json({ schemas: LIST_SCHEMAS, totalResults: 2, startIndex: 1, itemsPerPage: 2, Resources: [{ id: USER_SCHEMAS[0], name: "User", schemas: ["urn:ietf:params:scim:schemas:core:2.0:Schema"], attributes: [] }, { id: GROUP_SCHEMA, name: "Group", schemas: ["urn:ietf:params:scim:schemas:core:2.0:Schema"], attributes: [] }] }));

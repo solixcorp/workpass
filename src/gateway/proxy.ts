@@ -44,8 +44,8 @@ function serialize(app: App) {
   const { secret_encrypted: _, allowed_group_ids, require_mfa, enabled, ...rest } = app;
   return { ...rest, allowed_group_ids: JSON.parse(allowed_group_ids), require_mfa: require_mfa === 1, enabled: enabled === 1 };
 }
-async function audit(c: Ctx, actor: string, event: string, slug: string) {
-  await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: actor, target_user_id: null, event_type: event, outcome: 'success', request_path: new URL(c.req.url).pathname, event_context: { slug } });
+async function audit(c: Ctx, actor: string, event: string, slug: string, targetName?: string) {
+  await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: actor, target_user_id: null, event_type: event, outcome: 'success', request_path: new URL(c.req.url).pathname, event_context: { slug, ...(targetName ? { targetName } : {}) } });
 }
 async function find(c: Ctx, slug: string) { return c.env.DB.prepare('SELECT * FROM access_gateway_apps WHERE slug = ?').bind(slug).first<App>(); }
 export const accessGatewayAdminRoutes = new Hono<{ Bindings: Env }>();
@@ -99,7 +99,7 @@ accessGatewayAdminRoutes.delete('/access-gateway-apps/:slug', async c => {
   await ensureAccessGatewaySchema(c.env); const app = await find(c, c.req.param('slug')); if (!app) return c.json({ error: 'Not found' }, 404);
   const result = await c.env.DB.prepare('DELETE FROM access_gateway_apps WHERE slug=? AND enabled=0').bind(app.slug).run();
   if (!result.meta.changes) return c.json({ error: 'Disable app before deleting' }, 409);
-  await audit(c, admin.userId, 'gateway.app.delete', app.slug); return c.json({ deleted: true });
+  await audit(c, admin.userId, 'gateway.app.delete', app.slug, app.name); return c.json({ deleted: true });
 });
 async function evaluate(c: Ctx) {
   await ensureAccessGatewaySchema(c.env);

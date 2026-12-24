@@ -112,12 +112,19 @@ export async function listAccounts(
   env: Env,
   limit: number,
   cursor: string | null,
-): Promise<{ accounts: AccountRow[]; nextCursor: string | null }> {
+): Promise<{ accounts: Array<AccountRow & { memberCount: number }>; nextCursor: string | null }> {
   const result = await env.DB.prepare(
     `SELECT id, name, display_name AS displayName, description, kind, created_by AS createdBy, created_at AS createdAt
      FROM accounts WHERE (? IS NULL OR id > ?) ORDER BY id ASC LIMIT ?`,
   ).bind(cursor, cursor, limit + 1).all<AccountRow>();
-  const accounts = result.results.slice(0, limit);
+  const page = result.results.slice(0, limit);
+  // One grouped read for the whole page.
+  const counted = await env.DB.prepare(
+    `SELECT account_id AS id, COUNT(*) AS n FROM account_members
+     WHERE account_id IN (SELECT value FROM json_each(?)) GROUP BY account_id`,
+  ).bind(JSON.stringify(page.map((account) => account.id))).all<{ id: string; n: number }>();
+  const members = new Map(counted.results.map((row) => [row.id, row.n]));
+  const accounts = page.map((account) => ({ ...account, memberCount: members.get(account.id) ?? 0 }));
   return {
     accounts,
     nextCursor: result.results.length > limit ? accounts.at(-1)?.id ?? null : null,
