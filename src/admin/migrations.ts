@@ -7,6 +7,7 @@ import { ensureApplicationTables } from "../db/schema";
 import { ensureWorkPassApplication, ensureWorkPassClient } from "../auth/workpass";
 import { installOidcOffboardingGuards } from "../db/oidc-offboarding";
 import { insertAuditEvent } from "../audit/store";
+import { ensureLoginDetails } from "../users/login-history";
 
 export const migrationRoutes = new Hono<{ Bindings: Env }>();
 
@@ -31,6 +32,7 @@ migrationRoutes.post("/migrate", async (context) => {
     await migrations.runMigrations();
     await installOidcOffboardingGuards(context.env);
     await ensureApplicationTables(context.env);
+    await ensureLoginDetails(context.env);
     await ensureWorkPassClient(context.env);
     await ensureWorkPassApplication(context.env);
 

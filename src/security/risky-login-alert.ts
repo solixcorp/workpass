@@ -81,7 +81,7 @@ export function alertMessages(env: Env, account: string, reasons: readonly strin
     "",
     "본인이 아니라면 비밀번호가 노출됐을 수 있습니다.",
     ` - 비밀번호 변경과 2차 인증 확인: ${base}/security`,
-    ` - 최근 활동: ${base}/activity`,
+    ` - 최근 보안 활동: ${base}/activity`,
     "",
     "이 메일은 발신 전용입니다.",
   ].join("\n");

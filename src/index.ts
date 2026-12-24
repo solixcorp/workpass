@@ -62,6 +62,7 @@ import { applySettings } from "./settings/store";
 import { organizationLogoRoutes } from "./settings/routes";
 
 import { meRoutes } from "./users/me-routes";
+import { activityDetailRoutes } from "./users/activity-detail-routes";
 import { appSessionsRoutes } from "./users/app-sessions-routes";
 import { locationPublicRoutes } from "./security/location-routes";
 import { federationProtocolRoutes } from "./federation/protocol-routes";
@@ -214,6 +215,7 @@ app.route("/", devMockRoutes);
 app.route("/api/admin", accessRequestAdminRoutes);
 app.route("/", accessRequestUserRoutes);
 app.route("/", meRoutes);
+app.route("/", activityDetailRoutes);
 app.route("/", appSessionsRoutes);
 app.route("/", locationPublicRoutes);
 app.route("/", federationProtocolRoutes);

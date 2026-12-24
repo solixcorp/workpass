@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { edgeClientIp } from "../security/cidr";
+import { edgeClientIp, parseAsnNumber } from "../security/cidr";
 import { describeDevice } from "./device";
 import { notifySecurity } from "./notifications";
 
@@ -13,10 +13,27 @@ export async function hashSessionToken(token: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** The network a sign-in came through, beside its address. Additive, for the sign-in history and what a person confirmed. */
+export async function ensureLoginDetails(env: Env): Promise<void> {
+  const columns = await env.DB.prepare("PRAGMA table_info(login_history)").all<{ name: string }>();
+  for (const [name, type] of [["asn", "INTEGER"], ["as_organization", "TEXT"]] as const) {
+    if (!columns.results.some((column) => column.name === name)) await env.DB.prepare(`ALTER TABLE login_history ADD COLUMN ${name} ${type}`).run();
+  }
+  // "Yes, that was me": an entry of the person's own activity (a sign-in or an audit event) they looked at.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS confirmed_activity (
+      user_id TEXT NOT NULL,
+      activity_id TEXT NOT NULL,
+      confirmed_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, activity_id)
+    )`,
+  ).run();
+}
+
 /** Record a successful sign-in with where it came from. Never throws. */
 export async function recordLogin(env: Env, request: Located, userId: string, method: string, sessionToken?: string, visitorDigest: string | null = null): Promise<string | null> {
   try {
-    const cf = (request.cf ?? {}) as { country?: string; region?: string; city?: string };
+    const cf = (request.cf ?? {}) as { country?: string; region?: string; city?: string; asn?: unknown; asOrganization?: unknown };
     const id = crypto.randomUUID();
     try {
       const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
@@ -41,6 +58,9 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
       (request.headers.get("user-agent") ?? "").slice(0, 512) || null,
       cf.country ?? null, cf.region ?? null, cf.city ?? null, method, sessionToken ? await hashSessionToken(sessionToken) : null, visitorDigest,
     ).run();
+    // On its own: between a deployment and its migration the sign-in itself must still be kept.
+    await env.DB.prepare("UPDATE login_history SET asn = ?, as_organization = ? WHERE id = ?")
+      .bind(parseAsnNumber(cf.asn), typeof cf.asOrganization === "string" ? cf.asOrganization.slice(0, 120) || null : null, id).run().catch(() => undefined);
     return id;
   } catch {
     return null;

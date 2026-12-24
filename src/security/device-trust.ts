@@ -152,3 +152,20 @@ export async function latestObservations(env: Env, userId: string, digests: stri
   }
   return result;
 }
+
+/** How a device was judged when it did something: its last observation up to then, or null when it was not looked at. */
+export async function deviceTrustAt(env: Env, userId: string, digest: string | null, at: string): Promise<DeviceTrust | null> {
+  if (!digest) return null;
+  const row = await env.DB.prepare(
+    `SELECT visitor_digest, occurred_at, risk_action, risk_reasons, signals FROM auth_device_observations
+     WHERE user_id = ? AND visitor_digest = ? AND occurred_at <= ? ORDER BY occurred_at DESC LIMIT 1`,
+  // The judgement is written in the same request as the sign-in, before or after it.
+  ).bind(userId, digest, new Date(Date.parse(at) + 60_000).toISOString()).first<ObservationRow>();
+  if (!row) return null;
+  const reasons = parseJson<string[]>(row.risk_reasons, []);
+  return {
+    ...gradeDeviceTrust(row.risk_action, reasons, parseJson<Record<string, unknown> | null>(row.signals, null)),
+    observedAt: row.occurred_at,
+    reasons: deviceTrustReasons(reasons),
+  };
+}

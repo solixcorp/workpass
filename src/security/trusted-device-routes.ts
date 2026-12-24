@@ -8,7 +8,9 @@ import { requireAdministrator, requireSameOrigin } from "./authorization";
 import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
 import { showsDeviceRisk } from "./pre-auth-network-gate";
-import { latestObservations } from "./device-trust";
+import { deviceTrustReasons, latestObservations } from "./device-trust";
+import { networksOfAddresses, type NetworkOwner } from "../users/network-owner";
+import { WORKPASS_SLUG } from "../auth/workpass";
 import { ENROLL_GATE_TTL_MS, enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
 import {
   consumeFingerprintLookupBudget,
@@ -63,12 +65,16 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   const hashes = new Map(await Promise.all(sessions.map(async (item) => [item.token, await hashSessionToken(item.token)] as const)));
   const sessionHashes = [...hashes.values()];
   const history = await context.env.DB.prepare(
-    `SELECT ip, user_agent, city, region, country, session_token_hash, visitor_digest FROM login_history
+    `SELECT id, occurred_at, ip, user_agent, city, region, country, session_token_hash, visitor_digest, asn, as_organization FROM login_history
      WHERE user_id = ? AND (
        session_token_hash IN (SELECT value FROM json_each(?)) OR
        id IN (SELECT id FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100)
      ) ORDER BY occurred_at DESC`,
   ).bind(session.user.id, JSON.stringify(sessionHashes), session.user.id).all<{
+    id: string;
+    occurred_at: string;
+    asn: number | null;
+    as_organization: string | null;
     session_token_hash: string | null;
     visitor_digest: string | null;
     ip: string | null;
@@ -88,7 +94,16 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       digestBySession.set(row.session_token_hash, row.visitor_digest);
     }
   }
-  const observations = await latestObservations(context.env, session.user.id, [...digestBySession.values()]);
+  const [observations, networks, firstSeen, apps] = await Promise.all([
+    latestObservations(context.env, session.user.id, history.results.flatMap((row) => row.visitor_digest ?? [])),
+    networksOfAddresses(context.env, session.user.id, [...sessions.map((item) => item.ipAddress), ...history.results.map((row) => row.ip)]),
+    firstSignIns(context.env, session.user.id),
+    appsBySession(context.env, session.user.id),
+  ]);
+  const networkOf = (row: (typeof history.results)[number] | undefined, ip: string | null): NetworkOwner | null =>
+    row?.asn && row.as_organization ? { asn: row.asn, organization: row.as_organization } : (ip && networks.get(ip)) || (row?.asn ? { asn: row.asn, organization: null } : null);
+  const reasonsOf = (digest: string | null | undefined) =>
+    deviceTrustReasons((digest && observations.get(digest)?.reasons) || []).map(({ label, severity }) => ({ label, severity }));
   const trustedDigests = new Set<string>();
   if (digestBySession.size > 0) {
     const trusted = await context.env.DB.prepare(
@@ -109,15 +124,23 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
     const match = linked ?? (item.userAgent ? matches.find((row) => row.user_agent === item.userAgent) : undefined) ?? matches[0];
     // The token is the bearer credential itself; the page needs only an id
     // to tell sessions apart and to end one (DELETE /sessions/:id).
+    const ipAddress = linked?.ip || item.ipAddress || null;
+    const device = describeDevice(item.userAgent || match?.user_agent);
     return {
       id: item.id,
+      loginId: linked?.id ?? null,
+      os: device.os,
+      network: networkOf(linked, ipAddress),
+      riskReasons: reasonsOf(digest),
+      firstSeenAt: (digest ? firstSeen.byDigest.get(digest) : firstSeen.byAgent.get(item.userAgent ?? "")) ?? item.createdAt,
+      apps: apps.get(item.id) ?? [],
       createdAt: item.createdAt,
       updatedAt: item.updatedAt ?? null,
       expiresAt: item.expiresAt ?? null,
       current: item.token === session.session.token,
-      ipAddress: linked?.ip || item.ipAddress || null,
+      ipAddress,
       userAgent: item.userAgent || linked?.user_agent || null,
-      label: describeDevice(item.userAgent || match?.user_agent).label,
+      label: device.label,
       location: match ? { city: match.city, region: match.region, country: match.country } : null,
       trust: {
         ...(observed
@@ -127,8 +150,73 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
         canTrust: Boolean(digest) && !(digest && trustedDigests.has(digest)) && !showsDeviceRisk(observed?.reasons ?? []),
       },
     };
+  }), signedOut: signedOutDevices(history.results, new Set(sessionHashes)).map((row) => {
+    const observed = row.visitor_digest ? observations.get(row.visitor_digest) : undefined;
+    const device = describeDevice(row.user_agent);
+    return {
+      id: row.id,
+      loginId: row.id,
+      os: device.os,
+      label: device.label,
+      lastAt: row.occurred_at,
+      firstSeenAt: (row.visitor_digest ? firstSeen.byDigest.get(row.visitor_digest) : firstSeen.byAgent.get(row.user_agent ?? "")) ?? row.occurred_at,
+      ipAddress: row.ip,
+      location: { city: row.city, region: row.region, country: row.country },
+      network: networkOf(row, row.ip),
+      trust: { level: observed?.level ?? "unknown", score: observed?.score ?? 0 },
+      riskReasons: reasonsOf(row.visitor_digest),
+    };
   }) });
 });
+
+interface SignIn { id: string; occurred_at: string; ip: string | null; user_agent: string | null; city: string | null; region: string | null; country: string | null; session_token_hash: string | null; visitor_digest: string | null }
+
+/** Devices that signed in during the last 30 days and have no session any more: the newest sign-in of each. */
+function signedOutDevices<Row extends SignIn>(history: readonly Row[], active: ReadonlySet<string>): Row[] {
+  const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const keys = (row: Row) => [
+    `${describeDevice(row.user_agent).label}|${[row.city, row.country].filter(Boolean).join(",") || (row.ip ?? "")}`,
+    ...(row.visitor_digest ? [`digest:${row.visitor_digest}`] : []),
+  ];
+  const known = new Set(history.filter((row) => row.session_token_hash && active.has(row.session_token_hash)).flatMap(keys));
+  const gone: Row[] = [];
+  for (const row of history) {
+    // A sign-in from before sessions were linked says nothing about whether it still lasts.
+    if (!row.session_token_hash || row.occurred_at < since || keys(row).some((key) => known.has(key))) continue;
+    keys(row).forEach((key) => known.add(key));
+    gone.push(row);
+  }
+  return gone.slice(0, 20);
+}
+
+/** When each browser first signed in, as far back as the history goes. */
+async function firstSignIns(env: Env, userId: string) {
+  const rows = await env.DB.prepare(
+    "SELECT visitor_digest AS digest, user_agent AS agent, MIN(occurred_at) AS at FROM login_history WHERE user_id = ? GROUP BY visitor_digest, user_agent ORDER BY at",
+  ).bind(userId).all<{ digest: string | null; agent: string | null; at: string }>();
+  const byDigest = new Map<string, string>();
+  const byAgent = new Map<string, string>();
+  for (const row of rows.results) {
+    if (row.digest && !byDigest.has(row.digest)) byDigest.set(row.digest, row.at);
+    if (row.agent && !byAgent.has(row.agent)) byAgent.set(row.agent, row.at);
+  }
+  return { byDigest, byAgent };
+}
+
+/** The apps each session signed in to. This portal itself is not one of them. */
+async function appsBySession(env: Env, userId: string): Promise<Map<string, string[]>> {
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT t.sessionId AS session, COALESCE(a.name, c.name, t.clientId) AS name
+     FROM (SELECT clientId, sessionId FROM "oauthAccessToken" WHERE userId = ?1 AND revoked IS NULL AND sessionId IS NOT NULL
+           UNION SELECT clientId, sessionId FROM "oauthRefreshToken" WHERE userId = ?1 AND revoked IS NULL AND sessionId IS NOT NULL) t
+     LEFT JOIN "oauthClient" c ON c.clientId = t.clientId
+     LEFT JOIN applications a ON a.protocol = 'oidc' AND a.binding = t.clientId
+     WHERE COALESCE(a.slug, '') != ?2 ORDER BY name LIMIT 1000`,
+  ).bind(userId, WORKPASS_SLUG).all<{ session: string; name: string }>().catch(() => ({ results: [] }));
+  const apps = new Map<string, string[]>();
+  for (const row of rows.results) apps.set(row.session, [...(apps.get(row.session) ?? []), row.name]);
+  return apps;
+}
 
 /** End one of the caller's own sessions, named by its id rather than its token. */
 trustedDeviceRoutes.delete("/sessions/:sessionId", async (context) => {

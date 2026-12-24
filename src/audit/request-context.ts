@@ -4,7 +4,7 @@ import { generateTraceId } from "./trace-code";
 import type { ErrorKind } from "../pages/sign-in";
 import { edgeClientIp } from "../security/cidr";
 
-export interface AuditGeo { country: string | null; region: string | null; city: string | null; asn: string | null; timezone: string | null }
+export interface AuditGeo { country: string | null; region: string | null; city: string | null; asn: string | null; asOrganization?: string; timezone: string | null }
 export interface AuditRequestState {
   traceId?: string;
   failure?: { errorName: string; reason: string };
@@ -40,7 +40,8 @@ export function sessionTokenFromCookie(header: string | null): string | null {
 export function auditContextForRequest(request: Request): AuditRequestState & { traceId: string } {
   const cf = (request as Request & { cf?: Record<string, unknown> }).cf;
   const text = (value: unknown) => typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
-  const geo = cf ? { country: text(cf.country), region: text(cf.region), city: text(cf.city), asn: text(cf.asn), timezone: text(cf.timezone) } : null;
+  const asOrganization = text(cf?.asOrganization)?.slice(0, 120);
+  const geo = cf ? { country: text(cf.country), region: text(cf.region), city: text(cf.city), asn: text(cf.asn), timezone: text(cf.timezone), ...(asOrganization ? { asOrganization } : {}) } : null;
   return {
     traceId: generateTraceId(),
     ip: edgeClientIp(request.headers),
