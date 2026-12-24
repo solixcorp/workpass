@@ -6,7 +6,7 @@
  * `bun test tests/policies/reputation-geoip.test.ts`
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, setSystemTime } from "bun:test";
 import { createTestD1 } from "../test-d1";
 
 type TestD1Db = ReturnType<typeof createTestD1>["db"];
@@ -100,10 +100,27 @@ describe("reputation ledger", () => {
       clientIp: "198.51.100.4", userId: "someone",
     });
     expect(ipOnly.passing).toBe(false);
-    // Expired entries read as missing (default 72h; far-future expiry keeps them).
+    // Expired entries read as missing (default 36h; far-future expiry keeps them).
     expect(await evaluateReputation(env as never, { check: "username", threshold: -2 }, {
       clientIp: "198.51.100.4", userId: "someone",
     })).toEqual({ passing: true, messages: [] });
+  });
+
+  test("three failures close an address for 36 hours by default", async () => {
+    const { db } = await envStub();
+    const env = { DB: db } as never;
+    const start = Date.now();
+    try {
+      for (let i = 0; i < 3; i += 1) await recordReputationOutcome(env, "198.51.100.9", null, false);
+      const passesAfter = async (hours: number) => {
+        setSystemTime(new Date(start + hours * 3_600_000));
+        return (await evaluateReputation(env, { check: "ip", threshold: -3 }, { clientIp: "198.51.100.9", userId: null })).passing;
+      };
+      expect(await passesAfter(35.9)).toBe(false);
+      expect(await passesAfter(36.1)).toBe(true);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("config validation bounds", () => {

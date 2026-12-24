@@ -27,11 +27,14 @@ export function validateReputationConfig(config: unknown): ReputationConfig {
   return { check, threshold };
 }
 
+/** How long failed sign-ins count against an address, unless REPUTATION_EXPIRY_HOURS says otherwise. */
+const DEFAULT_EXPIRY_HOURS = 36;
+
 export function reputationExpiryHours(env: Env): number {
   const raw = env.REPUTATION_EXPIRY_HOURS;
-  if (raw === undefined) return 72;
+  if (raw === undefined) return DEFAULT_EXPIRY_HOURS;
   const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= 8_760 ? parsed : 72;
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= 8_760 ? parsed : DEFAULT_EXPIRY_HOURS;
 }
 
 function clampScore(score: number): number {
