@@ -307,6 +307,8 @@ function NoticeRow({ notice, now, apps, removing, onOpen, onRemove }: RowProps &
   )
 }
 
+const APPS_SHOWN = 6
+
 /** New apps of about the same time: said once, then each app for itself, to open, pick or delete. */
 function AppRun({ notices, ...props }: RowProps & { notices: PagedNotification[] }) {
   const picked = usePicked()
@@ -314,6 +316,9 @@ function AppRun({ notices, ...props }: RowProps & { notices: PagedNotification[]
   const count = ids.filter((id) => picked.has(id)).length
   const all = count === ids.length
   const newest = notices[0]!
+  // A burst of new apps would fill the screen. Anything picked keeps the whole run in sight.
+  const [unfolded, setUnfolded] = useState(false)
+  const shown = unfolded || count > 0 ? notices : notices.slice(0, APPS_SHOWN)
   return (
     <div className="flex flex-col py-2">
       <div className={`flex items-center gap-2.5 px-3 pb-1.5 hover:[&_[data-pick-box]]:opacity-100! ${HANG}`}>
@@ -337,10 +342,15 @@ function AppRun({ notices, ...props }: RowProps & { notices: PagedNotification[]
         </span>
       </div>
       <div className={`grid grid-cols-2 gap-0.5 sm:grid-cols-3 ${HANG}`}>
-        {notices.map((notice) => (
+        {shown.map((notice) => (
           <AppCell key={notice.id} notice={notice} {...props} />
         ))}
       </div>
+      {shown.length < notices.length ? (
+        <Button variant="ghost" size="sm" className="mt-1 self-start" onClick={() => setUnfolded(true)}>
+          {notices.length - shown.length}개 더 보기
+        </Button>
+      ) : null}
     </div>
   )
 }

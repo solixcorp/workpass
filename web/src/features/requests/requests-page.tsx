@@ -15,7 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
@@ -25,16 +24,17 @@ import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
 import {
   formatDuration,
-  STATUS_LABELS,
   subjectLabel,
   type AccessRequest,
   type Requestable,
 } from '@/lib/access-requests'
 import { formatDateTime } from '@/lib/format'
+import { RequestAppDialog } from '@/features/me/request-app-dialog'
+import { requestState, stagedState } from './request-state'
 import { PickItem, PickSpacer, usePrunePicks, useSelectAllOf } from '@/components/pick'
 import { RequestsBulkBar } from './requests-bulk-bar'
 import { usePeople } from '@/features/admin/governance-data'
-import { reviewInboxQuery, STAGED_STATUS_LABELS, stagedLabel, type StagedRequest } from '@/lib/certifications'
+import { reviewInboxQuery, stagedLabel, type StagedRequest } from '@/lib/certifications'
 import { CertificationReviewsSection } from './certification-reviews-section'
 import { mergeReviews, sendReview, type Review, type ReviewDecision } from './reviews'
 
@@ -68,7 +68,7 @@ export function RequestsPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <PageHeader title="접근 요청" description="필요한 앱에 접근을 요청하고, 요청이 어떻게 처리되는지 확인해요." />
+      <PageHeader title="접근 요청" description="필요한 앱을 사유와 함께 요청해요." />
       <ReviewSection reviews={reviews} requesterName={(id) => requester(id).name} failed={simple.isError || inbox.isError} />
       <CertificationReviewsSection />
       <RequestableSection />
@@ -251,6 +251,8 @@ function RequestableSection() {
   const mine = useMine()
   const inbox = useQuery(reviewInboxQuery)
   const [target, setTarget] = useState<Wanted | null>(null)
+  const [asking, setAsking] = useState(false)
+  const [term, setTerm] = useState('')
 
   const pending = new Set([
     ...(mine.data ?? []).filter((request) => request.status === 'pending').map((request) => request.subject),
@@ -261,6 +263,8 @@ function RequestableSection() {
     ...(inbox.data?.staged.options ?? []).map((option) => ({ key: `staged ${option.subject}`, subject: option.subject, title: option.name, maxSeconds: null })),
   ]
 
+  const found = wanted.filter((item) => item.title.toLowerCase().includes(term.trim().toLowerCase()))
+
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">요청할 수 있는 앱</h2>
@@ -268,40 +272,51 @@ function RequestableSection() {
         <SectionError>요청할 수 있는 앱을 불러오지 못했어요.</SectionError>
       ) : isPending || inbox.isPending ? (
         <Skeleton className="h-20 rounded-lg" />
-      ) : wanted.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>요청할 수 있는 앱이 없어요</EmptyTitle>
-            <EmptyDescription>관리자가 요청을 받는 앱으로 지정하면 여기에 나타나요.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
       ) : (
-        <ItemGroup className="gap-2">
-          {wanted.map((item) => (
-            <Item key={item.key} variant="outline">
-              <ItemContent className="min-w-0">
-                <ItemTitle>{item.title}</ItemTitle>
-                <ItemDescription>{item.maxSeconds === null ? '여러 단계의 승인을 거쳐 정해진 기간 동안 열려요.' : `최대 ${formatDuration(item.maxSeconds)}까지 열 수 있어요.`}</ItemDescription>
-              </ItemContent>
-              <ItemActions>
-                {pending.has(item.key) ? (
-                  <Badge variant="info">검토 중</Badge>
-                ) : (
-                  <Button variant="outline" size="sm" aria-label={`${item.title} 접근 요청`} onClick={() => setTarget(item)}>
-                    접근 요청
-                  </Button>
-                )}
-              </ItemActions>
-            </Item>
-          ))}
-        </ItemGroup>
+        <>
+          {wanted.length > SEARCH_FROM ? (
+            <Input type="search" aria-label="앱 찾기" placeholder="앱 이름으로 찾기" className="max-w-sm" value={term} onChange={(event) => setTerm(event.target.value)} />
+          ) : null}
+          {found.length === 0 && wanted.length > 0 ? <p className="text-[13px] text-ink-2">찾는 앱이 없어요.</p> : null}
+          {found.length ? (
+            <ItemGroup className="gap-2">
+              {found.map((item) => (
+                <Item key={item.key} variant="outline">
+                  <ItemContent className="min-w-0">
+                    <ItemTitle>{item.title}</ItemTitle>
+                    <ItemDescription>{item.maxSeconds === null ? '여러 사람의 승인이 필요해요.' : `최대 ${formatDuration(item.maxSeconds)}`}</ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    {pending.has(item.key) ? (
+                      <Badge variant="info">검토 중</Badge>
+                    ) : (
+                      <Button variant="outline" size="sm" aria-label={`${item.title} 접근 요청`} onClick={() => setTarget(item)}>
+                        요청
+                      </Button>
+                    )}
+                  </ItemActions>
+                </Item>
+              ))}
+            </ItemGroup>
+          ) : null}
+          {/* Whatever is not on the list can still be asked of the administrators. */}
+          <div className={wanted.length ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-lg border px-4 py-3'}>
+            <p className="text-[13px] text-ink-2">{wanted.length ? '찾는 앱이 목록에 없나요?' : '지금 바로 요청할 수 있는 앱은 없어요.'}</p>
+            <Button variant={wanted.length ? 'ghost' : 'outline'} size="sm" onClick={() => setAsking(true)}>
+              관리자에게 말하기
+            </Button>
+          </div>
+        </>
       )}
       <CreateDialog target={target} onClose={() => setTarget(null)} />
+      <RequestAppDialog open={asking} onOpenChange={setAsking} />
     </section>
   )
 }
 
 const HOUR = 3600
+/** A search box is worth its room only for a long list. */
+const SEARCH_FROM = 8
 
 /** Something to ask for. With an approval line the period is fixed by the line, so there is no longest one to choose from. */
 type Wanted = { key: string; subject: string; title: string; maxSeconds: number | null }
@@ -425,6 +440,8 @@ function MineSection() {
     onError: () => toast.error('취소하지 못했어요.'),
   })
 
+  if (!error && !isPending && !inbox.isPending && rows.length === 0) return null
+
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">내 요청</h2>
@@ -432,8 +449,6 @@ function MineSection() {
         <SectionError>내 요청을 불러오지 못했어요.</SectionError>
       ) : isPending || inbox.isPending ? (
         <Skeleton className="h-20 rounded-lg" />
-      ) : rows.length === 0 ? (
-        <p className="py-8 text-center text-sm text-ink-2">아직 요청한 내역이 없어요.</p>
       ) : (
         <ItemGroup className="gap-2" data-pick-scope="mine">
           {rows.map((row) => {
@@ -446,21 +461,18 @@ function MineSection() {
               )
             }
             const request = row.simple
+            const state = requestState(request)
             const body = (
               <>
                 <ItemContent>
                   <ItemTitle>
                     {subjectLabel(request.subject, request.displayName)}
-                    <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
+                    <Badge variant={state.tone}>{state.label}</Badge>
                   </ItemTitle>
-                  <ItemDescription>{request.justification}</ItemDescription>
-                  <ItemDescription>
-                    {request.status === 'approved' && request.grantedExpiresAt
-                      ? `${formatDateTime(request.grantedExpiresAt)}까지 사용할 수 있어요.`
-                      : request.status === 'pending'
-                        ? `${formatDateTime(request.pendingExpiresAt)}까지 검토를 기다려요.`
-                        : formatDateTime(request.decidedAt ?? request.createdAt)}
-                    {request.decisionNote ? ` · ${request.decisionNote}` : ''}
+                  <ItemDescription>{state.line}</ItemDescription>
+                  <ItemDescription className="wrap-anywhere">
+                    내 사유: {request.justification}
+                    {request.decisionNote ? ` · 검토자 메모: ${request.decisionNote}` : ''}
                   </ItemDescription>
                 </ItemContent>
                 {request.status === 'pending' ? (
@@ -500,20 +512,15 @@ function MineSection() {
 
 /** My request on an approval line: which step it is at, or how it ended. */
 function StagedContent({ request, title }: { request: StagedRequest; title: string }) {
+  const state = stagedState(request)
   return (
     <ItemContent className="min-w-0">
       <ItemTitle>
         {title}
-        <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STAGED_STATUS_LABELS[request.status]}</Badge>
+        <Badge variant={state.tone}>{state.label}</Badge>
       </ItemTitle>
-      <ItemDescription>{request.justification}</ItemDescription>
-      <ItemDescription>
-        {request.status === 'pending'
-          ? `${request.currentStage + 1}단계의 승인을 기다려요.`
-          : request.status === 'approved'
-            ? `${formatDateTime(request.grantedExpiresAt)}까지 사용할 수 있어요.`
-            : formatDateTime(request.decidedAt ?? request.createdAt)}
-      </ItemDescription>
+      <ItemDescription>{state.line}</ItemDescription>
+      <ItemDescription className="wrap-anywhere">내 사유: {request.justification}</ItemDescription>
     </ItemContent>
   )
 }

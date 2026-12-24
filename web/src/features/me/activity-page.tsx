@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2Icon, FlagIcon, MonitorIcon, ShieldAlertIcon, SmartphoneIcon } from 'lucide-react'
+import { CheckCircle2Icon, ChevronDownIcon, FlagIcon, MonitorIcon, ShieldAlertIcon, SmartphoneIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page'
@@ -13,32 +13,11 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
 import { eventLabel } from '@/lib/audit-labels'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatWhen } from '@/lib/format'
 import { myActivityQuery, type MyActivity } from '@/lib/me'
+import { activityDays, detailText, firstRows, timeSpan, unusual, whoDid, type ActivityEvent } from './activity'
 
 type Login = MyActivity['logins'][number]
-
-const METHOD_LABELS: Record<string, string> = {
-  totp: '인증 앱',
-  hotp: '보안 토큰',
-  duo: 'Duo',
-  passkey: '패스키',
-  email: '이메일 코드',
-  sms: '문자 코드',
-  backup_code: '백업 코드',
-  otp: '일회용 코드',
-}
-
-/** The server sends a method id, `hotp · <token name>` or `sessions:<n>`; show it in plain Korean. */
-function detailText(detail: string | null | undefined): string | null {
-  if (!detail) return null
-  const sessions = detail.match(/^sessions:(\d+)$/)
-  if (sessions) return `세션 ${sessions[1]}개`
-  const [method, ...rest] = detail.split(' · ')
-  const label = METHOD_LABELS[method!]
-  if (!label) return null
-  return rest.length ? `${label} · ${rest.join(' · ')}` : label
-}
 
 /** Recent sign-ins by device, security events of the last 30 days, and a way to report what is not theirs. */
 export function ActivityPage() {
@@ -49,7 +28,7 @@ export function ActivityPage() {
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
       <PageHeader
         title="최근 활동"
-        description="내 계정으로 로그인한 기기와 최근 30일 동안의 보안 활동이에요."
+        description="모르는 로그인이나 변경이 있으면 알려 주세요."
         actions={
           <Button variant="outline" onClick={() => setReporting('general')}>
             <FlagIcon data-icon="inline-start" />
@@ -62,18 +41,23 @@ export function ActivityPage() {
         <Skeleton className="h-64 w-full rounded-lg" />
       ) : activity.error ? (
         <Alert variant="destructive">
-          <AlertDescription>활동을 불러오지 못했어요.</AlertDescription>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+            활동을 불러오지 못했어요.
+            <Button variant="outline" size="sm" disabled={activity.isFetching} onClick={() => void activity.refetch()}>
+              다시 불러오기
+            </Button>
+          </AlertDescription>
         </Alert>
       ) : (
         <>
           <section className="flex flex-col gap-3">
-            <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">로그인</h2>
+            <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">로그인한 기기</h2>
             {activity.data.logins.length === 0 ? (
-              <p className="py-8 text-center text-sm text-ink-2">로그인 기록이 없어요. 이 기능이 켜진 뒤의 로그인부터 기록돼요.</p>
+              <p className="text-[13px] text-ink-2">아직 기록이 없어요.</p>
             ) : (
               <ul className="flex flex-col divide-y rounded-lg border">
                 {activity.data.logins.map((login) => (
-                  <li key={login.loginId} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+                  <li key={login.loginId} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
                     {login.os === 'iOS' || login.os === 'Android' ? <SmartphoneIcon className="size-4 shrink-0 text-ink-2" /> : <MonitorIcon className="size-4 shrink-0 text-ink-2" />}
                     <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
                       <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
@@ -81,16 +65,16 @@ export function ActivityPage() {
                         {login.digestTag ? <span className="text-xs font-normal text-ink-3">기기 #{login.digestTag}</span> : null}
                         {login.current ? <Badge variant="secondary">이 기기</Badge> : null}
                       </span>
-                      <span className="text-[13px] text-ink-2">{login.location ?? login.ip ?? '알 수 없음'}</span>
-                      <span className="text-xs text-ink-3 tabular-nums">
-                        마지막 로그인 {formatDateTime(login.lastAt)} <span className="whitespace-nowrap">· {login.count}회</span>
+                      <span className="text-[13px] text-ink-2" title={`${formatDateTime(login.lastAt)} · 로그인 ${login.count}회`}>
+                        {login.location ?? login.ip ?? '위치 알 수 없음'} · {formatWhen(login.lastAt)}
+                        {login.count > 1 ? ` · ${login.count}회` : ''}
                       </span>
                     </div>
                     {login.reported ? (
                       <Badge variant="outline">신고함</Badge>
                     ) : (
-                      <Button variant="outline" size="sm" onClick={() => setReporting(login)}>
-                        관리자에게 보고
+                      <Button variant="outline" size="sm" aria-label={`${login.device} 로그인 신고`} onClick={() => setReporting(login)}>
+                        {login.current ? '신고' : '내가 아니에요'}
                       </Button>
                     )}
                   </li>
@@ -99,44 +83,76 @@ export function ActivityPage() {
             )}
           </section>
 
-          <section className="flex flex-col gap-3">
-            <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">보안 활동 (최근 30일)</h2>
-            {activity.data.events.length === 0 ? (
-              <p className="py-8 text-center text-sm text-ink-2">최근 30일 동안 계정 보안과 관련된 변화가 없어요.</p>
-            ) : (
-              <ul className="flex flex-col divide-y rounded-lg border">
-                {activity.data.events.map((event) => {
-                  const failed = event.outcome === 'failure'
-                  const who = event.actor === 'administrator' ? `관리자${event.actorName ? ` ${event.actorName}` : ''}가 함` : event.actor === 'system' ? '시스템이 함' : event.byAdministrator ? '관리자가 함' : '내가 함'
-                  const where = [event.place, event.ip].filter(Boolean).join(' · ')
-                  const how = [event.device, detailText(event.detail)].filter(Boolean).join(' · ')
-                  return (
-                    <li key={event.id} className="flex items-start gap-3 px-4 py-3">
-                      {failed ? <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-danger-text" /> : <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-ink-3" />}
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="text-sm font-medium text-ink">{eventLabel(event.type)}</span>
-                          {failed ? <Badge variant="destructive">실패</Badge> : null}
-                          {event.actor === 'administrator' || event.byAdministrator ? <Badge variant="outline">관리자 작업</Badge> : null}
-                        </div>
-                        <span className="text-[13px] text-ink-2">
-                          {who}
-                          {how ? ` · ${how}` : ''}
-                        </span>
-                        {where ? <span className="text-xs text-ink-3">{where}</span> : null}
-                      </div>
-                      <span className="shrink-0 whitespace-nowrap text-xs text-ink-3 tabular-nums">{formatDateTime(event.at)}</span>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </section>
+          <EventsSection events={activity.data.events} here={activity.data.logins.find((login) => login.current) ?? {}} />
         </>
       )}
 
       <ReportDialog key={reporting === null ? 'closed' : typeof reporting === 'string' ? reporting : reporting.loginId} target={reporting} onClose={() => setReporting(null)} />
     </div>
+  )
+}
+
+/** What changed about the account in the last 30 days. A row opens to every occurrence, with where it came from. */
+function EventsSection({ events, here }: { events: ActivityEvent[]; here: { device?: string; location?: string | null } }) {
+  const [count, setCount] = useState(PAGE)
+  const days = activityDays(events)
+  const rows = days.reduce((total, day) => total + day.rows.length, 0)
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">최근 30일 보안 활동</h2>
+      {days.length === 0 ? <p className="text-[13px] text-ink-2">계정 보안과 관련된 변화가 없어요.</p> : null}
+      {firstRows(days, count).map((day) => (
+        <div key={day.label} className="flex flex-col gap-1.5">
+          <h3 className="text-xs font-medium text-ink-3">{day.label}</h3>
+          <ul className="flex flex-col divide-y rounded-lg border">
+            {day.rows.map((row) => (
+              <li key={row.id}>
+                <EventRow events={row.events} here={here} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      {rows > count ? (
+        <Button variant="ghost" size="sm" className="self-center" onClick={() => setCount(count + PAGE)}>
+          더 보기
+        </Button>
+      ) : null}
+    </section>
+  )
+}
+
+const PAGE = 10
+
+function EventRow({ events, here }: { events: ActivityEvent[]; here: { device?: string; location?: string | null } }) {
+  const event = events[0]!
+  const failed = event.outcome === 'failure'
+  const note = unusual(event, here).join(' · ')
+  return (
+    <details className="group">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-[inherit] px-4 py-2.5 outline-none hover:bg-surface-2 focus-visible:shadow-(--focus-ring) [&::-webkit-details-marker]:hidden">
+        {failed ? <ShieldAlertIcon aria-hidden="true" className="size-4 shrink-0 text-danger-text" /> : <CheckCircle2Icon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-ink">
+            {eventLabel(event.type)}
+            {events.length > 1 ? <span className="font-normal text-ink-3 tabular-nums">{events.length}번</span> : null}
+            {failed ? <Badge variant="destructive">실패</Badge> : null}
+            {event.actor === 'administrator' || event.byAdministrator ? <Badge variant="outline">관리자 작업</Badge> : null}
+          </span>
+          {note ? <span className="text-[13px] text-ink-2">{note}</span> : null}
+        </span>
+        <span className="shrink-0 text-right text-xs text-ink-3 tabular-nums">{timeSpan(events)}</span>
+        <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3 transition-transform group-open:rotate-180" />
+      </summary>
+      <ul className="flex flex-col gap-2 px-4 pt-1 pb-3 pl-11 text-xs text-ink-2">
+        {events.map((item) => (
+          <li key={item.id} className="flex flex-col">
+            <span className="text-ink tabular-nums">{formatDateTime(item.at)}</span>
+            <span className="break-words">{[whoDid(item), item.device, detailText(item.detail), item.place, item.ip].filter(Boolean).join(' · ')}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }
 
