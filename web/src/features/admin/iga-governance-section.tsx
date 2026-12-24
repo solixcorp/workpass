@@ -11,7 +11,7 @@ import { ListState, SectionHeading } from '@/features/integrations/hub-parts'
 import { apiFetch } from '@/lib/api'
 import { formatDuration, subjectLabel } from '@/lib/access-requests'
 import { dueState } from '@/lib/certifications'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatDay } from '@/lib/format'
 import { orderCampaigns, refusalText, type Campaign, type Workflow } from '@/lib/governance'
 import { CampaignDialog } from './iga-campaign-dialog'
 import { WorkflowDialog } from './iga-workflow-dialog'
@@ -171,11 +171,11 @@ export function IgaCampaignsSection() {
                     {campaign.total === 0 ? '검토할 권한이 없었어요' : `${campaign.total}건 중 ${campaign.decided}건 확인`}
                     {active ? (
                       <>
-                        {` · ${formatDateTime(campaign.dueAt)}까지 · `}
+                        <span title={formatDateTime(campaign.dueAt)}>{` · ${formatDay(campaign.dueAt)}까지 · `}</span>
                         <span className={due.tone === 'late' ? 'font-medium text-danger-text' : due.tone === 'soon' ? 'font-medium text-warn-text' : undefined}>{due.text}</span>
                       </>
                     ) : campaign.completedAt ? (
-                      ` · ${formatDateTime(campaign.completedAt)}에 끝남`
+                      <span title={formatDateTime(campaign.completedAt)}>{` · ${formatDay(campaign.completedAt)}에 끝남`}</span>
                     ) : null}
                   </ItemDescription>
                 </ItemContent>
