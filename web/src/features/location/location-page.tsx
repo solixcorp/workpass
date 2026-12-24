@@ -5,6 +5,7 @@ import { AuthShell } from '@/components/auth-shell'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { resumableRequest } from '@/lib/authorize-url'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { CLOCK_WRONG, shareLocation, type ShareOutcome } from '@/lib/location'
 
@@ -33,8 +34,7 @@ export function LocationPage() {
     setPending(true)
     const outcome = await shareLocation(loginConfig?.fingerprint ?? null)
     if (outcome === 'ok') {
-      // Only a sign-in request of this server may be resumed.
-      window.location.assign(redirect && redirect.startsWith('/api/auth/oauth2/authorize?') ? redirect : '/')
+      window.location.assign(resumableRequest(redirect) ?? '/')
       return
     }
     setPending(false)
