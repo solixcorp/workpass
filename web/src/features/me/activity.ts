@@ -114,6 +114,8 @@ export function newDevices(logins: readonly Login[]): Set<string> {
   return new Set(logins.filter((login) => login.count === 1 && logins.every((other) => other === login || other.device !== login.device)).map((login) => login.loginId))
 }
 
+export const isReported = (event: ActivityEvent) => Boolean(event.login?.reported || event.reported)
+
 export type Mark = 'failed' | 'here' | 'new' | 'reported' | 'confirmed'
 
 /** What is marked on an event. One's own browser is not news, and a report says more than an earlier yes. */
@@ -122,7 +124,7 @@ export function activityMarks(event: ActivityEvent, known: { fresh: ReadonlySet<
     event.outcome === 'failure' && 'failed',
     event.login?.current && 'here',
     !event.login?.current && known.fresh.has(event.id) && 'new',
-    event.login?.reported ? 'reported' : known.confirmed.has(event.id) && 'confirmed',
+    isReported(event) ? 'reported' : known.confirmed.has(event.id) && 'confirmed',
   ]
   return marks.filter((mark): mark is Mark => Boolean(mark))
 }

@@ -17,8 +17,8 @@ import { loginPlace, type Login } from './activity'
 
 const OTHER = 'other'
 
-/** What is reported, when they came from it: in words, and the sign-in it was if it was one. */
-export type ReportSubject = { what: string; loginId?: string }
+/** What is reported, when they came from it: in words, and the sign-in or other activity it was. */
+export type ReportSubject = { what: string; loginId?: string; eventId?: string }
 
 /** Tells the administrators. `about` is what was opened; without it, they say which sign-in it was, or something else. */
 export function ReportDialog({ open, logins = [], about, onClose }: { open: boolean; logins?: readonly Login[]; about?: ReportSubject; onClose: () => void }) {
@@ -43,7 +43,7 @@ export function ReportDialog({ open, logins = [], about, onClose }: { open: bool
   const loginId = about ? about.loginId : picked === OTHER ? undefined : (picked ?? undefined)
 
   const send = useMutation({
-    mutationFn: () => apiFetch('/api/me/suspicious-reports', { method: 'POST', body: JSON.stringify({ loginId, summary: [about && !about.loginId ? about.what : '', summary.trim()].filter(Boolean).join(' · ') }) }),
+    mutationFn: () => apiFetch('/api/me/suspicious-reports', { method: 'POST', body: JSON.stringify({ loginId, eventId: about?.eventId, summary: [about && !about.loginId ? about.what : '', summary.trim()].filter(Boolean).join(' · ') }) }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: myActivityQuery.queryKey })
       setSent(true)

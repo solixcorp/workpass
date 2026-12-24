@@ -102,6 +102,18 @@ describe("self service and overview", () => {
     expect(reports.reports[0]).toMatchObject({ email: "admin@self.test", status: "open" });
     expect((await call(`/api/admin/suspicious-reports/${reports.reports[0].id}/close`, { method: "POST", body: {} })).status).toBe(200);
     expect((await json(await call("/api/admin/suspicious-reports"))).reports).toHaveLength(0);
+
+    // Something other than a sign-in is reported by its own id, and only if it is about this person.
+    const event = (id: string, actor: string, target: string) => db.prepare("INSERT INTO audit_events (id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path) VALUES (?, ?, ?, ?, 'mfa.totp.enroll', 'success', '/x')")
+      .bind(id, new Date().toISOString(), actor, target).run();
+    await event("mine", adminId, adminId);
+    await event("foreign", "x", "y");
+    const reported = async () => (await json(await call("/api/me/activity"))).events.find((entry: { id: string }) => entry.id === "mine").reported;
+    expect(await reported()).toBe(false);
+    expect((await call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "foreign" } })).status).toBe(404);
+    expect((await call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "mine" } })).status).toBe(201);
+    expect((await call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "mine" } })).status).toBe(409);
+    expect(await reported()).toBe(true);
   });
 
   test("recent activity prefers visitor digests and preserves legacy grouping", async () => {

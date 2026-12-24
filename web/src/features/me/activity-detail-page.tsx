@@ -13,7 +13,7 @@ import { deviceName } from '@/features/security/sessions'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime, formatDay, formatTime } from '@/lib/format'
 import { myActivityQuery, securityStateQuery } from '@/lib/me'
-import { activityDays, activityTitle, actorText, detailText, findRow, meaning, placeText, recentActivity, theirOwn, type ActivityEvent, type Mark } from './activity'
+import { activityDays, activityTitle, actorText, detailText, findRow, isReported, meaning, placeText, recentActivity, theirOwn, type ActivityEvent, type Mark } from './activity'
 import { ActivityBadges, ActivityError } from './activity-parts'
 import { useActivityMarks } from './use-activity-marks'
 import { ReportDialog } from './report-dialog'
@@ -164,7 +164,7 @@ function WasItYou({ event }: { event: ActivityEvent }) {
   const what = event.login && event.device ? `${deviceName(event.device)}에서 로그인` : title
 
   let content: ReactNode
-  if (event.login?.reported) content = <p className="text-[13px] text-ink-2">관리자에게 신고한 활동이에요.</p>
+  if (isReported(event)) content = <p className="text-[13px] text-ink-2">관리자에게 신고한 활동이에요.</p>
   else if (!theirOwn(event))
     content = (
       <Button variant="outline" className="self-start" onClick={() => setReporting(true)}>
@@ -205,7 +205,7 @@ function WasItYou({ event }: { event: ActivityEvent }) {
   return (
     <div className="flex flex-col gap-3">
       {content}
-      <ReportDialog open={reporting} about={{ what: `${what} · ${formatDateTime(event.at)}`, loginId: event.login?.loginId }} onClose={() => setReporting(false)} />
+      <ReportDialog open={reporting} about={{ what: `${what} · ${formatDateTime(event.at)}`, loginId: event.login?.loginId, eventId: event.login ? undefined : event.id }} onClose={() => setReporting(false)} />
     </div>
   )
 }

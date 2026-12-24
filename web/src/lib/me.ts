@@ -67,6 +67,7 @@ export type MyActivity = {
     outcome: string
     byAdministrator: boolean
     actor?: 'self' | 'administrator' | 'system'
+    reported?: boolean
     actorName?: string | null
     ip?: string | null
     place?: string | null

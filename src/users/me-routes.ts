@@ -429,19 +429,20 @@ meRoutes.get("/api/me/activity", async (context) => {
         ip: actor === "administrator" ? null : event.ip,
         place: actor === "administrator" || !geo ? null : [geo.city, geo.region, geo.country].filter(Boolean).join(", ") || null,
         device: actor === "administrator" || typeof details.device !== "string" ? null : details.device,
-        detail: activityDetail(event.type, details),
+        detail: activityDetail(event.type, details), reported: reported.has(event.id),
       };
     }),
   });
 });
 
-/** "I do not recognise this sign-in." */
+/** "I do not recognise this": a sign-in, or something else that happened to the account (an audit event of theirs). */
 meRoutes.post("/api/me/suspicious-reports", async (context) => {
   const me = await requireMe(context);
   if (me instanceof Response) return me;
-  const body = (await context.req.json().catch(() => null)) as { loginId?: unknown; summary?: unknown } | null;
+  const body = (await context.req.json().catch(() => null)) as { loginId?: unknown; eventId?: unknown; summary?: unknown } | null;
   const summary = typeof body?.summary === "string" ? body.summary.trim().slice(0, 500) : "";
   const loginId = typeof body?.loginId === "string" ? body.loginId.slice(0, 64) : null;
+  const eventId = !loginId && typeof body?.eventId === "string" ? body.eventId.slice(0, 64) : null;
   const db = context.env.DB;
   let where = "";
   if (loginId) {
@@ -450,18 +451,25 @@ meRoutes.post("/api/me/suspicious-reports", async (context) => {
     if (!mine) return context.json({ error: "그 로그인 기록을 찾을 수 없습니다." }, 404);
     where = `${describeDevice(mine.userAgent).label}, ${[mine.city, mine.country].filter(Boolean).join(", ") || mine.ip || "위치 알 수 없음"}`;
   }
+  if (eventId) {
+    const mine = await db.prepare("SELECT 1 AS n FROM audit_events WHERE id = ? AND (actor_user_id = ? OR target_user_id = ?)")
+      .bind(eventId, me.userId, me.userId).first();
+    if (!mine) return context.json({ error: "그 활동을 찾을 수 없습니다." }, 404);
+  }
+  // `login_id` holds either one: both are random ids, and only this person's own are accepted.
+  const subject = loginId ?? eventId;
   const open = await db.prepare("SELECT 1 AS n FROM suspicious_reports WHERE user_id = ? AND status = 'open' AND COALESCE(login_id, '') = ?")
-    .bind(me.userId, loginId ?? "").first().catch(() => null);
+    .bind(me.userId, subject ?? "").first().catch(() => null);
   if (open) return context.json({ error: "이미 신고했고 관리자가 확인 중입니다." }, 409);
   const limited = await messageBudget(context.env, me, "suspicious_report");
   if (limited) return limited;
   const id = crypto.randomUUID();
   return auditStandaloneOperation(context.env, "security.suspicious_report", context.req.path, async () => {
     await db.prepare("INSERT INTO suspicious_reports (id, user_id, login_id, summary, created_at) VALUES (?, ?, ?, ?, ?)")
-      .bind(id, me.userId, loginId, [where, summary].filter(Boolean).join(" · ") || "의심스러운 활동", new Date().toISOString()).run();
+      .bind(id, me.userId, subject, [where, summary].filter(Boolean).join(" · ") || "의심스러운 활동", new Date().toISOString()).run();
     await notifyAdmins(context.env, {
       kind: "suspicious_report", title: "의심스러운 활동 신고",
-      body: `${me.name}(${me.email})님이 로그인을 의심스럽다고 신고했습니다.${where ? ` ${where}` : ""}`,
+      body: `${me.name}(${me.email})님이 ${eventId ? "계정 활동" : "로그인"}을 의심스럽다고 신고했습니다.${where ? ` ${where}` : ""}`,
       link: `/admin/users/${me.userId}`,
     });
     return { response: Response.json({ id }, { status: 201 }), actorUserId: me.userId, targetUserId: me.userId };
