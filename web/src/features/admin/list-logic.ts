@@ -110,3 +110,16 @@ export function filterApps<T extends { name: string; slug: string; binding: stri
 
 /** What turning an app off takes away, said the same way in the list and in the bulk bar. */
 export const TURN_OFF_EFFECT = '사용자 포털에서 사라지고 이 앱으로 로그인할 수 없게 돼요. OIDC 앱은 이미 내준 토큰도 폐기돼요. 설정은 남아 있어서 다시 켤 수 있어요.'
+
+export type Threat = 'failedSignIns' | 'riskStepUps' | 'riskDenied' | 'locationViolations' | 'lockdowns'
+
+const only = (type: string) => ({ q: `type = "${type}"`, range: '30d' })
+
+/** The audit log's address for each signal of the overview, matching what the server counted (30 days). */
+export const THREAT_SEARCH: Record<Threat, Record<string, string>> = {
+  failedSignIns: { type: 'authentication', result: 'failure', range: '30d' },
+  riskStepUps: only('authentication.fingerprint.risk_step_up'),
+  riskDenied: only('authentication.fingerprint.risk_deny'),
+  locationViolations: only('authentication.session.location_violation'),
+  lockdowns: only('identity.user.lockdown'),
+}
