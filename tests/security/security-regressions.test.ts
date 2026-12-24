@@ -136,6 +136,8 @@ describe("security regressions", () => {
     let proof: { userId: string; verifiedAt: string } | null = null;
     const env = { DB: { prepare: (sql: string) => ({ bind: () => ({
       first: async () => {
+        // No approved request: these look the app up as well.
+        if (sql.includes("FROM app_temporal_grants") || sql.includes("FROM iga_staged_requests")) return null;
         if (sql.includes("FROM applications")) return { ok: 1 };
         if (sql.includes("FROM app_access_policies")) {
           return { subject: "oidc:client", allowedMethods: "password,passkey", sessionTtlSeconds: null, bypassWindowSeconds: 0, enforcementMode: "enforce", requireMfa };

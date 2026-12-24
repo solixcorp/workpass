@@ -1,4 +1,4 @@
-import { SUBJECT_PATTERN } from "../access/requests";
+import { appSubjectsSql, SUBJECT_PATTERN } from "../access/requests";
 import { sealString, unsealString } from "../crypto/sealed";
 import { assertOutboundHttpsUrl } from "../delivery/outbound";
 import type { Env } from "../env";
@@ -320,7 +320,7 @@ export async function hasActiveStagedGrant(env: Env, userId: string, subject: st
   return !!await env.DB.prepare(
     `SELECT 1 FROM iga_staged_requests WHERE requester_user_id = ?1
       AND status = 'approved' AND granted_expires_at > ?3 AND subject IN (
-        SELECT ?2 UNION ALL SELECT 'group:' || group_id FROM app_policy_groups WHERE subject = ?2
+        ${appSubjectsSql("?2")} UNION SELECT 'group:' || group_id FROM app_policy_groups WHERE subject = ?2
       ) LIMIT 1`,
   ).bind(userId, subject, new Date().toISOString()).first();
 }

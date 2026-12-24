@@ -17,7 +17,8 @@ import { createAuth } from "../auth/config";
 import { base64Decode, base64Encode, opaqueBadRequest, opaqueConfig, opaqueServer } from "../auth/opaque";
 import { loadCredentialRecord, rateBucket, wireToBase64 } from "../auth/opaque-routes";
 import { auditStandaloneOperation } from "../audit/store";
-import { checkOtpChallenge, otpUnavailable, sendOtpWithFallback } from "./otp-senders";
+import { otpUnavailable } from "./otp-senders";
+import { sendSessionCode, useSessionCode } from "./session-code";
 import { enrollGateState, ENROLL_GATE_TTL_MS } from "./second-factor";
 import { consumeBudget } from "../security/rate-budget";
 
@@ -25,7 +26,6 @@ export const mfaEnrollGateRoutes = new Hono<{ Bindings: Env }>();
 
 const TRANSCRIPT_TTL_MS = 2 * 60 * 1000;
 const CODE_TTL_MS = 10 * 60 * 1000;
-const MAX_CODE_ATTEMPTS = 5;
 const MAX_CODE_SENDS_PER_HOUR = 10;
 
 async function actingSession(context: { env: Env; req: { raw: Request; header(name: string): string | undefined } }) {
@@ -142,17 +142,10 @@ mfaEnrollGateRoutes.post("/mfa/gate/code/start", async (context) => {
   return auditStandaloneOperation(context.env, "mfa.gate.code_start", "/api/mfa/gate/code/start", async () => {
     let challenge;
     try {
-      challenge = await sendOtpWithFallback(context.env, { userId: acting.userId, binding: `gate:${acting.token}`, ttlSeconds: CODE_TTL_MS / 1000 });
+      challenge = await sendSessionCode(context.env, "gate", acting, CODE_TTL_MS / 1000);
     } catch (error) {
       return { response: otpUnavailable(error), actorUserId: acting.userId };
     }
-    await context.env.DB.prepare(
-      `INSERT INTO mfa_enroll_gates (session_token, user_id, code_digest, code_attempts, code_expires_at) VALUES (?, ?, ?, 0, ?)
-       ON CONFLICT (session_token) DO UPDATE SET code_digest = excluded.code_digest, code_attempts = 0, code_expires_at = excluded.code_expires_at,
-         password_at = CASE WHEN mfa_enroll_gates.user_id = excluded.user_id THEN mfa_enroll_gates.password_at ELSE NULL END,
-         second_at = CASE WHEN mfa_enroll_gates.user_id = excluded.user_id THEN mfa_enroll_gates.second_at ELSE NULL END,
-         user_id = excluded.user_id`,
-    ).bind(acting.token, acting.userId, challenge.digest, challenge.expiresAt).run();
     return { response: context.json({ sent: true, expiresIn: Math.ceil((challenge.expiresAt - Date.now()) / 1000) }), actorUserId: acting.userId, eventContext: { method: challenge.method } };
   }, { method: "otp" });
 });
@@ -165,48 +158,8 @@ mfaEnrollGateRoutes.post("/mfa/gate/code/confirm", async (context) => {
   const code = typeof body?.code === "string" ? body.code.trim() : "";
   if (!/^[0-9]{6}$/.test(code)) return context.json({ error: "6자리 코드를 입력하세요." }, 400);
   return auditStandaloneOperation(context.env, "mfa.gate.code_confirm", "/api/mfa/gate/code/confirm", async () => {
-    const now = Date.now();
-    const clear = (digest: string) => context.env.DB.prepare("UPDATE mfa_enroll_gates SET code_digest = NULL, code_expires_at = NULL, code_attempts = 0 WHERE session_token = ? AND code_digest = ?").bind(acting.token, digest).run();
-    // Check and count the try in one statement: a parallel burst cannot read
-    // the same count and win more than MAX_CODE_ATTEMPTS guesses.
-    const row = await context.env.DB.prepare(
-      `UPDATE mfa_enroll_gates SET code_attempts = code_attempts + 1
-       WHERE session_token = ? AND user_id = ? AND code_digest IS NOT NULL AND code_expires_at > ? AND code_attempts < ?
-       RETURNING code_digest AS digest`,
-    ).bind(acting.token, acting.userId, now, MAX_CODE_ATTEMPTS).first<{ digest: string }>();
-    if (!row) {
-      const stale = await context.env.DB.prepare(
-        "SELECT user_id AS userId, code_digest AS digest, code_expires_at AS expiresAt, code_attempts AS attempts FROM mfa_enroll_gates WHERE session_token = ?",
-      ).bind(acting.token).first<{ userId: string; digest: string | null; expiresAt: number | null; attempts: number }>();
-      if (!stale || stale.userId !== acting.userId || !stale.digest || !stale.expiresAt) {
-        return { response: context.json({ error: "먼저 코드를 받으세요." }, 400), actorUserId: acting.userId };
-      }
-      if (stale.expiresAt > now && stale.attempts < MAX_CODE_ATTEMPTS) {
-        return { response: context.json({ error: "새로 받은 코드를 입력하세요." }, 400), actorUserId: acting.userId };
-      }
-      await clear(stale.digest);
-      return stale.expiresAt <= now
-        ? { response: context.json({ error: "코드가 만료되었습니다." }, 400), actorUserId: acting.userId }
-        : { response: context.json({ error: "시도 횟수를 넘었습니다. 코드를 다시 받으세요." }, 429), actorUserId: acting.userId };
-    }
-    let method;
-    try {
-      method = await checkOtpChallenge(context.env, acting.userId, `gate:${acting.token}`, row.digest, code);
-    } catch (error) {
-      return { response: otpUnavailable(error), actorUserId: acting.userId };
-    }
-    if (method === "wrong") {
-      return { response: context.json({ error: "코드가 올바르지 않습니다." }, 400), actorUserId: acting.userId };
-    }
-    if (method === "expired" || method === "exhausted") {
-      await clear(row.digest);
-      return { response: context.json({ error: "새 코드를 요청하세요." }, method === "expired" ? 400 : 429), actorUserId: acting.userId };
-    }
-    // Spend the code with the same compare-and-set, so it opens the gate once.
-    const spent = await context.env.DB.prepare(
-      "UPDATE mfa_enroll_gates SET second_at = ?, code_digest = NULL, code_expires_at = NULL, code_attempts = 0 WHERE session_token = ? AND user_id = ? AND code_digest = ? AND code_expires_at > ?",
-    ).bind(Date.now(), acting.token, acting.userId, row.digest, Date.now()).run();
-    if (spent.meta.changes !== 1) return { response: context.json({ error: "먼저 코드를 받으세요." }, 400), actorUserId: acting.userId };
+    const method = await useSessionCode(context.env, "gate", acting, code);
+    if (method instanceof Response) return { response: method, actorUserId: acting.userId };
     return { response: context.json({ verified: true }), actorUserId: acting.userId, eventContext: { method } };
   }, { method: "otp" });
 });

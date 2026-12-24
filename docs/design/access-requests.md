@@ -24,6 +24,10 @@ recorded in the tamper-evident audit stream.
 | Reviewer | User or directory-group members bound to the rule; the requester can never review their own request |
 | Expiry | Approved access = a temporal grant row with `expires_at`; reads evaluate activity lazily, so no scheduler is required for revocation |
 
+A grant counts for the app, whichever of its subjects it names: `app:<slug>` (the tile) and the
+protocol subject of its binding (the sign-in) are resolved through the application registry
+(`appSubjectsSql`), for single and staged requests alike.
+
 ## Security design
 
 - **No standing-privilege escalation.** An approved request does not modify

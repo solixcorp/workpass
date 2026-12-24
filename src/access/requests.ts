@@ -684,6 +684,17 @@ export async function revokeAccessRequest(env: Env, requestId: string, revokedBy
 }
 
 /**
+ * Every subject an app goes by: "app:<slug>" lists it, "<protocol>:<binding>"
+ * signs in to it. A grant for one is a grant for the app, so it counts for
+ * both. `subjectParam` is the numbered parameter that holds the subject asked for.
+ */
+export function appSubjectsSql(subjectParam: string): string {
+  return `SELECT ${subjectParam} AS subject
+    UNION SELECT 'app:' || slug FROM applications WHERE protocol != 'bookmark' AND protocol || ':' || binding = ${subjectParam}
+    UNION SELECT protocol || ':' || binding FROM applications WHERE protocol != 'bookmark' AND 'app:' || slug = ${subjectParam}`;
+}
+
+/**
  * The policy-engine hook: an active grant (not revoked, not expired) satisfies
  * the group gate. Called only after the configured group gate has failed, so a
  * grant can never widen a policy beyond the user's own group gate.
@@ -692,7 +703,7 @@ export async function hasActiveTemporalGrant(env: Env, subject: string, userId: 
   if (!userId || !subject) return false;
   const row = await env.DB.prepare(
     `SELECT request_id FROM app_temporal_grants
-     WHERE subject = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > ? LIMIT 1`,
+     WHERE user_id = ?2 AND revoked_at IS NULL AND expires_at > ?3 AND subject IN (${appSubjectsSql("?1")}) LIMIT 1`,
   ).bind(subject, userId, nowIso()).first();
   return row !== null;
 }

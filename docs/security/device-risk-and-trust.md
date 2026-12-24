@@ -160,3 +160,7 @@ Residual risk, tracked as a follow-up:
 - [Protecting from client-side tampering and replay](https://docs.fingerprint.com/docs/protecting-from-client-side-tampering.md)
 - [Get event Server API](https://docs.fingerprint.com/reference/server-api-get-event.md)
 - [Privacy and compliance](https://docs.fingerprint.com/docs/privacy-and-compliance.md)
+
+## Accounts without a second factor
+
+A risky password, passkey or federated sign-in of an account with no enrolled factor is answered with a one-time code to its verified phone or its email address (`src/security/risk-code.ts`), after the person names the destination. The code lifts this session's risk challenge only: it enrolls nothing and is no MFA proof, so an app or the administrator console that requires a second factor still does. A session that was itself opened by an emailed or texted code gets no second code, and with no channel to send by, or with `mfa.allow_otp` off, the sign-in is refused. A new device alone still asks nothing of such an account. None of this happens while `FINGERPRINT_BLOCK_SIGN_IN` is off.

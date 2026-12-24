@@ -65,6 +65,10 @@
     "MAIL_FROM": "noreply@auth.solixllc.com",
     "SMS_PROVIDER": "solapi",
     "SMS_OTP_PROVIDER": "koreaaitel",
+    // Watches for a session that moves to another network or country. "enforce" would end it.
+    "SESSION_BINDING_MODE": "observe",
+    "SESSION_BINDING_NETWORK": "asn",
+    "SESSION_BINDING_GEOIP": "country",
     "FINGERPRINT_ALLOWED_ORIGINS": "https://auth.solixllc.com",
     "FINGERPRINT_REGION": "us",
     "FINGERPRINT_ENDPOINT": "https://risksecurity.workpass.solixllc.com"

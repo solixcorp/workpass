@@ -231,6 +231,31 @@ describe("request lifecycle", () => {
     expect(await revokeAccessRequest(env as never, created2.id, "admin")).toBe(false);
   });
 
+  test("a grant for an app opens both its tile and its sign-in, and no other app", async () => {
+    const { env } = await scenario();
+    await env.DB.prepare("PRAGMA foreign_keys = OFF").run();
+    const app = (id: string, protocol: string, binding: string | null) => env.DB.prepare(
+      "INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'a', '2026-01-01', '2026-01-01')",
+    ).bind(id, id, id, protocol, binding).run();
+    await app("wiki", "oidc", "client-wiki");
+    await app("hr", "saml", "https://hr.test/saml");
+    await app("bookmark", "bookmark", null);
+    const grant = (id: string, subject: string) => env.DB.prepare(
+      "INSERT INTO app_temporal_grants (request_id, subject, user_id, granted_at, expires_at, approved_by) VALUES (?, ?, 'u', '2026-01-01', '2999-01-01', 'a')",
+    ).bind(id, subject).run();
+    const opened = async () => {
+      const open: string[] = [];
+      for (const subject of ["app:wiki", "oidc:client-wiki", "app:hr", "saml:https://hr.test/saml", "app:bookmark"]) if (await hasActiveTemporalGrant(env as never, subject, "u")) open.push(subject);
+      return open;
+    };
+    await grant("r1", "app:wiki");
+    expect(await opened()).toEqual(["app:wiki", "oidc:client-wiki"]);
+    await grant("r2", "saml:https://hr.test/saml");
+    expect(await opened()).toEqual(["app:wiki", "oidc:client-wiki", "app:hr", "saml:https://hr.test/saml"]);
+    await env.DB.prepare("UPDATE app_temporal_grants SET revoked_at = '2026-01-02' WHERE request_id = 'r1'").run();
+    expect(await opened()).toEqual(["app:hr", "saml:https://hr.test/saml"]);
+  });
+
   test("scheduled cleanup lapses expired pending requests", async () => {
     const { env } = await scenario();
     const created = await createAccessRequest(env as never, { subject: SUBJECT, userId: "requester-1", justification: "Deploy window" });

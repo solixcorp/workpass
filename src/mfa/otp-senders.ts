@@ -30,8 +30,12 @@ export interface OtpDelivery {
 export async function sendOtpEmail(env: Env, delivery: OtpDelivery): Promise<void> {
   await deliverMessage(env, {
     to: delivery.to,
-    subject: "Your sign-in code",
-    text: `Your verification code is ${delivery.otp}. It expires in a few minutes. If you did not request it, ignore this message.`,
+    subject: `[${organizationName(env)}] 인증 코드 ${delivery.otp}`,
+    text: [
+      `인증 코드: ${delivery.otp}`, "",
+      "WorkPass 화면에 몇 분 안에 입력하세요. 한 번만 쓸 수 있어요.", "",
+      "요청하지 않으셨다면 이 메일을 무시하고, 코드를 누구에게도 알려 주지 마세요.",
+    ].join("\n"),
     from: mailSender(env, env.MFA_OTP_EMAIL_FROM).address,
   }, {
     purpose: "OTP",

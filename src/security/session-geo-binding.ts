@@ -4,6 +4,7 @@ import type { AuthInstance } from "../auth/config";
 import { insertAuditEvent } from "../audit/store";
 import { hashSessionToken } from "../users/login-history";
 import { digestVisitorId } from "./fingerprint";
+import { consumeBudget } from "./rate-budget";
 import { revokeTrustedDeviceByDigest } from "./trusted-device-store";
 
 /**
@@ -98,6 +99,9 @@ export function isSessionBindingEnforcedPath(path: string): boolean {
     (path.startsWith("/api/iga/") && path !== "/api/iga/chatops/callback") ||
     path.startsWith("/api/gateway/");
 }
+
+/** One session's drift is recorded once in this time while nothing is enforced. */
+const DRIFT_RECORD_MS = 24 * 60 * 60 * 1000;
 
 interface BindingObservation {
   ip: string | null;
@@ -249,6 +253,12 @@ export async function enforceSessionNetworkBinding(input: {
     mode,
   });
   if (verdict.action === "allow") return null;
+
+  // While it only watches, the session goes on, so every request from the new place would be written down.
+  if (verdict.action === "observe" && sessionToken) {
+    const seen = await consumeBudget(env, `session_drift:${await hashSessionToken(sessionToken)}:${verdict.reason}`, 1, DRIFT_RECORD_MS);
+    if (seen && !seen.allowed) return null;
+  }
 
   try {
     await insertAuditEvent(env, {

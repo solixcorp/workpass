@@ -16,6 +16,7 @@ import {
   getStepUpChallenge,
   openStepUpChallenge,
   stepUpChallengeTtlSeconds,
+  riskSecondFactors,
   usableSecondFactors,
 } from "./step-up";
 import {
@@ -77,12 +78,12 @@ async function evaluateStepUpGate(env: Env, session: ActingSession): Promise<Ste
     const challenge = await getStepUpChallenge(env, sessionToken);
     if (challenge.state === "satisfied") return { action: "allow" };
     if (challenge.state === "pending" || challenge.state === "expired") {
-      return { action: "challenge", methods: await usableSecondFactors(env, session.user.id, sessionToken) };
+      return { action: "challenge", methods: await riskSecondFactors(env, session.user.id, sessionToken) };
     }
   }
   // No requirement bound to this session: challenge only when the account can
   // actually complete the second factor.
-  const methods = await usableSecondFactors(env, session.user.id, sessionToken);
+  const methods = await riskSecondFactors(env, session.user.id, sessionToken);
   if (methods.length === 0) return { action: "deny", methods: [] };
   return { action: "challenge", methods };
 }
@@ -614,28 +615,30 @@ export async function handleFingerprintRiskLogin(
       if (enforcing && effectiveAction === "step_up" && sessionToken) {
         // The session is issued, but SSO issuance stays withheld until the
         // user completes a second factor (gate lives at the authorize path).
-        const methods = await usableSecondFactors(env, userId!);
-        if (methods.length === 0 && isNewDeviceOnly(risk.reasons)) {
-          // Nothing to challenge with and nothing beyond a new device: sign-in continues.
-        } else if (methods.length === 0) {
+        const own = await usableSecondFactors(env, userId!);
+        // No factor of its own and nothing beyond a new device: sign-in continues.
+        const methods = own.length > 0 ? own : isNewDeviceOnly(risk.reasons) ? null : await riskSecondFactors(env, userId!);
+        if (methods?.length === 0) {
           await revokeNewSession(env, sessionToken);
           await finalizeAudit(env, auditId, userId, null, "failure");
           return Response.json({ error: "Additional verification is required before signing in" }, { status: 403 });
         }
-        const opened = await openStepUpChallenge({
-          env,
-          sessionToken,
-          userId: userId!,
-          reasons: risk.reasons,
-          requestPath: path,
-        }).catch(() => false);
-        if (!opened) {
-          await revokeNewSession(env, sessionToken);
-          await finalizeAudit(env, auditId, userId, null, "failure");
-          return Response.json({ error: "Step-up verification is unavailable" }, { status: 503 });
+        if (methods) {
+          const opened = await openStepUpChallenge({
+            env,
+            sessionToken,
+            userId: userId!,
+            reasons: risk.reasons,
+            requestPath: path,
+          }).catch(() => false);
+          if (!opened) {
+            await revokeNewSession(env, sessionToken);
+            await finalizeAudit(env, auditId, userId, null, "failure");
+            return Response.json({ error: "Step-up verification is unavailable" }, { status: 503 });
+          }
+          const challenge = await getStepUpChallenge(env, sessionToken);
+          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt };
         }
-        const challenge = await getStepUpChallenge(env, sessionToken);
-        pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt };
       }
       await recordFingerprintObservation({ env, userId, event: verifiedEvent, risk });
       await bindFingerprintEventUser(env, verifiedEvent.eventId, userId);

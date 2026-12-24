@@ -39,7 +39,7 @@ import {
   verifyFingerprintEvent,
 } from "../security/fingerprint";
 import { writeRiskDecision } from "../security/risk-auth-middleware";
-import { usableSecondFactors } from "../security/step-up";
+import { riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { hasAuthenticator } from "../mfa/authenticator-code";
 import { evaluateLoginSurface, loginRuntimeFromRequest, type LoginMethod } from "../policies/password-entry";
 
@@ -189,9 +189,9 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
     }
     // Step-up with the challenge flow: the session issues and SSO issuance
     // stays withheld until a second factor is verified, when the account can
-    // complete one. Without any factor this stays fail closed (denied).
+    // complete one or be sent a code. Otherwise it stays fail closed (denied).
     if (input.authenticator) return { ...pass([...risk.reasons, ...reasons]), ...device };
-    return { ...await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons]), ...device };
+    return { ...await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons], input.method), ...device };
   }
   return {
     allowed: true,
@@ -203,14 +203,16 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
 
 /**
  * The step-up branch of the gate: challenge-eligible when the account has a
- * usable second factor, otherwise an outright denial. The caller opens the
+ * usable second factor or can be sent a code, otherwise an outright denial. The caller opens the
  * challenge row against the session it is about to issue and annotates the
  * response with `stepUpChallenge` (see src/auth/opaque-routes.ts).
  */
-export async function stepUpOutcome(env: Env, userId: string, reasons: string[]): Promise<OpaqueLoginDecision> {
-  const methods = await usableSecondFactors(env, userId).catch(() => [] as string[]);
-  if (methods.length === 0 && isNewDeviceOnly(reasons)) return { allowed: true, action: "allow", reasons };
-  if (methods.length === 0) {
+export async function stepUpOutcome(env: Env, userId: string, reasons: string[], method: LoginMethod = "password"): Promise<OpaqueLoginDecision> {
+  const own = await usableSecondFactors(env, userId).catch(() => [] as string[]);
+  if (own.length > 0) return { allowed: true, action: "step_up", reasons };
+  if (isNewDeviceOnly(reasons)) return { allowed: true, action: "allow", reasons };
+  // A code answers for the password, never for a sign-in that was a code itself.
+  if (method !== "password" || (await riskSecondFactors(env, userId).catch(() => [])).length === 0) {
     return { allowed: false, action: "deny", reasons: [...reasons, "no_second_factor"] };
   }
   return { allowed: true, action: "step_up", reasons };

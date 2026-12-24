@@ -11,7 +11,7 @@ import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
 import { insertAuditEvent } from '../audit/store';
-import { openStepUpChallenge, usableSecondFactors } from '../security/step-up';
+import { openStepUpChallenge, riskSecondFactors, usableSecondFactors } from '../security/step-up';
 import { callbackUrl, listProviders, loadProvider, openSecret, publicProvider, type ProviderRow } from './store';
 
 export const federationProtocolRoutes = new Hono<{ Bindings: Env }>();
@@ -49,7 +49,7 @@ export async function finishFederatedLogin(
   const exemption = gate.action !== 'step_up' && await loginRequiresSecondFactor(c.env, userId)
     ? await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext }) : null;
   const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up']) : exemption && !exemption.exempt ? [await owedFactorReason(c.env, userId)] : null;
-  if (reasons && (await usableSecondFactors(c.env, userId)).length === 0) return denied();
+  if (reasons && (await (gate.action === 'step_up' ? riskSecondFactors : usableSecondFactors)(c.env, userId)).length === 0) return denied();
 
   const auth = await createAuth(c.env).$context;
   const session = await auth.internalAdapter.createSession(userId, false, {

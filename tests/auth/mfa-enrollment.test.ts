@@ -179,7 +179,9 @@ describe("second-factor enrollment", () => {
     expect((await call("/api/auth/two-factor/verify-totp", { method: "POST", body: { code } })).status).toBe(403);
     await db.prepare('UPDATE "twoFactor" SET verified = 1 WHERE "userId" = ?').bind(me.user.id).run();
     await db.prepare('UPDATE "user" SET "twoFactorEnabled" = 0 WHERE id = ?').bind(me.user.id).run();
-    expect((await call("/api/auth/two-factor/verify-otp", { method: "POST", body: { code: "000000" } })).status).toBe(403);
+    // Without a factor a code answers the risk challenge; it never enrolls one, and none was sent here.
+    expect((await call("/api/auth/two-factor/verify-otp", { method: "POST", body: { code: "000000" } })).status).toBe(400);
+    expect(await db.prepare('SELECT "twoFactorEnabled" AS enabled FROM "user" WHERE id = ?').bind(me.user.id).first<number>("enabled")).toBe(0);
     await db.prepare('UPDATE "user" SET "twoFactorEnabled" = 1 WHERE id = ?').bind(me.user.id).run();
     expect((await call("/api/auth/two-factor/verify-totp", { method: "POST", body: { code } })).status).toBe(200);
     expect((await call(adminPath)).status).toBe(200);

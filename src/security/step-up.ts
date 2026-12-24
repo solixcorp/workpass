@@ -11,8 +11,9 @@ import { insertAuditEvent } from "../audit/store";
  *   the session is issued and a challenge row is opened for it; the sign-in /
  *   authorize response carries `stepUpChallenge`, and OAuth authorization
  *   (SSO issuance) is withheld until the challenge is satisfied.
- * - No enrollable factors: fail closed — the session is withheld (unchanged
- *   pre-challenge behavior).
+ * - No enrolled factor: a code to the account's verified phone or email address
+ *   answers it (src/security/risk-code.ts). When none can be sent: fail closed,
+ *   the session is withheld.
  * - Satisfaction: a session-bound MFA proof (`src/mfa/second-factor.ts` —
  *   TOTP/OTP/backup-code verify, Duo push, hardware OTP) marks only the
  *   acting session's unexpired pending challenge satisfied.
@@ -174,15 +175,15 @@ export async function sessionChallengeBlocks(env: Env, sessionToken: string | nu
 /**
  * Mark only the proven session's unexpired challenge satisfied.
  */
-export async function satisfyPendingStepUpChallenges(env: Env, userId: string, sessionToken: string): Promise<number> {
+export async function satisfyPendingStepUpChallenges(env: Env, userId: string, sessionToken: string, method: "mfa_proof" | "risk_code" = "mfa_proof"): Promise<number> {
   if (!userId || !sessionToken) return 0;
   const now = new Date().toISOString();
   const result = await env.DB.prepare(
     `UPDATE session_step_up_requirements
-     SET satisfied_at = ?, satisfied_method = 'mfa_proof'
+     SET satisfied_at = ?, satisfied_method = ?
      WHERE user_id = ? AND session_token = ? AND satisfied_at IS NULL AND challenge_expires_at > ?`,
   )
-    .bind(now, userId, sessionToken, now)
+    .bind(now, method, userId, sessionToken, now)
     .run();
   return result.meta.changes;
 }
@@ -288,6 +289,24 @@ export async function usableSecondFactors(env: Env, userId: string, sessionToken
     if (await sessionOpenedByCode(env, sessionToken)) return methods.filter((method) => method !== "otp");
   }
   return methods;
+}
+
+/**
+ * What answers a risky sign-in: the account's own factors, or, when it has
+ * none, a code to its verified phone or its email address (see risk-code.ts).
+ * A session that such a code opened gets no second one.
+ */
+export async function riskSecondFactors(env: Env, userId: string, sessionToken?: string | null): Promise<string[]> {
+  const own = await usableSecondFactors(env, userId);
+  if (own.length > 0) return sessionToken ? usableSecondFactors(env, userId, sessionToken) : own;
+  const { mfaPolicy } = await import("../mfa/policy");
+  if (!mfaPolicy(env).allow.otp) return [];
+  try {
+    if (sessionToken && await (await import("../mfa/second-factor")).sessionOpenedByCode(env, sessionToken)) return [];
+    return (await (await import("../mfa/otp-destination")).reachableChannels(env, userId)).length > 0 ? ["otp"] : [];
+  } catch {
+    return [];
+  }
 }
 
 /** App policy identifiers are deliberately distinct from the legacy UI keys. */

@@ -23,6 +23,7 @@ import { enforceSessionGeoBinding } from "../security/session-geo-binding";
 import { administratorMfaAllowed } from "../security/authorization";
 import { sessionChallengeBlocks, transferVerifiedStepUpChallenge } from "../security/step-up";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
+import { answersRiskByCode, sendRiskCode, verifyRiskCode } from "../security/risk-code";
 import { PASSKEY_LOGIN_PATH, rememberLogin } from "../auth/login-session";
 
 const auditEventTypes: Record<string, string> = {
@@ -194,6 +195,25 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     }
     const mfaRejection = await enforceMfaPolicy(request, env, actor);
     if (mfaRejection) return mfaRejection;
+    // An account without a second factor answers a risky sign-in with a code. Better Auth would turn
+    // that code into an enrolled factor, so it is sent and checked here.
+    const codePath = path === "/api/auth/two-factor/send-otp" || path === "/api/auth/two-factor/verify-otp";
+    let riskOwner: { token: string; userId: string } | null = null;
+    if (actor && codePath) {
+      const owner = { token: actor.session.token, userId: actor.user.id };
+      try {
+        if (await answersRiskByCode(env, owner)) riskOwner = owner;
+      } catch (error) {
+        reportRequestFailure(error, "mfa_state_unavailable");
+        return Response.json({ error: "요청을 처리할 수 없어요." }, { status: 503 });
+      }
+      if (riskOwner && request.headers.get("origin") !== new URL(env.AUTH_BASE_URL).origin) {
+        return Response.json({ error: "잘못된 요청 출처입니다." }, { status: 403 });
+      }
+      if (riskOwner && path === "/api/auth/two-factor/verify-otp") {
+        return verifyRiskCode(env, riskOwner, await request.clone().json().catch(() => null));
+      }
+    }
     if (request.method === "POST" && path === "/api/auth/two-factor/send-otp") {
       const headers = new Headers(request.headers);
       headers.delete(OTP_CHANNEL_HEADER);
@@ -212,6 +232,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       if (!budget.allowed) {
         return Response.json({ error: "코드를 너무 많이 요청했어요. 잠시 후 다시 시도하세요." }, { status: 429, headers: { "Retry-After": String(budget.retryAfter) } });
       }
+      const channel = headers.get(OTP_CHANNEL_HEADER);
+      if (riskOwner && (channel === "sms" || channel === "email")) return sendRiskCode(env, riskOwner, channel);
     }
     if (actor) {
       try {

@@ -239,7 +239,8 @@ describe("session binding enforcement", () => {
       expect(rejection).toBeNull();
     }
     const events = await db.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE event_type = 'authentication.session.location_drift.observe'`).bind().first<{ n: number }>();
-    expect(events?.n).toBe(3);
+    // Once a day for a session, not once for every request it goes on making.
+    expect(events?.n).toBe(1);
   });
 
   test("missing location data on a bound session is a violation in enforce mode", async () => {

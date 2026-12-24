@@ -14,7 +14,7 @@ import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { deviceRiskReasons, evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
 import { bindSessionNetwork } from "../security/session-geo-binding";
-import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
+import { getStepUpChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
 import { recordLogin } from "../users/login-history";
 import { createAuth } from "./config";
@@ -98,7 +98,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
       }
     }
     if (risky || required) {
-      owed = { reasons: required ? await askedBecause() : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };
+      owed = { reasons: required ? await askedBecause() : gate.reasons.slice(0, 5), methods: await (required ? usableSecondFactors : riskSecondFactors)(env, userId).catch(() => [] as string[]) };
     }
   }
 

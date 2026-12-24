@@ -126,7 +126,7 @@ describe("cloudflare email sending provider", () => {
     expect(calls).toHaveLength(0);
     const common = { to: MESSAGE.to, from: { email: MESSAGE.from, name: "Auth" }, replyTo: "help@example.test" };
     expect(messages).toEqual([
-      { ...common, subject: "Your sign-in code", text: expect.stringContaining("246810") },
+      { ...common, subject: expect.stringContaining("인증 코드 246810"), text: expect.stringContaining("246810") },
       { ...common, subject: "Invitation", text: "Welcome" },
       { ...MESSAGE, html: "<p>Hello</p>" },
     ]);

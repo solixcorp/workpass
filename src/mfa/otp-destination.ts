@@ -33,10 +33,15 @@ async function destinations(env: Env, userId: string): Promise<Destinations> {
 export const deliverable = (env: Env, channel: OtpChannel) =>
   channel === "sms" ? smsOtpAvailable(env) : otpEmailAvailable(env);
 
+/** The channels a code can really reach the account by now. Throws when the account cannot be read. */
+export async function reachableChannels(env: Env, userId: string): Promise<OtpChannel[]> {
+  const to = await destinations(env, userId);
+  return (["sms", "email"] as const).filter((channel) => to[channel] && deliverable(env, channel));
+}
+
 /** The channels to offer. The email address stays offered even while mail is not set up: asking for a code then says so. */
 export async function otpChannels(env: Env, userId: string): Promise<OtpChannel[]> {
-  const to = await destinations(env, userId).catch((): Destinations => ({ sms: null, email: null }));
-  const usable = (["sms", "email"] as const).filter((channel) => to[channel] && deliverable(env, channel));
+  const usable = await reachableChannels(env, userId).catch((): OtpChannel[] => []);
   return usable.length > 0 ? usable : ["email"];
 }
 

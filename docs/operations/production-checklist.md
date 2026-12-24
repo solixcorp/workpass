@@ -168,15 +168,17 @@ Implemented across `src/security/` and documented in
 [session-geo-binding.md](../security/session-geo-binding.md) and
 [account-lockdown.md](../security/account-lockdown.md). Rollout order:
 
-1. MFA coverage first. In `enforce` mode, accounts without any enrollable
-   second factor fail closed on `step_up` decisions. Check
+1. MFA coverage first. In `enforce` mode, accounts without a second factor
+   answer a `step_up` decision with a code to their verified phone or email
+   address; when none can be sent they fail closed. Check
    `session.twoFactorEnabled` / hardware-token / Duo coverage before tightening.
 2. Device assessment on (server key set) with the GeoIP history knobs at defaults
    (`GEOIP_HISTORY_LOGIN_COUNT=5`, impossible travel on with the built-in
    1,000 km/h allowance, history distance off). Review
    `authentication.fingerprint.risk_*` audit events for false positives
    before touching thresholds.
-3. `SESSION_BINDING_MODE=observe` (network `asn`, GeoIP `country`) and read
+3. `SESSION_BINDING_MODE=observe` (network `asn`, GeoIP `country`, set in
+   `wrangler.jsonc`) and read
    `authentication.session.location_drift.observe` events; tighten to
    `asn_and_ip` / `country_and_city` only when drift matches real movement.
 4. Switch to `enforce` gradually: risk decisions (`step_up` opens a
