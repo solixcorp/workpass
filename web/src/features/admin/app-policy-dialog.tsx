@@ -15,46 +15,27 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { ApiError, apiFetch } from '@/lib/api'
-import { canHoldRules, gateSubject, groupsQuery } from '@/lib/integrations'
-
-type Policy = {
-  subject: string
-  allowedMethods: string
-  sessionTtlSeconds: number | null
-  bypassWindowSeconds: number
-  enforcementMode: 'enforce' | 'observe'
-  requireMfa: boolean
-  /** Which second factors count for this app; empty means any the person has. */
-  mfaMethods?: string[]
-  groups: string[]
-  requiredAccount: string | null
-}
-
-export type PolicyApp = { slug: string; name: string; protocol: string; binding?: string | null; protected?: boolean }
+import { assignmentKey } from '@/lib/integrations'
+import {
+  appAccessQuery,
+  FALLBACK_MFA_METHODS,
+  rulesApart,
+  subjectsOf,
+  tightens,
+  type AccessPolicy,
+  type PolicyApp,
+} from './app-access'
 
 const METHODS = [
   { key: 'password', label: '비밀번호' },
   { key: 'passkey', label: '패스키' },
 ] as const
 
-type MfaMethod = { id: string; label: string; enabledGlobally: boolean }
-
-/** Used until the server says which methods exist and which are switched on. */
-const FALLBACK_MFA_METHODS: MfaMethod[] = [
-  { id: 'totp', label: '인증 앱(TOTP)', enabledGlobally: true },
-  { id: 'hotp', label: '보안 토큰(HOTP)', enabledGlobally: true },
-  { id: 'duo', label: 'Duo', enabledGlobally: true },
-  { id: 'passkey', label: '패스키', enabledGlobally: true },
-  { id: 'email', label: '이메일 코드', enabledGlobally: true },
-  { id: 'sms', label: '문자(SMS) 코드', enabledGlobally: true },
-]
-
-const DEFAULT_POLICY = (subject: string): Policy => ({
+const DEFAULT_POLICY = (subject: string): AccessPolicy => ({
   subject,
   allowedMethods: 'password,passkey',
   sessionTtlSeconds: null,
@@ -66,37 +47,30 @@ const DEFAULT_POLICY = (subject: string): Policy => ({
   requiredAccount: null,
 })
 
-/** What the two stored copies of an app's rules are compared by. */
-const rulesOf = ({ allowedMethods, sessionTtlSeconds, enforcementMode, requireMfa, mfaMethods, groups, requiredAccount }: Policy) =>
-  JSON.stringify([allowedMethods.split(',').sort(), sessionTtlSeconds, enforcementMode, requireMfa, [...(mfaMethods ?? [])].sort(), [...groups].sort(), requiredAccount])
+/** A yes-or-no of the form: its name and one line on the left, the switch on the right. */
+function Toggle({ id, label, hint, checked, onChange }: { id: string; label: string; hint: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <Field orientation="horizontal">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <FieldDescription>{hint}</FieldDescription>
+      </span>
+      <Switch id={id} checked={checked} onCheckedChange={onChange} />
+    </Field>
+  )
+}
 
-/** Who can open an app and how they must have signed in: groups, methods, second factor, session length. */
+/** How someone must have signed in to open the app. Who may open it is set on the app's own page. */
 export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const subject = app ? `app:${app.slug}` : ''
-  // The portal reads the rules of the app, its sign-in gate those of its connection: both are kept the same, as the
-  // assignment does. WorkPass's own gate lets people into WorkPass itself, so it is not touched from here.
-  const connection = app && !app.protected ? gateSubject(app.protocol, app.binding) : null
-  const gate = canHoldRules(connection) ? connection : null
-  const [draft, setDraft] = useState<Policy | null>(null)
+  const { portal: subject, connection, gate } = app ? subjectsOf(app) : { portal: '', connection: null, gate: null }
+  const [draft, setDraft] = useState<AccessPolicy | null>(null)
+  const [asking, setAsking] = useState<AccessPolicy | null>(null)
   const [ttlMinutes, setTtlMinutes] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
   const [clearing, setClearing] = useState(false)
 
-  const stored = useQuery({
-    queryKey: ['admin', 'app-policy', subject],
-    enabled: app !== null,
-    queryFn: async () => {
-      const { policies, availableMfaMethods } = await apiFetch<{ policies: Policy[]; availableMfaMethods?: MfaMethod[] }>('/api/admin/app-access-policies')
-      return {
-        policy: policies.find((policy) => policy.subject === subject) ?? null,
-        atGate: policies.find((policy) => policy.subject === gate) ?? null,
-        methods: availableMfaMethods ?? FALLBACK_MFA_METHODS,
-      }
-    },
-  })
-
-  const groups = useQuery({ ...groupsQuery, enabled: app !== null })
+  const stored = useQuery({ ...appAccessQuery(app ?? { slug: '', name: '', protocol: 'bookmark' }), enabled: app !== null })
 
   useEffect(() => {
     // Without the stored policy the form would start from the defaults and save them over it.
@@ -113,19 +87,27 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
 
   const mfaMethods = stored.data?.methods ?? FALLBACK_MFA_METHODS
 
+  // Groups are part of these rules: the row that says who may use the app reads them too.
+  const refresh = () =>
+    Promise.all([['admin', 'app-policy', subject], assignmentKey(app?.slug ?? '')].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+
   const save = useMutation({
     // The gate first: a failure in between leaves the app shown to someone who cannot enter, not the other way round.
-    mutationFn: async (policy: Policy) => {
+    mutationFn: async (policy: AccessPolicy) => {
       for (const target of gate ? [gate, subject] : [subject]) {
         await apiFetch('/api/admin/app-access-policies', { method: 'PUT', body: JSON.stringify({ ...policy, subject: target }) })
       }
     },
     onSuccess: async () => {
-      toast.success('접근 정책을 저장했어요.')
-      await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
+      setAsking(null)
+      toast.success('로그인 조건을 저장했어요.')
+      await refresh()
       onClose()
     },
-    onError: (cause: unknown) => setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요.'),
+    onError: (cause: unknown) => {
+      setAsking(null)
+      setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요.')
+    },
   })
 
   const clear = useMutation({
@@ -137,17 +119,17 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
     },
     onSuccess: async () => {
       setClearing(false)
-      toast.success('접근 정책을 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
-      await queryClient.invalidateQueries({ queryKey: ['admin', 'app-policy', subject] })
+      toast.success('조건을 모두 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
+      await refresh()
       onClose()
     },
     onError: () => {
       setClearing(false)
-      setFailure('정책을 지우지 못했어요.')
+      setFailure('지우지 못했어요.')
     },
   })
 
-  function update(patch: Partial<Policy>) {
+  function update(patch: Partial<AccessPolicy>) {
     setDraft((current) => (current ? { ...current, ...patch } : current))
   }
 
@@ -157,11 +139,6 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
     if (on) current.add(key)
     else current.delete(key)
     update({ allowedMethods: [...current].join(',') })
-  }
-
-  function toggleGroup(id: string, on: boolean) {
-    if (!draft) return
-    update({ groups: on ? [...draft.groups, id] : draft.groups.filter((group) => group !== id) })
   }
 
   function submit(event: FormEvent) {
@@ -182,13 +159,16 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       setFailure('로그인 방식을 하나 이상 허용하세요.')
       return
     }
-    save.mutate({ ...draft, sessionTtlSeconds })
+    const next = { ...draft, sessionTtlSeconds }
+    const before = stored.data?.atGate ?? stored.data?.policy ?? null
+    if (tightens(before, next)) setAsking(next)
+    else save.mutate(next)
   }
 
   const methods = new Set(draft?.allowedMethods.split(',').filter(Boolean))
   const busy = save.isPending || clear.isPending
   const { policy: inPortal = null, atGate = null } = stored.data ?? {}
-  const apart = gate !== null && (inPortal || atGate) && (!inPortal || !atGate || rulesOf(inPortal) !== rulesOf(atGate))
+  const apart = app !== null && rulesApart(app, inPortal, atGate)
   const note = app?.protected
     ? '여기서 정한 조건은 앱 목록에 보이는지만 정해요. WorkPass 로그인 자체의 조건은 정책 메뉴에서 정하세요.'
     : connection && !gate
@@ -196,19 +176,18 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       : apart
         ? '지금은 앱 목록에 보이는 조건과 실제로 로그인할 때의 조건이 서로 달라요. 저장하면 둘 다 아래 내용으로 맞춰요.'
         : null
-  const groupList = groups.data ?? []
 
   return (
     <Dialog open={app !== null} onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{app?.name} 접근 정책</DialogTitle>
-          <DialogDescription>이 앱이 목록에 보이고 로그인할 수 있는 조건이에요. 정책이 없으면 로그인한 모든 사용자가 쓸 수 있어요.</DialogDescription>
+          <DialogTitle>{app?.name} 로그인 조건</DialogTitle>
+          <DialogDescription>이 앱을 열 때 어떻게 로그인해 있어야 하는지 정해요.</DialogDescription>
         </DialogHeader>
 
         {stored.error ? (
           <Alert variant="destructive">
-            <AlertDescription>정책을 불러오지 못했어요.</AlertDescription>
+            <AlertDescription>조건을 불러오지 못했어요.</AlertDescription>
           </Alert>
         ) : !draft ? (
           <Skeleton className="h-48 rounded-lg" />
@@ -220,56 +199,19 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                   <AlertDescription>{note}</AlertDescription>
                 </Alert>
               ) : null}
-              <FieldSet>
-                <FieldLegend variant="label">허용할 그룹</FieldLegend>
-                <FieldDescription>
-                  {groupList.length === 0
-                    ? '그룹이 없어요. 그룹 메뉴에서 먼저 만드세요.'
-                    : '아무것도 고르지 않으면 모든 사용자가 열 수 있고, 고르면 그 그룹의 멤버만 열 수 있어요.'}
-                </FieldDescription>
-                {groupList.map((group) => (
-                  <Item key={group.id} variant="outline" size="sm">
-                    <ItemContent>
-                      <ItemTitle>{group.name}</ItemTitle>
-                    </ItemContent>
-                    <ItemActions>
-                      <Switch
-                        aria-label={`${group.name} 그룹 허용`}
-                        checked={draft.groups.includes(group.id)}
-                        onCheckedChange={(on) => toggleGroup(group.id, on)}
-                      />
-                    </ItemActions>
-                  </Item>
-                ))}
-              </FieldSet>
-
-              <FieldSet>
+              <FieldSet className="gap-3">
                 <FieldLegend variant="label">허용할 로그인 방식</FieldLegend>
-                {METHODS.map((method) => (
-                  <Item key={method.key} variant="outline" size="sm">
-                    <ItemContent>
-                      <ItemTitle>{method.label}</ItemTitle>
-                    </ItemContent>
-                    <ItemActions>
-                      <Switch
-                        aria-label={`${method.label} 허용`}
-                        checked={methods.has(method.key)}
-                        onCheckedChange={(on) => toggleMethod(method.key, on)}
-                      />
-                    </ItemActions>
-                  </Item>
-                ))}
+                <div className="flex flex-wrap gap-x-6 gap-y-3">
+                  {METHODS.map((method) => (
+                    <Field key={method.key} orientation="horizontal" className="w-auto">
+                      <Checkbox id={`method-${method.key}`} checked={methods.has(method.key)} onCheckedChange={(on) => toggleMethod(method.key, on === true)} />
+                      <FieldLabel htmlFor={`method-${method.key}`}>{method.label}</FieldLabel>
+                    </Field>
+                  ))}
+                </div>
               </FieldSet>
 
-              <Item variant="outline" size="sm">
-                <ItemContent>
-                  <ItemTitle>2차 인증 필수</ItemTitle>
-                  <ItemDescription>이 앱을 열 때마다 2차 인증을 마친 세션이어야 해요.</ItemDescription>
-                </ItemContent>
-                <ItemActions>
-                  <Switch aria-label="2차 인증 필수" checked={draft.requireMfa} onCheckedChange={(on) => update({ requireMfa: on })} />
-                </ItemActions>
-              </Item>
+              <Toggle id="require-mfa" label="2차 인증 필수" hint="2차 인증을 마친 사람만 열 수 있어요." checked={draft.requireMfa} onChange={(on) => update({ requireMfa: on })} />
 
               {draft.requireMfa ? (
                 <FieldSet>
@@ -302,20 +244,16 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                 </FieldSet>
               ) : null}
 
-              <Item variant="outline" size="sm">
-                <ItemContent>
-                  <ItemTitle>관찰 모드</ItemTitle>
-                  <ItemDescription>켜면 정책이 막을 경우를 기록만 하고 실제로는 막지 않아요. 적용 전 점검용이에요.</ItemDescription>
-                </ItemContent>
-                <ItemActions>
-                  <Switch
-                    aria-label="관찰 모드"
+              <details open={draft.enforcementMode === 'observe' || Boolean(ttlMinutes)}>
+                <summary className="cursor-pointer py-1 text-[13px] text-ink-2">고급 설정</summary>
+                <FieldGroup className="pt-3">
+                  <Toggle
+                    id="observe"
+                    label="기록만 하기"
+                    hint="조건에 맞지 않아도 막지 않고 기록만 남겨요."
                     checked={draft.enforcementMode === 'observe'}
-                    onCheckedChange={(on) => update({ enforcementMode: on ? 'observe' : 'enforce' })}
+                    onChange={(on) => update({ enforcementMode: on ? 'observe' : 'enforce' })}
                   />
-                </ItemActions>
-              </Item>
-
               <Field data-invalid={failure ? true : undefined}>
                 <FieldLabel htmlFor="policy-ttl">세션 시간 제한</FieldLabel>
                 <div className="flex items-center gap-2">
@@ -333,21 +271,22 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
                   <span className="text-sm text-ink-2">분</span>
                 </div>
                 <FieldDescription>비워 두면 제한하지 않아요. 최대 720분이에요.</FieldDescription>
-                {failure ? <FieldError>{failure}</FieldError> : null}
               </Field>
+                </FieldGroup>
+              </details>
+              <div aria-live="polite">{failure ? <FieldError>{failure}</FieldError> : null}</div>
             </FieldGroup>
           </form>
         )}
 
         <DialogFooter className="sm:justify-between">
-          <Button
-            type="button"
-            variant="destructive-ghost"
-            disabled={busy || !(inPortal || atGate)}
-            onClick={() => setClearing(true)}
-          >
-            정책 지우기
-          </Button>
+          {inPortal || atGate ? (
+            <Button type="button" variant="destructive-ghost" disabled={busy} onClick={() => setClearing(true)}>
+              모든 조건 지우기
+            </Button>
+          ) : (
+            <span />
+          )}
           <div className="flex gap-2">
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
               취소
@@ -360,12 +299,21 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         </DialogFooter>
         <ConfirmDialog
           open={clearing}
-          title={`${app?.name ?? ''} 접근 정책을 지울까요?`}
-          description="그룹, 로그인 방식, 2차 인증 조건이 모두 사라지고 로그인한 모든 사용자가 쓸 수 있어요."
+          title={`${app?.name ?? ''}의 조건을 모두 지울까요?`}
+          description="로그인 조건과 그룹 제한이 모두 사라지고, 로그인한 모든 사용자가 쓸 수 있어요."
           confirmLabel="지우기"
           pending={clear.isPending}
           onConfirm={() => clear.mutate()}
           onCancel={() => setClearing(false)}
+        />
+        <ConfirmDialog
+          open={asking !== null}
+          title="조건을 더 엄격하게 바꿀까요?"
+          description="지금 이 앱을 쓰는 사람 중 새 조건에 맞지 않는 사람은 열 수 없게 돼요."
+          confirmLabel="저장"
+          pending={save.isPending}
+          onConfirm={() => asking && save.mutate(asking)}
+          onCancel={() => setAsking(null)}
         />
       </DialogContent>
     </Dialog>

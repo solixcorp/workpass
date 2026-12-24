@@ -118,7 +118,7 @@ export function SignOnPanel({ slug, protocol, launchUrl, builtIn }: { slug: stri
   }
   return (
     <Section title="링크">
-      <SettingRow title="링크 주소" description="포털에서 누르면 이 주소가 열려요. 로그인은 연동하지 않아요. ‘정보 편집’에서 바꿀 수 있어요.">
+      <SettingRow title="링크 주소" description="포털에서 누르면 이 주소가 열려요. 로그인은 연동하지 않아요.">
         <CopyField label="링크 주소" value={launchUrl ?? ''} />
       </SettingRow>
     </Section>
@@ -169,6 +169,8 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
           )}
         </SettingRow>
       </Section>
+
+      <WorkpassAddresses slug={slug} protocol="oidc" service={client.applicationType === 'service'} />
 
       <Section title="클라이언트 설정">
         <SettingRow title="앱 유형">
@@ -239,8 +241,6 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
       {!builtIn && can('GET', `/api/admin/oauth-client-security/${client.clientId}`) ? (
         <OidcSecuritySection client={client} editable={can('PUT', `/api/admin/oauth-client-security/${client.clientId}`)} />
       ) : null}
-
-      <WorkpassAddresses slug={slug} protocol="oidc" service={client.applicationType === 'service'} />
 
       <OidcEditDialog
         open={editing}
