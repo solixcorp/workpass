@@ -226,8 +226,10 @@ export async function listStagedRequests(env: Env, userId: string) {
   const [options, mine, reviews] = await env.DB.batch([
     env.DB.prepare("SELECT name, subject FROM iga_approval_workflows WHERE enabled = 1 ORDER BY name"),
     env.DB.prepare(`SELECT ${REQUEST_COLUMNS} FROM iga_staged_requests r WHERE requester_user_id = ? ORDER BY created_at DESC LIMIT 100`).bind(userId),
-    env.DB.prepare(`SELECT ${REQUEST_COLUMNS}, json_extract(w.stages_json, '$[' || r.current_stage || '].name') AS stageName
+    env.DB.prepare(`SELECT ${REQUEST_COLUMNS}, json_extract(w.stages_json, '$[' || r.current_stage || '].name') AS stageName,
+        u.name AS userName, u.email AS userEmail
       FROM iga_staged_requests r JOIN iga_approval_workflows w ON w.id = r.workflow_id
+      LEFT JOIN "user" u ON u.id = r.requester_user_id
       WHERE r.status = 'pending' AND r.requester_user_id <> ?1 AND ${REVIEWER_MATCH}
         AND NOT EXISTS (SELECT 1 FROM iga_stage_decisions d WHERE d.request_id = r.id
           AND d.stage_index = r.current_stage AND d.reviewer_user_id = ?1)

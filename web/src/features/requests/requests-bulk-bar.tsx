@@ -23,12 +23,10 @@ type Job = { decision: ReviewDecision; items: Review[] }
 export function RequestsBulkBar({
   reviews,
   mine,
-  requesterName,
   onDone,
 }: {
   reviews: readonly Review[]
   mine: readonly AccessRequest[]
-  requesterName: (id: string) => string
   onDone: () => Promise<unknown>
 }) {
   const picked = usePicked()
@@ -87,7 +85,7 @@ export function RequestsBulkBar({
   return (
     <>
       <SelectionDock count={count}>{bar}</SelectionDock>
-      <BulkReviewDialog review={review} open={reviewOpen} requesterName={requesterName} onClose={() => setReviewOpen(false)} onDone={onDone} />
+      <BulkReviewDialog review={review} open={reviewOpen} onClose={() => setReviewOpen(false)} onDone={onDone} />
       <ConfirmDialog
         open={cancelOpen}
         title={`접근 요청 ${cancelling.length}건을 취소할까요?`}
@@ -111,13 +109,11 @@ export function RequestsBulkBar({
 function BulkReviewDialog({
   review,
   open,
-  requesterName,
   onClose,
   onDone,
 }: {
   review: Job | null
   open: boolean
-  requesterName: (id: string) => string
   onClose: () => void
   onDone: () => Promise<unknown>
 }) {
@@ -187,7 +183,7 @@ function BulkReviewDialog({
               items={review.items.map((request) => ({
                 key: request.id,
                 label: request.title,
-                hint: requesterName(request.requesterId),
+                hint: request.requester,
               }))}
             />
           </div>

@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmAction } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
 import { Paginator } from '@/components/paginator'
 import { PickAllHead, PickRow, usePrunePicks, useSelectAllOf } from '@/components/pick'
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -13,19 +15,25 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ListState } from '@/features/integrations/hub-parts'
 import { apiFetch } from '@/lib/api'
 import { formatDuration, STATUS_LABELS, subjectLabel } from '@/lib/access-requests'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatWhen } from '@/lib/format'
 import { koreanText } from '@/lib/governance'
 import { clearPicks } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { BindingsSection, RulesSection } from './access-request-rules'
 import { AccessRequestsBulkBar } from './access-requests-bulk-bar'
-import { bindingsKey, rulesKey, useBindings, usePeople, useRules, useSubjectNames } from './governance-data'
+import { bindingsKey, rulesKey, useBindings, useRules, useSubjectNames } from './governance-data'
 import { IgaCampaignsSection, IgaWorkflowsSection } from './iga-governance-section'
+import { waitingFirst } from './list-logic'
+import { Day } from './list-parts'
+import { useUrlValue } from './people-data'
 
 export type AdminRequest = {
   id: string
   subject: string
   userId: string
+  /** Null once the account is gone. */
+  userName: string | null
+  userEmail: string | null
   status: keyof typeof STATUS_LABELS
   justification: string
   requestedExpirySeconds: number
@@ -36,6 +44,9 @@ export type AdminRequest = {
 
 /** Only an approval still in force can be taken back. The server may not have closed one that just ran out. */
 const inForce = (request: AdminRequest) => request.status === 'approved' && (!request.grantedExpiresAt || request.grantedExpiresAt > new Date().toISOString())
+
+/** Who asked; the list carries the name, so nothing is looked up. */
+const requesterOf = (request: Pick<AdminRequest, 'userName' | 'userEmail'>) => ({ name: request.userName ?? '삭제된 사용자', email: request.userEmail })
 
 const requestsKey = ['admin', 'access-requests'] as const
 
@@ -49,6 +60,7 @@ export function AccessRequestsAdminPage() {
         title="접근 요청 관리"
         description={manages ? '들어온 요청을 살펴보고, 누가 승인할지 정하고, 이미 준 권한을 다시 검토해요.' : '누가 어떤 앱의 접근을 요청했고 어떻게 처리됐는지 볼 수 있어요.'}
       />
+      <MyReviews />
       {manages ? (
         <Tabs defaultValue="requests" className="gap-6" onValueChange={clearPicks}>
           <div className="overflow-x-auto">
@@ -76,6 +88,26 @@ export function AccessRequestsAdminPage() {
         <RequestsSection />
       )}
     </div>
+  )
+}
+
+/** Approving and refusing happens on the person's own request page; this is the way there. */
+function MyReviews() {
+  const reviews = useQuery({
+    queryKey: ['access', 'reviews'],
+    queryFn: async () => (await apiFetch<{ pending: unknown[] }>('/api/access-requests/reviews')).pending,
+  })
+  const count = reviews.data?.length ?? 0
+  if (!count) return null
+  return (
+    <Alert>
+      <AlertDescription>내가 승인하거나 거절할 요청이 {count}건 있어요.</AlertDescription>
+      <AlertAction>
+        <Button asChild size="sm">
+          <Link to="/requests">검토하러 가기</Link>
+        </Button>
+      </AlertAction>
+    </Alert>
   )
 }
 
@@ -115,14 +147,15 @@ function RequestsSection() {
     queryKey: requestsKey,
     queryFn: async () => (await apiFetch<{ requests: AdminRequest[] }>('/api/admin/access-requests')).requests,
   })
-  const [status, setStatus] = useState<'all' | (typeof FILTERS)[number]>('all')
+  const [chosen, setStatus] = useUrlValue('status')
+  const status = FILTERS.find((entry) => entry === chosen) ?? 'all'
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
 
-  const all = query.data ?? []
+  const all = waitingFirst(query.data ?? [])
+  const waiting = all.filter((request) => request.status === 'pending').length
   const matching = status === 'all' ? all : all.filter((request) => request.status === status)
   const shown = matching.slice((page - 1) * pageSize, page * pageSize)
-  const person = usePeople(shown.map((request) => request.userId))
   const nameOf = useSubjectNames()
   const appName = (request: AdminRequest) => nameOf(request.subject) ?? subjectLabel(request.subject, null)
 
@@ -145,11 +178,11 @@ function RequestsSection() {
         <Select
           value={status}
           onValueChange={(value) => {
-            setStatus(value as typeof status)
+            setStatus(value === 'all' ? undefined : value)
             setPage(1)
           }}
         >
-          <SelectTrigger aria-label="상태로 거르기" className="w-40">
+          <SelectTrigger aria-label="상태로 거르기" className="w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -158,6 +191,7 @@ function RequestsSection() {
               {FILTERS.map((entry) => (
                 <SelectItem key={entry} value={entry}>
                   {STATUS_LABELS[entry]}
+                  {entry === 'pending' && waiting ? ` ${waiting}건` : ''}
                 </SelectItem>
               ))}
             </SelectGroup>
@@ -176,42 +210,61 @@ function RequestsSection() {
             <TableRow>
               {revokes ? <PickAllHead ids={ids} label="회수할 수 있는 요청 모두 선택" /> : null}
               <TableHead>요청한 사람</TableHead>
-              <TableHead>앱</TableHead>
-              <TableHead>사유</TableHead>
-              <TableHead>상태</TableHead>
-              <TableHead>요청일</TableHead>
-              {revokes ? <TableHead className="w-20" /> : null}
+              <TableHead className="max-xl:hidden">앱</TableHead>
+              <TableHead className="max-xl:hidden">사유</TableHead>
+              <TableHead className="max-sm:hidden">상태</TableHead>
+              <TableHead className="max-xl:hidden">요청일</TableHead>
+              {revokes ? (
+                <TableHead className="w-px">
+                  <span className="sr-only">회수</span>
+                </TableHead>
+              ) : null}
             </TableRow>
           </TableHeader>
           <TableBody>
             {shown.map((request) => {
-              const who = person(request.userId)
+              const who = requesterOf(request)
+              const state = (
+                <div className="flex flex-col items-start gap-1">
+                  <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
+                  {request.status === 'approved' && request.grantedExpiresAt ? (
+                    <span className="text-xs whitespace-nowrap text-ink-3 tabular-nums" title={formatDateTime(request.grantedExpiresAt)}>
+                      {formatWhen(request.grantedExpiresAt)}까지
+                    </span>
+                  ) : request.status === 'pending' ? (
+                    <span className="text-xs whitespace-nowrap text-ink-3">{formatDuration(request.requestedExpirySeconds)} 요청</span>
+                  ) : null}
+                </div>
+              )
+              const reason = (
+                <>
+                  <span className="break-words">{request.justification}</span>
+                  {request.decisionNote ? <span className="mt-0.5 block text-xs text-ink-3">검토 메모: {request.decisionNote}</span> : null}
+                </>
+              )
               const cells = (
                 <>
-                  <TableCell>
+                  {/* Narrow screens have no room for columns: who, which app and why stack under the name. */}
+                  <TableCell className="min-w-40 align-top whitespace-normal max-xl:w-full">
                     <div className="flex flex-col">
                       <span className="font-medium text-ink">{who.name}</span>
-                      {who.email ? <span className="text-xs text-ink-3">{who.email}</span> : null}
+                      {who.email ? <span className="text-xs break-all text-ink-3 xl:break-normal">{who.email}</span> : null}
+                    </div>
+                    <div className="mt-1.5 flex flex-col gap-1 xl:hidden">
+                      <span className="font-medium text-ink">{appName(request)}</span>
+                      <span className="text-ink-2">{reason}</span>
+                      <Day value={request.createdAt} className="text-xs text-ink-3" />
+                      <div className="sm:hidden">{state}</div>
                     </div>
                   </TableCell>
-                  <TableCell className="font-medium">{appName(request)}</TableCell>
-                  <TableCell className="max-w-xs min-w-48 whitespace-normal text-ink-2">
-                    <span className="line-clamp-3">{request.justification}</span>
-                    {request.decisionNote ? <span className="mt-0.5 line-clamp-2 text-xs text-ink-3">검토 메모: {request.decisionNote}</span> : null}
+                  <TableCell className="align-top font-medium max-xl:hidden">{appName(request)}</TableCell>
+                  <TableCell className="w-full min-w-56 align-top whitespace-normal text-ink-2 max-xl:hidden">{reason}</TableCell>
+                  <TableCell className="align-top max-sm:hidden">{state}</TableCell>
+                  <TableCell className="align-top text-ink-2 max-xl:hidden">
+                    <Day value={request.createdAt} />
                   </TableCell>
-                  <TableCell>
-                    <div className="flex flex-col items-start gap-1">
-                      <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
-                      {request.status === 'approved' && request.grantedExpiresAt ? (
-                        <span className="text-xs whitespace-nowrap text-ink-3 tabular-nums">{formatDateTime(request.grantedExpiresAt)}까지</span>
-                      ) : request.status === 'pending' ? (
-                        <span className="text-xs whitespace-nowrap text-ink-3">{formatDuration(request.requestedExpirySeconds)} 요청</span>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(request.createdAt)}</TableCell>
                   {revokes ? (
-                    <TableCell>
+                    <TableCell className="w-px align-top">
                       {revocable(request) ? (
                         <ConfirmAction
                           title="승인한 접근을 회수할까요?"
@@ -223,7 +276,7 @@ function RequestsSection() {
                           confirmLabel="회수"
                           onConfirm={() => revoke.mutate(request.id)}
                         >
-                          <Button variant="destructive-ghost" size="sm" disabled={revoke.isPending}>
+                          <Button variant="destructive-ghost" size="sm" className="max-md:h-10" disabled={revoke.isPending}>
                             회수
                           </Button>
                         </ConfirmAction>
@@ -239,7 +292,7 @@ function RequestsSection() {
                 </PickRow>
               ) : (
                 <TableRow key={request.id}>
-                  {revokes ? <TableCell className="w-10 pr-0" /> : null}
+                  {revokes ? <TableCell data-pick-cell="" className="w-10 pr-0" /> : null}
                   {cells}
                 </TableRow>
               )
@@ -264,7 +317,7 @@ function RequestsSection() {
         <AccessRequestsBulkBar
           requests={shown.filter(revocable)}
           appName={(subject) => nameOf(subject) ?? subjectLabel(subject, null)}
-          personName={(id) => person(id).name}
+          personName={(id) => requesterOf(shown.find((request) => request.userId === id) ?? { userName: null, userEmail: null }).name}
           refresh={{ requests: refresh }}
         />
       ) : null}

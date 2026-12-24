@@ -3,32 +3,29 @@ import { PlusIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { SettingSection } from '@/components/setting-row'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
-import { DeleteButton, SectionHeading, TURN_OFF_FIRST } from '@/features/integrations/hub-parts'
 import { apiFetch } from '@/lib/api'
 import { koreanText } from '@/lib/governance'
 import { MAX_OPTIONS, moved, preparePrompt, promptBody, type ProfilePrompt, type PromptBody, type PromptDraft } from '@/lib/registration'
-import { namesOf, useGroupNames } from './governance-data'
-import { UriListField } from './integration/parts'
-import { GroupChecklist } from './people'
-import { AttributeKeyField, MoveButtons, RequiredField } from './registration-profiling-section'
+import { namesOf, useGroupNames } from '../governance-data'
+import { UriListField } from '../integration/parts'
+import { GroupChecklist } from '../people'
+import { AttributeKeyField, QuestionList, RequiredField } from './question-list'
 
 const promptsKey = ['admin', 'registration-prompts'] as const
 const promptsPath = '/api/admin/progressive-profiling'
 const put = (id: string, body: PromptBody) => apiFetch(`${promptsPath}/${id}`, { method: 'PUT', body: JSON.stringify(body) })
 
 /** Questions people get after signing in, until their profile has the answer. */
-export function ProfilePromptsSection() {
+export function ProfilePrompts() {
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: promptsKey,
@@ -37,6 +34,7 @@ export function ProfilePromptsSection() {
   const groups = useGroupNames()
   const [editing, setEditing] = useState<{ prompt: ProfilePrompt | null } | null>(null)
   const [doomed, setDoomed] = useState<ProfilePrompt | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const prompts = query.data ?? []
   const refresh = () => queryClient.invalidateQueries({ queryKey: promptsKey })
 
@@ -57,80 +55,69 @@ export function ProfilePromptsSection() {
     onSuccess: () => toast.success('질문을 삭제했어요.'),
     onError: (cause: unknown) => toast.error(koreanText(cause, '질문을 삭제하지 못했어요.')),
     onSettled: () => {
-      setDoomed(null)
+      setDeleting(false)
       return refresh()
     },
   })
   const busy = toggle.isPending || reorder.isPending || remove.isPending
 
-  const summary = (prompt: ProfilePrompt) =>
+  const about = (prompt: ProfilePrompt) =>
     [
-      prompt.targetGroupIds.length ? namesOf(prompt.targetGroupIds.map((id) => `${groups.get(id) ?? '삭제된'} 그룹`)) : '모든 사용자',
-      prompt.fieldType === 'select' ? `${prompt.options.length}개 중 고르기` : '직접 입력',
-      prompt.minLoginCount > 1 ? `유지 중인 로그인이 ${prompt.minLoginCount}개 이상일 때` : '첫 로그인부터',
-    ].join(' · ')
+      prompt.targetGroupIds.length ? `${namesOf(prompt.targetGroupIds.map((id) => groups.get(id) ?? '삭제된 그룹'))}에게` : null,
+      prompt.minLoginCount > 1 ? `로그인이 ${prompt.minLoginCount}개 이상일 때` : null,
+      `${prompt.attributeKey} 속성에 저장`,
+    ]
+      .filter(Boolean)
+      .join(' · ')
 
   return (
-    <section className="flex flex-col gap-3">
-      <SectionHeading
-        title="로그인 뒤에 물어볼 것"
-        description="프로필에 답이 없는 사람에게만 로그인한 뒤에 물어봐요. 처음부터 많이 묻지 않고 필요한 정보를 나눠서 모을 수 있어요."
-        action={
-          <Button variant="outline" size="sm" onClick={() => setEditing({ prompt: null })}>
-            <PlusIcon data-icon="inline-start" />
-            질문 추가
-          </Button>
-        }
-      />
+    <SettingSection
+      title="로그인한 뒤에 물어볼 것"
+      description={query.data?.length === 0 ? '프로필에 비어 있는 정보를 로그인한 사람에게 물어볼 수 있어요.' : '프로필에 답이 없는 사람에게만 물어봐요.'}
+      action={
+        <Button variant="outline" size="sm" className="max-sm:min-h-10" aria-label="로그인한 뒤에 물어볼 질문 추가" onClick={() => setEditing({ prompt: null })}>
+          <PlusIcon data-icon="inline-start" />
+          질문 추가
+        </Button>
+      }
+    >
       {query.error ? (
         <Alert variant="destructive">
           <AlertDescription>질문을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : query.isPending ? (
-        <Skeleton className="h-20 rounded-lg" />
-      ) : prompts.length === 0 ? (
-        <p className="py-8 text-center text-sm text-ink-2">물어볼 질문이 없어요.</p>
-      ) : (
-        <ItemGroup className="gap-2">
-          {prompts.map((prompt, index) => (
-            <Item key={prompt.id} variant="outline">
-              <ItemContent className="min-w-0 basis-52">
-                <ItemTitle>
-                  {prompt.label}
-                  {prompt.required ? <Badge variant="outline">필수</Badge> : null}
-                  {prompt.enabled ? null : <Badge variant="outline">꺼짐</Badge>}
-                </ItemTitle>
-                <ItemDescription>{summary(prompt)}</ItemDescription>
-                <ItemDescription className="font-mono text-xs text-ink-3">{prompt.attributeKey}</ItemDescription>
-              </ItemContent>
-              <ItemActions className="gap-1">
-                <MoveButtons label={prompt.label} index={index} count={prompts.length} disabled={busy} onMove={(to) => reorder.mutate(moved(prompts, index, to))} />
-                <Switch className="mx-2" aria-label={`${prompt.label} 묻기`} checked={prompt.enabled} disabled={busy} onCheckedChange={(enabled) => toggle.mutate({ prompt, enabled })} />
-                <Button variant="outline" size="sm" aria-label={`${prompt.label} 편집`} onClick={() => setEditing({ prompt })}>
-                  편집
-                </Button>
-                <DeleteButton label={`${prompt.label} 삭제`} blocked={prompt.enabled ? TURN_OFF_FIRST : null} disabled={busy} onClick={() => setDoomed(prompt)} />
-              </ItemActions>
-            </Item>
-          ))}
-        </ItemGroup>
-      )}
+        <Skeleton className="h-14 rounded-lg" />
+      ) : prompts.length ? (
+        <div className="overflow-hidden rounded-lg border">
+          <QuestionList
+            questions={prompts.map((prompt) => ({ id: prompt.id, label: prompt.label, required: prompt.required, enabled: toggle.isPending && toggle.variables.prompt.id === prompt.id ? toggle.variables.enabled : prompt.enabled, about: about(prompt) }))}
+            busy={busy}
+            onOpen={(index) => setEditing({ prompt: prompts[index] ?? null })}
+            onMove={(from, to) => reorder.mutate(moved(prompts, from, to))}
+            onToggle={(index, enabled) => prompts[index] && toggle.mutate({ prompt: prompts[index], enabled })}
+            onDelete={(index) => {
+              setDoomed(prompts[index] ?? null)
+              setDeleting(true)
+            }}
+          />
+        </div>
+      ) : null}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent className="sm:max-w-lg">
           {editing ? <PromptForm key={editing.prompt?.id ?? 'new'} source={editing.prompt} prompts={prompts} onClose={() => setEditing(null)} /> : null}
         </DialogContent>
       </Dialog>
       <ConfirmDialog
-        open={doomed !== null}
+        open={deleting}
         title="이 질문을 삭제할까요?"
         description="앞으로는 묻지 않아요. 이미 받은 답은 사용자의 속성에 그대로 남아요."
         details={doomed ? [{ label: '질문', value: doomed.label }] : undefined}
         confirmLabel="삭제"
         pending={remove.isPending}
         onConfirm={() => doomed && remove.mutate(doomed.id)}
-        onCancel={() => setDoomed(null)}
+        onCancel={() => setDeleting(false)}
       />
-    </section>
+    </SettingSection>
   )
 }
 
@@ -175,7 +162,7 @@ function PromptForm({ source, prompts, onClose }: { source: ProfilePrompt | null
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{source ? '질문 편집' : '질문 추가'}</DialogTitle>
+        <DialogTitle>{source ? '질문 바꾸기' : '질문 추가'}</DialogTitle>
         <DialogDescription>로그인한 뒤에 뜨는 창에서 물어봐요. 답을 저장한 사람에게는 다시 묻지 않아요.</DialogDescription>
       </DialogHeader>
       <form id="profile-prompt" onSubmit={submit} noValidate>
@@ -219,9 +206,9 @@ function PromptForm({ source, prompts, onClose }: { source: ProfilePrompt | null
               <Input id="prompt-count" type="number" inputMode="numeric" className="w-28" min={1} max={10000} value={draft.minLoginCount} onChange={(event) => set({ minLoginCount: event.target.value })} />
               <span className="text-sm text-ink-2">개</span>
             </div>
-            <FieldDescription>1이면 첫 로그인부터 물어봐요. 지금 유지되고 있는 로그인만 세고, 로그아웃하거나 만료된 로그인은 세지 않아요.</FieldDescription>
+            <FieldDescription>1이면 첫 로그인부터 물어봐요. 지금 유지되고 있는 로그인만 세요.</FieldDescription>
           </Field>
-          <RequiredField id="prompt-required" description="켜면 답하기 전에는 창을 닫을 수 없어요. 끄면 나중에 답할 수 있어요." checked={draft.required} onChange={(required) => set({ required })} />
+          <RequiredField id="prompt-required" description="답하기 전에는 창을 닫을 수 없어요." checked={draft.required} onChange={(required) => set({ required })} />
           {failure ? <FieldError>{failure}</FieldError> : null}
         </FieldGroup>
       </form>

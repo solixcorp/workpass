@@ -10,7 +10,7 @@ import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { ActionsHead, AddButton, AddressBlock, LoadFailure, NameCell, RowControls, TextCell } from './connection-parts'
 import { durationText, errorText } from './connection-rules'
-import { ConnectDialog, ListState, SectionHeading } from './hub-parts'
+import { ConnectDialog, ListState, SectionHeading, SetupFold } from './hub-parts'
 import { PamTargetDialog, type AdminPamTarget } from './pam-target-dialog'
 import { useItemActions } from './use-connections'
 
@@ -41,21 +41,27 @@ type Grant = {
 
 const pamPath = '/api/admin/pam'
 const pamKey = ['admin', 'integrations', 'pam'] as const
+const targetsQuery = { queryKey: [...pamKey, 'targets'], queryFn: () => apiFetch<{ targets: AdminPamTarget[] }>(`${pamPath}/targets`) }
+const grantsQuery = { queryKey: [...pamKey, 'grants'], queryFn: () => apiFetch<{ grants: Grant[] }>(`${pamPath}/grants`) }
 const targetPath = (target: AdminPamTarget) => `${pamPath}/targets/${encodeURIComponent(target.slug)}`
 
 /** Short-lived access to servers: which servers, what they must trust, and what has been handed out. */
 export function PamTab() {
+  const targets = useQuery(targetsQuery)
+  const grants = useQuery(grantsQuery)
+  const servers = Boolean(targets.data?.targets.length)
   return (
     <div className="flex flex-col gap-10">
       <TargetsSection />
-      <TrustSection />
-      <GrantsSection />
+      <TrustSection open={servers} />
+      {/* With no server nobody can hold access, so an empty list would only repeat that. */}
+      {targets.data && grants.data && !servers && grants.data.grants.length === 0 ? null : <GrantsSection />}
     </div>
   )
 }
 
 function TargetsSection() {
-  const query = useQuery({ queryKey: [...pamKey, 'targets'], queryFn: () => apiFetch<{ targets: AdminPamTarget[] }>(`${pamPath}/targets`) })
+  const query = useQuery(targetsQuery)
   const targets = query.data?.targets ?? []
   const [editing, setEditing] = useState<AdminPamTarget | 'new' | null>(null)
   // Deleting a server takes its issued access along, and the person's own page lists servers too.
@@ -138,7 +144,7 @@ function TargetsSection() {
   )
 }
 
-function TrustSection() {
+function TrustSection({ open }: { open: boolean }) {
   const ca = useQuery({ queryKey: [...pamKey, 'ca'], queryFn: () => apiFetch<{ opensshPublicKey: string; rotatedAt: string }>(`${pamPath}/ca`) })
   const [asking, setAsking] = useState(false)
   const rotate = useMutation({
@@ -152,18 +158,15 @@ function TrustSection() {
   })
 
   return (
-    <section className="flex flex-col gap-4">
-      <SectionHeading
-        title="서버에 미리 넣어 둘 값"
-        description="서버가 이 시스템이 발급한 접속 권한을 믿게 하려면 한 번 설정해야 해요."
-        action={
-          ca.data ? (
-            <Button variant="outline" size="sm" onClick={() => setAsking(true)}>
-              SSH 인증 키 교체
-            </Button>
-          ) : null
-        }
-      />
+    <SetupFold title="서버에 미리 넣어 둘 값" open={open}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <p className="text-[13px] text-pretty text-ink-2">서버가 이 시스템이 발급한 접속 권한을 믿게 하려면 한 번 설정해야 해요.</p>
+        {ca.data ? (
+          <Button variant="outline" size="sm" onClick={() => setAsking(true)}>
+            SSH 인증 키 교체
+          </Button>
+        ) : null}
+      </div>
       {ca.isPending ? <Skeleton className="h-32 rounded-lg" /> : null}
       {ca.isError ? <LoadFailure query={ca}>SSH 인증 키를 불러오지 못했어요.</LoadFailure> : null}
       {ca.data ? (
@@ -190,12 +193,12 @@ function TrustSection() {
           onConfirm={() => rotate.mutate()}
         />
       ) : null}
-    </section>
+    </SetupFold>
   )
 }
 
 function GrantsSection() {
-  const query = useQuery({ queryKey: [...pamKey, 'grants'], queryFn: () => apiFetch<{ grants: Grant[] }>(`${pamPath}/grants`) })
+  const query = useQuery(grantsQuery)
   const grants = query.data?.grants ?? []
   const [asking, setAsking] = useState<Grant | null>(null)
   const [blocking, setBlocking] = useState<Grant | null>(null)

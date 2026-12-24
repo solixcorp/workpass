@@ -11,8 +11,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { apiFetch } from '@/lib/api'
-import { formatDateTime } from '@/lib/format'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
+import { Day } from '../list-parts'
 import { ListPickHead, ListRow } from '../pickable'
 import { serverText } from '../people-data'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
@@ -87,11 +87,7 @@ export function AppSessions({ id, canEnd }: { id: string; canEnd: boolean }) {
   return (
     <Panel
       title="앱 로그인 상태"
-      description={
-        canEnd
-          ? '앱이 이 사용자의 이름으로 받아 둔 토큰이에요. 끝내면 토큰이 폐기되고, 앱이 로그아웃 주소를 등록해 두었다면 앱에도 알려요. SAML 앱은 앱 쪽 세션을 끝낼 방법이 없어요.'
-          : '앱이 이 사용자의 이름으로 받아 둔 토큰이에요.'
-      }
+      description={canEnd ? '로그아웃하면 앱이 받아 둔 토큰이 폐기돼요. SAML 앱의 세션은 끝낼 수 없어요.' : '앱이 이 사용자의 이름으로 받아 둔 토큰이에요.'}
       action={
         canEnd && apps.length ? (
           <Button variant="destructive-ghost" size="sm" disabled={busy} onClick={() => setTarget('all')}>
@@ -120,7 +116,7 @@ export function AppSessions({ id, canEnd }: { id: string; canEnd: boolean }) {
               <ListRow key={app.clientId} pickable={canEnd} id={app.clientId} label={app.applicationName}>
                 <TableCell className="font-medium">{app.applicationName}</TableCell>
                 <TableCell className="tabular-nums">{app.activeTokens}</TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{app.lastIssuedAt ? formatDateTime(app.lastIssuedAt) : '—'}</TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{app.lastIssuedAt ? <Day value={app.lastIssuedAt} /> : '—'}</TableCell>
                 <TableCell>{app.backchannelLogout ? <Badge variant="secondary">가능</Badge> : <Badge variant="outline">없음</Badge>}</TableCell>
                 {canEnd ? (
                   <TableCell className="text-right">

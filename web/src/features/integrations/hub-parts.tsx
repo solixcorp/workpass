@@ -4,7 +4,6 @@ import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -64,16 +63,25 @@ export function ListState({
   }
   if (empty) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>{emptyTitle}</EmptyTitle>
-          <EmptyDescription>{emptyDescription}</EmptyDescription>
-        </EmptyHeader>
-        {emptyAction ? <EmptyContent>{emptyAction}</EmptyContent> : null}
-      </Empty>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-lg border px-4 py-3">
+        <p className="flex-[1_1_240px] text-[13px] text-pretty text-ink-2">
+          <span className="font-medium text-ink">{emptyTitle}.</span> {emptyDescription}
+        </p>
+        {emptyAction}
+      </div>
     )
   }
   return children
+}
+
+/** What only setting up needs: open once there is something to connect, folded before that. */
+export function SetupFold({ title, open, children }: { title: string; open: boolean; children: ReactNode }) {
+  return (
+    <details open={open}>
+      <summary className="w-fit cursor-pointer rounded-md py-2 text-[13px] font-medium text-ink outline-none focus-visible:shadow-(--focus-ring)">{title}</summary>
+      <div className="flex flex-col gap-3 pt-2">{children}</div>
+    </details>
+  )
 }
 
 /**

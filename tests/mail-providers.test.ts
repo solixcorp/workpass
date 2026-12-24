@@ -236,6 +236,22 @@ describe("smtp provider", () => {
     expect(smtpPort(env({}))).toBe(465);
   });
 
+  test("a missing port follows the encryption, and never leads to plaintext", () => {
+    const dialed = (over: Record<string, string>) => [smtpPort(env(over)), resolveSmtpTransport(env(over))];
+    const [on, off] = ["true", "false"];
+    expect(dialed({ MAIL_SMTP_SECURE: on })).toEqual([465, "implicit_tls"]);
+    expect(dialed({ MAIL_SMTP_SECURE: on, MAIL_SMTP_STARTTLS: on })).toEqual([465, "implicit_tls"]);
+    expect(dialed({ MAIL_SMTP_SECURE: off })).toEqual([465, "implicit_tls"]);
+    expect(dialed({ MAIL_SMTP_STARTTLS: off })).toEqual([465, "implicit_tls"]);
+    expect(dialed({ MAIL_SMTP_PORT: "nonsense" })).toEqual([465, "implicit_tls"]);
+    // STARTTLS on 465 was the pair that could not connect.
+    expect(dialed({ MAIL_SMTP_STARTTLS: on })).toEqual([587, "starttls"]);
+    expect(dialed({ MAIL_SMTP_STARTTLS: on, MAIL_SMTP_SECURE: off })).toEqual([587, "starttls"]);
+    // A port somebody gave is left alone.
+    expect(dialed({ MAIL_SMTP_PORT: "465", MAIL_SMTP_STARTTLS: on })).toEqual([465, "starttls"]);
+    expect(dialed({ MAIL_SMTP_PORT: "2525", MAIL_SMTP_STARTTLS: on })).toEqual([2525, "starttls"]);
+  });
+
   test("AUTH method extraction covers plain, login, and absent advertisement", () => {
     const ehlo = "250-smtp.example.test\r\n250-AUTH PLAIN LOGIN\r\n250 SMTPUTF8";
     expect(parseAuthMethods(ehlo)).toEqual(["PLAIN", "LOGIN"]);

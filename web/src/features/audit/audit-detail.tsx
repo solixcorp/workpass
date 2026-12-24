@@ -6,9 +6,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { eventLabel } from '@/lib/audit-labels'
-import { formatDateTime } from '@/lib/format'
+import { formatExact } from '@/lib/format'
 import { requestFailureOf } from '@/lib/trace-search'
-import { placeOf, type AuditEvent, type Person } from './types'
+import { placeOf, RESOURCE_KIND_LABELS, resourceText, type AuditEvent, type Person } from './types'
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -70,7 +70,7 @@ export function AuditDetail({ event, onClose, onTrace }: { event: AuditEvent | n
               <SheetDescription className="font-mono text-xs">{event.event_type}</SheetDescription>
             </SheetHeader>
             <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 px-5 pb-6 text-[13px]">
-              <Row label="시각">{formatDateTime(event.occurred_at)}</Row>
+              <Row label="시각">{formatExact(event.occurred_at)}</Row>
               <Row label="결과">
                 <Badge variant={event.outcome === 'failure' ? 'destructive' : event.outcome === 'success' ? 'secondary' : 'outline'}>
                   {event.outcome === 'success' ? '성공' : event.outcome === 'failure' ? '실패' : '시작'}
@@ -102,9 +102,20 @@ export function AuditDetail({ event, onClose, onTrace }: { event: AuditEvent | n
               <Row label="행위자">
                 <PersonRow id={event.actor_user_id} person={event.actor} />
               </Row>
-              <Row label="대상">
-                {event.target_user_id || event.actor_user_id ? <PersonRow id={event.target_user_id} person={event.target} /> : <span className="text-ink-3">없음</span>}
-              </Row>
+              {event.resource ? (
+                <Row label={RESOURCE_KIND_LABELS[event.resource.kind]}>
+                  <span className="flex flex-col">
+                    <span className="font-medium text-ink">{resourceText(event.resource)}</span>
+                    {event.resource.id ? <span className="font-mono text-xs text-ink-3">{event.resource.id}</span> : null}
+                  </span>
+                </Row>
+              ) : null}
+              {/* Where the event was about a thing and no person, the line above is its object. */}
+              {event.resource && !event.target ? null : (
+                <Row label="대상">
+                  <PersonRow id={event.target_user_id} person={event.target} />
+                </Row>
+              )}
               <Row label="IP">{event.client_ip ?? '기록 없음'}</Row>
               <Row label="위치">
                 {placeOf(event.client_geo) ? (

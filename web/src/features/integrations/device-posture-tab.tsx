@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon, SearchIcon } from 'lucide-react'
+import { SearchIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -34,6 +34,7 @@ import {
   type PostureRule,
   type RuleDraft,
 } from './forms'
+import { ActionsHead, AddButton, NameCell, RowControls } from './connection-parts'
 import { ConnectDialog, DeleteButton, FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
 import type { ClaimPolicy, UnpolicedApp } from './types'
 
@@ -89,7 +90,7 @@ export function DevicePostureTab() {
     <div className="flex flex-col gap-10">
       <RuleSection ready={providers.isSuccess} />
       <ProviderSection query={providers} />
-      <ReportSection />
+      <ReportSection reporting={providers.data?.providers.length !== 0} />
     </div>
   )
 }
@@ -372,7 +373,7 @@ function ProviderSection({ query }: { query: { data?: { providers: Provider[] };
 
   const toggle = useMutation({
     mutationFn: (provider: Provider) => apiFetch(`${providersPath}/${provider.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !provider.enabled }) }),
-    onSuccess: (_result, provider) => toast.success(provider.enabled ? `${provider.name}을(를) 껐어요. 새 보고를 받지 않아요.` : `${provider.name}을(를) 켰어요.`),
+    onSuccess: (_result, provider) => toast.success(provider.enabled ? '보고 도구를 껐어요. 새 보고를 받지 않아요.' : '보고 도구를 켰어요.'),
     onError: (error) => toast.error(serverText(error, '상태를 바꾸지 못했어요.')),
     onSettled: refresh,
   })
@@ -389,18 +390,14 @@ function ProviderSection({ query }: { query: { data?: { providers: Provider[] };
     onSettled: refresh,
   })
   const busy = toggle.isPending || remove.isPending
+  const add = <AddButton onClick={() => setCreating(true)}>도구 추가</AddButton>
 
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
         title="기기 상태를 보고하는 도구 (EDR, MDM)"
         description="기기 관리나 백신 도구가 기기 상태를 WorkPass로 보내게 해요."
-        action={
-          <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
-            <PlusIcon data-icon="inline-start" />
-            도구 추가
-          </Button>
-        }
+        action={providers.length ? add : null}
       />
       <ListState
         query={query}
@@ -408,6 +405,7 @@ function ProviderSection({ query }: { query: { data?: { providers: Provider[] };
         empty={providers.length === 0}
         emptyTitle="보고하는 도구가 없어요"
         emptyDescription="CrowdStrike, Intune, Jamf, Kolide나 직접 만든 도구를 추가할 수 있어요."
+        emptyAction={add}
       >
         <Table>
           <TableHeader>
@@ -415,29 +413,23 @@ function ProviderSection({ query }: { query: { data?: { providers: Provider[] };
               <TableHead>이름</TableHead>
               <TableHead>도구</TableHead>
               <TableHead>보고 유효 시간</TableHead>
-              <TableHead className="bg-background sm:sticky sm:right-0">사용</TableHead>
+              <ActionsHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {providers.map((provider) => (
               <TableRow key={provider.id}>
-                <TableCell>
-                  <div className="flex flex-col">
-                    <span className="font-medium text-ink">{provider.name}</span>
-                    <span className="font-mono text-xs text-ink-3">{provider.slug}</span>
-                  </div>
-                </TableCell>
+                <NameCell name={provider.name} enabled={Boolean(provider.enabled)} detail={provider.slug} />
                 <TableCell className="text-ink-2">{VENDORS[provider.vendor]}</TableCell>
                 <TableCell className="text-ink-2">{ageLabel(provider.max_report_age_seconds)}</TableCell>
-                <TableCell className="bg-background sm:sticky sm:right-0">
-                  <div className="flex items-center gap-1.5">
-                    <Switch aria-label={`${provider.name} 사용`} checked={Boolean(provider.enabled)} disabled={busy} onCheckedChange={() => toggle.mutate(provider)} />
-                    <Button variant="outline" size="sm" className="ml-1" onClick={() => setConnecting({ name: provider.name, slug: provider.slug })}>
-                      연결 방법
-                    </Button>
-                    <DeleteButton label={`${provider.name} 삭제`} blocked={provider.enabled ? TURN_OFF_FIRST : null} disabled={busy} onClick={() => setDeleting(provider)} />
-                  </div>
-                </TableCell>
+                <RowControls
+                  name={provider.name}
+                  enabled={Boolean(provider.enabled)}
+                  pending={busy}
+                  onToggle={() => toggle.mutate(provider)}
+                  direct={{ label: '연결 방법', onSelect: () => setConnecting({ name: provider.name, slug: provider.slug }) }}
+                  onDelete={() => setDeleting(provider)}
+                />
               </TableRow>
             ))}
           </TableBody>
@@ -482,7 +474,7 @@ function ProviderSection({ query }: { query: { data?: { providers: Provider[] };
       ) : null}
       <ConfirmDialog
         open={deleting !== null}
-        title={`${deleting?.name ?? ''}을(를) 삭제할까요?`}
+        title={`${deleting?.name ?? ''} 도구를 삭제할까요?`}
         description="토큰이 못 쓰게 되고 이 도구가 보낸 기기 보고도 함께 지워져요. 기기 조건으로 막고 있다면 그 기기의 사용자는 앱을 열 수 없어요."
         confirmLabel="삭제"
         pending={remove.isPending}
@@ -623,7 +615,7 @@ const CHECKS = [
   { key: 'edr_healthy', ok: '백신 정상', bad: '백신 확인 필요' },
 ] as const
 
-function ReportSection() {
+function ReportSection({ reporting }: { reporting: boolean }) {
   const query = useQuery({ queryKey: [...key, 'reports'], queryFn: () => apiFetch<{ reports: Report[] }>(reportsPath) })
   const [term, setTerm] = useState('')
   const [page, setPage] = useState(1)
@@ -632,6 +624,9 @@ function ReportSection() {
   const wanted = term.trim().toLowerCase()
   const found = reports.filter((report) => `${report.device_serial} ${report.user_email}`.toLowerCase().includes(wanted))
   const shown = found.slice((page - 1) * pageSize, page * pageSize)
+
+  // With no tool and nothing received, "no reports yet" would only say again that there is no tool.
+  if (!reporting && query.data && reports.length === 0) return null
 
   return (
     <section className="flex flex-col gap-4">

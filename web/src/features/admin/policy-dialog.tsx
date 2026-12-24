@@ -1,168 +1,209 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronRightIcon } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { sessionsQuery } from '@/features/security/lists'
 import { ApiError, apiFetch } from '@/lib/api'
 import { koreanText, nameProblem } from '@/lib/governance'
-import { TYPE_INFO, type Policy, type PolicyType } from '@/lib/policies'
+import type { Binding, NotificationRule, Policy, PolicyType } from '@/lib/policies'
+import { applyPolicy, bindingsKey, policiesKey, rulesKey } from './policy-data'
+import {
+  countryList,
+  countryName,
+  EMPTY,
+  EVENTS,
+  freeName,
+  KIND_ORDER,
+  KINDS,
+  leavesOut,
+  lockWarning,
+  NO_TARGET,
+  RECIPES,
+  targetProblem,
+  toConfig,
+  toDraft,
+  writtenDraft,
+  placesFor,
+  type AppRow,
+  type Draft,
+  type Recipe,
+  type Target,
+} from './policy-logic'
+import { TargetFields } from './policy-target-fields'
 
-type Draft = Record<string, string | boolean>
+/** Open for a new policy (a recipe already chosen, and the notice it is for), or to change one. */
+export type PolicyDialogState = { policy: Policy | null; recipe?: Recipe; rule?: string } | null
 
-const CREATABLE: PolicyType[] = ['reputation', 'geoip', 'password_expiry', 'password_uniqueness', 'event_matcher', 'password', 'expression']
+type Context = { policies: readonly Policy[]; bindings: readonly Binding[]; rules: readonly NotificationRule[]; apps: readonly AppRow[] }
 
-const EMPTY: Record<PolicyType, Draft> = {
-  reputation: { check: 'both', threshold: '-3' },
-  geoip: { countries: '', asns: '', maxDistanceKm: '', checkImpossibleTravel: false },
-  password_expiry: { days: '180', denyOnly: false },
-  password_uniqueness: { count: '5' },
-  event_matcher: { action: '', app: '', clientIp: '', query: '' },
-  password: { minLength: '12', checkHibp: false, checkStrength: false },
-  expression: { expression: '' },
+export function PolicyDialog({ state, onClose, ...context }: { state: PolicyDialogState; onClose: () => void } & Context) {
+  const [shown, setShown] = useState<{ state: NonNullable<PolicyDialogState>; turn: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  // Each opening starts a fresh form; the last one stays on screen while the dialog fades out.
+  if (state && state !== shown?.state) setShown({ state, turn: (shown?.turn ?? 0) + 1 })
+  return (
+    <Dialog open={state !== null} onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        {shown ? <Body key={shown.turn} {...shown.state} {...context} onClose={onClose} onBusy={setBusy} /> : null}
+      </DialogContent>
+    </Dialog>
+  )
 }
 
-function toDraft(policy: Policy): Draft {
-  const c = policy.config
-  switch (policy.type) {
-    case 'reputation':
-      return { check: String(c.check ?? 'both'), threshold: String(c.threshold ?? -3) }
-    case 'geoip':
-      return {
-        countries: Array.isArray(c.countries) ? (c.countries as string[]).join(', ') : '',
-        asns: Array.isArray(c.asns) ? (c.asns as number[]).join(', ') : '',
-        maxDistanceKm: typeof c.maxDistanceKm === 'number' ? String(c.maxDistanceKm) : '',
-        checkImpossibleTravel: c.checkImpossibleTravel === true,
-      }
-    case 'password_expiry':
-      return { days: String(c.days ?? 180), denyOnly: c.denyOnly === true }
-    case 'password_uniqueness':
-      return { count: String(c.count ?? 5) }
-    case 'event_matcher':
-      return { action: String(c.action ?? ''), app: String(c.app ?? ''), clientIp: String(c.clientIp ?? ''), query: String(c.query ?? '') }
-    case 'password':
-      return { minLength: String(c.minLength ?? 12), checkHibp: c.checkHibp === true, checkStrength: c.checkStrength === true }
-    case 'expression':
-      return { expression: String(c.expression ?? '') }
+function Body({ policy, recipe, rule, onClose, onBusy, ...context }: NonNullable<PolicyDialogState> & Context & { onClose: () => void; onBusy: (busy: boolean) => void }) {
+  const [chosen, setChosen] = useState<Recipe | 'custom' | null>(recipe ?? null)
+  if (policy) return <PolicyForm policy={policy} onClose={onClose} onBusy={onBusy} {...context} />
+  if (!chosen) {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>어떤 정책을 만들까요?</DialogTitle>
+          <DialogDescription>고른 뒤에 조건과 적용할 곳을 정해요.</DialogDescription>
+        </DialogHeader>
+        <RecipeList onChoose={setChosen} onCustom={() => setChosen('custom')} />
+      </>
+    )
   }
+  return <PolicyForm recipe={chosen === 'custom' ? null : chosen} rule={rule} back={recipe ? undefined : () => setChosen(null)} onClose={onClose} onBusy={onBusy} {...context} />
 }
 
-function int(value: string, label: string, min: number, max: number): number {
-  const n = Number(value)
-  if (value.trim() === '' || !Number.isInteger(n) || n < min || n > max) throw new Error(`${label}: ${min}에서 ${max} 사이의 정수를 입력하세요.`)
-  return n
+/** The things one comes to do, each a row. Also the whole page while there is no policy yet. */
+export function RecipeList({ onChoose, onCustom }: { onChoose: (recipe: Recipe) => void; onCustom: () => void }) {
+  const row = (key: string, title: string, help: string, onClick: () => void) => (
+    <li key={key}>
+      <button type="button" onClick={onClick} className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none hover:bg-tint focus-visible:bg-tint focus-visible:shadow-(--focus-ring)">
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm font-medium text-ink">{title}</span>
+          <span className="text-[13px] break-keep text-ink-2">{help}</span>
+        </span>
+        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+      </button>
+    </li>
+  )
+  return (
+    <ul className="flex flex-col divide-y overflow-hidden rounded-lg border">
+      {RECIPES.map((recipe) => row(recipe.type, recipe.title, recipe.help, () => onChoose(recipe)))}
+      {row('custom', '직접 만들기', '비밀번호 조건이나 식처럼 다른 종류를 골라요.', onCustom)}
+    </ul>
+  )
 }
 
-/** Turn the form into the config the server validates; throws a message to show. */
-function toConfig(type: PolicyType, d: Draft, previous: Record<string, unknown>): Record<string, unknown> {
-  switch (type) {
-    case 'reputation':
-      return { check: d.check, threshold: int(String(d.threshold), '기준 점수', -100, 100) }
-    case 'geoip': {
-      const countries = String(d.countries).split(/[\s,]+/).filter(Boolean)
-      if (countries.some((entry) => !/^[A-Za-z]{2}$/.test(entry))) throw new Error('국가는 KR, US처럼 두 글자 코드로 입력하세요.')
-      const asns = String(d.asns).split(/[\s,]+/).filter(Boolean).map((entry) => int(entry, 'ASN', 1, 4_294_967_295))
-      const maxDistance = String(d.maxDistanceKm).trim()
-      const config: Record<string, unknown> = { ...previous, countries: countries.map((c) => c.toUpperCase()), asns, checkImpossibleTravel: d.checkImpossibleTravel === true }
-      if (maxDistance) config.maxDistanceKm = int(maxDistance, '최대 거리', 1, 20_000)
-      else delete config.maxDistanceKm
-      return config
-    }
-    case 'password_expiry':
-      return { days: int(String(d.days), '만료 일수', 1, 3650), denyOnly: d.denyOnly === true }
-    case 'password_uniqueness':
-      return { ...previous, count: int(String(d.count), '기억할 개수', 1, 32) }
-    case 'event_matcher': {
-      const config: Record<string, unknown> = {}
-      for (const key of ['action', 'app', 'clientIp', 'query'] as const) {
-        const value = String(d[key]).trim()
-        if (value) config[key] = value
-      }
-      return config
-    }
-    case 'password':
-      return { ...previous, minLength: int(String(d.minLength), '최소 길이', 8, 128), checkHibp: d.checkHibp === true, checkStrength: d.checkStrength === true }
-    case 'expression':
-      return { ...previous, expression: String(d.expression) }
-  }
+const DEFAULT_PLACE: Record<PolicyType, Target['target']> = {
+  reputation: 'login',
+  geoip: 'login',
+  password_expiry: 'login',
+  password_uniqueness: 'password_entry',
+  password: 'password_entry',
+  event_matcher: 'notification_rule',
+  expression: 'none',
 }
 
-export function PolicyDialog({ state, onClose }: { state: { policy: Policy | null } | null; onClose: () => void }) {
+function PolicyForm({
+  policy,
+  recipe,
+  rule,
+  back,
+  onClose,
+  onBusy,
+  policies,
+  bindings,
+  rules,
+  apps,
+}: Context & { policy?: Policy; recipe?: Recipe | null; rule?: string; back?: () => void; onClose: () => void; onBusy: (busy: boolean) => void }) {
   const queryClient = useQueryClient()
-  const editing = state?.policy ?? null
-  const [name, setName] = useState('')
-  const [type, setType] = useState<PolicyType>('reputation')
-  const [draft, setDraft] = useState<Draft>(EMPTY.reputation)
-  const [failure, setFailure] = useState<string | null>(null)
+  const sessions = useQuery(sessionsQuery)
+  const here = sessions.data?.find((session) => session.current)?.location?.country ?? null
+  const taken = policies.map((entry) => entry.name)
 
-  useEffect(() => {
-    if (!state) return
-    setFailure(null)
-    if (state.policy) {
-      setName(state.policy.name)
-      setType(state.policy.type)
-      setDraft(toDraft(state.policy))
-    } else {
-      setName('')
-      setType('reputation')
-      setDraft(EMPTY.reputation)
-    }
-  }, [state])
+  const [type, setType] = useState<PolicyType>(policy?.type ?? recipe?.type ?? 'password')
+  const [name, setName] = useState(recipe ? freeName(recipe.name, taken) : '')
+  const [start] = useState<Draft>(() => (policy ? toDraft(policy) : { ...EMPTY[type], ...(type === 'geoip' ? { countries: here ?? 'KR' } : {}) }))
+  const [draft, setDraft] = useState<Draft>(start)
+  const [to, setTo] = useState<Target>({ ...NO_TARGET, target: recipe?.target ?? DEFAULT_PLACE[type], rule: rule ?? 'new' })
+  const [any, setAny] = useState(true)
+  const [failure, setFailure] = useState<string | null>(null)
+  const [asking, setAsking] = useState<Record<string, unknown> | null>(null)
+
+  const applied = policy ? bindings.filter((binding) => binding.policyId === policy.id && binding.enabled).map((binding) => binding.target) : []
+  const warning = policy ? (policy.enabled ? lockWarning(type, applied) : null) : to.target === 'none' ? null : lockWarning(type, [to.target])
+  const changed = !policy || JSON.stringify(draft) !== JSON.stringify(start)
 
   const save = useMutation({
-    mutationFn: (config: Record<string, unknown>) =>
-      editing
-        ? apiFetch(`/api/admin/policies/${editing.id}`, { method: 'PUT', body: JSON.stringify({ config }) })
-        : apiFetch('/api/admin/policies', { method: 'POST', body: JSON.stringify({ name: name.trim(), type, config }) }),
-    onSuccess: async () => {
-      toast.success(editing ? '정책을 저장했어요.' : '정책을 만들었어요.')
+    mutationFn: async (config: Record<string, unknown>) => {
+      if (policy) {
+        await apiFetch(`/api/admin/policies/${policy.id}`, { method: 'PUT', body: JSON.stringify({ config }) })
+        return '정책을 저장했어요.'
+      }
+      const { policy: made } = await apiFetch<{ policy: Policy }>('/api/admin/policies', { method: 'POST', body: JSON.stringify({ name: name.trim(), type, config }) })
+      if (to.target === 'none') return '정책을 만들었어요. 아직 어디에도 적용하지 않았어요.'
+      try {
+        await applyPolicy(made.id, to, bindings, rules, any)
+      } catch (cause) {
+        toast.error(`정책은 만들었지만 적용하지 못했어요. ${koreanText(cause, '목록에서 다시 적용해 주세요.')}`)
+        return null
+      }
+      return to.target === 'notification_rule' ? '알림을 만들었어요.' : '정책을 만들어 적용했어요.'
+    },
+    onMutate: () => onBusy(true),
+    onSuccess: (message) => {
+      if (message) toast.success(message)
       onClose()
-      await queryClient.invalidateQueries({ queryKey: ['admin', 'policies'] })
     },
     onError: (cause: unknown) => {
+      setAsking(null)
       if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 정책이 이미 있어요.')
       else setFailure(koreanText(cause, '저장하지 못했어요. 값을 확인해 주세요.'))
+    },
+    onSettled: async () => {
+      onBusy(false)
+      await Promise.all([policiesKey, bindingsKey, rulesKey].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
     },
   })
 
   function set(key: string, value: string | boolean) {
     setDraft((current) => ({ ...current, [key]: value }))
-  }
-
-  function changeType(next: PolicyType) {
-    setType(next)
-    setDraft(EMPTY[next])
     setFailure(null)
   }
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    const wrongName = editing ? null : nameProblem(name)
-    setFailure(wrongName)
-    if (wrongName) return
+    if (!changed) return
     let config: Record<string, unknown>
     try {
-      config = toConfig(type, draft, editing?.config ?? {})
+      if (!policy) {
+        const wrong = nameProblem(name) ?? (taken.includes(name.trim()) ? '같은 이름의 정책이 이미 있어요.' : targetProblem(to))
+        if (wrong) throw new Error(wrong)
+      }
+      config = toConfig(type, draft, policy?.config ?? {})
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : '값을 확인하세요.')
+      setFailure((error as Error).message)
       return
     }
-    save.mutate(config)
+    setFailure(null)
+    if (warning) setAsking(config)
+    else save.mutate(config)
   }
 
+  const number = (key: string, label: string, unit: string, hint?: string) => (
+    <Field>
+      <FieldLabel htmlFor={`policy-${key}`}>{label}</FieldLabel>
+      <span className="flex items-center gap-2 text-sm text-ink-2">
+        <Input id={`policy-${key}`} type="number" inputMode="numeric" className="w-28" value={String(draft[key] ?? '')} onChange={(event) => set(key, event.target.value)} />
+        {unit}
+      </span>
+      {hint ? <FieldDescription>{hint}</FieldDescription> : null}
+    </Field>
+  )
   const text = (key: string, label: string, props: { placeholder?: string; hint?: string; mono?: boolean } = {}) => (
     <Field>
       <FieldLabel htmlFor={`policy-${key}`}>{label}</FieldLabel>
@@ -178,136 +219,195 @@ export function PolicyDialog({ state, onClose }: { state: { policy: Policy | nul
       {props.hint ? <FieldDescription>{props.hint}</FieldDescription> : null}
     </Field>
   )
-
-  const toggle = (key: string, label: string, description: string) => (
-    <Item variant="outline" size="sm">
-      <ItemContent>
-        <ItemTitle>{label}</ItemTitle>
-        <ItemDescription>{description}</ItemDescription>
-      </ItemContent>
-      <ItemActions>
-        <Switch aria-label={label} checked={draft[key] === true} onCheckedChange={(on) => set(key, on)} />
-      </ItemActions>
-    </Item>
+  const toggle = (key: string, label: string, hint: string) => (
+    <Field orientation="horizontal">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <FieldLabel htmlFor={`policy-${key}`}>{label}</FieldLabel>
+        <FieldDescription>{hint}</FieldDescription>
+      </span>
+      <Switch id={`policy-${key}`} checked={draft[key] === true} onCheckedChange={(on) => set(key, on)} />
+    </Field>
   )
 
+  const picked = String(draft.events ?? '').split(' ').filter(Boolean)
+  const countries = countryList(String(draft.countries ?? ''))
+
   return (
-    <Dialog open={state !== null} onOpenChange={(open) => !open && !save.isPending && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{editing ? `${editing.name} 편집` : '정책 추가'}</DialogTitle>
-          <DialogDescription>{TYPE_INFO[type].description}</DialogDescription>
-        </DialogHeader>
-        <form id="policy-form" onSubmit={submit} noValidate>
-          <FieldGroup>
-            {editing ? null : (
-              <>
-                <Field>
-                  <FieldLabel htmlFor="policy-name">이름</FieldLabel>
-                  <Input id="policy-name" autoComplete="off" spellCheck={false} maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
-                  <FieldDescription>영문, 숫자, 점, 밑줄, 하이픈. 예: block-bad-ips</FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="policy-type">유형</FieldLabel>
-                  <Select value={type} onValueChange={(value) => changeType(value as PolicyType)}>
-                    <SelectTrigger id="policy-type" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {CREATABLE.map((entry) => (
-                          <SelectItem key={entry} value={entry}>
-                            {TYPE_INFO[entry].label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </>
-            )}
+    <>
+      <DialogHeader>
+        <DialogTitle>{policy ? `${policy.name} 편집` : (recipe?.title ?? '직접 만들기')}</DialogTitle>
+        <DialogDescription>{KINDS[type].help}</DialogDescription>
+      </DialogHeader>
+      <form id="policy-form" onSubmit={submit} noValidate>
+        <FieldGroup>
+          {!policy && !recipe ? (
+            <Field>
+              <FieldLabel htmlFor="policy-type">종류</FieldLabel>
+              <Select
+                value={type}
+                onValueChange={(value) => {
+                  const next = value as PolicyType
+                  setType(next)
+                  setDraft({ ...EMPTY[next], ...(next === 'geoip' ? { countries: here ?? 'KR' } : {}) })
+                  setTo((current) => ({ ...current, target: DEFAULT_PLACE[next] }))
+                  setFailure(null)
+                }}
+              >
+                <SelectTrigger id="policy-type" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {KIND_ORDER.map((entry) => (
+                      <SelectItem key={entry} value={entry}>
+                        {KINDS[entry].title}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
 
-            {type === 'reputation' ? (
-              <>
-                <Field>
-                  <FieldLabel htmlFor="policy-check">점수를 볼 대상</FieldLabel>
-                  <Select value={String(draft.check)} onValueChange={(value) => set('check', value)}>
-                    <SelectTrigger id="policy-check" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="ip">IP</SelectItem>
-                        <SelectItem value="username">아이디</SelectItem>
-                        <SelectItem value="both">IP와 아이디</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                {text('threshold', '거절할 기준 점수', { hint: '로그인 실패는 -1, 성공은 +1이에요. 이 점수 이하면 거절해요. -100에서 100.' })}
-              </>
-            ) : null}
-
-            {type === 'geoip' ? (
-              <>
-                {text('countries', '허용할 국가', { placeholder: 'KR, JP', hint: '두 글자 코드를 쉼표로 구분해요.' })}
-                {text('asns', '허용할 네트워크(ASN)', { placeholder: '4766, 9318', mono: true, hint: '숫자를 쉼표로 구분해요.' })}
-                {text('maxDistanceKm', '평소 위치에서 허용할 거리 (km)', { hint: '비워 두면 거리를 보지 않아요.' })}
-                {toggle('checkImpossibleTravel', '불가능한 이동 거절', '직전 로그인과의 거리와 시간으로 볼 때 이동할 수 없는 위치면 거절해요.')}
-              </>
-            ) : null}
-
-            {type === 'password_expiry' ? (
-              <>
-                {text('days', '만료 일수', { hint: '1에서 3650일.' })}
-                {toggle('denyOnly', '거절만 하기', '켜면 새 비밀번호를 정하게 하지 않고 로그인만 막아요.')}
-              </>
-            ) : null}
-
-            {type === 'password_uniqueness' ? text('count', '기억할 비밀번호 개수', { hint: '최근 이만큼의 비밀번호는 다시 쓸 수 없어요. 1에서 32.' }) : null}
-
-            {type === 'event_matcher' ? (
-              <>
-                {text('action', '동작', { placeholder: 'authentication.opaque.login', mono: true })}
-                {text('app', '앱', { placeholder: 'authentication', mono: true })}
-                {text('clientIp', '클라이언트 IP', { mono: true })}
-                {text('query', '질의', { hint: '넷 중 하나는 꼭 입력해야 해요.' })}
-              </>
-            ) : null}
-
-            {type === 'password' ? (
-              <>
-                {text('minLength', '최소 길이', { hint: '8에서 128자.' })}
-                {toggle('checkHibp', '유출된 비밀번호 검사', '알려진 유출 목록에 있는 비밀번호를 거절해요.')}
-                {toggle('checkStrength', '강도 검사', '추측하기 쉬운 비밀번호를 거절해요.')}
-              </>
-            ) : null}
-
-            {type === 'expression' ? (
+          {type === 'reputation' ? (
+            <>
+              {'failures' in draft
+                ? number('failures', '몇 번 실패하면 막을까요', '번', '성공하면 한 번씩 줄고, 기록은 시간이 지나면(보통 36시간) 사라져요.')
+                : number('threshold', '막을 점수', '이하', '실패는 -1점, 성공은 +1점이에요.')}
               <Field>
-                <FieldLabel htmlFor="policy-expression">식</FieldLabel>
-                <Textarea id="policy-expression" rows={8} spellCheck={false} className="font-mono text-xs" value={String(draft.expression)} onChange={(event) => set('expression', event.target.value)} />
-                <FieldDescription>저장할 때 서버가 문법을 검사해요.</FieldDescription>
+                <FieldLabel htmlFor="policy-check">무엇을 셀까요</FieldLabel>
+                <Select value={String(draft.check)} onValueChange={(value) => set('check', value)}>
+                  <SelectTrigger id="policy-check" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="both">접속한 IP와 계정 모두</SelectItem>
+                      <SelectItem value="ip">접속한 IP</SelectItem>
+                      <SelectItem value="username">계정 (같은 IP에서)</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               </Field>
-            ) : null}
+            </>
+          ) : null}
 
-            {failure ? (
-              <Field data-invalid>
-                <FieldError>{failure}</FieldError>
+          {type === 'geoip' ? (
+            <>
+              {text('countries', '허용할 나라', {
+                placeholder: 'KR, JP',
+                hint: countries.length ? countries.map(countryName).join(', ') : '두 글자 코드를 쉼표로 구분해요.',
+              })}
+              {leavesOut(String(draft.countries), String(draft.asns), here) ? (
+                <p role="alert" className="text-[13px] text-destructive">
+                  지금 접속한 나라({countryName(here!)})가 빠져 있어요. 적용하면 나도 로그인할 수 없어요.
+                </p>
+              ) : null}
+              <details open={Boolean(start.asns || start.maxDistanceKm || start.checkImpossibleTravel)}>
+                <summary className="cursor-pointer py-1 text-[13px] text-ink-2">고급 설정</summary>
+                <FieldGroup className="pt-3">
+                  {text('asns', '허용할 통신망 번호', { placeholder: '4766, 9318', mono: true, hint: 'ASN 번호예요. 위 나라가 아니어도 이 통신망이면 통과해요.' })}
+                  {number('maxDistanceKm', '평소 위치에서 허용할 거리', 'km', '비워 두면 거리를 보지 않아요.')}
+                  {toggle('checkImpossibleTravel', '갈 수 없는 거리 차단', '직전 로그인에서 그 시간에 갈 수 없는 곳이면 막아요.')}
+                </FieldGroup>
+              </details>
+            </>
+          ) : null}
+
+          {type === 'password_expiry' ? (
+            <>
+              {number('days', '비밀번호를 쓸 수 있는 기간', '일')}
+              {toggle('denyOnly', '로그인만 막기', '새 비밀번호를 정하는 화면으로 이어 주지 않아요.')}
+            </>
+          ) : null}
+
+          {type === 'password_uniqueness' ? number('count', '다시 못 쓰는 최근 비밀번호', '개') : null}
+
+          {type === 'password' ? (
+            <>
+              {number('minLength', '최소 길이', '자', '비밀번호 설정 화면의 규칙으로도 정할 수 있어요.')}
+              {toggle('checkHibp', '유출된 비밀번호 거절', '유출 목록에 있는 비밀번호를 못 써요.')}
+              {toggle('checkStrength', '쉬운 비밀번호 거절', '추측하기 쉬운 비밀번호를 못 써요.')}
+            </>
+          ) : null}
+
+          {type === 'event_matcher' ? (
+            'events' in draft ? (
+              <FieldSet className="gap-2">
+                <FieldLegend variant="label">어떤 일을 알릴까요</FieldLegend>
+                <div className="flex flex-col">
+                  {EVENTS.map((event) => (
+                    <label key={event.action} className="flex min-h-10 cursor-pointer items-center gap-2.5 text-sm sm:min-h-8">
+                      <Checkbox
+                        checked={picked.includes(event.action)}
+                        onCheckedChange={(on) => set('events', EVENTS.map((entry) => entry.action).filter((action) => (action === event.action ? on === true : picked.includes(action))).join(' '))}
+                      />
+                      {event.label}
+                    </label>
+                  ))}
+                </div>
+                <FieldDescription>관리자의 로그인 실패만 따로 고를 수는 없어요.</FieldDescription>
+                <div>
+                  <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => setDraft(writtenDraft(draft))}>
+                    조건 직접 쓰기
+                  </Button>
+                </div>
+              </FieldSet>
+            ) : (
+              <>
+                {text('action', '감사 기록의 동작 이름', { placeholder: 'authentication.opaque.login', mono: true })}
+                {text('app', '분류 (동작 이름의 첫 부분)', { placeholder: 'authentication', mono: true })}
+                {text('clientIp', '접속한 IP', { mono: true })}
+                {text('query', '질의', { mono: true, placeholder: 'action startswith "identity."', hint: '입력한 조건이 모두 맞을 때 알려요.' })}
+              </>
+            )
+          ) : null}
+
+          {type === 'expression' ? (
+            <Field>
+              <FieldLabel htmlFor="policy-expression">식</FieldLabel>
+              <Textarea id="policy-expression" rows={6} spellCheck={false} className="font-mono text-xs" value={String(draft.expression)} onChange={(event) => set('expression', event.target.value)} />
+              <FieldDescription>참이면 통과해요. 저장할 때 문법을 검사해요.</FieldDescription>
+            </Field>
+          ) : null}
+
+          {policy ? null : (
+            <>
+              {placesFor(type).length ? <TargetFields type={type} value={to} onChange={(next) => (setTo(next), setFailure(null))} apps={apps} rules={rules} bindings={bindings} taken={new Set()} later={type !== 'event_matcher' || !rule} any={any} onAny={setAny} /> : null}
+              <Field>
+                <FieldLabel htmlFor="policy-name">정책 이름</FieldLabel>
+                <Input id="policy-name" autoComplete="off" spellCheck={false} maxLength={64} value={name} onChange={(event) => (setName(event.target.value), setFailure(null))} />
+                <FieldDescription>영문, 숫자, 점, 밑줄, 하이픈</FieldDescription>
               </Field>
-            ) : null}
-          </FieldGroup>
-        </form>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose} disabled={save.isPending}>
-            취소
+            </>
+          )}
+
+          <div aria-live="polite">{failure ? <FieldError>{failure}</FieldError> : null}</div>
+        </FieldGroup>
+      </form>
+      <DialogFooter>
+        {back ? (
+          <Button type="button" variant="ghost" className="sm:mr-auto" onClick={back} disabled={save.isPending}>
+            뒤로
           </Button>
-          <Button type="submit" form="policy-form" disabled={save.isPending || (!editing && !name.trim())}>
-            {save.isPending ? <Spinner data-icon="inline-start" /> : null}
-            {editing ? '저장' : '추가'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        ) : null}
+        <Button type="button" variant="outline" onClick={onClose} disabled={save.isPending}>
+          취소
+        </Button>
+        <Button type="submit" form="policy-form" disabled={save.isPending || !changed || (!policy && !name.trim())}>
+          {save.isPending ? <Spinner data-icon="inline-start" /> : null}
+          {policy ? '저장' : '만들기'}
+        </Button>
+      </DialogFooter>
+      <ConfirmDialog
+        open={asking !== null}
+        title={policy ? '바꾼 조건을 바로 적용할까요?' : '만들고 바로 적용할까요?'}
+        description={warning ?? ''}
+        confirmLabel={policy ? '저장' : '적용'}
+        pending={save.isPending}
+        onConfirm={() => asking && save.mutate(asking)}
+        onCancel={() => setAsking(null)}
+      />
+    </>
   )
 }

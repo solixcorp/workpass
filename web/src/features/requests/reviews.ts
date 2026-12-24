@@ -1,12 +1,12 @@
 import { apiFetch } from '@/lib/api'
-import { formatDuration, subjectLabel, type AccessRequest } from '@/lib/access-requests'
+import { formatDuration, subjectLabel, type AccessRequest, type Requester } from '@/lib/access-requests'
 import { stagedLabel, type StagedQueue } from '@/lib/certifications'
 
 /** A request waiting for my decision, whether one review closes it or it goes through several steps. */
 export type Review = {
   id: string
   title: string
-  requesterId: string
+  requester: string
   justification: string
   createdAt: string
   /** "8시간 동안 요청" or "2단계 · 보안 담당 승인". */
@@ -16,13 +16,15 @@ export type Review = {
 }
 export type ReviewDecision = 'approved' | 'denied'
 
+const requesterName = (request: Requester) => request.userName || request.userEmail || '삭제된 사용자'
+
 /** Both kinds in one list, the longest waiting first. */
-export function mergeReviews(simple: readonly AccessRequest[], staged: Pick<StagedQueue, 'reviews' | 'options'> | undefined): Review[] {
+export function mergeReviews(simple: ReadonlyArray<AccessRequest & Requester>, staged: Pick<StagedQueue, 'reviews' | 'options'> | undefined): Review[] {
   return [
     ...simple.map((request) => ({
       id: request.id,
       title: subjectLabel(request.subject, request.displayName),
-      requesterId: request.userId,
+      requester: requesterName(request),
       justification: request.justification,
       createdAt: request.createdAt,
       detail: `${formatDuration(request.requestedExpirySeconds)} 동안 요청`,
@@ -31,7 +33,7 @@ export function mergeReviews(simple: readonly AccessRequest[], staged: Pick<Stag
     ...(staged?.reviews ?? []).map((request) => ({
       id: request.id,
       title: stagedLabel(request, staged!.options),
-      requesterId: request.requesterUserId,
+      requester: requesterName(request),
       justification: request.justification,
       createdAt: request.createdAt,
       detail: `${request.currentStage + 1}단계 · ${request.stageName}`,

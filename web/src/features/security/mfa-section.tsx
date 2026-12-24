@@ -1,10 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, CircleIcon, CopyIcon, PlusIcon, ShieldCheckIcon, Trash2Icon } from 'lucide-react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { CheckIcon, CopyIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
@@ -18,139 +17,19 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle,
-} from '@/components/ui/item'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
 import { opaqueConfirmPassword } from '@/lib/opaque'
-import { formatDateTime } from '@/lib/format'
-import { enrollmentKey, enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
+import { formatDateTime, formatDay } from '@/lib/format'
+import { enrollmentKey, type EnrollmentView } from '@/lib/mfa'
 import { useWithPush } from '@/features/auth/use-with-push'
 import { TwoFactorForm } from '@/features/auth/two-factor-form'
-
-type Flow =
-  | { kind: 'totp' }
-  | { kind: 'otp' }
-  | { kind: 'hotp' }
-  | { kind: 'backup' }
-  | { kind: 'disable' }
-  | null
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { RowMenu, SubRow } from './row'
 
 function message(error: { message?: string } | null | undefined, fallback: string) {
   return error?.message && /[가-힣]/.test(error.message) ? error.message : fallback
-}
-
-export function MfaSection() {
-  const { data, isPending, error } = useQuery(enrollmentQuery)
-  const [flow, setFlow] = useState<Flow>(null)
-
-  if (error) {
-    return (
-      <section className="flex flex-col gap-3">
-        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">2차 인증</h2>
-        <Alert variant="destructive">
-          <AlertDescription>2차 인증 정보를 불러오지 못했어요.</AlertDescription>
-        </Alert>
-      </section>
-    )
-  }
-  if (isPending) return <Skeleton className="h-48 rounded-lg" />
-
-  const open = (key: string) => {
-    if (key === 'totp' || key === 'otp' || key === 'hotp') setFlow({ kind: key })
-  }
-
-  return (
-    <section className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">{data.title}</h2>
-        <p className="text-[13px] text-ink-2">{data.description}</p>
-      </div>
-      {data.mustEnroll ? (
-        <Alert>
-          <ShieldCheckIcon />
-          <AlertDescription>{data.requiredNotice}</AlertDescription>
-        </Alert>
-      ) : null}
-      <ItemGroup className="gap-2">
-        {data.methods.map((method) => (
-          <Item key={method.key} variant="outline">
-            <ItemMedia variant="icon">
-              {method.state === 'enrolled' ? (
-                <CheckIcon className="text-ok-text" />
-              ) : (
-                <CircleIcon className="text-ink-3" />
-              )}
-            </ItemMedia>
-            <ItemContent>
-              <ItemTitle>
-                {method.label}
-                {method.state === 'enrolled' ? (
-                  <Badge variant="success">{method.stateLabel}</Badge>
-                ) : (
-                  <Badge variant="outline">{method.stateLabel}</Badge>
-                )}
-              </ItemTitle>
-              <ItemDescription>{method.description}</ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              {method.actions.includes('enroll') || method.actions.includes('add') ? (
-                <Button variant="outline" size="sm" onClick={() => open(method.key)}>
-                  <PlusIcon data-icon="inline-start" />
-                  {method.actions.includes('add') ? data.labels.add : data.labels.enroll}
-                </Button>
-              ) : null}
-            </ItemActions>
-          </Item>
-        ))}
-      </ItemGroup>
-
-      {data.hotpTokens.length > 0 ? (
-        <ItemGroup className="gap-2">
-          {data.hotpTokens.map((token) => (
-            <HotpTokenRow key={token.id} view={data} id={token.id} label={token.label} createdAt={token.createdAt} verified={token.verified} removeLabel={data.labels.remove} />
-          ))}
-        </ItemGroup>
-      ) : null}
-
-      {data.backupCodes.available || data.disable.available || data.disable.blockedReason ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {data.backupCodes.available ? (
-            <Button variant="outline" size="sm" onClick={() => setFlow({ kind: 'backup' })}>
-              {data.backupCodes.label}
-            </Button>
-          ) : null}
-          {data.disable.available ? (
-            <Button variant="outline" size="sm" onClick={() => setFlow({ kind: 'disable' })}>
-              {data.disable.label}
-            </Button>
-          ) : null}
-          {data.disable.blockedReason ? (
-            <span className="text-[13px] text-ink-2">{data.disable.blockedReason}</span>
-          ) : null}
-        </div>
-      ) : null}
-
-      <EnrollmentDialogs view={data} kind={flow?.kind === 'totp' || flow?.kind === 'otp' || flow?.kind === 'hotp' ? flow.kind : null} onClose={() => setFlow(null)} />
-      {/* New backup codes and turning the factor off take the same reverification as adding one. */}
-      <VerificationDialog
-        view={data}
-        open={(flow?.kind === 'backup' || flow?.kind === 'disable') && data.verification.required}
-        onClose={() => setFlow(null)}
-      />
-      <BackupDialog view={data} open={flow?.kind === 'backup' && !data.verification.required} onClose={() => setFlow(null)} />
-      <DisableDialog view={data} open={flow?.kind === 'disable' && !data.verification.required} onClose={() => setFlow(null)} />
-    </section>
-  )
 }
 
 /** The enrollment dialogs on their own, for screens that open one method at a time (the sign-in card). */
@@ -250,7 +129,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>{ui.title}</DialogTitle>
+          <DialogTitle>본인 확인</DialogTitle>
           <DialogDescription>
             {step === 'password'
               ? '1/2 계정 비밀번호를 다시 입력하세요.'
@@ -328,20 +207,18 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
   )
 }
 
-function HotpTokenRow({
+export function HotpTokenRow({
   view,
   id,
   label,
   createdAt,
   verified,
-  removeLabel,
 }: {
   view: EnrollmentView
   id: string
   label: string
   createdAt: string
   verified: boolean
-  removeLabel: string
 }) {
   const queryClient = useQueryClient()
   const [verifyOpen, setVerifyOpen] = useState(false)
@@ -374,17 +251,29 @@ function HotpTokenRow({
   })
 
   return (
-    <Item variant="muted" size="sm">
-      <ItemContent>
-        <ItemTitle>{label}{verified ? null : <Badge variant="outline">확인 대기</Badge>}</ItemTitle>
-        <ItemDescription>{formatDateTime(createdAt)}</ItemDescription>
-      </ItemContent>
-      <ItemActions>
-        {!verified ? <Button variant="outline" size="sm" onClick={() => setVerifyOpen(true)}>인증 계속</Button> : null}
-        <Button variant="destructive-ghost" size="icon-sm" aria-label={`${label} ${removeLabel}`} disabled={remove.isPending} onClick={() => setConfirmRemove(true)}>
-          <Trash2Icon />
-        </Button>
-      </ItemActions>
+    <>
+      <SubRow
+        title={label}
+        hint={
+          <span title={formatDateTime(createdAt)}>
+            {verified ? `${formatDay(createdAt)} 등록` : <span className="text-warn-text">아직 확인하지 않았어요</span>}
+          </span>
+        }
+        actions={
+          <>
+            {!verified ? (
+              <Button variant="outline" size="sm" className="max-md:min-h-10" onClick={() => setVerifyOpen(true)}>
+                확인하기
+              </Button>
+            ) : null}
+            <RowMenu label={label} disabled={remove.isPending}>
+              <DropdownMenuItem variant="destructive" onSelect={() => setConfirmRemove(true)}>
+                삭제
+              </DropdownMenuItem>
+            </RowMenu>
+          </>
+        }
+      />
       <VerificationDialog
         view={view}
         open={reverifyOpen}
@@ -393,7 +282,7 @@ function HotpTokenRow({
       <ConfirmDialog
         open={removeOpen}
         title="이 보안 토큰을 삭제할까요?"
-        description="삭제하면 이 토큰의 코드로는 더 이상 추가 인증을 할 수 없고, 되돌릴 수 없어요. 이름과 등록일이 맞는지 확인하세요."
+        description="삭제하면 이 토큰의 코드로는 더 이상 2차 인증을 할 수 없고, 되돌릴 수 없어요."
         details={[{ label: '이름', value: label }, { label: '등록일', value: formatDateTime(createdAt) }, { label: '상태', value: verified ? '인증됨' : '확인 대기' }]}
         confirmLabel="삭제"
         pending={remove.isPending}
@@ -411,7 +300,7 @@ function HotpTokenRow({
           <DialogFooter><Button disabled={verify.isPending || code.length !== 6} onClick={() => verify.mutate()}>{verify.isPending ? <Spinner data-icon="inline-start" /> : null}확인</Button></DialogFooter>
         </DialogContent>
       </Dialog>
-    </Item>
+    </>
   )
 }
 
@@ -476,7 +365,7 @@ function BackupCodes({ view, codes }: { view: EnrollmentView; codes: string[] })
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
         <p className="text-sm font-semibold text-ink">{view.labels.backupTitle}</p>
-        <p className="text-[13px] text-ink-2">{view.labels.backupBody}</p>
+        <p className="text-[13px] text-ink-2">코드는 한 번씩만 쓸 수 있고, 이 창을 닫으면 다시 볼 수 없어요.</p>
       </div>
       <ul className="grid grid-cols-2 gap-2 rounded-md border bg-tint px-3.5 py-3 font-mono text-[13px]">
         {codes.map((code) => (
@@ -640,7 +529,7 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
     setPending(true)
     try {
       await apiFetch('/api/mfa/otp/confirm', { method: 'POST', body: JSON.stringify({ code, ...(view.passwordRequired ? { password } : {}) }) })
-      toast.success(view.labels.otpEnabled)
+      toast.success('일회용 코드를 켰어요.')
       setPassword('')
       setCode('')
       await refresh()
@@ -675,9 +564,7 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>일회용 코드 켜기</DialogTitle>
-          <DialogDescription>
-            {view.methods.find((method) => method.key === 'otp')?.description}
-          </DialogDescription>
+          <DialogDescription>{view.methods.find((method) => method.key === 'otp')?.signIn?.description}</DialogDescription>
         </DialogHeader>
         <form id="mfa-otp" onSubmit={step === 1 ? start : confirm} noValidate>
           <FieldGroup>
@@ -762,7 +649,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
         <DialogHeader>
           <DialogTitle>보안 토큰 추가</DialogTitle>
           <DialogDescription>
-            {done ? '토큰을 확인했어요.' : token ? '토큰 키를 토큰에 등록한 뒤, 토큰이 보여주는 코드를 입력하세요.' : view.methods.find((m) => m.key === 'hotp')?.description}
+            {done ? '토큰을 확인했어요.' : token ? '토큰 키를 토큰에 등록한 뒤, 토큰이 보여주는 코드를 입력하세요.' : '버튼을 누르면 6자리 코드를 보여주는 작은 기기를 등록해요.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -816,7 +703,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
   )
 }
 
-function BackupDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
+export function BackupDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [codes, setCodes] = useState<string[] | null>(null)
   const [pending, setPending] = useState(false)
@@ -849,7 +736,7 @@ function BackupDialog({ view, open, onClose }: { view: EnrollmentView; open: boo
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{view.backupCodes.label}</DialogTitle>
-          <DialogDescription>{view.backupCodes.description}</DialogDescription>
+          <DialogDescription>휴대폰을 잃어버렸을 때 한 번씩 쓰는 코드예요. 새로 받으면 이전 코드는 못 써요.</DialogDescription>
         </DialogHeader>
         {codes ? (
           <BackupCodes view={view} codes={codes} />
@@ -876,7 +763,7 @@ function BackupDialog({ view, open, onClose }: { view: EnrollmentView; open: boo
   )
 }
 
-function DisableDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
+export function DisableDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
   const refresh = useRefresh()
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
@@ -905,7 +792,7 @@ function DisableDialog({ view, open, onClose }: { view: EnrollmentView; open: bo
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{view.disable.label}</DialogTitle>
-          <DialogDescription>{view.disable.description}</DialogDescription>
+          <DialogDescription>인증 앱, 일회용 코드, 백업 코드가 모두 꺼져요. 보안 토큰은 따로 삭제해요.</DialogDescription>
         </DialogHeader>
         <form id="mfa-disable" onSubmit={disable} noValidate>
           <FieldGroup>

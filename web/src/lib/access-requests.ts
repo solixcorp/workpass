@@ -15,6 +15,9 @@ export type AccessRequest = {
   displayName: string | null
 }
 
+/** The review queue says who asks; null once the account is deleted. */
+export type Requester = { userName: string | null; userEmail: string | null }
+
 export type Requestable = {
   subject: string
   displayName: string | null

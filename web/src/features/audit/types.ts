@@ -1,5 +1,20 @@
 export type Person = { name: string; email: string } | null
 
+/** The group, app, organization, place or policy an event was about. */
+export type AuditResource = { kind: 'group' | 'app' | 'organization' | 'place' | 'policy'; id: string | null; name: string | null }
+
+export const RESOURCE_KIND_LABELS: Record<AuditResource['kind'], string> = { group: '그룹', app: '앱', organization: '조직', place: '장소', policy: '정책' }
+
+/** A UUID or a long random key: it says nothing to a reader. */
+export const generatedId = (id: string) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id) || /^[A-Za-z0-9]{24,}$/.test(id)
+
+/** Its name; for one that is gone and was not recorded, its kind and a short id. */
+export function resourceText({ kind, id, name }: AuditResource): string {
+  if (name) return name
+  const short = id && generatedId(id) ? id.slice(0, 8) : id
+  return short ? `${RESOURCE_KIND_LABELS[kind]} ${short}` : RESOURCE_KIND_LABELS[kind]
+}
+
 export type AuditEvent = {
   id: string
   occurred_at: string
@@ -7,6 +22,8 @@ export type AuditEvent = {
   target_user_id: string | null
   actor: Person
   target: Person
+  /** What it was about when that is not a person; null when it was about nothing of these kinds. */
+  resource?: AuditResource | null
   event_type: string
   outcome: 'started' | 'success' | 'failure'
   request_path: string

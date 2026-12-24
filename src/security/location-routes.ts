@@ -1,16 +1,17 @@
 /** Administrator control of the places and the policy, and the public endpoint a browser reports its position to. */
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
 import { requireAdministrator } from "./authorization";
 import {
   evaluateLocation, listPlaces, loadLocationPolicy, networkPoint, parsePlaceIds, proofClientIp, proofCookie, recordLocationProof, saveLocationPolicy,
   PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS,
-  type LocationMode, type LocationPolicy, type LocationSignal,
+  type LocationCandidate, type LocationMode, type LocationPolicy, type LocationSignal, type LocationVerdict, type Place,
 } from "./location-policy";
 import { consumeBudget } from "./rate-budget";
 import { createAuth } from "../auth/config";
+import { workpassClientId } from "../auth/workpass";
 import { edgeClientIp, isLoopbackIp, normalizeCidr, parseAsnNumber } from "./cidr";
 import { issueLocationProofChallenge, openLocationProofEnvelope } from "./location-envelope";
 
@@ -27,6 +28,73 @@ const MAX_PLACES = 100;
 async function locationApplications(env: Env) {
   const rows = await env.DB.prepare("SELECT slug, name, protocol, binding FROM applications ORDER BY name, slug").all<{ slug: string; name: string; protocol: string; binding: string | null }>();
   return rows.results.flatMap((app) => app.binding && ["oidc", "saml", "wsfed"].includes(app.protocol) && /^[A-Za-z0-9_.:\/-]{1,2000}$/.test(app.binding) ? [{ subject: `${app.protocol}:${app.binding}`, name: app.name, slug: app.slug }] : []);
+}
+
+const REMEDY = {
+  policy: "이대로 바꾸면 나도 로그인할 수 없게 돼요. 지금 접속한 곳이 들어가는 장소를 먼저 추가하거나, 내 그룹을 예외로 정하거나, 로그인 제한을 끈 뒤에 다시 해 주세요.",
+  // This rule holds with the policy off, too.
+  dashboard: "이대로 바꾸면 나도 WorkPass에 로그인할 수 없게 돼요. WorkPass Dashboard 앱의 규칙에 지금 접속한 곳이 들어가는 장소를 넣거나, 막지 않고 기록만 하도록 정해 주세요.",
+};
+
+/**
+ * Why a change that is not written yet must not be made: it would leave no
+ * place to sign in from, or shut out the administrator who makes it. Somebody
+ * who is shut out already may change anything, to put it right.
+ *
+ * WorkPass's own sign-in runs through the authorization endpoint like any
+ * app's, so besides the organization's policy it answers to the app rule of
+ * the dashboard client, which holds whatever the policy's mode is. No other
+ * app's rule can keep anybody out of the console.
+ */
+async function lockout(
+  context: Context<{ Bindings: Env }>, userId: string,
+  change: { places?: { before: Place[]; after: Place[] }; groupOverride?: { groupId: string; placeIds: string[] }; appRule?: { subject: string; rule: LocationCandidate["appRule"] } },
+): Promise<{ error: string; code: string } | null> {
+  const { env } = context;
+  const policy = await loadLocationPolicy(env, true);
+  if (policy.mode === "enforce" && change.places?.before.some((place) => place.enabled) && !change.places.after.some((place) => place.enabled)) {
+    return { error: "로그인 제한을 적용하는 동안에는 켜 둔 장소가 하나는 있어야 해요. 다른 장소를 먼저 켜거나 로그인 제한을 꺼 주세요.", code: "no_places" };
+  }
+  const dashboard = `oidc:${await workpassClientId(env)}`;
+  const refusal = async (changed: boolean): Promise<{ verdict: LocationVerdict; by: keyof typeof REMEDY } | null> => {
+    for (const subject of [undefined, dashboard]) {
+      const verdict = await evaluateLocation(env, {
+        request: context.req.raw, userId, policy, subject,
+        ...(changed ? { groupOverride: change.groupOverride, candidate: { places: change.places?.after, ...(subject && change.appRule?.subject === subject ? { appRule: change.appRule.rule } : {}) } } : {}),
+      });
+      if (!verdict.allowed) return { verdict, by: subject ? "dashboard" : "policy" };
+    }
+    return null;
+  };
+  const after = await refusal(true);
+  if (!after || await refusal(false)) return null;
+  return { error: REMEDY[after.by], code: after.verdict.needsBrowser ? "needs_browser" : "outside" };
+}
+
+/** Changes whenever any place does. */
+const PLACES_VERSION = "(SELECT COALESCE(GROUP_CONCAT(id || ' ' || enabled || ' ' || updated_at), '') FROM location_places)";
+
+/**
+ * Writes a change to one place once it is known to shut nobody out. The
+ * console changes several places at once, and each of those requests would see
+ * the others' places still there, so `write` must hold `PLACES_VERSION` to the
+ * version that was judged; when it has moved on, the change is judged again.
+ */
+async function changePlace(
+  context: Context<{ Bindings: Env }>, userId: string, id: string, next: Omit<Place, "id"> | null,
+  write: (version: string) => Promise<D1Result>,
+): Promise<{ response: Response | null; name: string | null }> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const { version } = (await context.env.DB.prepare(`SELECT ${PLACES_VERSION} AS version`).first<{ version: string }>())!;
+    const before = await listPlaces(context.env, false, true);
+    const current = before.find((place) => place.id === id);
+    if (!current) return { response: Response.json({ error: "장소를 찾을 수 없어요. 이미 삭제된 장소일 수 있어요." }, { status: 404 }), name: null };
+    const after = before.flatMap((place) => place.id !== id ? [place] : next ? [{ id, ...next }] : []);
+    const refused = await lockout(context, userId, { places: { before, after } });
+    if (refused) return { response: Response.json(refused, { status: 409 }), name: current.name };
+    if (((await write(version)).meta?.changes ?? 0) > 0) return { response: null, name: current.name };
+  }
+  return { response: Response.json({ error: "다른 장소가 함께 바뀌고 있어서 저장하지 않았어요. 잠시 후 다시 해 주세요.", code: "busy" }, { status: 409 }), name: null };
 }
 
 locationAdminRoutes.get("/location", async (context) => {
@@ -62,30 +130,30 @@ locationAdminRoutes.get("/location", async (context) => {
 });
 
 function validPlace(body: unknown): { name: string; latitude: number; longitude: number; radiusM: number; enabled: boolean; allowedCidrs: string[]; allowedAsns: number[] } | { error: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "요청 형식이 올바르지 않습니다." };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "요청을 읽지 못했어요. 새로 고친 뒤 다시 해 주세요." };
   const value = body as Record<string, unknown>;
   const name = typeof value.name === "string" ? value.name.trim() : "";
-  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) return { error: "장소 이름은 1자에서 80자 사이여야 합니다." };
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) return { error: "장소 이름은 1자에서 80자 사이로 입력해 주세요." };
   const latitude = Number(value.latitude);
   const longitude = Number(value.longitude);
-  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) return { error: "위도는 -90에서 90 사이여야 합니다." };
-  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) return { error: "경도는 -180에서 180 사이여야 합니다." };
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) return { error: "위도는 -90에서 90 사이여야 해요." };
+  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) return { error: "경도는 -180에서 180 사이여야 해요." };
   const radiusM = Math.round(Number(value.radiusM));
-  if (!Number.isFinite(radiusM) || radiusM < 50 || radiusM > 500_000) return { error: "반경은 50m에서 500km 사이여야 합니다." };
+  if (!Number.isFinite(radiusM) || radiusM < 50 || radiusM > 500_000) return { error: "반경은 50m에서 500km 사이로 입력해 주세요." };
   const rawCidrs = value.allowedCidrs === undefined ? [] : value.allowedCidrs;
-  if (!Array.isArray(rawCidrs) || rawCidrs.length > 50) return { error: "사내 IP 대역(CIDR) 형식이 올바르지 않습니다." };
+  if (!Array.isArray(rawCidrs) || rawCidrs.length > 50) return { error: "회사 인터넷의 IP는 203.0.113.0/24처럼 50개까지 입력해 주세요." };
   const allowedCidrs: string[] = [];
   for (const item of rawCidrs) {
     const normalized = normalizeCidr(item);
-    if (!normalized) return { error: "사내 IP 대역(CIDR) 형식이 올바르지 않습니다." };
+    if (!normalized) return { error: "회사 인터넷의 IP는 203.0.113.0/24처럼 50개까지 입력해 주세요." };
     if (!allowedCidrs.includes(normalized)) allowedCidrs.push(normalized);
   }
   const rawAsns = value.allowedAsns === undefined ? [] : value.allowedAsns;
-  if (!Array.isArray(rawAsns) || rawAsns.length > 50) return { error: "ASN 번호가 올바르지 않습니다." };
+  if (!Array.isArray(rawAsns) || rawAsns.length > 50) return { error: "통신망 번호(ASN)는 AS64496처럼 50개까지 입력해 주세요." };
   const allowedAsns: number[] = [];
   for (const item of rawAsns) {
     const asn = parseAsnNumber(item);
-    if (asn === null) return { error: "ASN 번호가 올바르지 않습니다." };
+    if (asn === null) return { error: "통신망 번호(ASN)는 AS64496처럼 50개까지 입력해 주세요." };
     if (!allowedAsns.includes(asn)) allowedAsns.push(asn);
   }
   return { name, latitude, longitude, radiusM, enabled: value.enabled !== false, allowedCidrs, allowedAsns };
@@ -96,14 +164,18 @@ locationAdminRoutes.post("/location/places", async (context) => {
   if (admin instanceof Response) return admin;
   const place = validPlace(await context.req.json().catch(() => null));
   if ("error" in place) return context.json({ error: place.error }, 400);
-  if ((await listPlaces(context.env)).length >= MAX_PLACES) return context.json({ error: `장소는 ${MAX_PLACES}개까지 만들 수 있습니다.` }, 409);
+  const before = await listPlaces(context.env, false, true);
+  if (before.length >= MAX_PLACES) return context.json({ error: `장소는 ${MAX_PLACES}개까지 만들 수 있어요.` }, 409);
   const id = crypto.randomUUID();
+  // The first place that is on ends "no places, so anywhere".
+  const refused = await lockout(context, admin.userId, { places: { before, after: [...before, { id, ...place }] } });
+  if (refused) return context.json(refused, 409);
   return auditStandaloneOperation(context.env, "location.place.create", context.req.path, async () => {
     const now = new Date().toISOString();
     await context.env.DB.prepare(
       "INSERT INTO location_places (id, name, latitude, longitude, radius_m, enabled, allowed_cidrs, allowed_asns, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).bind(id, place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), admin.userId, now, now).run();
-    return { response: Response.json({ place: { id, ...place } }, { status: 201 }), actorUserId: admin.userId, targetUserId: null };
+    return { response: Response.json({ place: { id, ...place } }, { status: 201 }), actorUserId: admin.userId, targetUserId: null, eventContext: { targetName: place.name } };
   });
 });
 
@@ -114,11 +186,10 @@ locationAdminRoutes.put("/location/places/:id", async (context) => {
   const place = validPlace(await context.req.json().catch(() => null));
   if ("error" in place) return context.json({ error: place.error }, 400);
   return auditStandaloneOperation(context.env, "location.place.update", context.req.path, async () => {
-    const result = await context.env.DB.prepare(
-      "UPDATE location_places SET name = ?, latitude = ?, longitude = ?, radius_m = ?, enabled = ?, allowed_cidrs = ?, allowed_asns = ?, updated_at = ? WHERE id = ?",
-    ).bind(place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), new Date().toISOString(), id).run();
-    const found = (result.meta?.changes ?? 0) > 0;
-    return { response: found ? Response.json({ place: { id, ...place } }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
+    const { response } = await changePlace(context, admin.userId, id, place, (version) => context.env.DB.prepare(
+      `UPDATE location_places SET name = ?, latitude = ?, longitude = ?, radius_m = ?, enabled = ?, allowed_cidrs = ?, allowed_asns = ?, updated_at = ? WHERE id = ? AND ${PLACES_VERSION} = ?`,
+    ).bind(place.name, place.latitude, place.longitude, place.radiusM, place.enabled ? 1 : 0, JSON.stringify(place.allowedCidrs), JSON.stringify(place.allowedAsns), new Date().toISOString(), id, version).run());
+    return { response: response ?? Response.json({ place: { id, ...place } }), actorUserId: admin.userId, targetUserId: null, ...(response?.status === 404 ? {} : { eventContext: { targetName: place.name } }) };
   });
 });
 
@@ -127,7 +198,11 @@ locationAdminRoutes.delete("/location/places/:id", async (context) => {
   if (admin instanceof Response) return admin;
   const id = context.req.param("id");
   return auditStandaloneOperation(context.env, "location.place.delete", context.req.path, async () => {
-    const result = await context.env.DB.prepare("DELETE FROM location_places WHERE id = ?").bind(id).run();
+    // The name goes with the row, so the event keeps it.
+    const { response, name } = await changePlace(context, admin.userId, id, null, (version) =>
+      context.env.DB.prepare(`DELETE FROM location_places WHERE id = ? AND ${PLACES_VERSION} = ?`).bind(id, version).run());
+    const eventContext = name ? { eventContext: { targetName: name } } : {};
+    if (response) return { response, actorUserId: admin.userId, targetUserId: null, ...eventContext };
     await context.env.DB.prepare("DELETE FROM location_proofs WHERE place_id = ?").bind(id).run().catch(() => null);
     for (const [table, key] of [["location_group_rules", "group_id"], ["location_app_rules", "subject"]] as const) {
       const rows = await context.env.DB.prepare(`SELECT ${key} AS id, place_ids FROM ${table}`).all<{ id: string; place_ids: string }>();
@@ -137,8 +212,7 @@ locationAdminRoutes.delete("/location/places/:id", async (context) => {
         else await context.env.DB.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).bind(row.id).run();
       }
     }
-    const found = (result.meta?.changes ?? 0) > 0;
-    return { response: found ? Response.json({ deleted: true }) : Response.json({ error: "장소를 찾을 수 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
+    return { response: Response.json({ deleted: true }), actorUserId: admin.userId, targetUserId: null, ...eventContext };
   });
 });
 
@@ -153,15 +227,11 @@ locationAdminRoutes.put("/location/groups/:groupId", async (context) => {
   const admin = await requireAdministrator(context); if (admin instanceof Response) return admin;
   const groupId = context.req.param("groupId");
   const group = await context.env.DB.prepare("SELECT id FROM directory_groups WHERE id = ?").bind(groupId).first();
-  if (!group) return context.json({ error: "그룹을 찾을 수 없습니다." }, 404);
+  if (!group) return context.json({ error: "그룹을 찾을 수 없어요. 새로 고친 뒤 다시 골라 주세요." }, 404);
   const ids = await checkedPlaceIds(context.env, await context.req.json().catch(() => null));
-  if (!ids) return context.json({ error: "장소 목록이 올바르지 않습니다." }, 400);
-  const policy = await loadLocationPolicy(context.env);
-  const member = await context.env.DB.prepare("SELECT 1 FROM directory_group_members WHERE group_id = ? AND user_id = ?").bind(groupId, admin.userId).first();
-  if (policy.mode === "enforce" && member) {
-    const self = await evaluateLocation(context.env, { request: context.req.raw, userId: admin.userId, policy, groupOverride: { groupId, placeIds: ids } });
-    if (!self.pass) return context.json({ error: "이 설정은 관리자 본인의 접속을 차단합니다.", code: self.needsBrowser ? "needs_browser" : "outside" }, 409);
-  }
+  if (!ids) return context.json({ error: "고른 장소 중에 없는 장소가 있어요. 새로 고친 뒤 다시 골라 주세요." }, 400);
+  const refused = await lockout(context, admin.userId, { groupOverride: { groupId, placeIds: ids } });
+  if (refused) return context.json(refused, 409);
   return auditStandaloneOperation(context.env, "location.group_rule.update", context.req.path, async () => {
     if (ids.length) await context.env.DB.prepare("INSERT INTO location_group_rules (group_id, place_ids) VALUES (?, ?) ON CONFLICT(group_id) DO UPDATE SET place_ids = excluded.place_ids").bind(groupId, JSON.stringify(ids)).run();
     else await context.env.DB.prepare("DELETE FROM location_group_rules WHERE group_id = ?").bind(groupId).run();
@@ -171,6 +241,9 @@ locationAdminRoutes.put("/location/groups/:groupId", async (context) => {
 
 locationAdminRoutes.delete("/location/groups/:groupId", async (context) => {
   const admin = await requireAdministrator(context); if (admin instanceof Response) return admin;
+  // Without its rule a group goes back to everybody's places, which can be elsewhere.
+  const refused = await lockout(context, admin.userId, { groupOverride: { groupId: context.req.param("groupId"), placeIds: [] } });
+  if (refused) return context.json(refused, 409);
   return auditStandaloneOperation(context.env, "location.group_rule.delete", context.req.path, async () => {
     await context.env.DB.prepare("DELETE FROM location_group_rules WHERE group_id = ?").bind(context.req.param("groupId")).run();
     return { response: Response.json({ deleted: true }), actorUserId: admin.userId, targetUserId: null };
@@ -180,10 +253,12 @@ locationAdminRoutes.delete("/location/groups/:groupId", async (context) => {
 locationAdminRoutes.put("/location/apps/:encodedSubject", async (context) => {
   const admin = await requireAdministrator(context); if (admin instanceof Response) return admin;
   const subject = context.req.param("encodedSubject");
-  if (!(await locationApplications(context.env)).some((app) => app.subject === subject)) return context.json({ error: "애플리케이션을 찾을 수 없습니다." }, 404);
+  if (!(await locationApplications(context.env)).some((app) => app.subject === subject)) return context.json({ error: "앱을 찾을 수 없어요. 새로 고친 뒤 다시 골라 주세요." }, 404);
   const body = await context.req.json().catch(() => null) as Record<string, unknown> | null;
   const ids = await checkedPlaceIds(context.env, body);
-  if (!ids?.length || !["observe", "enforce"].includes(body?.mode as string)) return context.json({ error: "장소 또는 모드가 올바르지 않습니다." }, 400);
+  if (!ids?.length || !["observe", "enforce"].includes(body?.mode as string)) return context.json({ error: "장소를 하나 이상 고르고, 장소 밖에서 열 때 어떻게 할지 정해 주세요." }, 400);
+  const refused = await lockout(context, admin.userId, { appRule: { subject, rule: { placeIds: ids, mode: body!.mode as "observe" | "enforce" } } });
+  if (refused) return context.json(refused, 409);
   return auditStandaloneOperation(context.env, "location.app_rule.update", context.req.path, async () => {
     await context.env.DB.prepare("INSERT INTO location_app_rules (subject, place_ids, mode) VALUES (?, ?, ?) ON CONFLICT(subject) DO UPDATE SET place_ids = excluded.place_ids, mode = excluded.mode").bind(subject, JSON.stringify(ids), body!.mode).run();
     return { response: Response.json({ subject, placeIds: ids, mode: body!.mode }), actorUserId: admin.userId, targetUserId: null };
@@ -192,6 +267,7 @@ locationAdminRoutes.put("/location/apps/:encodedSubject", async (context) => {
 
 locationAdminRoutes.delete("/location/apps/:encodedSubject", async (context) => {
   const admin = await requireAdministrator(context); if (admin instanceof Response) return admin;
+  // Nothing to judge: an app without a rule opens from anywhere.
   return auditStandaloneOperation(context.env, "location.app_rule.delete", context.req.path, async () => {
     await context.env.DB.prepare("DELETE FROM location_app_rules WHERE subject = ?").bind(context.req.param("encodedSubject")).run();
     return { response: Response.json({ deleted: true }), actorUserId: admin.userId, targetUserId: null };
@@ -202,30 +278,30 @@ locationAdminRoutes.put("/location/policy", async (context) => {
   const admin = await requireAdministrator(context);
   if (admin instanceof Response) return admin;
   const body = (await context.req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body || typeof body !== "object") return context.json({ error: "요청 형식이 올바르지 않습니다." }, 400);
-  if (!["off", "observe", "enforce"].includes(body.mode as string)) return context.json({ error: "모드가 올바르지 않습니다." }, 400);
-  if (!["network", "browser", "network_or_browser"].includes(body.signal as string)) return context.json({ error: "확인 방식이 올바르지 않습니다." }, 400);
+  if (!body || typeof body !== "object") return context.json({ error: "요청을 읽지 못했어요. 새로 고친 뒤 다시 해 주세요." }, 400);
+  if (!["off", "observe", "enforce"].includes(body.mode as string)) return context.json({ error: "끔, 기록만, 적용 중에서 골라 주세요." }, 400);
+  if (!["network", "browser", "network_or_browser"].includes(body.signal as string)) return context.json({ error: "위치를 확인하는 방법을 다시 골라 주세요." }, 400);
   const margin = Math.round(Number(body.networkMarginKm));
   const accuracy = Math.round(Number(body.maxAccuracyM));
   const existingPolicy = body.corroborationKm === undefined ? await loadLocationPolicy(context.env) : null;
   const corroborationKm = body.corroborationKm === undefined ? existingPolicy?.corroborationKm ?? 40 : Number(body.corroborationKm);
-  if (!Number.isFinite(margin) || margin < 0 || margin > 500) return context.json({ error: "네트워크 허용 오차는 0km에서 500km 사이여야 합니다." }, 400);
-  if (!Number.isFinite(accuracy) || accuracy < 20 || accuracy > 50_000) return context.json({ error: "브라우저 위치 정확도는 20m에서 50km 사이여야 합니다." }, 400);
-  if (!Number.isInteger(corroborationKm) || corroborationKm < 1 || corroborationKm > 500) return context.json({ error: "GPS-네트워크 교차검증 반경은 1km에서 500km 사이여야 합니다." }, 400);
+  if (!Number.isFinite(margin) || margin < 0 || margin > 500) return context.json({ error: "연결 위치의 여유는 0km에서 500km 사이로 입력해 주세요." }, 400);
+  if (!Number.isFinite(accuracy) || accuracy < 20 || accuracy > 50_000) return context.json({ error: "브라우저 위치의 최대 오차는 20m에서 50km 사이로 입력해 주세요." }, 400);
+  if (!Number.isInteger(corroborationKm) || corroborationKm < 1 || corroborationKm > 500) return context.json({ error: "두 위치의 최대 거리는 1km에서 500km 사이로 입력해 주세요." }, 400);
   const exemptGroups = Array.isArray(body.exemptGroups) ? [...new Set((body.exemptGroups as unknown[]).filter((id): id is string => typeof id === "string" && id.length <= 128))].slice(0, 50) : [];
   if (exemptGroups.length) {
     const found = await context.env.DB.prepare(`SELECT id FROM directory_groups WHERE id IN (${exemptGroups.map(() => "?").join(",")})`).bind(...exemptGroups).all<{ id: string }>();
-    if (found.results.length !== exemptGroups.length) return context.json({ error: "없는 그룹이 있습니다." }, 400);
+    if (found.results.length !== exemptGroups.length) return context.json({ error: "고른 그룹 중에 없는 그룹이 있어요. 새로 고친 뒤 다시 골라 주세요." }, 400);
   }
   const policy: LocationPolicy = { mode: body.mode as LocationMode, signal: body.signal as LocationSignal, networkMarginKm: margin, maxAccuracyM: accuracy, corroborationKm, exemptGroups };
 
   // Never lock the person who is saving out of their own organization.
   if (policy.mode === "enforce") {
-    if ((await listPlaces(context.env, true)).length === 0) return context.json({ error: "켜 둔 장소가 하나도 없습니다. 장소를 먼저 추가하세요." }, 409);
+    if ((await listPlaces(context.env, true)).length === 0) return context.json({ error: "켜 둔 장소가 하나도 없어요. 장소를 먼저 추가하거나 켜 주세요.", code: "no_places" }, 409);
     const self = await evaluateLocation(context.env, { request: context.req.raw, userId: admin.userId, policy });
     if (!self.pass) {
       return context.json({
-        error: "지금 이 접속은 허용된 장소 밖이라, 적용하면 관리자 본인도 로그인할 수 없게 됩니다. 허용된 장소 안에서 브라우저 위치를 확인하거나, 관리자 그룹을 예외로 지정한 뒤 다시 저장하세요.",
+        error: "이 접속이 허용한 장소 안인지 확인되지 않아서, 적용하면 나도 로그인할 수 없게 돼요. 장소 안에서 브라우저의 위치를 확인하거나, 내 그룹을 예외로 정한 뒤 다시 해 주세요.",
         code: self.needsBrowser ? "needs_browser" : "outside",
       }, 409);
     }

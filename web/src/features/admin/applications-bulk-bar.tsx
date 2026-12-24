@@ -7,6 +7,7 @@ import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
 import { clearPicks, usePicked } from '@/lib/selection'
 import { TURN_OFF_FIRST } from './integration/delete-button'
+import { TURN_OFF_EFFECT } from './list-logic'
 
 type BulkApplication = { slug: string; name: string; enabled: boolean; protected?: boolean }
 
@@ -24,6 +25,7 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
   const [confirming, setConfirming] = useState(false)
   // What the confirmation names, kept as it was asked so the dialog doesn't change while it closes.
   const [doomed, setDoomed] = useState<BulkApplication[]>([])
+  const [turningOff, setTurningOff] = useState<BulkApplication[] | null>(null)
   const list = applications.filter((app) => picked.has(app.slug))
   const editable = list.filter((app) => !app.protected)
   const off = editable.filter((app) => !app.enabled)
@@ -36,8 +38,7 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
     onSettled: () => void refresh(),
   })
 
-  const turn = (enabled: boolean) => {
-    const targets = enabled ? off : on
+  const turn = (enabled: boolean, targets: BulkApplication[]) => {
     bulk.mutate(() =>
       runBulk(
         targets,
@@ -45,7 +46,8 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
         enabled
           ? { done: (n) => `앱 ${n}개를 켰어요.`, partial: (done, failed) => `${done}개는 켰지만 ${failed}개는 켜지 못했어요.`, failed: '앱을 켜지 못했어요.' }
           : { done: (n) => `앱 ${n}개를 껐어요.`, partial: (done, failed) => `${done}개는 껐지만 ${failed}개는 끄지 못했어요.`, failed: '앱을 끄지 못했어요.' },
-        (done) => Promise.all(done.map((app) => apiFetch(switchPath(app, !enabled), { method: 'POST' }))).finally(refresh),
+        // Apps turned back on are told to their people again, so only turning on offers to undo.
+        enabled ? (done) => Promise.all(done.map((app) => apiFetch(switchPath(app, false), { method: 'POST' }))).finally(refresh) : undefined,
       ),
     )
   }
@@ -73,7 +75,7 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
             label="켜기"
             note={off.length ? (off.length < list.length ? `꺼진 ${off.length}개만` : null) : '모두 켜져 있어요'}
             disabled={bulk.isPending || !off.length}
-            onClick={() => turn(true)}
+            onClick={() => turn(true, off)}
           />
           <BarButton
             icon={PowerOffIcon}
@@ -88,7 +90,7 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
                   : '기본 앱은 끌 수 없어요'
             }
             disabled={bulk.isPending || !on.length}
-            onClick={() => turn(false)}
+            onClick={() => setTurningOff(on)}
           />
           <BarButton
             icon={Trash2Icon}
@@ -104,6 +106,19 @@ export function ApplicationsBulkBar({ applications }: { applications: readonly B
           />
         </SelectionBar>
       </SelectionDock>
+      <ConfirmDialog
+        open={turningOff !== null}
+        title={`앱 ${turningOff?.length ?? 0}개를 끌까요?`}
+        description={TURN_OFF_EFFECT}
+        details={[{ label: '대상', value: <TargetList items={(turningOff ?? []).map((app) => ({ key: app.slug, label: app.name }))} /> }]}
+        confirmLabel="끄기"
+        pending={false}
+        onConfirm={() => {
+          if (turningOff) turn(false, turningOff)
+          setTurningOff(null)
+        }}
+        onCancel={() => setTurningOff(null)}
+      />
       <ConfirmDialog
         open={confirming}
         title={`앱 ${doomed.length}개를 삭제할까요?`}

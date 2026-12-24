@@ -7,7 +7,7 @@ import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components
 import { apiFetch } from '@/lib/api'
 import { ActionsHead, AddButton, AddressBlock, AreaField, FormDialog, NameCell, RowControls, SwitchField, TextCell, TextField } from './connection-parts'
 import { anchorBody, errorText, type AnchorDraft, type Failure } from './connection-rules'
-import { ConnectDialog, ListState, SectionHeading } from './hub-parts'
+import { ConnectDialog, ListState, SectionHeading, SetupFold } from './hub-parts'
 import { useItemActions } from './use-connections'
 
 type Anchor = {
@@ -45,15 +45,6 @@ export function X509Tab() {
           description="사원증이나 보안 카드에 든 인증서로 로그인하게 해요. 인증서에 적힌 이메일과 같은 사용자로 로그인하고, 관리자와 2차 인증이 필요한 사용자는 쓸 수 없어요."
           action={anchors.length ? add : null}
         />
-        <AddressBlock
-          items={[
-            {
-              label: '로그인 주소',
-              value: `${window.location.origin}/auth/x509/start`,
-              hint: '카드를 꽂고 이 주소를 열면 로그인돼요. 앞단(Cloudflare 등)에서 클라이언트 인증서를 요청하도록 설정해 두어야 해요.',
-            },
-          ]}
-        />
         <ListState
           query={query}
           failed="인증 기관 목록을 불러오지 못했어요."
@@ -81,6 +72,7 @@ export function X509Tab() {
                     name={anchor.name}
                     enabled={anchor.enabled}
                     pending={actions.pending}
+                    offWarning={'이 기관이 발급한 카드로는 로그인할 수 없게 돼요.'}
                     onToggle={(enabled) => actions.toggle(anchor, enabled)}
                     onEdit={() => setEditing(anchor)}
                     onDelete={() => actions.askDelete(anchor)}
@@ -91,6 +83,17 @@ export function X509Tab() {
             </TableBody>
           </Table>
         </ListState>
+        <SetupFold title="카드 로그인 주소" open={anchors.length > 0}>
+          <AddressBlock
+            items={[
+              {
+                label: '로그인 주소',
+                value: `${window.location.origin}/auth/x509/start`,
+                hint: '카드를 꽂고 이 주소를 열면 로그인돼요. 앞단(Cloudflare 등)에서 클라이언트 인증서를 요청하도록 설정해 두어야 해요.',
+              },
+            ]}
+          />
+        </SetupFold>
       </section>
 
       {editing ? <AnchorDialog existing={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={actions.reload} /> : null}

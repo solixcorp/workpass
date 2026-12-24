@@ -137,6 +137,7 @@ samlAdminRoutes.delete("/saml-service-providers/:id", async (context) => {
         : Response.json({ error: "Service provider not found or enabled" }, { status: 409 }),
       actorUserId: adminSession.userId,
       targetUserId: id,
+      eventContext: { targetName: provider.entityId },
     };
   });
 });

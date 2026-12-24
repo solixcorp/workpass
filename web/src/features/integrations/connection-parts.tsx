@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { MoreHorizontalIcon, PlusIcon, SearchIcon } from 'lucide-react'
+import { MoreHorizontalIcon, PlusIcon, SearchIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useId, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
@@ -20,7 +21,6 @@ import { CopyField } from '@/features/admin/integration/parts'
 import { PersonPicker, type PickedPerson } from '@/features/audit/person-picker'
 import { slugify } from '@/lib/integrations'
 import type { Failure } from './connection-rules'
-import { DeleteButton, TURN_OFF_FIRST } from './hub-parts'
 import { allGroupsQuery, useFieldMessage } from './use-connections'
 
 // ─── The list: one table per kind of connection ───
@@ -56,7 +56,8 @@ export function NameCell({ name, enabled, detail }: { name: string; enabled: boo
       <div className="flex max-w-60 min-w-0 flex-col">
         <span className="flex items-center gap-2">
           <span className="truncate font-medium text-ink" title={name}>{name}</span>
-          <Badge variant={enabled ? 'success' : 'outline'} className="shrink-0">{enabled ? '사용 중' : '꺼짐'}</Badge>
+          {/* The switch at the end of the row says it is on; only the exception is named. */}
+          {enabled ? null : <Badge variant="outline" className="shrink-0">꺼짐</Badge>}
         </span>
         <span className="truncate font-mono text-xs text-ink-3">{detail}</span>
       </div>
@@ -76,9 +77,9 @@ export function ActionsHead() {
   return <TableHead className="w-px bg-background sm:sticky sm:right-0">사용</TableHead>
 }
 
-export type MenuAction = { label: string; icon: ReactNode; onSelect: () => void }
+export type MenuAction = { label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }
 
-/** On or off, edit, what else there is to do in a menu, and delete, which waits until the row is off. */
+/** On or off, the one thing done most to a row, and the rest in a menu; delete comes last and waits until the row is off. */
 export function RowControls({
   name,
   enabled,
@@ -86,42 +87,68 @@ export function RowControls({
   onToggle,
   onEdit,
   onDelete,
+  direct,
   menu = [],
+  offWarning,
 }: {
   name: string
   enabled: boolean
   pending: boolean
   onToggle: (enabled: boolean) => void
-  onEdit: () => void
+  /** Opens the row's form; a row without one names its own direct action. */
+  onEdit?: () => void
   onDelete: () => void
+  direct?: { label: string; onSelect: () => void }
   menu?: MenuAction[]
+  /** Who is shut out by turning this off. With it, turning off asks first. */
+  offWarning?: string
 }) {
+  const [asking, setAsking] = useState(false)
+  const main = onEdit ? { label: '편집', onSelect: onEdit } : direct
   return (
     <TableCell className="w-px bg-background sm:sticky sm:right-0">
       <div className="flex items-center justify-end gap-1">
-        <Switch aria-label={`${name} 사용`} className="mr-1" checked={enabled} disabled={pending} onCheckedChange={onToggle} />
-        <Button variant="outline" size="sm" className="mr-1" aria-label={`${name} 편집`} onClick={onEdit}>
-          편집
-        </Button>
-        {menu.length ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={`${name} 더 보기`}>
-                <MoreHorizontalIcon />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48">
-              {menu.map((action) => (
-                <DropdownMenuItem key={action.label} onSelect={action.onSelect}>
-                  {action.icon}
-                  {action.label}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <Switch aria-label={`${name} 사용`} className="mr-1" checked={enabled} disabled={pending} onCheckedChange={(on) => (!on && offWarning ? setAsking(true) : onToggle(on))} />
+        {main ? (
+          <Button variant="outline" size="sm" aria-label={`${name} ${main.label}`} onClick={main.onSelect}>
+            {main.label}
+          </Button>
         ) : null}
-        <DeleteButton label={`${name} 삭제`} blocked={enabled ? TURN_OFF_FIRST : null} disabled={pending} onClick={onDelete} />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`${name} 더 보기`}>
+              <MoreHorizontalIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            {menu.map((action) => (
+              <DropdownMenuItem key={action.label} disabled={action.disabled} onSelect={action.onSelect}>
+                {action.icon}
+                {action.label}
+              </DropdownMenuItem>
+            ))}
+            {menu.length ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem variant="destructive" disabled={enabled || pending} onSelect={onDelete}>
+              <Trash2Icon />
+              {enabled ? '삭제 (먼저 꺼요)' : '삭제'}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+      {offWarning ? (
+        <ConfirmDialog
+          open={asking}
+          title={`${name} 사용을 끌까요?`}
+          description={offWarning}
+          confirmLabel="끄기"
+          pending={pending}
+          onCancel={() => setAsking(false)}
+          onConfirm={() => {
+            setAsking(false)
+            onToggle(false)
+          }}
+        />
+      ) : null}
     </TableCell>
   )
 }

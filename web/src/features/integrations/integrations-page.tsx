@@ -22,6 +22,7 @@ import { integrationSearch, openGroups, openTab, type IntegrationTab, type Secti
 import { SiemStreamsTab } from './siem-streams-tab'
 import { SignalsTab } from './signals-tab'
 import { X509Tab } from './x509-tab'
+import { TOUCH } from '@/features/portal/touch'
 
 const CONTENT: Record<SectionValue, ComponentType> = {
   'identity-providers': IdentityProvidersTab,
@@ -56,7 +57,7 @@ export function IntegrationsPage() {
   const choosing = groups.length > 0
 
   return (
-    <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-8">
+    <div className={cn('@container mx-auto flex w-full max-w-6xl flex-col gap-8', TOUCH)}>
       <PageHeader title="연동" description="외부 로그인, 사용자 동기화, 앱에 보내는 정보, 보안 도구 연결을 관리해요." />
       <div className={cn('flex min-w-0 flex-col gap-6', choosing && '@min-[860px]:flex-row @min-[860px]:gap-10')}>
         {choosing ? (

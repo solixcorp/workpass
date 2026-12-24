@@ -47,9 +47,12 @@ export function ProvisioningTab() {
     <section className="flex flex-col gap-4">
       <SectionHeading
         title="계정 전달 기록 (SCIM)"
-        description="사용자 변경을 외부 앱에 보낸 기록이에요. ‘결과 불명’은 응답을 받지 못했다는 뜻이니 그 앱에서 직접 확인한 뒤 정리하세요. 보낼 앱은 앱 화면의 프로비저닝에서 정해요."
+        description={`사용자 변경을 앱에 보낸 기록이에요. 보낼 앱은 앱 화면의 ‘계정 자동 생성’에서 정해요.${
+          query.data?.operations.some((operation) => operation.status === 'outcome_unknown') ? ' ‘결과 불명’은 응답을 못 받은 것이니 그 앱에서 확인한 뒤 ‘확인했음’을 누르세요.' : ''
+        }`}
       />
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Nothing to narrow down until something was sent. */}
+      <div className={!filtered && query.data?.total === 0 ? 'hidden' : 'flex flex-wrap items-center gap-2'}>
         <Select
           value={application}
           onValueChange={(value) => {
@@ -98,7 +101,7 @@ export function ProvisioningTab() {
         failed="기록을 불러오지 못했어요."
         empty={query.data?.operations.length === 0}
         emptyTitle={filtered ? '맞는 기록이 없어요' : '보낸 기록이 없어요'}
-        emptyDescription={filtered ? '앱이나 결과를 바꿔 보세요.' : '앱의 프로비저닝을 켜면 사용자 변경이 여기에 남아요.'}
+        emptyDescription={filtered ? '앱이나 결과를 바꿔 보세요.' : '앱의 계정 자동 생성을 켜면 사용자 변경이 여기에 남아요.'}
       >
         <Table className={query.isPlaceholderData ? 'opacity-60' : undefined}>
           <TableHeader>

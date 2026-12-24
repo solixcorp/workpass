@@ -34,7 +34,8 @@ import { UserDetailPage } from '@/features/admin/user-detail-page'
 import { NewIntegrationPage } from '@/features/admin/integration/new-integration-page'
 import { AuditPage } from '@/features/admin/audit-page'
 import { PoliciesPage } from '@/features/admin/policies-page'
-import { SettingsPage } from '@/features/admin/settings-page'
+import { SettingsPage } from '@/features/admin/settings/settings-page'
+import { settingsSearch } from '@/lib/admin-settings'
 import { AdminOverviewPage } from '@/features/admin/overview-page'
 import { UsersPage } from '@/features/admin/users-page'
 import { ActivationPage } from '@/features/auth/activation-page'
@@ -311,6 +312,9 @@ const adminLocationsRoute = createRoute({
 const adminDeliveryRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: '/delivery',
+  // The channel whose form is open, so other pages can lead straight to it.
+  validateSearch: (search: Record<string, unknown>): { setup?: 'email' | 'sms' } =>
+    search.setup === 'email' || search.setup === 'sms' ? { setup: search.setup } : {},
   component: DeliveryPage,
 })
 
@@ -377,6 +381,8 @@ const adminPoliciesRoute = createRoute({
 const adminSettingsRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: '/settings',
+  // The open section. An unknown one is dropped, which shows the first.
+  validateSearch: settingsSearch,
   component: SettingsPage,
 })
 

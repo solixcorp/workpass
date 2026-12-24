@@ -7,6 +7,7 @@ import { akqlMatch } from "../policies/akql";
 import { eventContextFromRow, eventMatcherEvaluate, validateEventMatcherConfig } from "../policies/event-matcher";
 import { auditQueryExamples, auditQueryFields, AuditQueryError, compileAuditQuery } from "./query";
 import { auditClientGeo } from "./request-context";
+import { resolveAuditResources, type ResourceEvent } from "./targets";
 import { AUDIT_TRACE_SQL, INVALID_TRACE_ID, auditTraceId, normalizeTraceId } from "./trace-code";
 
 export const auditRoutes = new Hono<{ Bindings: Env }>();
@@ -233,12 +234,16 @@ auditRoutes.get("/audit-events", async (context) => {
   const ids = [...new Set(events.flatMap((row) => [row.actor_user_id, row.target_user_id]).filter((id): id is string => Boolean(id)))];
   const people = new Map<string, { name: string; email: string }>();
   if (ids.length > 0) {
-    const found = await context.env.DB.prepare(`SELECT id, name, email FROM "user" WHERE id IN (${ids.map(() => "?").join(",")})`)
-      .bind(...ids).all<{ id: string; name: string; email: string }>().catch(() => ({ results: [] as Array<{ id: string; name: string; email: string }> }));
+    // One bound parameter however many ids: D1 allows only 100 per statement.
+    const found = await context.env.DB.prepare('SELECT id, name, email FROM "user" WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(ids)).all<{ id: string; name: string; email: string }>().catch(() => ({ results: [] as Array<{ id: string; name: string; email: string }> }));
     for (const person of found.results) people.set(person.id, { name: person.name, email: person.email });
   }
+  // And which group, app, organization, place or policy, when it was not a person.
+  const resources = await resolveAuditResources(context.env, events.map((row) => ({ ...row, event_context: row.event_context ?? null })) as ResourceEvent[]);
   return context.json({
     events: events.map((row) => ({
+      resource: resources.get(row.id) ?? null,
       actor: row.actor_user_id ? people.get(row.actor_user_id) ?? null : null,
       target: row.target_user_id ? people.get(row.target_user_id) ?? null : null,
       id: row.id, occurred_at: row.occurred_at, actor_user_id: row.actor_user_id,

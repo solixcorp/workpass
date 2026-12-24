@@ -1,30 +1,53 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { PowerIcon, PowerOffIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
+import { koreanText } from '@/lib/governance'
 import { clearPicks, usePicked } from '@/lib/selection'
-import type { Place } from './types'
+import { distance, lastPlaces, placeLoss } from './rules'
+import type { LocationView, Place } from './types'
+import { savePlace, useRefreshLocation } from './use-location'
 
-const save = (place: Place, enabled: boolean) =>
-  apiFetch(`/api/admin/location/places/${place.id}`, { method: 'PUT', body: JSON.stringify({ ...place, enabled }) })
+const save = (place: Place, enabled: boolean) => savePlace({ ...place, enabled })
 
-const radius = (place: Place) => (place.radiusM >= 1000 ? `${(place.radiusM / 1000).toLocaleString('ko-KR')}km` : `${place.radiusM}m`)
+/** Says why the server refused as well as that it did: usually the change would keep out whoever makes it. */
+async function changePlaces(places: Place[], run: (place: Place) => Promise<unknown>, copy: { done: (n: number) => string; partial: (done: number, failed: number) => string; failed: string }, undo?: (done: Place[]) => Promise<unknown>) {
+  let reason = ''
+  const told = (text: string) => (reason ? `${text} ${reason}` : text)
+  return runBulk(
+    places,
+    (place) =>
+      run(place).catch((cause: unknown) => {
+        reason ||= koreanText(cause, '')
+        throw cause
+      }),
+    {
+      done: copy.done,
+      partial: (done, failed) => told(copy.partial(done, failed)),
+      // Read only once everything has been answered.
+      get failed() {
+        return told(copy.failed)
+      },
+    },
+    undo,
+  )
+}
 
 /** What can be done to the picked places at once: turn them on or off, or delete them. */
-export function PlacesBulkBar({ places }: { places: readonly Place[] }) {
-  const queryClient = useQueryClient()
+export function PlacesBulkBar({ view }: { view: LocationView }) {
+  const refresh = useRefreshLocation()
   const picked = usePicked()
   const [confirming, setConfirming] = useState(false)
   // What the confirmation names, kept as it was asked so the dialog doesn't change while it closes.
-  const [doomed, setDoomed] = useState<Place[]>([])
-  const list = places.filter((place) => picked.has(place.id))
+  const [question, setQuestion] = useState<{ places: Place[]; how: 'off' | 'delete' }>({ places: [], how: 'delete' })
+  const list = view.places.filter((place) => picked.has(place.id))
   const off = list.filter((place) => !place.enabled)
   const on = list.filter((place) => place.enabled)
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'location'] })
   const bulk = useMutation({
     mutationFn: async (job: () => Promise<unknown>) => job(),
     onSettled: () => void refresh(),
@@ -32,7 +55,7 @@ export function PlacesBulkBar({ places }: { places: readonly Place[] }) {
 
   const turn = (enabled: boolean) =>
     bulk.mutate(() =>
-      runBulk(
+      changePlaces(
         enabled ? off : on,
         (place) => save(place, enabled),
         enabled
@@ -42,12 +65,24 @@ export function PlacesBulkBar({ places }: { places: readonly Place[] }) {
       ),
     )
 
+  function ask(places: Place[], how: 'off' | 'delete') {
+    const last = lastPlaces(view, places.map((place) => place.id))
+    if (last) return void toast.error(last)
+    setQuestion({ places, how })
+    setConfirming(true)
+  }
+  const effects = placeLoss(view, question.places.map((place) => place.id), question.how)
+
   const confirmed = async () => {
+    if (question.how === 'off') {
+      setConfirming(false)
+      return turn(false)
+    }
     await bulk.mutateAsync(async () => {
-      const result = await runBulk(doomed, (place) => apiFetch(`/api/admin/location/places/${place.id}`, { method: 'DELETE' }), {
-        done: (n) => `장소 ${n}개를 지웠어요.`,
-        partial: (done, failed) => `${done}개는 지웠지만 ${failed}개는 지우지 못했어요.`,
-        failed: '지우지 못했어요.',
+      const result = await changePlaces(question.places, (place) => apiFetch(`/api/admin/location/places/${place.id}`, { method: 'DELETE' }), {
+        done: (n) => `장소 ${n}개를 삭제했어요.`,
+        partial: (done, failed) => `${done}개는 삭제했지만 ${failed}개는 삭제하지 못했어요.`,
+        failed: '삭제하지 못했어요.',
       })
       if (!result.failed.length) clearPicks()
     })
@@ -70,7 +105,7 @@ export function PlacesBulkBar({ places }: { places: readonly Place[] }) {
             label="끄기"
             note={on.length ? (on.length < list.length ? `켜진 ${on.length}개만` : null) : '모두 꺼져 있어요'}
             disabled={bulk.isPending || !on.length}
-            onClick={() => turn(false)}
+            onClick={() => (placeLoss(view, on.map((place) => place.id), 'off').length ? ask(on, 'off') : turn(false))}
           />
           <BarButton
             icon={Trash2Icon}
@@ -78,19 +113,16 @@ export function PlacesBulkBar({ places }: { places: readonly Place[] }) {
             hotkey={DELETE_KEY}
             danger
             disabled={bulk.isPending}
-            onClick={() => {
-              setDoomed(list)
-              setConfirming(true)
-            }}
+            onClick={() => ask(list, 'delete')}
           />
         </SelectionBar>
       </SelectionDock>
       <ConfirmDialog
         open={confirming}
-        title={`장소 ${doomed.length}개를 지울까요?`}
-        description="이 장소들을 근거로 통과한 브라우저 확인도 함께 사라져요. 남은 장소가 없으면 적용 중인 정책은 아무도 제한하지 않아요."
-        details={[{ label: '대상', value: <TargetList items={doomed.map((place) => ({ key: place.id, label: place.name, hint: `반경 ${radius(place)}` }))} /> }]}
-        confirmLabel="지우기"
+        title={`장소 ${question.places.length}개를 ${question.how === 'delete' ? '삭제할까요' : '끌까요'}?`}
+        description={effects.length ? effects.join(' ') : '지금 로그인할 수 있는 사람은 그대로예요.'}
+        details={[{ label: '장소', value: <TargetList items={question.places.map((place) => ({ key: place.id, label: place.name, hint: `반경 ${distance(place.radiusM)}` }))} /> }]}
+        confirmLabel={question.how === 'delete' ? '삭제' : '끄기'}
         pending={bulk.isPending}
         onConfirm={() => void confirmed()}
         onCancel={() => setConfirming(false)}

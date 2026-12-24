@@ -1,6 +1,7 @@
+import { cn } from 'cn'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
-import { ChevronLeftIcon, PencilIcon, ShieldCheckIcon } from 'lucide-react'
+import { ChevronLeftIcon, PencilIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -8,31 +9,35 @@ import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ApiError, apiFetch } from '@/lib/api'
 import { deleteMessage, type DeleteResult } from '@/lib/application-delete'
-import { appCapabilities, canHoldRules, gateSubject, integrationQuery, PROTOCOL_LABELS } from '@/lib/integrations'
+import { appCapabilities, integrationQuery, PROTOCOL_LABELS } from '@/lib/integrations'
 import { useAdminAccess } from '@/lib/use-admin-access'
-import { AppPolicyDialog } from '../app-policy-dialog'
 import { ApplicationEditDialog, type EditableApplication } from '../application-edit-dialog'
-import { AssignmentPanel } from './assignment-panel'
-import { DeleteButton } from './delete-button'
+import { RowMenu } from '@/features/security/row'
+import { AppBasics } from './app-basics'
 import { EntitlementsPanel } from './entitlements-panel'
 import { ProvisioningPanel } from './provisioning-panel'
 import { SignOnPanel } from './sign-on-panel'
+import { TOUCH } from '@/features/portal/touch'
 
 type AdminApplication = EditableApplication & {
   enabled: boolean
   description: string
   categoryGroup: string | null
+  hideFromDashboard?: boolean
 }
 
-const TABS = ['sign-on', 'assignments', 'entitlements', 'provisioning'] as const
-export type AppTab = (typeof TABS)[number]
+const TABS = ['sign-on', 'entitlements', 'provisioning'] as const
+/** `assignments` is where links of older screens point: who may use the app is at the top of the page. */
+export type AppTab = (typeof TABS)[number] | 'assignments'
 
-/** One app: its state, its sign-in connection, and who may open it. The open tab is in the address (`#provisioning`). */
+const TAB_LABELS = { 'sign-on': '연동 설정', entitlements: '앱 안의 권한', provisioning: '계정 자동 생성' } as const
+
+/** One app: what one usually changes on top, its connection below. The open tab is in the address (`#provisioning`). */
 export function ApplicationPage() {
   const { slug } = useParams({ strict: false }) as { slug: string }
   const queryClient = useQueryClient()
@@ -40,8 +45,8 @@ export function ApplicationPage() {
   const hash = useLocation({ select: (location) => location.hash })
   const { can } = useAdminAccess()
   const [editing, setEditing] = useState<EditableApplication | null>(null)
-  const [policyOpen, setPolicyOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [unfolded, setUnfolded] = useState(false)
 
   const key = ['admin', 'application', slug] as const
   const { data, isPending, error } = useQuery({
@@ -56,13 +61,6 @@ export function ApplicationPage() {
 
   // Only the client itself says whether an OIDC app is an API service, which nobody signs in to.
   const integration = useQuery({ ...integrationQuery(slug), enabled: data?.protocol === 'oidc' })
-
-  const toggle = useMutation({
-    mutationFn: (enabled: boolean) => apiFetch(`/api/admin/applications/${slug}/${enabled ? 'enable' : 'disable'}`, { method: 'POST' }),
-    onSuccess: refresh,
-    onError: (cause: unknown) =>
-      toast.error(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '상태를 바꾸지 못했어요.'),
-  })
 
   const remove = useMutation({
     mutationFn: () => apiFetch<DeleteResult>(`/api/admin/applications/${slug}`, { method: 'DELETE' }),
@@ -104,16 +102,18 @@ export function ApplicationPage() {
   const app = data
   const icon = app.iconKey ? `/application/${app.slug}/icon` : app.iconUrl
   const protectedApp = app.protected === true
+  const service = integration.data?.oidc?.applicationType === 'service'
   const capable = appCapabilities(app.protocol, integration.data?.oidc?.applicationType)
-  const shown: Record<AppTab, boolean> = { 'sign-on': true, assignments: capable.assignment, entitlements: capable.entitlements, provisioning: true }
-  const tab = TABS.find((entry) => entry === hash && shown[entry]) ?? 'sign-on'
+  // A link has nothing to connect: its address is above.
+  const link = app.protocol === 'bookmark'
+  const shown = TABS.filter((entry) => (entry === 'entitlements' ? capable.entitlements : entry === 'sign-on' ? !link : true))
+  const tab = shown.find((entry) => entry === hash) ?? shown[0]!
   const editable = can('PATCH', `/api/admin/applications/${app.slug}`)
-  const policies = capable.assignment && can('PUT', '/api/admin/app-access-policies')
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+    <div className={cn('mx-auto flex w-full max-w-4xl flex-col gap-6', TOUCH)}>
       <div className="flex flex-col gap-2 pt-6">
-        <Button variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2" asChild>
+        <Button variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2 max-sm:min-h-10" asChild>
           <Link to="/admin/applications">
             <ChevronLeftIcon data-icon="inline-start" />앱 목록
           </Link>
@@ -129,76 +129,73 @@ export function ApplicationPage() {
             </span>
           }
           description={
-            <span className="flex flex-wrap items-center gap-2">
-              <Badge variant={app.enabled ? 'secondary' : 'outline'}>{app.enabled ? '활성' : '비활성'}</Badge>
-              <Badge variant="outline">{PROTOCOL_LABELS[app.protocol] ?? app.protocol}</Badge>
-              <span className="font-mono text-[13px] text-ink-3">{app.slug}</span>
+            <span className="flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
+              {app.enabled ? null : <Badge variant="outline">꺼짐</Badge>}
+              {app.hideFromDashboard ? <Badge variant="outline">앱 목록에서 숨김</Badge> : null}
+              {protectedApp ? <Badge variant="secondary">기본 앱</Badge> : null}
+              <span>
+                {PROTOCOL_LABELS[app.protocol] ?? app.protocol} · <span className="font-mono">{app.slug}</span>
+              </span>
             </span>
           }
           actions={
-            <>
-              {editable ? (
-                <>
-                  <Switch
-                    aria-label={`${app.name} 사용`}
-                    checked={app.enabled}
-                    disabled={toggle.isPending || protectedApp}
-                    onCheckedChange={(enabled) => toggle.mutate(enabled)}
-                  />
-                  <Button variant="outline" onClick={() => setEditing(app)}>
-                    <PencilIcon data-icon="inline-start" />
-                    정보 편집
-                  </Button>
-                </>
-              ) : null}
-              {policies ? (
-                <Button variant="outline" onClick={() => setPolicyOpen(true)}>
-                  <ShieldCheckIcon data-icon="inline-start" />
-                  접근 정책
+            editable ? (
+              <>
+                <Button variant="outline" className="max-sm:min-h-10" onClick={() => setEditing(app)}>
+                  <PencilIcon data-icon="inline-start" />
+                  정보 편집
                 </Button>
-              ) : null}
-              {protectedApp ? (
-                <Badge variant="secondary">기본 앱</Badge>
-              ) : editable ? (
-                <DeleteButton
-                  label={`${app.name} 삭제`}
-                  on={app.enabled}
-                  disabled={toggle.isPending}
-                  onClick={() => setConfirmDelete(true)}
-                />
-              ) : null}
-            </>
+                {protectedApp ? null : (
+                  <RowMenu label={app.name}>
+                    <DropdownMenuItem variant="destructive" disabled={app.enabled} onSelect={() => setConfirmDelete(true)}>
+                      {app.enabled ? '삭제 (먼저 앱을 꺼요)' : '앱 삭제'}
+                    </DropdownMenuItem>
+                  </RowMenu>
+                )}
+              </>
+            ) : undefined
           }
         />
       </div>
 
+      <AppBasics app={app} service={service} onChanged={refresh} />
+
       <Tabs
         value={tab}
-        onValueChange={(value) => void navigate({ to: '/admin/applications/$slug', params: { slug }, hash: value === 'sign-on' ? '' : value, replace: true, resetScroll: false })}
-        className="gap-6"
+        onValueChange={(value) => void navigate({ to: '/admin/applications/$slug', params: { slug }, hash: value === shown[0] ? '' : value, replace: true, resetScroll: false })}
+        className="gap-4"
       >
-        <TabsList>
-          <TabsTrigger value="sign-on">로그인 방식</TabsTrigger>
-          {shown.assignments ? <TabsTrigger value="assignments">할당</TabsTrigger> : null}
-          {shown.entitlements ? <TabsTrigger value="entitlements">권한</TabsTrigger> : null}
-          <TabsTrigger value="provisioning">프로비저닝</TabsTrigger>
-        </TabsList>
-        <TabsContent value="sign-on">
-          <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />
-        </TabsContent>
-        <TabsContent value="assignments">
-          <AssignmentPanel slug={app.slug} takesGroups={canHoldRules(gateSubject(app.protocol, app.binding))} />
-        </TabsContent>
-        <TabsContent value="entitlements">
-          <EntitlementsPanel slug={app.slug} />
-        </TabsContent>
-        <TabsContent value="provisioning">
-          <ProvisioningPanel slug={app.slug} />
-        </TabsContent>
+        {shown.length > 1 ? (
+          <TabsList>
+            {shown.map((entry) => (
+              <TabsTrigger key={entry} value={entry}>
+                {TAB_LABELS[entry]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        ) : null}
+        {link ? (
+          // The one other thing a link can have is rare: it stays folded away.
+          <details open={unfolded || hash === 'provisioning'} onToggle={(event) => setUnfolded(event.currentTarget.open)}>
+            <summary className="cursor-pointer py-2 text-sm text-ink-2">{TAB_LABELS.provisioning}</summary>
+            <div className="pt-2">{unfolded || hash === 'provisioning' ? <ProvisioningPanel slug={app.slug} /> : null}</div>
+          </details>
+        ) : (
+          <>
+            <TabsContent value="sign-on">
+              <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />
+            </TabsContent>
+            <TabsContent value="entitlements">
+              <EntitlementsPanel slug={app.slug} />
+            </TabsContent>
+            <TabsContent value="provisioning">
+              <ProvisioningPanel slug={app.slug} />
+            </TabsContent>
+          </>
+        )}
       </Tabs>
 
       <ApplicationEditDialog app={editing} onClose={() => { setEditing(null); void refresh() }} />
-      <AppPolicyDialog app={policyOpen ? app : null} onClose={() => setPolicyOpen(false)} />
 
       <ConfirmDialog
         open={confirmDelete}

@@ -9,7 +9,7 @@ import {
   ActionsHead, AddButton, AddressBlock, AreaField, ChoiceOrTextField, FormDialog, NameCell, PersonField, RowControls, SwitchField, TextCell, TextField,
 } from './connection-parts'
 import { crossAppBody, type CrossAppDraft } from './connection-rules'
-import { ListState, SectionHeading } from './hub-parts'
+import { ListState, SectionHeading, SetupFold } from './hub-parts'
 import { oidcAppsQuery, useFormSave, useItemActions } from './use-connections'
 
 type CrossAppGrant = {
@@ -48,12 +48,6 @@ export function CrossAppTab() {
           description="앱이나 AI 에이전트가 자기 키로 서명한 요청(JWT)을 보내면, 여기서 허용한 API의 토큰을 줘요. 사용자를 대신하게 할 수도 있어요."
           action={grants.length ? add : null}
         />
-        <AddressBlock
-          items={[
-            { label: '토큰 주소', value: `${window.location.origin}/api/oauth2/jwt-bearer/token`, hint: '앱이 서명한 요청을 보내는 주소예요.' },
-            { label: '공개 키 주소 (JWKS)', value: `${window.location.origin}/api/oauth2/jwt-bearer/jwks`, hint: 'API가 받은 토큰의 서명을 확인할 때 써요.' },
-          ]}
-        />
         <ListState
           query={query}
           failed="위임 목록을 불러오지 못했어요."
@@ -90,6 +84,14 @@ export function CrossAppTab() {
             </TableBody>
           </Table>
         </ListState>
+        <SetupFold title="앱에 알려 줄 주소" open={grants.length > 0}>
+          <AddressBlock
+            items={[
+              { label: '토큰 주소', value: `${window.location.origin}/api/oauth2/jwt-bearer/token`, hint: '앱이 서명한 요청을 보내는 주소예요.' },
+              { label: '공개 키 주소 (JWKS)', value: `${window.location.origin}/api/oauth2/jwt-bearer/jwks`, hint: 'API가 받은 토큰의 서명을 확인할 때 써요.' },
+            ]}
+          />
+        </SetupFold>
       </section>
 
       {editing ? (

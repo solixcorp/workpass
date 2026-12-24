@@ -1,7 +1,7 @@
 import { ConfirmAction } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, TagsIcon, Trash2Icon, UserMinusIcon, XIcon } from 'lucide-react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, TagsIcon, Trash2Icon, UserMinusIcon, UsersIcon, XIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
@@ -25,7 +25,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
@@ -34,13 +35,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ApiError, apiFetch } from '@/lib/api'
-import { authClient } from '@/lib/auth-client'
 import { accountsQuery, ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } from '@/lib/accounts'
 import { OrganizationApplications, OrganizationAppPicker } from './organization-applications'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
-import { serverText, usePeople } from './people-data'
-import { PickAllHead, PickItem, PickRow, PickSpacer, usePrunePicks } from '@/components/pick'
+import { matchesText, memberCount } from './list-logic'
+import { findUsers } from './list-data'
+import { Day, OpenRow, RowMenu, SearchField } from './list-parts'
+import { serverText, usePeople, useUrlValue } from './people-data'
+import { PickAllHead, PickItem, PickSpacer, usePrunePicks } from '@/components/pick'
 import { clearPicks, getPicked, useSelectAll } from '@/lib/selection'
 import { AccountsBulkBar, ManageBulkBar } from './accounts-admin-bulk-bar'
 
@@ -67,6 +70,8 @@ const INVITATION_STATUS: Record<string, { label: string; variant: BadgeVariant }
 type DirectoryUser = { id: string; name: string; email: string }
 
 const listKey = ['admin', 'accounts'] as const
+/** People offered to add at once; typing narrows them down. */
+const CANDIDATES_SHOWN = 8
 
 type OrganizationFormError = { field: 'name' | 'displayName' | 'description' | 'form'; message: string }
 
@@ -107,8 +112,10 @@ export function AccountsAdminPage() {
     },
   })
 
+  const [term = '', setTerm] = useUrlValue('q')
   const accounts = data?.accounts ?? []
-  const ids = accounts.map((account) => account.id)
+  const shown = accounts.filter((account) => matchesText(term, account.displayName, account.name, account.description))
+  const ids = shown.map((account) => account.id)
   useSelectAll(() => ids)
   // While an organization is open, the picks belong to its dialog's lists.
   usePrunePicks(data && openId === null ? ids : undefined)
@@ -147,54 +154,83 @@ export function AccountsAdminPage() {
             <EmptyTitle>조직이 없어요</EmptyTitle>
             <EmptyDescription>내부 팀이나 외부 협력사 조직을 추가하고 멤버와 허용 앱을 관리하세요.</EmptyDescription>
           </EmptyHeader>
+          <EmptyContent>
+            <Button variant="outline" onClick={() => setCreateOpen(true)}>
+              <PlusIcon data-icon="inline-start" />조직 추가
+            </Button>
+          </EmptyContent>
         </Empty>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <PickAllHead ids={ids} label="조직 모두 선택" />
-              <TableHead>이름</TableHead>
-              <TableHead>유형</TableHead>
-              <TableHead>설명</TableHead>
-              <TableHead>만든 날짜</TableHead>
-              <TableHead className="w-32 sticky right-0 bg-background" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {accounts.map((account) => (
-              <PickRow key={account.id} id={account.id} label={account.displayName}>
-                <TableCell>
-                  <div className="font-medium">{account.displayName}</div>
-                  <div className="font-mono text-xs text-ink-3">{account.name}</div>
-                </TableCell>
-                <TableCell className="whitespace-nowrap"><Badge variant="outline">{ORGANIZATION_KIND_LABELS[account.kind]}</Badge></TableCell>
-                <TableCell className="max-w-xs truncate text-ink-2">{account.description || '—'}</TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(account.createdAt)}</TableCell>
-                <TableCell className="whitespace-nowrap sticky right-0 bg-background">
-                  <div className="flex items-center justify-end gap-2">
-                    <Button variant="outline" size="sm" onClick={() => manage(account.id)}>
-                      관리
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`${account.displayName} 속성`}
-                      onClick={() => setAttrTarget({ type: 'account', id: account.id, label: account.displayName })}
-                    >
-                      <TagsIcon />
-                    </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={`${account.displayName} 삭제`} onClick={() => setPendingDelete(account)}>
-                      <Trash2Icon />
-                    </Button>
-                  </div>
-                </TableCell>
-              </PickRow>
-            ))}
-          </TableBody>
-        </Table>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SearchField label="이름, 조직 ID, 설명으로 검색" value={term} onSearch={(text) => setTerm(text || undefined)} />
+            <span className="text-[13px] text-ink-2 tabular-nums" aria-live="polite">
+              {term ? `${accounts.length}개 중 ${shown.length}개` : `${accounts.length}개`}
+            </span>
+          </div>
+          {shown.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>찾는 조직이 없어요</EmptyTitle>
+                <EmptyDescription>검색어를 바꿔 보세요.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <PickAllHead ids={ids} label="조직 모두 선택" />
+                  <TableHead>이름</TableHead>
+                  <TableHead className="max-sm:hidden">설명</TableHead>
+                  <TableHead className="w-px text-right">멤버</TableHead>
+                  <TableHead className="max-md:hidden">만든 날짜</TableHead>
+                  <TableHead className="w-px">
+                    <span className="sr-only">더 보기</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {shown.map((account) => (
+                  <OpenRow key={account.id} pickable id={account.id} label={account.displayName} onOpen={() => manage(account.id)}>
+                    <TableCell className="max-sm:w-full max-sm:max-w-0">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <button type="button" className="truncate font-medium text-ink underline-offset-4 hover:underline" onClick={() => manage(account.id)}>
+                          {account.displayName}
+                        </button>
+                        {account.kind === 'external' ? <Badge variant="outline">{ORGANIZATION_KIND_LABELS.external}</Badge> : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="w-full max-w-0 truncate text-ink-2 max-sm:hidden">{account.description || '—'}</TableCell>
+                    <TableCell className="w-px text-right text-ink-2 tabular-nums">{memberCount(account)}</TableCell>
+                    <TableCell className="text-ink-2 max-md:hidden">
+                      <Day value={account.createdAt} />
+                    </TableCell>
+                    <TableCell className="w-px text-right">
+                      <RowMenu label={account.displayName}>
+                        <DropdownMenuItem onSelect={() => manage(account.id)}>
+                          <UsersIcon />
+                          멤버와 초대 관리
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => setAttrTarget({ type: 'account', id: account.id, label: account.displayName })}>
+                          <TagsIcon />
+                          속성
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem variant="destructive" onSelect={() => setPendingDelete(account)}>
+                          <Trash2Icon />
+                          삭제
+                        </DropdownMenuItem>
+                      </RowMenu>
+                    </TableCell>
+                  </OpenRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </div>
       )}
 
-      <AccountsBulkBar accounts={accounts} onDone={() => queryClient.invalidateQueries({ queryKey: listKey })} />
+      <AccountsBulkBar accounts={shown} onDone={() => queryClient.invalidateQueries({ queryKey: listKey })} />
       <CreateAccountDialog open={createOpen} onOpenChange={setCreateOpen} />
       <ManageDialog accountId={openId} onClose={() => manage(null)} />
       <AttributesDialog target={attrTarget} onClose={() => setAttrTarget(null)} />
@@ -325,7 +361,6 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
   const [inviteDays, setInviteDays] = useState('7')
   const [inviteEmail, setInviteEmail] = useState('')
   const [editing, setEditing] = useState(false)
-  const [term, setTerm] = useState('')
   const [search, setSearch] = useState('')
 
   const detail = useQuery({
@@ -341,21 +376,12 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
   const users = useQuery({
     queryKey: ['admin', 'account-users', search],
     enabled: accountId !== null,
-    queryFn: async () => {
-      const result = await authClient.admin.listUsers({
-        query: {
-          limit: 100,
-          sortBy: 'createdAt',
-          sortDirection: 'desc',
-          ...(search ? { searchField: 'email' as const, searchOperator: 'contains' as const, searchValue: search } : {}),
-        },
-      })
-      if (result.error) throw new Error('users')
-      return (result.data as { users: DirectoryUser[] }).users
-    },
+    queryFn: async () => (await findUsers<DirectoryUser>(search, 100)).users,
+    placeholderData: keepPreviousData,
   })
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: detailKey })
+  // The list behind the dialog counts members, so it is read again too.
+  const refresh = () => Promise.all([detailKey, listKey].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
   const refreshInvites = () => queryClient.invalidateQueries({ queryKey: invitesKey })
 
   const add = useMutation({
@@ -483,7 +509,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                     <PickItem key={member.userId} id={member.userId} label={person?.name ?? person?.email ?? member.userId} variant="outline" size="sm">
                       <ItemContent>
                         <ItemTitle>{person?.name ?? member.userId}</ItemTitle>
-                        <ItemDescription>{person?.email ?? formatDateTime(member.grantedAt)}</ItemDescription>
+                        <ItemDescription>{person?.email ?? `${formatDateTime(member.grantedAt)}에 추가`}</ItemDescription>
                       </ItemContent>
                       <ItemActions>
                         <Select
@@ -525,21 +551,12 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
 
             <div className="flex flex-col gap-2">
               <h3 className="text-sm font-semibold text-ink">멤버 추가</h3>
-              <form
-                className="flex gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  setSearch(term.trim())
-                }}
-              >
-                <Input aria-label="이메일 검색" placeholder="이메일로 검색" value={term} onChange={(event) => setTerm(event.target.value)} />
-                <Button type="submit" variant="outline">검색</Button>
-              </form>
+              <SearchField label="추가할 사람을 이름이나 이메일로 검색" value={search} onSearch={setSearch} className="sm:max-w-none" />
               {candidates.length === 0 ? (
-                <p className="text-sm text-ink-2">추가할 수 있는 사용자가 없어요.</p>
+                <p className="text-sm text-ink-2">{search ? '찾는 사람이 없거나 이미 멤버예요.' : '추가할 수 있는 사용자가 없어요.'}</p>
               ) : (
                 <ItemGroup className="gap-2">
-                  {candidates.map((user) => (
+                  {candidates.slice(0, CANDIDATES_SHOWN).map((user) => (
                     <Item key={user.id} variant="outline" size="sm">
                       <ItemContent>
                         <ItemTitle>{user.name}</ItemTitle>
@@ -554,6 +571,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                   ))}
                 </ItemGroup>
               )}
+              {candidates.length > CANDIDATES_SHOWN ? <p className="text-[13px] text-ink-2">더 있어요. 이름이나 이메일을 입력해 좁혀 보세요.</p> : null}
             </div>
 
             <div className="flex flex-col gap-2">

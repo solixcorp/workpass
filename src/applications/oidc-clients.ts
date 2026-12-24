@@ -464,12 +464,13 @@ oidcClientRoutes.delete("/oidc-clients/:clientId", async (context) => {
   if (clientId === (await workpassClientId(context.env))) {
     return context.json({ error: "WorkPass Dashboard의 클라이언트는 삭제할 수 없습니다." }, 409);
   }
-  if (!(await loadOidcClient(context.env, clientId))) return context.json({ error: "클라이언트를 찾을 수 없습니다." }, 404);
+  const client = await loadOidcClient(context.env, clientId);
+  if (!client) return context.json({ error: "클라이언트를 찾을 수 없습니다." }, 404);
   const inUse = await context.env.DB.prepare("SELECT slug FROM applications WHERE protocol = 'oidc' AND binding = ? LIMIT 1")
     .bind(clientId).first<{ slug: string }>();
   if (inUse) return context.json({ error: "앱이 이 클라이언트를 쓰고 있습니다. 앱을 먼저 지우세요." }, 409);
   return auditStandaloneOperation(context.env, "oauth.client.delete", context.req.path, async () => {
     await context.env.DB.prepare('DELETE FROM "oauthClient" WHERE clientId = ?').bind(clientId).run();
-    return { response: Response.json({ deleted: true }), actorUserId: admin.userId, targetUserId: clientId };
+    return { response: Response.json({ deleted: true }), actorUserId: admin.userId, targetUserId: clientId, eventContext: { targetName: client.name } };
   });
 });

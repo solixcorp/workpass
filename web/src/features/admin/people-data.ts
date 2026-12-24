@@ -18,7 +18,7 @@ export function useUrlValue(name: string): [string | undefined, (next: string | 
   ]
 }
 
-export type Group = { id: string; name: string; description: string; createdAt: string }
+export type Group = { id: string; name: string; description: string; createdAt: string; memberCount?: number }
 export const groupRulesKey = ['admin', 'group-rules'] as const
 export const adminRolesKey = ['admin', 'delegated-roles'] as const
 

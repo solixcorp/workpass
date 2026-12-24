@@ -4,7 +4,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { discoveryQuery, integrationQuery } from '@/lib/integrations'
-import { CopyField, Section, SettingRow } from './parts'
+import { CopyField, MoreSettings, Section, SettingRow } from './parts'
 
 const TITLE = '앱에 입력할 WorkPass 정보'
 
@@ -37,18 +37,21 @@ function OidcAddresses({ service }: { service: boolean }) {
       <SettingRow title="디스커버리 문서" description="설정 화면이 메타데이터나 디스커버리 주소를 물으면 이 주소를 넣으세요.">
         <CopyField label="디스커버리 문서" value={`${issuer}/.well-known/openid-configuration`} />
       </SettingRow>
+      {/* Most libraries need nothing but the issuer. */}
       {discovery.isPending ? (
         <div className="py-5">
-          <Skeleton className="h-24 rounded-md" />
+          <Skeleton className="h-10 rounded-md" />
         </div>
       ) : (
-        endpoints
-          .filter(([, value]) => value)
-          .map(([label, value]) => (
-            <SettingRow key={label} title={label}>
-              <CopyField label={label} value={value!} />
-            </SettingRow>
-          ))
+        <MoreSettings title="엔드포인트 하나씩 보기" fields={[]}>
+          {endpoints
+            .filter(([, value]) => value)
+            .map(([label, value]) => (
+              <SettingRow key={label} title={label}>
+                <CopyField label={label} value={value!} />
+              </SettingRow>
+            ))}
+        </MoreSettings>
       )}
     </Section>
   )

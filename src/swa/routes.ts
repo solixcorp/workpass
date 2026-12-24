@@ -101,6 +101,7 @@ swaAdminRoutes.delete("/swa-applications/:id", async (context) => {
         : Response.json({ error: "Application not found" }, { status: 404 }),
       actorUserId: actor.userId,
       targetUserId: id,
+      eventContext: { targetName: application.name },
     };
   });
 });

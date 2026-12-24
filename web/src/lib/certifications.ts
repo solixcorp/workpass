@@ -1,6 +1,6 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
-import { subjectLabel } from '@/lib/access-requests'
+import { subjectLabel, type Requester } from '@/lib/access-requests'
 
 /** One person's access that the signed-in reviewer keeps or takes back. */
 export type CertificationItem = {
@@ -29,7 +29,7 @@ export type StagedRequest = {
   createdAt: string
   decidedAt: string | null
 }
-export type StagedReview = StagedRequest & { stageName: string }
+export type StagedReview = StagedRequest & Requester & { stageName: string }
 export type StagedQueue = {
   options: Array<{ name: string; subject: string }>
   mine: StagedRequest[]

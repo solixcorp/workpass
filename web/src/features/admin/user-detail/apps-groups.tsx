@@ -11,12 +11,12 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { apiFetch } from '@/lib/api'
-import { formatDateTime } from '@/lib/format'
 import { canViewAdminNavPath } from '@/lib/admin-roles'
 import { sessionQuery } from '@/lib/queries'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { directoryGroupsQuery, serverText } from '../people-data'
+import { Day } from '../list-parts'
 import { ListPickHead, ListRow } from '../pickable'
 import { UserAppsDialog } from '../user-apps-dialog'
 import { Failed, Loading, Nothing, Panel, useUserData } from './shared'
@@ -45,10 +45,12 @@ export function ApplicationsTab({ id, name, email }: { id: string; name: string;
   if (query.isPending) return <Loading />
   if (query.error) return <Failed what="앱 목록" />
   const mine = query.data.applications.filter((app) => app.access !== 'none')
+  // A column of dashes says nothing: it is there once some app grants a permission.
+  const entitled = mine.some((app) => app.entitlements?.length)
   return (
     <Panel
       title="할당된 앱"
-      description={superAdmin ? '앱은 그룹 단위로만 할당돼요. 이 사용자에게 앱을 주거나 빼려면 그룹을 바꾸거나 앱의 할당 설정을 바꾸세요.' : '이 사용자가 열 수 있는 앱과 그 이유예요. 앱은 그룹 단위로 할당돼요.'}
+      description={superAdmin ? '앱을 주거나 빼려면 이 사용자의 그룹이나 앱의 할당을 바꿔요.' : '이 사용자가 열 수 있는 앱이에요.'}
       action={
         <Button variant="outline" size="sm" onClick={() => setActivity(true)}>
           허용한 권한·위험 기록
@@ -62,51 +64,49 @@ export function ApplicationsTab({ id, name, email }: { id: string; name: string;
           <TableHeader>
             <TableRow>
               <TableHead>앱</TableHead>
-              <TableHead>방식</TableHead>
+              <TableHead className="max-md:hidden">방식</TableHead>
               <TableHead>할당 경로</TableHead>
-              <TableHead>권한</TableHead>
-              <TableHead>상태</TableHead>
-              <TableHead>마지막 로그인</TableHead>
+              {entitled ? <TableHead>권한</TableHead> : null}
+              <TableHead className="max-md:hidden">마지막 로그인</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {mine.map((app) => (
               <TableRow key={app.slug}>
                 <TableCell>
-                  {canOpenApps ? (
-                    <Link to="/admin/applications/$slug" params={{ slug: app.slug }} className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink underline-offset-4 hover:underline">
-                      <AppName app={app} />
-                    </Link>
-                  ) : (
-                    <span className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink">
-                      <AppName app={app} />
-                    </span>
-                  )}
+                  <span className="flex items-center gap-2">
+                    {canOpenApps ? (
+                      <Link to="/admin/applications/$slug" params={{ slug: app.slug }} className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink underline-offset-4 hover:underline">
+                        <AppName app={app} />
+                      </Link>
+                    ) : (
+                      <span className="flex min-w-0 max-w-56 items-center gap-3 font-medium text-ink">
+                        <AppName app={app} />
+                      </span>
+                    )}
+                    {app.enabled ? null : <Badge variant="outline">꺼짐</Badge>}
+                  </span>
                 </TableCell>
-                <TableCell className="text-ink-2">{PROTOCOLS[app.protocol] ?? app.protocol}</TableCell>
+                <TableCell className="text-ink-2 max-md:hidden">{PROTOCOLS[app.protocol] ?? app.protocol}</TableCell>
                 <TableCell>
                   {app.access === 'everyone' ? (
-                    <Badge variant="outline">전체 조직</Badge>
+                    <span className="text-ink-2">모두</span>
                   ) : (
                     <div className="flex flex-wrap gap-1">
                       {app.via.map((name) => (
-                        <Badge key={name} variant="secondary">그룹: {name}</Badge>
+                        <Badge key={name} variant="secondary">{name}</Badge>
                       ))}
                     </div>
                   )}
                 </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1">
-                    {(app.entitlements ?? []).length ? app.entitlements!.map((entry) => <Badge key={entry} variant="outline" className="font-mono text-xs">{entry}</Badge>) : <span className="text-xs text-ink-3">—</span>}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <span className="inline-flex items-center gap-1.5 text-[13px] text-ink-2">
-                    <span className={`size-1.5 rounded-full ${app.enabled ? 'bg-ok' : 'bg-ink-4'}`} />
-                    {app.enabled ? '켜짐' : '꺼짐'}
-                  </span>
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{app.lastSignInAt ? formatDateTime(app.lastSignInAt) : '기록 없음'}</TableCell>
+                {entitled ? (
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1">
+                      {(app.entitlements ?? []).length ? app.entitlements!.map((entry) => <Badge key={entry} variant="outline" className="font-mono text-xs">{entry}</Badge>) : <span className="text-xs text-ink-3">—</span>}
+                    </div>
+                  </TableCell>
+                ) : null}
+                <TableCell className="text-ink-2 max-md:hidden">{app.lastSignInAt ? <Day value={app.lastSignInAt} /> : '—'}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -197,7 +197,7 @@ export function GroupsTab({ id, canEdit }: { id: string; canEdit: boolean }) {
   return (
     <Panel
       title="그룹"
-      description="그룹에 들어가면 그 그룹에 할당된 앱을 열 수 있게 돼요."
+      description="그룹에 넣으면 그 그룹의 앱이 열려요."
       action={
         canEdit ? (
           <div className="flex items-center gap-2">

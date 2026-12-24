@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon, Trash2Icon } from 'lucide-react'
+import { Trash2Icon } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { apiFetch } from '@/lib/api'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
 import { httpsOrigin, serverText } from './forms'
+import { AddButton } from './connection-parts'
 import { DeleteButton, FormFailure, ListState, SectionHeading } from './hub-parts'
 
 type Approval = { uri: string; inUseBy: Array<{ clientId: string; applicationName: string }> }
@@ -74,18 +75,14 @@ export function ApprovalsTab() {
     },
     onSettled: refresh,
   })
+  const add = <AddButton onClick={() => setAdding(true)}>주소 승인</AddButton>
 
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
         title="로그아웃 주소 승인 (OIDC 백채널)"
         description="사용자가 로그아웃하면 WorkPass가 앱에 알려 주는 주소예요. 여기서 승인한 주소만 OIDC 앱의 ‘백채널 로그아웃 주소’로 저장할 수 있어요."
-        action={
-          <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
-            <PlusIcon data-icon="inline-start" />
-            주소 승인
-          </Button>
-        }
+        action={ids.length ? add : null}
       />
       <ListState
         query={query}
@@ -93,6 +90,7 @@ export function ApprovalsTab() {
         empty={ids.length === 0}
         emptyTitle="승인한 주소가 없어요"
         emptyDescription="앱 개발자에게 받은 백채널 로그아웃 주소를 승인하세요."
+        emptyAction={add}
       >
         <Table>
           <TableHeader>

@@ -1,3 +1,4 @@
+import { cn } from 'cn'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { CheckIcon, EllipsisIcon, SettingsIcon, Trash2Icon } from 'lucide-react'
@@ -21,6 +22,7 @@ import { assignedApp, exactTime, noticeTime, noticeWords, pageDays } from './not
 import { AppMark, NoticeMark, NoticeSkeletons, NoticeTime, UnreadDot } from './notice-row'
 import { DETAIL, titleClass, useAppsByName, useNow, type AppsByName } from './notice-shared'
 import { NotificationSettings } from './notification-settings'
+import { TOUCH } from '@/features/portal/touch'
 
 const CATEGORY_LABELS: Record<NotificationCategory, string> = { security: '보안', apps: '앱', requests: '접근 요청' }
 
@@ -123,7 +125,7 @@ export function NotificationsPage() {
   const row = { now, apps, removing: remove.isPending || bulkRemove.isPending, onOpen: open, onRemove: (id: string) => remove.mutate(id) }
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+    <div className={cn('mx-auto flex w-full max-w-3xl flex-col gap-6', TOUCH)}>
       <PageHeader
         title="알림"
         className="[&_h1]:basis-24"
@@ -307,6 +309,8 @@ function NoticeRow({ notice, now, apps, removing, onOpen, onRemove }: RowProps &
   )
 }
 
+const APPS_SHOWN = 6
+
 /** New apps of about the same time: said once, then each app for itself, to open, pick or delete. */
 function AppRun({ notices, ...props }: RowProps & { notices: PagedNotification[] }) {
   const picked = usePicked()
@@ -314,6 +318,9 @@ function AppRun({ notices, ...props }: RowProps & { notices: PagedNotification[]
   const count = ids.filter((id) => picked.has(id)).length
   const all = count === ids.length
   const newest = notices[0]!
+  // A burst of new apps would fill the screen. Anything picked keeps the whole run in sight.
+  const [unfolded, setUnfolded] = useState(false)
+  const shown = unfolded || count > 0 ? notices : notices.slice(0, APPS_SHOWN)
   return (
     <div className="flex flex-col py-2">
       <div className={`flex items-center gap-2.5 px-3 pb-1.5 hover:[&_[data-pick-box]]:opacity-100! ${HANG}`}>
@@ -337,10 +344,15 @@ function AppRun({ notices, ...props }: RowProps & { notices: PagedNotification[]
         </span>
       </div>
       <div className={`grid grid-cols-2 gap-0.5 sm:grid-cols-3 ${HANG}`}>
-        {notices.map((notice) => (
+        {shown.map((notice) => (
           <AppCell key={notice.id} notice={notice} {...props} />
         ))}
       </div>
+      {shown.length < notices.length ? (
+        <Button variant="ghost" size="sm" className="mt-1 self-start" onClick={() => setUnfolded(true)}>
+          {notices.length - shown.length}개 더 보기
+        </Button>
+      ) : null}
     </div>
   )
 }

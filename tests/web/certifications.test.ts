@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mergeReviews, reviewCall } from "../../web/src/features/requests/reviews";
 import { peopleOf, type AuditEvent } from "../../web/src/features/audit/types";
-import type { AccessRequest } from "../../web/src/lib/access-requests";
+import type { AccessRequest, Requester } from "../../web/src/lib/access-requests";
 import { accessLabel, countPending, dueState, groupByCampaign, withoutDecided, type CertificationItem, type ReviewInbox } from "../../web/src/lib/certifications";
 
 const item = (id: string, campaignId: string): CertificationItem => ({
@@ -15,7 +15,7 @@ const item = (id: string, campaignId: string): CertificationItem => ({
   entitlementKind: "group_member",
   entitlementRef: "0123456789abcdef",
 });
-const staged = { id: "s1", subject: "group:g1", requesterUserId: "u1", justification: "why", currentStage: 1, stageName: "Security", status: "pending" as const, grantedExpiresAt: null, createdAt: "2030-01-02", decidedAt: null };
+const staged = { id: "s1", subject: "group:g1", requesterUserId: "u1", justification: "why", currentStage: 1, stageName: "Security", status: "pending" as const, grantedExpiresAt: null, createdAt: "2030-01-02", decidedAt: null, userName: "Una", userEmail: "una@example.com" };
 const inbox: ReviewInbox = { items: [item("i1", "c1"), item("i2", "c2"), item("i3", "c1")], staged: { options: [{ name: "Finance", subject: "group:g1" }], mine: [], reviews: [staged] } };
 
 describe("what waits for a reviewer", () => {
@@ -46,9 +46,10 @@ describe("what waits for a reviewer", () => {
 
 describe("approvals", () => {
   test("both kinds in one list, the longest waiting first, each decided at its own address", () => {
-    const simple = { id: "r1", subject: "app:wiki", displayName: "Wiki", userId: "u2", justification: "", createdAt: "2030-01-03", requestedExpirySeconds: 3600 } as AccessRequest;
+    const simple = { id: "r1", subject: "app:wiki", displayName: "Wiki", userId: "u2", justification: "", createdAt: "2030-01-03", requestedExpirySeconds: 3600, userName: null, userEmail: null } as AccessRequest & Requester;
     const merged = mergeReviews([simple], inbox.staged);
     expect(merged.map((review) => review.id)).toEqual(["s1", "r1"]);
+    expect(merged.map((review) => review.requester)).toEqual(["Una", "삭제된 사용자"]);
     expect(merged[0]!.title).toBe("Finance");
     expect(merged[0]!.detail).toBe("2단계 · Security");
     expect(reviewCall(merged[0]!, "denied", " no ")).toEqual({ path: "/api/iga/staged-requests/s1/decide", body: { stageIndex: 1, decision: "deny", note: "no" } });

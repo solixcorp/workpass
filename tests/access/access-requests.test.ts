@@ -31,6 +31,8 @@ function seededDb(env?: unknown): Promise<EnvStub> {
   const db = env ?? createTestD1().db;
   return ensureApplicationTables({ DB: db } as never).then(() => {
   const stamp = "2026-01-01T00:00:00Z";
+  // The auth schema's table, which the review queue joins for the requester's name.
+  db.prepare('CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY, name TEXT, email TEXT)').run();
   db.prepare("INSERT INTO directory_groups (id, name, description, created_by, created_at, updated_at) VALUES ('g-review', 'reviewers', '', 'a', ?, ?)").bind(stamp, stamp).run();
   db.prepare("INSERT INTO directory_groups (id, name, description, created_by, created_at, updated_at) VALUES ('g-app', 'app-users', '', 'a', ?, ?)").bind(stamp, stamp).run();
   db.prepare("INSERT INTO directory_group_members (group_id, user_id, granted_by, granted_at) VALUES ('g-review', 'reviewer-1', 'a', ?)").bind(stamp).run();

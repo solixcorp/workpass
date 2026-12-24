@@ -161,6 +161,7 @@ accountAdminRoutes.post("/accounts", async (context) => {
         response: Response.json({ account }, { status: 201 }),
         actorUserId: actor.userId,
         targetUserId: account.id,
+        eventContext: { targetName: account.displayName || account.name },
       };
     } catch (error) {
       // Only the unique NAME violation is a duplicate. A new NOT NULL or
@@ -215,6 +216,7 @@ accountAdminRoutes.patch("/accounts/:id", async (context) => {
         response: Response.json({ account }),
         actorUserId: actor.userId,
         targetUserId: id,
+        eventContext: { targetName: account.displayName || account.name },
       };
     } catch (error) {
       // Only the unique name violation is a duplicate; everything else keeps
@@ -488,11 +490,18 @@ accountAdminRoutes.delete("/accounts/:id", async (context) => {
   const id = context.req.param("id");
   if (!id || id.length > ID_LIMIT) return context.json({ error: "Account not found" }, 404);
   return auditStandaloneOperation(context.env, "account.delete", context.req.path, async () => {
+    // The name goes with the row, so the event keeps it.
+    const account = await getAccount(context.env, id);
     const removed = await deleteAccount(context.env, id);
     if (!removed) {
       return { response: Response.json({ error: "Account not found" }, { status: 404 }), actorUserId: actor.userId };
     }
-    return { response: Response.json({ deleted: true }), actorUserId: actor.userId, targetUserId: id };
+    return {
+      response: Response.json({ deleted: true }),
+      actorUserId: actor.userId,
+      targetUserId: id,
+      ...(account ? { eventContext: { targetName: account.displayName || account.name } } : {}),
+    };
   });
 });
 
@@ -522,6 +531,7 @@ accountAdminRoutes.post("/accounts/:id/members", async (context) => {
       response: Response.json({ membership: { accountId, userId, role: memberRole, grantedBy: actor.userId } }, { status: 201 }),
       actorUserId: actor.userId,
       targetUserId: userId,
+      eventContext: { targetName: account.displayName || account.name },
     };
   });
 });
@@ -535,6 +545,8 @@ accountAdminRoutes.delete("/accounts/:id/members/:userId", async (context) => {
     return context.json({ error: "Account not found" }, 404);
   }
   return auditStandaloneOperation(context.env, "account.member.remove", context.req.path, async () => {
+    // The organization may be deleted later; who was taken out of it must stay readable.
+    const account = await getAccount(context.env, accountId);
     // Removing the last admin member strands the account with nobody able to
     // administer it; guard the same way the demotion path does.
     if ((await isAccountMember(context.env, accountId, userId)) === "admin" &&
@@ -557,6 +569,11 @@ accountAdminRoutes.delete("/accounts/:id/members/:userId", async (context) => {
     if (!removed[3]?.meta.changes) {
       return { response: Response.json({ error: "Membership not found" }, { status: 404 }), actorUserId: actor.userId };
     }
-    return { response: Response.json({ deleted: true }), actorUserId: actor.userId, targetUserId: userId };
+    return {
+      response: Response.json({ deleted: true }),
+      actorUserId: actor.userId,
+      targetUserId: userId,
+      ...(account ? { eventContext: { targetName: account.displayName || account.name } } : {}),
+    };
   });
 });

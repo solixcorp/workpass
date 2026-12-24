@@ -1,385 +1,301 @@
-import { ConfirmAction } from '@/components/confirm-dialog'
-import { PageHeader } from '@/components/page'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { PlusIcon } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { PageHeader } from '@/components/page'
+import { PickCheckbox, type Target as PickTarget, usePickRow, usePrunePicks } from '@/components/pick'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { ROW_BUTTON, RowMenu, Rows } from '@/features/security/row'
 import { ApiError, apiFetch } from '@/lib/api'
-import { summarize, TARGET_INFO, TYPE_INFO, type Binding, type Policy } from '@/lib/policies'
-import { BindingDialog } from './policy-binding-dialog'
-import { BindingEditDialog } from './policy-binding-edit-dialog'
-import { NotificationRules, useNotificationRules } from './notification-rules'
-import { PolicyDialog } from './policy-dialog'
-import { PickAllHead, PickRow, usePrunePicks } from '@/components/pick'
-import { getPicked, useSelectAll, visibleRowIds } from '@/lib/selection'
-import { BindingsBulkBar, PoliciesBulkBar } from './policies-bulk-bar'
-import { DeleteButton } from '@/features/integrations/hub-parts'
 import { koreanText } from '@/lib/governance'
+import type { Binding, NotificationRule, Policy } from '@/lib/policies'
+import { getPicked, useSelectAll, visibleRowIds } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
+import { appRowsQuery } from './governance-data'
+import { NotificationRules, useNotificationRules } from './notification-rules'
+import { BindingsBulkBar, PoliciesBulkBar } from './policies-bulk-bar'
+import { ApplyDialog } from './policy-apply-dialog'
+import { AdvancedBindings } from './policy-bindings-advanced'
+import { bindingsKey, bindingsQuery, policiesKey, policiesQuery } from './policy-data'
+import { PolicyDialog, RecipeList, type PolicyDialogState } from './policy-dialog'
+import { bindingPolicy, KINDS, lockWarning, placesLine, placesOf, placeText, RECIPES, summary, type AppRow, type Place } from './policy-logic'
 
-const policiesKey = ['admin', 'policies'] as const
-const bindingsKey = ['admin', 'policy-bindings'] as const
-
-const fetchPolicies = async () => (await apiFetch<{ policies: Policy[] }>('/api/admin/policies')).policies
-const fetchBindings = async () => (await apiFetch<{ bindings: Binding[] }>('/api/admin/policy-bindings')).bindings
-
-/** What a connection applies: its policy, or the group or user condition it carries. */
-function bindingPolicy(binding: Binding) {
-  return binding.policyName ?? (binding.bindGroupId ? '그룹 조건' : binding.bindUserId ? '사용자 조건' : '—')
-}
+/** The password rules of the settings page are kept as a policy of this name. */
+const SETTINGS_POLICY = 'workpass-password-rules'
 
 export function PoliciesPage() {
   const { can } = useAdminAccess()
-  // An auditor reads the policies only: the connections, the notification rules and every change are the full administrator's.
-  if (!can('GET', '/api/admin/policy-bindings')) {
-    return (
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
-        <PageHeader title="정책" description="로그인과 앱에 적용할 수 있는 판정 규칙이에요. 어디에 연결됐는지는 최고 관리자만 볼 수 있어요." />
-        <PolicyReadList />
-      </div>
-    )
-  }
+  // An auditor reads the policies only: where they apply, the notices and every change are the full administrator's.
+  return can('GET', '/api/admin/policy-bindings') ? <Manage /> : <ReadOnly />
+}
+
+function Frame({ description, actions, children }: { description: string; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
-      <PageHeader title="정책" description="판정 규칙을 만들고 로그인, 앱, 알림 규칙에 연결해요." />
-      <PolicyList />
-      <BindingList />
-      <NotificationRules />
-      <PolicyPicks />
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+      <PageHeader title="정책" description={description} actions={actions} />
+      {children}
     </div>
   )
 }
 
-function PolicyName({ policy }: { policy: Policy }) {
+function Failed({ what }: { what: string }) {
   return (
-    <TableCell className="font-medium">
-      {policy.name}
-      {policy.name === 'workpass-password-rules' ? <span className="block text-xs font-normal text-ink-3">설정 화면의 비밀번호 규칙이 관리해요</span> : null}
-    </TableCell>
+    <Alert variant="destructive">
+      <AlertDescription>{what}을 불러오지 못했어요.</AlertDescription>
+    </Alert>
   )
 }
 
-function PolicyReadList() {
-  const { data, isPending, error } = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
-  if (error) {
-    return (
-      <Alert variant="destructive">
-        <AlertDescription>정책을 불러오지 못했어요.</AlertDescription>
-      </Alert>
-    )
-  }
-  if (isPending) return <Skeleton className="h-24 rounded-lg" />
-  if (data.length === 0) return <p className="py-8 text-center text-sm text-ink-2">정책이 없어요.</p>
+function ReadOnly() {
+  const { data, isPending, error } = useQuery(policiesQuery)
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>이름</TableHead>
-          <TableHead>유형</TableHead>
-          <TableHead>내용</TableHead>
-          <TableHead>상태</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {data.map((policy) => (
-          <TableRow key={policy.id}>
-            <PolicyName policy={policy} />
-            <TableCell>
-              <Badge variant="outline">{TYPE_INFO[policy.type]?.label ?? policy.type}</Badge>
-            </TableCell>
-            <TableCell className="max-w-sm whitespace-normal text-ink-2">{summarize(policy)}</TableCell>
-            <TableCell className="whitespace-nowrap text-ink-2">{policy.enabled ? '켜짐' : '꺼짐'}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <Frame description="로그인과 비밀번호에 거는 규칙이에요. 적용한 곳은 최고 관리자만 볼 수 있어요.">
+      {error ? (
+        <Failed what="정책" />
+      ) : isPending ? (
+        <Skeleton className="h-24 rounded-lg" />
+      ) : data.length === 0 ? (
+        <p className="rounded-lg border px-4 py-3 text-[13px] text-ink-2">정책이 없어요.</p>
+      ) : (
+        <Rows>
+          {data.map((policy) => (
+            <li key={policy.id} className="flex flex-col px-4 py-3">
+              <span className="text-sm font-medium wrap-anywhere text-ink">
+                {policy.name}
+                {policy.enabled ? null : <span className="ml-2 text-[13px] font-normal text-ink-3">꺼짐</span>}
+              </span>
+              <span className="text-[13px] break-keep text-ink-2">{summary(policy)}</span>
+            </li>
+          ))}
+        </Rows>
+      )}
+    </Frame>
   )
 }
 
-function PolicyList() {
+function Manage() {
+  const policies = useQuery(policiesQuery)
+  const bindings = useQuery(bindingsQuery)
+  const rules = useNotificationRules()
+  const apps = useQuery(appRowsQuery)
+  const [dialog, setDialog] = useState<PolicyDialogState>(null)
+  const [applying, setApplying] = useState<Policy | null>(null)
+
+  const context: Data = { policies: policies.data ?? [], bindings: bindings.data ?? [], rules: rules.data ?? [], apps: apps.data ?? [] }
+  const empty = policies.data?.length === 0
+  const notify = RECIPES.find((recipe) => recipe.type === 'event_matcher')!
+  // A new form reads the current policies and places: it opens once they are here.
+  const ready = policies.data !== undefined && bindings.data !== undefined && rules.data !== undefined
+
+  return (
+    <Frame
+      description="로그인과 비밀번호에 거는 규칙, 그리고 관리자에게 보내는 알림이에요."
+      actions={
+        empty ? undefined : (
+          <Button className={ROW_BUTTON} disabled={!ready} onClick={() => setDialog({ policy: null })}>
+            <PlusIcon data-icon="inline-start" />정책 만들기
+          </Button>
+        )
+      }
+    >
+      {policies.error ? (
+        <Failed what="정책" />
+      ) : bindings.error ? (
+        <Failed what="적용한 곳" />
+      ) : !ready ? (
+        <Skeleton className="h-40 rounded-lg" />
+      ) : empty ? (
+        <section className="flex flex-col gap-3">
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">무엇을 하고 싶으세요?</h2>
+          <RecipeList onChoose={(recipe) => setDialog({ policy: null, recipe })} onCustom={() => setDialog({ policy: null })} />
+        </section>
+      ) : (
+        <PolicyList {...context} onEdit={(policy) => setDialog({ policy })} onApply={setApplying} />
+      )}
+      {ready ? <NotificationRules bindings={context.bindings} policies={context.policies} onPick={(rule) => setDialog({ policy: null, recipe: notify, rule })} /> : null}
+      {context.bindings.length ? <AdvancedBindings bindings={context.bindings} rules={rules.data} apps={context.apps} /> : null}
+      <Picks {...context} />
+      <PolicyDialog state={dialog} onClose={() => setDialog(null)} {...context} />
+      <ApplyDialog policy={applying ? (context.policies.find((policy) => policy.id === applying.id) ?? applying) : null} onClose={() => setApplying(null)} {...context} />
+    </Frame>
+  )
+}
+
+/** What the lists and dialogs of the page read. */
+type Data = { policies: readonly Policy[]; bindings: readonly Binding[]; rules: readonly NotificationRule[]; apps: readonly AppRow[] }
+
+function PolicyList({ policies, bindings, rules, apps, onEdit, onApply }: Data & { onEdit: (policy: Policy) => void; onApply: (policy: Policy) => void }) {
   const queryClient = useQueryClient()
-  const bindings = useQuery({ queryKey: bindingsKey, queryFn: fetchBindings })
-  const bound = useMemo(() => new Set(bindings.data?.map((binding) => binding.policyId).filter(Boolean)), [bindings.data])
-  const { data, isPending, error } = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
-  const ids = useMemo(() => data?.map((policy) => policy.id) ?? [], [data])
-  const [dialog, setDialog] = useState<{ policy: Policy | null } | null>(null)
-  const [pendingDelete, setPendingDelete] = useState<Policy | null>(null)
+  const [doomed, setDoomed] = useState<Policy | null>(null)
+  const [asking, setAsking] = useState<{ policy: Policy; warning: string } | null>(null)
 
-  const toggle = useMutation({
+  const turn = useMutation({
     mutationFn: ({ policy, enabled }: { policy: Policy; enabled: boolean }) =>
       apiFetch(`/api/admin/policies/${policy.id}`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: policiesKey }),
-    onError: (cause: unknown) => toast.error(koreanText(cause, '상태를 바꾸지 못했어요.')),
+    onSuccess: (_, { policy, enabled }) => {
+      setAsking(null)
+      toast.success(`${policy.name}: ${enabled ? '켰어요.' : '껐어요.'}`, enabled ? undefined : { action: { label: '되돌리기', onClick: () => turn.mutate({ policy, enabled: true }) } })
+    },
+    onError: (cause: unknown) => {
+      setAsking(null)
+      toast.error(koreanText(cause, '상태를 바꾸지 못했어요.'))
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: policiesKey }),
   })
 
   const remove = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/admin/policies/${id}`, { method: 'DELETE' }),
-    onSuccess: async () => {
-      setPendingDelete(null)
+    mutationFn: (policy: Policy) => apiFetch(`/api/admin/policies/${policy.id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      setDoomed(null)
       toast.success('정책을 삭제했어요.')
-      await queryClient.invalidateQueries({ queryKey: policiesKey })
     },
     onError: (cause: unknown) => {
-      setPendingDelete(null)
-      toast.error(cause instanceof ApiError && cause.status === 409 ? '아직 연결된 정책이라 삭제할 수 없어요. 먼저 연결을 해제하세요.' : koreanText(cause, '정책을 삭제하지 못했어요.'))
+      setDoomed(null)
+      toast.error(cause instanceof ApiError && cause.status === 409 ? '적용 중인 정책은 삭제할 수 없어요. 먼저 해제해 주세요.' : koreanText(cause, '삭제하지 못했어요.'))
     },
+    onSettled: () => Promise.all([policiesKey, bindingsKey].map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
   })
 
   return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">정책</h2>
-          <p className="text-[13px] text-ink-2">판정 규칙이에요. 만든 뒤 아래에서 로그인이나 앱에 연결해야 적용돼요.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => setDialog({ policy: null })}>
-          <PlusIcon data-icon="inline-start" />정책 추가
-        </Button>
-      </div>
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>정책을 불러오지 못했어요.</AlertDescription>
-        </Alert>
-      ) : isPending ? (
-        <Skeleton className="h-24 rounded-lg" />
-      ) : data!.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>정책이 없어요</EmptyTitle>
-            <EmptyDescription>평판, 위치, 비밀번호 만료 같은 규칙을 만들어 로그인이나 앱에 연결할 수 있어요.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <PickAllHead ids={ids} label="정책 모두 선택" />
-              <TableHead>이름</TableHead>
-              <TableHead>유형</TableHead>
-              <TableHead>내용</TableHead>
-              <TableHead className="sticky right-0 bg-background">사용</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data!.map((policy) => (
-              <PickRow key={policy.id} id={policy.id} label={policy.name}>
-                <PolicyName policy={policy} />
-                <TableCell>
-                  <Badge variant="outline">{TYPE_INFO[policy.type]?.label ?? policy.type}</Badge>
-                </TableCell>
-                <TableCell className="max-w-sm truncate text-ink-2">{summarize(policy)}</TableCell>
-                <TableCell className="whitespace-nowrap sticky right-0 bg-background">
-                  <div className="flex items-center justify-end gap-2">
-                    <Switch
-                      aria-label={`${policy.name} 사용`}
-                      checked={policy.enabled}
-                      disabled={toggle.isPending}
-                      onCheckedChange={(enabled) => toggle.mutate({ policy, enabled })}
-                    />
-                    <Button variant="outline" size="sm" aria-label={`${policy.name} 편집`} onClick={() => setDialog({ policy })}>
-                      편집
-                    </Button>
-                    <DeleteButton
-                      label={`${policy.name} 삭제`}
-                      blocked={bound.has(policy.id) ? '먼저 아래에서 연결을 해제해야 삭제할 수 있어요.' : null}
-                      disabled={remove.isPending}
-                      onClick={() => setPendingDelete(policy)}
-                    />
-                  </div>
-                </TableCell>
-              </PickRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-      <PolicyDialog state={dialog} onClose={() => setDialog(null)} />
-      <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{pendingDelete?.name} 정책을 삭제할까요?</AlertDialogTitle>
-            <AlertDialogDescription>되돌릴 수 없어요. 다시 쓰려면 새로 만들어야 해요.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={remove.isPending}
-              onClick={(event) => {
-                event.preventDefault()
-                if (pendingDelete) remove.mutate(pendingDelete.id)
+    <section aria-label="정책 목록">
+      <Rows>
+        {policies.map((policy) => {
+          const places = placesOf(policy, bindings, { rules, apps })
+          return (
+            <PolicyRow
+              key={policy.id}
+              policy={policy}
+              places={places}
+              checked={turn.isPending && turn.variables.policy.id === policy.id ? turn.variables.enabled : policy.enabled}
+              busy={turn.isPending}
+              onToggle={(enabled) => {
+                const warning = enabled ? lockWarning(policy.type, places.filter((place) => !place.off).map((place) => place.target)) : null
+                if (warning) setAsking({ policy, warning })
+                else turn.mutate({ policy, enabled })
               }}
-            >
-              삭제
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              onEdit={() => onEdit(policy)}
+              onApply={() => onApply(policy)}
+              onDelete={() => setDoomed(policy)}
+            />
+          )
+        })}
+      </Rows>
+      <ConfirmDialog
+        open={asking !== null}
+        title={`${asking?.policy.name ?? ''} 정책을 켤까요?`}
+        description={asking?.warning ?? ''}
+        confirmLabel="켜기"
+        pending={turn.isPending}
+        onConfirm={() => asking && turn.mutate({ policy: asking.policy, enabled: true })}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={doomed !== null}
+        title={`${doomed?.name ?? ''} 정책을 삭제할까요?`}
+        description="되돌릴 수 없어요. 다시 쓰려면 새로 만들어야 해요."
+        confirmLabel="삭제"
+        pending={remove.isPending}
+        onConfirm={() => doomed && remove.mutate(doomed)}
+        onCancel={() => setDoomed(null)}
+      />
     </section>
   )
 }
 
-function BindingList() {
-  const queryClient = useQueryClient()
-  const policies = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
-  const { data, isPending, error } = useQuery({ queryKey: bindingsKey, queryFn: fetchBindings })
-  const ids = useMemo(() => data?.map((binding) => binding.id) ?? [], [data])
-  const rules = useNotificationRules()
-  const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState<Binding | null>(null)
-
-  const toggle = useMutation({
-    mutationFn: ({ binding, enabled }: { binding: Binding; enabled: boolean }) =>
-      apiFetch(`/api/admin/policy-bindings/${binding.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: bindingsKey }),
-    onError: (cause: unknown) => toast.error(koreanText(cause, '상태를 바꾸지 못했어요.')),
-  })
-
-  const remove = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/admin/policy-bindings/${id}`, { method: 'DELETE' }),
-    onSuccess: async () => {
-      toast.success('연결을 해제했어요.')
-      await queryClient.invalidateQueries({ queryKey: bindingsKey })
-    },
-    onError: (cause: unknown) => toast.error(koreanText(cause, '해제하지 못했어요.')),
-  })
-
+function PolicyRow({
+  policy,
+  places,
+  checked,
+  busy,
+  onToggle,
+  onEdit,
+  onApply,
+  onDelete,
+}: {
+  policy: Policy
+  places: Place[]
+  checked: boolean
+  busy: boolean
+  onToggle: (enabled: boolean) => void
+  onEdit: () => void
+  onApply: () => void
+  onDelete: () => void
+}) {
+  const pick = usePickRow(policy.id)
+  const problem = places.find((place) => place.problem)?.problem
+  const unused = places.length === 0
   return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">연결</h2>
-          <p className="text-[13px] text-ink-2">
-            정책이 언제 검사되는지 정해요. 같은 대상에 여러 개를 연결하면 순서대로 검사해요.
-          </p>
-        </div>
-        <Button variant="outline" size="sm" disabled={(policies.data ?? []).length === 0} onClick={() => setOpen(true)}>
-          <PlusIcon data-icon="inline-start" />연결 추가
-        </Button>
+    <li {...pick} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+      <span data-pick-cell="" className="flex shrink-0 self-start pt-0.5">
+        <PickCheckbox id={policy.id} label={policy.name} />
+      </span>
+      <button type="button" onClick={onEdit} className="flex min-w-0 flex-1 basis-40 flex-col rounded-sm text-left outline-none focus-visible:shadow-(--focus-ring)">
+        <span className="text-sm font-medium wrap-anywhere text-ink">
+          {policy.name}
+          {policy.name === SETTINGS_POLICY ? <span className="ml-2 text-[13px] font-normal text-ink-3">설정의 비밀번호 규칙</span> : null}
+        </span>
+        <span className="text-[13px] break-keep text-ink-2">
+          <span className="sr-only">{KINDS[policy.type]?.title}: </span>
+          {summary(policy)}
+        </span>
+        {unused ? (
+          <span className="text-[13px] text-warn-text">어디에도 적용하지 않아서 아무것도 하지 않아요</span>
+        ) : (
+          <span className="text-[13px] wrap-anywhere text-ink-3">적용: {placesLine(places)}</span>
+        )}
+        {problem ? <span className="text-[13px] text-danger-text">{problem}</span> : null}
+      </button>
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        {unused ? (
+          <Button variant="outline" size="sm" className={ROW_BUTTON} aria-label={`${policy.name} 적용하기`} onClick={onApply}>
+            적용하기
+          </Button>
+        ) : null}
+        <span className="flex min-h-10 items-center md:min-h-0">
+          {/* Held, not disabled, while it saves: the keyboard keeps its place. */}
+          <Switch aria-label={`${policy.name} 사용`} checked={checked} aria-disabled={busy} className="aria-disabled:opacity-60" onCheckedChange={(on) => !busy && onToggle(on)} />
+        </span>
+        <RowMenu label={policy.name}>
+          <DropdownMenuItem onSelect={onEdit}>편집</DropdownMenuItem>
+          <DropdownMenuItem onSelect={onApply}>적용할 곳</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" disabled={!unused} onSelect={onDelete}>
+            {unused ? '삭제' : '삭제 (먼저 적용을 해제해요)'}
+          </DropdownMenuItem>
+        </RowMenu>
       </div>
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>연결을 불러오지 못했어요.</AlertDescription>
-        </Alert>
-      ) : isPending ? (
-        <Skeleton className="h-24 rounded-lg" />
-      ) : data!.length === 0 ? (
-        <p className="py-8 text-center text-sm text-ink-2">연결된 정책이 없어요.</p>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <PickAllHead ids={ids} label="연결 모두 선택" />
-              <TableHead>대상</TableHead>
-              <TableHead>정책</TableHead>
-              <TableHead>순서</TableHead>
-              <TableHead>동작</TableHead>
-              <TableHead className="sticky right-0 bg-background">사용</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data!.map((binding) => (
-              <PickRow key={binding.id} id={binding.id} label={`${TARGET_INFO[binding.target]?.label ?? binding.target} ${bindingPolicy(binding)} 연결`}>
-                <TableCell>
-                  <div className="flex flex-col">
-                    <span className="font-medium">{TARGET_INFO[binding.target]?.label ?? binding.target}</span>
-                    <span className="font-mono text-xs text-ink-3">
-                      {binding.target === 'notification_rule'
-                        ? (rules.data?.find((rule) => rule.id === binding.targetRef)?.name ?? binding.targetRef)
-                        : binding.targetRef}
-                    </span>
-                  </div>
-                </TableCell>
-                <TableCell>{bindingPolicy(binding)}</TableCell>
-                <TableCell className="tabular-nums">{binding.orderIndex}</TableCell>
-                <TableCell className="text-ink-2">
-                  {binding.negate ? '결과 뒤집기 · ' : ''}오류 시 {binding.failureResult === 'pass' ? '통과' : '거절'}
-                </TableCell>
-                <TableCell className="whitespace-nowrap sticky right-0 bg-background">
-                  <div className="flex items-center justify-end gap-2">
-                    <Switch
-                      aria-label={`${TARGET_INFO[binding.target]?.label ?? binding.target} ${bindingPolicy(binding)} 연결 사용`}
-                      checked={binding.enabled}
-                      disabled={toggle.isPending}
-                      onCheckedChange={(enabled) => toggle.mutate({ binding, enabled })}
-                    />
-                    <Button variant="ghost" size="icon-sm" aria-label="연결 설정 수정" onClick={() => setEditing(binding)}>
-                      <PencilIcon />
-                    </Button>
-                    <ConfirmAction
-                      title="이 정책 연결을 해제할까요?"
-                      description="연결을 해제하면 이 정책이 더 이상 적용되지 않아요. 다시 켜려면 새로 연결해야 해요."
-                      confirmLabel="해제"
-                      onConfirm={() => remove.mutate(binding.id)}
-                    >
-                      <Button variant="ghost" size="icon-sm" aria-label="연결 해제">
-                        <Trash2Icon />
-                      </Button>
-                    </ConfirmAction>
-                  </div>
-                </TableCell>
-              </PickRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-      <BindingDialog open={open} onOpenChange={setOpen} policies={policies.data ?? []} />
-      <BindingEditDialog binding={editing} onClose={() => setEditing(null)} />
-    </section>
+    </li>
   )
 }
 
 /**
- * The picks of the page's two tables (each its own list, so picking in one lets go of the other's):
- * ⌘A takes the list being picked in, policies when nothing is, and each list's bar rises from the
- * foot of the page.
+ * The picks of the page's lists (each its own list, so picking in one lets go of the other's): ⌘A takes the
+ * list being picked in, policies when nothing is, and each list's bar rises from the foot of the page.
  */
-function PolicyPicks() {
-  const policies = useQuery({ queryKey: policiesKey, queryFn: fetchPolicies })
-  const bindings = useQuery({ queryKey: bindingsKey, queryFn: fetchBindings })
-  const rules = useNotificationRules()
-  const policyIds = useMemo(() => policies.data?.map((policy) => policy.id) ?? [], [policies.data])
-  const bindingIds = useMemo(() => bindings.data?.map((binding) => binding.id) ?? [], [bindings.data])
+function Picks({ policies, bindings, rules, apps }: Data) {
+  const policyIds = useMemo(() => policies.map((policy) => policy.id), [policies])
+  const bindingIds = useMemo(() => bindings.map((binding) => binding.id), [bindings])
 
   useSelectAll(() => {
     const picked = getPicked()
     if (bindingIds.some((id) => picked.has(id))) return bindingIds
-    // Another list of the page (notification rules) is being picked in: its rows.
     if (picked.size && !policyIds.some((id) => picked.has(id))) return visibleRowIds()
     return policyIds
   })
-  usePrunePicks(policies.data ? policyIds : undefined)
-  usePrunePicks(bindings.data ? bindingIds : undefined)
+  usePrunePicks(policies.length ? policyIds : undefined)
+  usePrunePicks(bindings.length ? bindingIds : undefined)
 
-  const describe = (binding: Binding) => ({
-    key: binding.id,
-    label: `${TARGET_INFO[binding.target]?.label ?? binding.target} · ${bindingPolicy(binding)}`,
-    hint:
-      binding.target === 'notification_rule'
-        ? (rules.data?.find((rule) => rule.id === binding.targetRef)?.name ?? binding.targetRef)
-        : binding.targetRef,
-  })
+  const describe = (binding: Binding): PickTarget => ({ key: binding.id, label: `${placeText(binding, { rules, apps })} · ${bindingPolicy(binding)}` })
 
   return (
     <>
-      <PoliciesBulkBar policies={policies.data ?? []} bindings={bindings.data} />
-      <BindingsBulkBar bindings={bindings.data ?? []} describe={describe} />
+      <PoliciesBulkBar policies={policies} bindings={bindings} />
+      <BindingsBulkBar bindings={bindings} describe={describe} />
     </>
   )
 }

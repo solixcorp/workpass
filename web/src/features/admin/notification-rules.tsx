@@ -1,10 +1,9 @@
-import { ConfirmAction } from '@/components/confirm-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MailIcon, PlusIcon, Trash2Icon, WebhookIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -14,18 +13,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { ROW_BUTTON, RowMenu, Rows } from '@/features/security/row'
 import { ApiError, apiFetch } from '@/lib/api'
 import { koreanText, nameProblem } from '@/lib/governance'
-import type { NotificationRule, Transport } from '@/lib/policies'
-
-const rulesKey = ['admin', 'notification-rules'] as const
+import type { Binding, NotificationRule, Policy, Transport } from '@/lib/policies'
+import { bindingsKey, rulesKey, rulesOf } from './policy-data'
+import { destinations, freeName, summary } from './policy-logic'
 
 export function useNotificationRules(enabled = true) {
   return useQuery({
@@ -35,90 +34,128 @@ export function useNotificationRules(enabled = true) {
   })
 }
 
-type Row = { kind: 'webhook' | 'email'; value: string }
+/** What a notice is sent for, as one line; null when nothing is chosen, so nothing is ever sent. */
+function sentFor(rule: NotificationRule, bindings: readonly Binding[], policies: readonly Policy[]) {
+  const conditions = rulesOf(bindings, rule.id)
+    .filter((binding) => binding.enabled)
+    .sort((a, b) => a.orderIndex - b.orderIndex)
+  if (!conditions.length) return null
+  const words = conditions.map((binding) => {
+    const policy = policies.find((entry) => entry.id === binding.policyId)
+    if (!policy) return binding.bindGroupId ? '그룹 조건' : binding.bindUserId ? '사용자 조건' : '조건'
+    return `${summary(policy)}${policy.enabled ? '' : ' (꺼 둠)'}`
+  })
+  return words.join(conditions[0]!.mode === 'any' ? ' / ' : ' 그리고 ')
+}
 
-/** Where an event notification goes. Which events trigger it is set by binding an event-matcher policy. */
-export function NotificationRules() {
+/** Who is told when something happens, and about what. */
+export function NotificationRules({ bindings, policies, onPick }: { bindings: readonly Binding[]; policies: readonly Policy[]; onPick: (rule: string) => void }) {
   const queryClient = useQueryClient()
   const { data, isPending, error } = useNotificationRules()
-  const [open, setOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [doomed, setDoomed] = useState<NotificationRule | null>(null)
 
   const remove = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/admin/notification-rules/${id}`, { method: 'DELETE' }),
-    onSuccess: async () => {
-      toast.success('알림 규칙을 삭제했어요.')
-      await queryClient.invalidateQueries({ queryKey: rulesKey })
+    mutationFn: async (rule: NotificationRule) => {
+      // The server keeps the connections of a deleted notice, which would keep their policies from being deleted.
+      for (const binding of rulesOf(bindings, rule.id)) await apiFetch(`/api/admin/policy-bindings/${binding.id}`, { method: 'DELETE' })
+      await apiFetch(`/api/admin/notification-rules/${rule.id}`, { method: 'DELETE' })
     },
-    onError: () => toast.error('삭제하지 못했어요.'),
+    onSuccess: () => {
+      setDoomed(null)
+      toast.success('알림을 삭제했어요.')
+    },
+    onError: (cause: unknown) => {
+      setDoomed(null)
+      toast.error(koreanText(cause, '삭제하지 못했어요.'))
+    },
+    onSettled: () => Promise.all([rulesKey, bindingsKey].map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
   })
 
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">알림 규칙</h2>
-          <p className="text-[13px] text-ink-2">
-            알릴 곳(웹훅, 이메일)을 정해요. 어떤 이벤트에 알릴지는 위에서 "이벤트 매처" 정책을 만든 뒤, 연결 추가에서 검사할 때를
-            "알림 규칙"으로 하고 이 규칙을 골라 연결해요.
-          </p>
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">알림</h2>
+          <p className="text-[13px] text-ink-2">중요한 일이 생기면 이메일이나 웹훅으로 알려요.</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-          <PlusIcon data-icon="inline-start" />규칙 추가
+        <Button variant="outline" size="sm" className={ROW_BUTTON} onClick={() => setAdding(true)}>
+          <PlusIcon data-icon="inline-start" />받는 곳 추가
         </Button>
       </div>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>알림 규칙을 불러오지 못했어요.</AlertDescription>
+          <AlertDescription>알림을 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-20 rounded-lg" />
-      ) : data!.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>알림 규칙이 없어요</EmptyTitle>
-            <EmptyDescription>예를 들어 관리자 로그인 실패가 날 때 보안 담당자 메일로 알리는 규칙을 만들 수 있어요.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <Skeleton className="h-16 rounded-lg" />
+      ) : data.length === 0 ? (
+        <p className="rounded-lg border px-4 py-3 text-[13px] text-ink-2">알림을 받는 곳이 아직 없어요.</p>
       ) : (
-        <ItemGroup className="gap-2">
-          {data!.map((rule) => (
-            <Item key={rule.id} variant="outline">
-              <ItemMedia variant="icon">{rule.transports[0]?.kind === 'email' ? <MailIcon /> : <WebhookIcon />}</ItemMedia>
-              <ItemContent>
-                <ItemTitle>
-                  {rule.name}
-                  {!rule.enabled ? <Badge variant="outline">꺼짐</Badge> : null}
-                </ItemTitle>
-                <ItemDescription>
-                  {rule.transports.map((transport) => (transport.kind === 'email' ? transport.to : transport.url)).join(' · ')}
-                </ItemDescription>
-                <ItemDescription>
-                  규칙 ID <code className="font-mono">{rule.id}</code>
-                </ItemDescription>
-              </ItemContent>
-              <ItemActions>
-                <ConfirmAction
-                  title="이 알림 규칙을 삭제할까요?"
-                  description="삭제하면 이 규칙으로 가던 알림이 더 이상 가지 않아요."
-                  details={[{ label: '규칙', value: rule.name }]}
-                  confirmLabel="삭제"
-                  onConfirm={() => remove.mutate(rule.id)}
-                >
-                  <Button variant="destructive-ghost" size="icon-sm" aria-label={`${rule.name} 삭제`} disabled={remove.isPending}>
-                    <Trash2Icon />
-                  </Button>
-                </ConfirmAction>
-              </ItemActions>
-            </Item>
-          ))}
-        </ItemGroup>
+        <Rows>
+          {data.map((rule) => {
+            const about = sentFor(rule, bindings, policies)
+            const Icon = rule.transports[0]?.kind === 'email' ? MailIcon : WebhookIcon
+            const to = destinations(rule.transports)
+            return (
+              <li key={rule.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+                <Icon aria-hidden="true" className="size-4 shrink-0 text-ink-2" />
+                <span className="flex min-w-0 flex-1 basis-52 flex-col">
+                  <span className="text-sm font-medium wrap-anywhere text-ink">{to}</span>
+                  {about ? (
+                    <span className="text-[13px] break-keep text-ink-2">{about}</span>
+                  ) : (
+                    <span className="text-[13px] break-keep text-warn-text">알릴 일이 없어서 아무것도 보내지 않아요</span>
+                  )}
+                </span>
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  {about ? null : (
+                    <Button variant="outline" size="sm" className={ROW_BUTTON} onClick={() => onPick(rule.id)}>
+                      알릴 일 고르기
+                    </Button>
+                  )}
+                  <RowMenu label={to}>
+                    <DropdownMenuItem onSelect={() => onPick(rule.id)}>알릴 일 추가</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(rule.id).then(() => toast.success('ID를 복사했어요.'))}>ID 복사 ({rule.name})</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" onSelect={() => setDoomed(rule)}>
+                      삭제
+                    </DropdownMenuItem>
+                  </RowMenu>
+                </div>
+              </li>
+            )
+          })}
+        </Rows>
       )}
-      <CreateDialog open={open} onOpenChange={setOpen} />
+      <CreateDialog open={adding} onOpenChange={setAdding} taken={data?.map((rule) => rule.name) ?? []} onCreated={onPick} />
+      <ConfirmDialog
+        open={doomed !== null}
+        title="이 알림을 삭제할까요?"
+        description="이 주소로는 더 이상 알림이 가지 않아요."
+        details={doomed ? [{ label: '받는 곳', value: destinations(doomed.transports) }] : []}
+        confirmLabel="삭제"
+        pending={remove.isPending}
+        onConfirm={() => doomed && remove.mutate(doomed)}
+        onCancel={() => setDoomed(null)}
+      />
     </section>
   )
 }
 
-function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+type Row = { kind: 'webhook' | 'email'; value: string }
+
+function CreateDialog({
+  open,
+  onOpenChange,
+  taken,
+  onCreated,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  taken: string[]
+  onCreated: (rule: string) => void
+}) {
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [rows, setRows] = useState<Row[]>([{ kind: 'email', value: '' }])
@@ -126,17 +163,22 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
 
   const create = useMutation({
     mutationFn: (transports: Transport[]) =>
-      apiFetch('/api/admin/notification-rules', { method: 'POST', body: JSON.stringify({ name: name.trim(), transports }) }),
-    onSuccess: async () => {
-      toast.success('알림 규칙을 만들었어요.')
+      apiFetch<{ rule: { id: string } }>('/api/admin/notification-rules', {
+        method: 'POST',
+        body: JSON.stringify({ name: name.trim() || freeName('security-alerts', taken), transports }),
+      }),
+    onSuccess: async ({ rule }) => {
       setName('')
       setRows([{ kind: 'email', value: '' }])
       setFailure(null)
+      toast.success('받는 곳을 추가했어요.')
       onOpenChange(false)
       await queryClient.invalidateQueries({ queryKey: rulesKey })
+      // A notice sends nothing until it is told what about: that is asked next.
+      onCreated(rule.id)
     },
     onError: (cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 규칙이 이미 있어요.')
+      if (cause instanceof ApiError && cause.status === 409) setFailure('같은 이름의 알림이 이미 있어요.')
       else setFailure(koreanText(cause, '만들지 못했어요. 이름과 주소를 확인해 주세요.'))
     },
   })
@@ -147,7 +189,7 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    const wrongName = nameProblem(name)
+    const wrongName = name.trim() ? nameProblem(name) : null
     setFailure(wrongName)
     if (wrongName) return
     const transports: Transport[] = []
@@ -174,23 +216,18 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
     <Dialog open={open} onOpenChange={(next) => !create.isPending && onOpenChange(next)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>알림 규칙 추가</DialogTitle>
-          <DialogDescription>이벤트가 조건에 맞으면 아래 전송 수단으로 알려요. 최대 10개.</DialogDescription>
+          <DialogTitle>알림 받는 곳 추가</DialogTitle>
+          <DialogDescription>추가한 다음 어떤 일을 알릴지 골라요.</DialogDescription>
         </DialogHeader>
         <form id="notification-rule" onSubmit={submit} noValidate>
           <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="notification-name">이름</FieldLabel>
-              <Input id="notification-name" autoComplete="off" spellCheck={false} maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
-              <FieldDescription>영문, 숫자, 점, 밑줄, 하이픈. 예: security-alerts</FieldDescription>
-            </Field>
             <Field data-invalid={failure ? true : undefined}>
-              <FieldLabel>전송 수단</FieldLabel>
+              <FieldLabel>받는 곳</FieldLabel>
               <div className="flex flex-col gap-2">
                 {rows.map((row, index) => (
                   <div key={index} className="flex items-center gap-2">
                     <Select value={row.kind} onValueChange={(kind) => update(index, { kind: kind as Row['kind'], value: '' })}>
-                      <SelectTrigger className="w-28" aria-label={`전송 수단 ${index + 1} 종류`}>
+                      <SelectTrigger className="w-28 shrink-0" aria-label={`받는 곳 ${index + 1} 종류`}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -201,11 +238,11 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
                       </SelectContent>
                     </Select>
                     <Input
-                      aria-label={`전송 수단 ${index + 1} 주소`}
+                      aria-label={`받는 곳 ${index + 1} 주소`}
                       autoComplete="off"
                       spellCheck={false}
                       placeholder={row.kind === 'email' ? 'security@example.com' : 'https://hooks.example.com/…'}
-                      className="flex-1"
+                      className="min-w-0 flex-1"
                       value={row.value}
                       onChange={(event) => update(index, { value: event.target.value })}
                     />
@@ -213,7 +250,7 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={`전송 수단 ${index + 1} 삭제`}
+                      aria-label={`받는 곳 ${index + 1} 삭제`}
                       disabled={rows.length === 1}
                       onClick={() => setRows((current) => current.filter((_, i) => i !== index))}
                     >
@@ -224,10 +261,15 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
               </div>
               <div>
                 <Button type="button" variant="outline" size="sm" disabled={rows.length >= 10} onClick={() => setRows((current) => [...current, { kind: 'email', value: '' }])}>
-                  <PlusIcon data-icon="inline-start" />전송 수단 추가
+                  <PlusIcon data-icon="inline-start" />주소 더 추가
                 </Button>
               </div>
               {failure ? <FieldError>{failure}</FieldError> : null}
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="notification-name">이름 (선택)</FieldLabel>
+              <Input id="notification-name" autoComplete="off" spellCheck={false} maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
+              <FieldDescription>영문, 숫자, 점, 밑줄, 하이픈. 비워 두면 알아서 붙여요.</FieldDescription>
             </Field>
           </FieldGroup>
         </form>
@@ -235,7 +277,7 @@ function CreateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={create.isPending}>
             취소
           </Button>
-          <Button type="submit" form="notification-rule" disabled={create.isPending || !name.trim()}>
+          <Button type="submit" form="notification-rule" disabled={create.isPending || rows.every((row) => !row.value.trim())}>
             {create.isPending ? <Spinner data-icon="inline-start" /> : null}
             추가
           </Button>

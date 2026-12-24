@@ -475,15 +475,27 @@ export async function listRequestsForUser(env: Env, userId: string): Promise<Acc
   return views;
 }
 
-/** Queue a reviewer sees: pending requests they are eligible and uninvolved in. */
-export async function listReviewQueue(env: Env, reviewerId: string): Promise<AccessRequestView[]> {
+/** A request waiting for review, with who asked; the name and address are null once the account is gone. */
+export interface ReviewQueueEntry extends AccessRequestView {
+  userName: string | null;
+  userEmail: string | null;
+}
+
+/**
+ * Queue a reviewer sees: pending requests they are eligible and uninvolved in.
+ * The requester is named only here and on the administrator's list; a request
+ * this reviewer may not decide is dropped, name and all.
+ */
+export async function listReviewQueue(env: Env, reviewerId: string): Promise<ReviewQueueEntry[]> {
   const rows = await env.DB.prepare(
-    `SELECT ${REQUEST_COLUMNS} FROM access_requests
-     WHERE status = 'pending' AND user_id != ? ORDER BY created_at ASC LIMIT 200`,
-  ).bind(reviewerId).all<AccessRequestRow>();
-  const out: AccessRequestView[] = [];
+    `SELECT q.*, u.name AS userName, u.email AS userEmail
+     FROM (SELECT ${REQUEST_COLUMNS} FROM access_requests
+           WHERE status = 'pending' AND user_id != ? ORDER BY created_at ASC LIMIT 200) q
+     LEFT JOIN "user" u ON u.id = q.userId ORDER BY q.createdAt ASC`,
+  ).bind(reviewerId).all<AccessRequestRow & { userName: string | null; userEmail: string | null }>();
+  const out: ReviewQueueEntry[] = [];
   for (const row of rows.results) {
-    const view = viewFromRow(row, await displayNameForSubject(env, row.subject));
+    const view = { ...viewFromRow(row, await displayNameForSubject(env, row.subject)), userName: row.userName, userEmail: row.userEmail };
     if (await reviewEligibleAgainstRule(env, view, reviewerId)) out.push(view);
   }
   return out;
