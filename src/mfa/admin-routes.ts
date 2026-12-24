@@ -97,13 +97,23 @@ mfaAdminRoutes.post("/users/:id/mfa/reset", async (context) => {
   return auditStandaloneOperation(context.env, "mfa.admin_reset", `/api/admin/users/${userId}/mfa/reset`, async () => {
     const user = await loadUser(context.env, userId);
     if (!user) return { response: context.json({ error: "사용자를 찾을 수 없습니다." }, 404), actorUserId: actor.userId };
-    await context.env.DB.batch([
+    const now = new Date().toISOString();
+    const factors = [
       context.env.DB.prepare('DELETE FROM "twoFactor" WHERE userId = ?').bind(user.id),
       context.env.DB.prepare('UPDATE "user" SET "twoFactorEnabled" = 0 WHERE id = ?').bind(user.id),
       context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE user_id = ?").bind(user.id),
       context.env.DB.prepare("DELETE FROM session_mfa_proofs WHERE user_id = ?").bind(user.id),
       context.env.DB.prepare("DELETE FROM session_step_up_requirements WHERE user_id = ?").bind(user.id),
-    ]);
+    ];
+    // A phone that approves sign-ins is a second factor as well, and what waits for it is over.
+    const approvals = [
+      context.env.DB.prepare("UPDATE mfa_push_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
+      context.env.DB.prepare("UPDATE mfa_push_challenges SET status = 'expired', decided_at = ? WHERE user_id = ? AND status = 'pending'").bind(now, user.id),
+    ];
+    await context.env.DB.batch([...factors, ...approvals]).catch((error: unknown) => {
+      if (!/no such table: mfa_push/i.test(error instanceof Error ? error.message : "")) throw error;
+      return context.env.DB.batch(factors);
+    });
     return { response: context.json({ reset: true }), actorUserId: actor.userId, targetUserId: user.id };
   });
 });

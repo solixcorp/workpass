@@ -2,10 +2,11 @@ import { Hono } from 'hono';
 import type { Env } from '../env';
 import { auditStandaloneOperation } from '../audit/store';
 import { sealString, unsealString } from '../crypto/sealed';
+import { authenticatorCodeValid } from '../mfa/authenticator-code';
 import { hotpVerify } from '../mfa/hotp';
 import { requireAdministrator } from '../security/authorization';
 import { userIsActive } from '../security/issuance-guard';
-import { consumeBudget, requestClientIp } from '../security/rate-budget';
+import { consumeBudget, requestClientIp, resetBudget } from '../security/rate-budget';
 
 type RadiusClient = {
   id: string; name: string; nas_identifier: string; secret_encrypted: string;
@@ -101,23 +102,17 @@ radiusAdminRoutes.delete('/radius-clients/:id', async c => {
   });
 });
 
-function base32(value: string): Uint8Array {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = 0, accumulator = 0; const output: number[] = [];
-  for (const char of value.replace(/=+$/g, '').toUpperCase()) { const digit = alphabet.indexOf(char); if (digit < 0) throw new Error('Invalid Base32'); accumulator = (accumulator << 5) | digit; bits += 5; if (bits >= 8) { output.push((accumulator >>> (bits - 8)) & 255); bits -= 8; } }
-  return new Uint8Array(output);
-}
-async function totpMatches(secret: string, code: string, nowMs = Date.now()): Promise<boolean> {
-  if (!/^\d{6}$/.test(code)) return false;
-  let keyBytes: Uint8Array; try { keyBytes = base32(secret); } catch { return false; }
-  const keyBuffer = new Uint8Array(keyBytes).buffer as ArrayBuffer;
-  const key = await crypto.subtle.importKey('raw', keyBuffer, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-  for (const offset of [-1, 0, 1]) {
-    const counter = Math.floor(nowMs / 30_000) + offset, bytes = new Uint8Array(8); new DataView(bytes.buffer).setBigUint64(0, BigInt(counter));
-    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, bytes)), index = mac[mac.length - 1]! & 15;
-    const number = ((mac[index]! & 127) << 24) | (mac[index + 1]! << 16) | (mac[index + 2]! << 8) | mac[index + 3]!;
-    if (String(number % 1_000_000).padStart(6, '0') === code) return true;
-  }
-  return false;
+/** Wrong codes one person may have in a quarter of an hour, over every RADIUS client. The code is all that is checked here. */
+const WRONG_CODES = 10;
+const WRONG_CODES_WINDOW_MS = 15 * 60_000;
+
+async function codeAccepted(env: Env, userId: string, code: string): Promise<boolean> {
+  const key = `radius_code:${userId}`;
+  // Counted before the check, so that a burst cannot win more guesses. Over the limit the answer is that of a wrong code.
+  if (!(await consumeBudget(env, key, WRONG_CODES, WRONG_CODES_WINDOW_MS))?.allowed) return false;
+  const right = (await hotpVerify(env, userId, code).catch(() => ({ verified: false }))).verified || await authenticatorCodeValid(env, userId, code, 1);
+  if (right) await resetBudget(env, key);
+  return right;
 }
 
 export const radiusAuthRoutes = new Hono<{ Bindings: Env }>();
@@ -136,9 +131,9 @@ radiusAuthRoutes.post('/api/radius/authenticate', async c => {
   const expected = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`${ts}.${nonce}.${rawBody}`)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
   if (!constantTimeEqual(expected.toLowerCase(), signature.toLowerCase())) return reject();
   try { await c.env.DB.prepare('INSERT INTO radius_request_nonces (nas_identifier,nonce,expires_at) VALUES (?,?,?)').bind(nas, nonce, new Date(Date.now() + 60_000).toISOString()).run(); } catch { return reject(); }
-  const body = JSON.parse(rawBody) as { username?: unknown; passcode?: unknown };
-  if (typeof body.username !== 'string' || body.username.length > 320 || typeof body.passcode !== 'string' || body.passcode.length > 512) return reject();
-  const username = body.username as string, passcode = body.passcode as string;
+  const parse = () => { try { return JSON.parse(rawBody) as { username?: unknown; passcode?: unknown } | null; } catch { return null; } };
+  const { username, passcode } = parse() ?? {};
+  if (typeof username !== 'string' || username.length > 320 || typeof passcode !== 'string' || passcode.length > 512) return c.json({ error: 'Invalid request' }, 400);
   return auditStandaloneOperation(c.env, 'authentication.radius.verify', c.req.path, async () => {
     const user = await c.env.DB.prepare('SELECT id,email FROM "user" WHERE lower(email)=lower(?) LIMIT 1').bind(username).first<{ id: string; email: string }>();
     let groups: string[] = [];
@@ -146,15 +141,7 @@ radiusAuthRoutes.post('/api/radius/authenticate', async c => {
       groups = (await c.env.DB.prepare('SELECT group_id FROM directory_group_members WHERE user_id=?').bind(user.id).all<{ group_id: string }>()).results.map(group => group.group_id);
       const allowedGroups = jsonList(row.allowed_group_ids), groupOk = allowedGroups.length === 0 || allowedGroups.some(group => groups.includes(group));
       const otp = passcode.includes(',') ? passcode.slice(passcode.lastIndexOf(',') + 1) : passcode;
-      let otpOk = false;
-      if (groupOk) {
-        otpOk = (await hotpVerify(c.env, user.id, otp).catch(() => ({ verified: false, tokenId: null }))).verified;
-        if (!otpOk) {
-          const totp = await c.env.DB.prepare('SELECT secret FROM "twoFactor" WHERE userId=? AND COALESCE(verified,1)<>0 LIMIT 1').bind(user.id).first<{ secret: string }>().catch(() => null);
-          if (totp) { let totpSecret = totp.secret; try { if (totpSecret.startsWith('v1.') || totpSecret.startsWith('v2.')) totpSecret = await unsealString(c.env, totpSecret, `twoFactor:${user.id}`); } catch { totpSecret = ''; } otpOk = await totpMatches(totpSecret, otp); }
-        }
-      }
-      const accepted = groupOk && otpOk;
+      const accepted = groupOk && await codeAccepted(c.env, user.id, otp);
       if (accepted) {
         await c.env.DB.prepare('UPDATE radius_clients SET last_auth_at=? WHERE id=?').bind(now(), row.id).run();
         return { response: c.json({ decision: 'Access-Accept', userId: user.id, email: user.email, groups, replyMessage: 'Authenticated' }), targetUserId: user.id, eventContext: { nasIdentifier: nas, accepted: true } };
