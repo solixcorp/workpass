@@ -41,6 +41,7 @@ export function X509Tab() {
     <>
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="스마트카드 로그인 (X.509)"
           description="사원증이나 보안 카드에 든 인증서로 로그인하게 해요. 인증서에 적힌 이메일과 같은 사용자로 로그인하고, 관리자와 2차 인증이 필요한 사용자는 쓸 수 없어요."
           action={anchors.length ? add : null}

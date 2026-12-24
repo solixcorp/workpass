@@ -78,6 +78,7 @@ export function ClaimsTab() {
     <div className="flex flex-col gap-10">
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="앱에 보내는 정보 (클레임)"
           description="이름과 이메일 말고 무엇을 더 알려 줄지 앱마다 정해요. 서버에서 켜 둔 범위 안에서 좁힐 수만 있어요."
         />

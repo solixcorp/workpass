@@ -40,6 +40,7 @@ export function AuthServersTab() {
     <>
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="API 인가 서버 (OAuth)"
           description="회사 API가 받을 토큰을 발급해요. API마다 토큰의 대상과 권한 범위, 토큰을 받을 수 있는 앱을 따로 정할 수 있어요."
           action={servers.length ? add : null}

@@ -6,6 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { ListState, SectionHeading } from './hub-parts'
+import { ServerFeatures } from './server-features'
 import type { Paged, SignalEvent, Stream } from './types'
 
 const DIRECTION = { sender: '보냄', receiver: '받음' } as const
@@ -32,9 +33,11 @@ export function SignalsTab() {
     <div className="flex flex-col gap-10">
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="보안 이벤트 교환 (SSF)"
           description="세션이 끊기거나 계정이 위험해지면 연결된 시스템과 서로 알려요. 켜고 끄기와 상대 등록은 서버 관리자가 하고, 여기서는 상태와 기록을 봐요."
         />
+        <ServerFeatures tab="signals" />
         <ListState
           query={streams}
           failed="연결 목록을 불러오지 못했어요."

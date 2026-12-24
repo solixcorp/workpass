@@ -89,6 +89,7 @@ export function AccessGatewayTab() {
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
+        page
         title="기존 웹 앱 보호 (프록시)"
         description="로그인 기능이 없는 웹 앱을 WorkPass 뒤에 두고, 로그인한 사용자만 열게 해요. 누가 들어왔는지는 요청 헤더로 앱에 알려 줘요."
         action={apps.length ? add : null}

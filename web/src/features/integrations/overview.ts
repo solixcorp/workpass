@@ -1,24 +1,21 @@
 /** What the overview of /admin/integrations shows, worked out from the lists and the server's status. */
-import type { Section, SectionValue, Tally } from './sections'
+import type { SectionValue, Tally } from './sections'
 import type { Status } from './types'
 
-/** Their state comes from the server's settings, so they are listed with those. */
-export const SERVER_SECTIONS: readonly SectionValue[] = ['provisioning', 'signals', 'claims']
+export type SectionState = { tone: 'success' | 'warning' | 'outline' | 'destructive'; text: string }
 
 /**
- * What has something in it, or could not be read, comes first. The rest is offered as a catalogue; a section whose
- * list is not read just to count it is always there.
+ * What a section's card says about it, and nothing when there is nothing set up: how much of it is on, or, for
+ * what the server switches, whether that is on. `undefined` for the tally means its list is not read to count it.
  */
-export function splitSections(
-  sections: readonly Section[],
-  stateOf: (value: SectionValue) => { data?: Tally; isError: boolean } | undefined,
-): { used: Section[]; others: Section[] } {
-  const own = sections.filter((section) => !SERVER_SECTIONS.includes(section.value))
-  const used = own.filter((section) => {
-    const state = stateOf(section.value)
-    return Boolean(state && (state.isError || state.data?.total))
-  })
-  return { used, others: own.filter((section) => !used.includes(section)) }
+export function sectionState(value: SectionValue, tally: { data?: Tally; isError: boolean } | undefined, server: readonly ServerFeature[]): SectionState | null {
+  if (tally?.isError) return { tone: 'destructive', text: '확인 못 함' }
+  if (tally?.data?.failing) return { tone: 'warning', text: `오류 ${tally.data.failing}개` }
+  if (tally?.data?.on) return { tone: 'success', text: `${tally.data.on}개 사용 중` }
+  if (tally?.data?.total) return { tone: 'outline', text: '꺼짐' }
+  const states = server.filter((feature) => feature.tab === value).map((feature) => feature.state)
+  if (states.includes('incomplete')) return { tone: 'warning', text: '설정 부족' }
+  return states.includes('on') ? { tone: 'success', text: '켜짐' } : null
 }
 
 export type ServerFeature = {
@@ -58,6 +55,7 @@ export function serverFeatures(s: Status, time: (value: string) => string): Serv
     {
       title: '계정 받기',
       protocol: 'SCIM',
+      tab: 'provisioning',
       state: stateOf(s.scimInbound.enabled, s.scimInbound.configured),
       details: said([last(s.scimInbound.lastActivityAt)]),
     },

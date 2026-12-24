@@ -331,7 +331,7 @@ function Body({ slug, view, refresh }: { slug: string; view: View; refresh: () =
           <p className="text-xs text-ink-3">
             {view.lastTestAt ? `마지막 테스트 ${formatDateTime(view.lastTestAt)}. ` : ''}
             {view.lastSyncAt ? `마지막 동기화 ${formatDateTime(view.lastSyncAt)}. ` : '아직 동기화한 적이 없어요. '}
-            자세한 기록은 <Link to="/admin/integrations" className="text-ink-2 underline underline-offset-4">연동 화면</Link>에서 볼 수 있어요.
+            자세한 기록은 <Link to="/admin/integrations" search={{ tab: 'provisioning' }} className="text-ink-2 underline underline-offset-4">계정 전달 화면</Link>에서 볼 수 있어요.
           </p>
         </section>
       ) : null}

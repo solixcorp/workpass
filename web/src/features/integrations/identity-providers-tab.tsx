@@ -32,6 +32,7 @@ export function IdentityProvidersTab() {
     <>
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="외부 계정 로그인 (OIDC)"
           description="Google, Microsoft, Okta 같은 외부 계정으로 이 시스템에 로그인하게 해요."
           action={providers.length ? add : null}

@@ -44,6 +44,7 @@ export function CrossAppTab() {
     <>
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="앱 간 위임 (ID-JAG)"
           description="앱이나 AI 에이전트가 자기 키로 서명한 요청(JWT)을 보내면, 여기서 허용한 API의 토큰을 줘요. 사용자를 대신하게 할 수도 있어요."
           action={grants.length ? add : null}

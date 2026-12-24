@@ -1,29 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { serverFeatures, splitSections } from '../../web/src/features/integrations/overview'
-import { SECTION_GROUPS, type Section, type SectionValue, type Tally } from '../../web/src/features/integrations/sections'
+import { sectionState, serverFeatures } from '../../web/src/features/integrations/overview'
+import type { Tally } from '../../web/src/features/integrations/sections'
 import type { Status } from '../../web/src/features/integrations/types'
 
-const sections: Section[] = SECTION_GROUPS.flatMap((group): readonly Section[] => group.sections)
 const tally = (total: number, on = total): { data: Tally; isError: boolean } => ({ data: { total, on, failing: 0 }, isError: false })
-
-describe('what is shown first', () => {
-  test('what has something in it, switched off too, or could not be read', () => {
-    const state: Partial<Record<SectionValue, { data?: Tally; isError: boolean }>> = {
-      'identity-providers': tally(2),
-      'saml-idp': tally(1, 0),
-      x509: tally(0),
-      'siem-streams': { isError: true },
-    }
-    const { used, others } = splitSections(sections, (value) => state[value])
-    expect(used.map((section) => section.value)).toEqual(['identity-providers', 'saml-idp', 'siem-streams'])
-    const rest = others.map((section) => section.value as string)
-    expect(rest).toContain('x509')
-    expect(rest).toContain('pam')
-    // Those the server switches are listed with their state instead.
-    expect(rest).not.toContain('claims')
-    expect(used.length + others.length).toBe(sections.length - 3)
-  })
-})
 
 const off = { enabled: false, configured: false }
 const counts = { pending: 0, in_progress: 0, succeeded: 0, failed: 0, outcome_unknown: 0 }
@@ -56,5 +36,28 @@ describe('features the server switches', () => {
     expect(out).toMatchObject({ state: 'incomplete', details: ['hr.example.com', '성공 3', '대기 2', '마지막 활동 T'] })
     expect(sender).toMatchObject({ state: 'on', details: ['받는 시스템 2개'] })
     expect(claims).toMatchObject({ state: 'on', details: ['속성'] })
+  })
+})
+
+describe('what a card says', () => {
+  const none = serverFeatures(quiet, (value) => value)
+  test('nothing set up says nothing', () => {
+    expect(sectionState('x509', tally(0), none)).toBeNull()
+    expect(sectionState('pam', undefined, none)).toBeNull()
+    expect(sectionState('signals', undefined, none)).toBeNull()
+  })
+
+  test('how much is on, all of it off, failing, or not known', () => {
+    expect(sectionState('identity-providers', tally(3, 2), none)?.text).toBe('2개 사용 중')
+    expect(sectionState('saml-idp', tally(1, 0), none)?.text).toBe('꺼짐')
+    expect(sectionState('siem-streams', { data: { total: 2, on: 2, failing: 1 }, isError: false }, none)).toEqual({ tone: 'warning', text: '오류 1개' })
+    expect(sectionState('siem-streams', { isError: true }, none)?.tone).toBe('destructive')
+  })
+
+  test('what the server switches: one direction on is on, one lacking a value comes first', () => {
+    const some = serverFeatures({ ...quiet, scimInbound: { enabled: true, configured: true, lastActivityAt: null }, ssfSender: { enabled: true, configured: true, streamCount: 0, lastActivityAt: null }, ssfReceiver: { enabled: true, configured: false, streamCount: 0, lastActivityAt: null } }, (value) => value)
+    expect(sectionState('provisioning', undefined, some)?.text).toBe('켜짐')
+    expect(sectionState('signals', undefined, some)?.text).toBe('설정 부족')
+    expect(sectionState('claims', undefined, some)).toBeNull()
   })
 })

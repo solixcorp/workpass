@@ -34,7 +34,8 @@ export function SamlIdpTab() {
     <>
       <section className="flex flex-col gap-4">
         <SectionHeading
-          title="외부 계정 로그인 (SAML)"
+          page
+          title="SAML 계정 로그인"
           description="SAML 2.0만 지원하는 협력사나 사내 로그인 시스템의 계정으로 이 시스템에 로그인하게 해요."
           action={providers.length ? add : null}
         />

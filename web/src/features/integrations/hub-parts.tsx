@@ -1,6 +1,7 @@
 import { Trash2Icon } from 'lucide-react'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -9,8 +10,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { CopyField } from '@/features/admin/integration/parts'
 
-/** What a section is for, with its main action on the right. */
-export function SectionHeading({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
+/** What a section is for, with its main action on the right. `page` when the section is the page, so this is its title. */
+export function SectionHeading({ title, description, action, page = false }: { title: string; description: ReactNode; action?: ReactNode; page?: boolean }) {
+  if (page) return <PageHeader className="pt-0 pb-2" title={title} description={description} actions={action} />
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
       <div className="flex max-w-2xl flex-[1_1_260px] flex-col gap-1">

@@ -8,6 +8,7 @@ import { Paginator } from '@/components/paginator'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { ListState, SectionHeading } from './hub-parts'
+import { ServerFeatures } from './server-features'
 import { ResolveDialog } from './resolve-dialog'
 import type { Paged, ScimOperation } from './types'
 
@@ -46,11 +47,13 @@ export function ProvisioningTab() {
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
-        title="계정 전달 기록 (SCIM)"
+        page
+        title="계정 전달 (SCIM)"
         description={`사용자 변경을 앱에 보낸 기록이에요. 보낼 앱은 앱 화면의 ‘계정 자동 생성’에서 정해요.${
           query.data?.operations.some((operation) => operation.status === 'outcome_unknown') ? ' ‘결과 불명’은 응답을 못 받은 것이니 그 앱에서 확인한 뒤 ‘확인했음’을 누르세요.' : ''
         }`}
       />
+      <ServerFeatures tab="provisioning" />
       {/* Nothing to narrow down until something was sent. */}
       <div className={!filtered && query.data?.total === 0 ? 'hidden' : 'flex flex-wrap items-center gap-2'}>
         <Select

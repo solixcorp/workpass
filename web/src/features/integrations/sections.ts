@@ -1,14 +1,14 @@
 /**
  * The sections of /admin/integrations: how they are grouped, what they are called, and the list each one opens with.
- * A role may open a section when the server would answer that list, so the address, the navigation and the overview
- * all follow the same rule.
+ * A role may open a section when the server would answer that list, so the address and the overview
+ * both follow the same rule.
  */
 export const SECTION_GROUPS = [
   {
     label: '외부 로그인',
     sections: [
       { value: 'identity-providers', label: '외부 계정 로그인', protocol: 'OIDC', path: 'identity-providers', description: 'Google, Microsoft, Okta 같은 외부 계정으로 로그인하게 해요.' },
-      { value: 'saml-idp', label: '외부 계정 로그인', protocol: 'SAML', path: 'saml-identity-providers', description: 'SAML을 쓰는 다른 회사나 기존 로그인 시스템의 계정을 받아요.' },
+      { value: 'saml-idp', label: 'SAML 계정 로그인', protocol: 'SAML', path: 'saml-identity-providers', description: 'SAML을 쓰는 다른 회사나 기존 로그인 시스템의 계정을 받아요.' },
       { value: 'x509', label: '스마트카드 로그인', protocol: 'X.509', path: 'x509-trust-anchors', description: '사원증이나 보안 카드의 인증서로 로그인하게 해요.' },
     ],
   },
@@ -17,7 +17,7 @@ export const SECTION_GROUPS = [
     sections: [
       { value: 'directory-radius', label: '사내 디렉터리와 VPN', protocol: 'LDAP, RADIUS', path: 'directory-connectors', description: '사내 AD나 LDAP의 계정을 쓰고, VPN과 Wi-Fi 로그인을 받아요.' },
       { value: 'opp-agents', label: '사내 서버 에이전트', protocol: 'OPP', path: 'opp-agents', description: '밖에서 닿지 않는 사내 시스템에 계정을 만들고 고쳐요.' },
-      { value: 'provisioning', label: '계정 전달 기록', protocol: 'SCIM', path: 'scim-operations', description: '어떤 사용자를 외부 앱에 보냈고 어떻게 됐는지 봐요.' },
+      { value: 'provisioning', label: '계정 전달', protocol: 'SCIM', path: 'scim-operations', description: '어떤 사용자를 외부 앱에 보냈고 어떻게 됐는지 봐요.' },
     ],
   },
   {

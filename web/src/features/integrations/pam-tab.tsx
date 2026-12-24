@@ -72,6 +72,7 @@ function TargetsSection() {
     <>
       <section className="flex flex-col gap-4">
         <SectionHeading
+          page
           title="서버 접속 권한 (SSH · RDP)"
           description="고른 그룹의 사용자가 내 보안 페이지에서 잠깐만 쓸 수 있는 접속 권한을 받아 서버에 들어가요. 서버 비밀번호를 나눠 줄 필요가 없어요."
           action={targets.length ? add : null}

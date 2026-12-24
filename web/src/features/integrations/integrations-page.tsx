@@ -1,8 +1,8 @@
-import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { useSearch } from '@tanstack/react-router'
 import { cn } from 'cn'
-import type { ComponentType } from 'react'
+import { useLayoutEffect, type ComponentType } from 'react'
+import { BackLink } from '@/components/back-link'
 import { PageHeader } from '@/components/page'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { AccessGatewayTab } from './access-gateway-tab'
 import { ApprovalsTab } from './approvals-tab'
@@ -18,7 +18,7 @@ import { OverviewSection } from './overview-section'
 import { PamTab } from './pam-tab'
 import { ProvisioningTab } from './provisioning-tab'
 import { SamlIdpTab } from './saml-idp-tab'
-import { integrationSearch, openGroups, openTab, type IntegrationTab, type SectionGroup, type SectionValue } from './sections'
+import { openGroups, openTab, type SectionValue } from './sections'
 import { SiemStreamsTab } from './siem-streams-tab'
 import { SignalsTab } from './signals-tab'
 import { X509Tab } from './x509-tab'
@@ -43,90 +43,38 @@ const CONTENT: Record<SectionValue, ComponentType> = {
   signals: SignalsTab,
 }
 
+/** Several features under one heading: the page says what they have in common. The others carry the page's title themselves. */
+const SEVERAL: readonly SectionValue[] = ['directory-radius', 'device-posture', 'hooks-workflows']
+
 /**
- * The features that connect this system to others. The section is in the address (`?tab=`), and only that one is
- * mounted. Beside the content there is a list of sections; in a narrow column a select takes its place.
+ * The features that connect this system to others: all of them as cards, or the one in the address (`?tab=`) as a
+ * page of its own with the way back.
  */
 export function IntegrationsPage() {
   const { can } = useAdminAccess()
   const search = useSearch({ strict: false }) as { tab?: SectionValue }
   const groups = openGroups(can)
   const tab = openTab(search.tab, groups)
-  const Content = tab === 'overview' ? null : CONTENT[tab]
-  // An administrator who may only read the overview has nothing to choose from.
-  const choosing = groups.length > 0
+  // Same route, another page: it starts at the top like any other.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+  }, [tab])
 
-  return (
-    <div className={cn('@container mx-auto flex w-full max-w-6xl flex-col gap-8', TOUCH)}>
-      <PageHeader title="연동" description="외부 로그인, 사용자 동기화, 앱에 보내는 정보, 보안 도구 연결을 관리해요." />
-      <div className={cn('flex min-w-0 flex-col gap-6', choosing && '@min-[860px]:flex-row @min-[860px]:gap-10')}>
-        {choosing ? (
-          <>
-            <SectionList groups={groups} tab={tab} />
-            <SectionSelect groups={groups} tab={tab} />
-          </>
-        ) : null}
-        <div className="min-w-0 flex-1">{Content ? <Content key={tab} /> : <OverviewSection groups={groups} />}</div>
+  if (tab === 'overview') {
+    return (
+      <div className={cn('@container mx-auto flex w-full max-w-6xl flex-col gap-8', TOUCH)}>
+        <PageHeader title="연동" description="외부 로그인, 사용자 동기화, 보안 도구를 WorkPass에 연결해요." />
+        <OverviewSection groups={groups} />
       </div>
+    )
+  }
+  const Content = CONTENT[tab]
+  const section = groups.flatMap((group) => group.sections).find((entry) => entry.value === tab)!
+  return (
+    <div key={tab} className={cn('route-in @container mx-auto flex w-full max-w-5xl flex-col gap-2 pt-6', TOUCH)}>
+      <BackLink to="/admin/integrations">연동</BackLink>
+      {SEVERAL.includes(tab) ? <PageHeader className="pt-0 pb-6" title={section.label} description={section.description} /> : null}
+      <Content />
     </div>
-  )
-}
-
-const LINK =
-  'flex shrink-0 items-baseline gap-2 rounded-md px-2.5 py-[3px] text-[13px] leading-5 text-ink outline-none transition-colors duration-(--dur-fast) ease-noon hover:bg-surface-2 focus-visible:shadow-(--focus-ring) aria-[current=page]:bg-surface-2 aria-[current=page]:font-medium'
-
-function SectionList({ groups, tab }: { groups: readonly SectionGroup[]; tab: IntegrationTab }) {
-  return (
-    <nav aria-label="연동 항목" className="sticky top-[60px] -ml-2.5 hidden max-h-[calc(100svh-76px)] w-56 shrink-0 flex-col gap-2.5 self-start overflow-y-auto @min-[860px]:flex">
-      {/* `exact`, or the router would mark the bare address as current for every section. */}
-      <Link to="/admin/integrations" search={{}} activeOptions={{ exact: true }} aria-current={tab === 'overview' ? 'page' : undefined} className={LINK}>
-        현황
-      </Link>
-      {groups.map((group) => (
-        <div key={group.label} className="flex shrink-0 flex-col">
-          <h2 className="px-2.5 pb-0.5 text-xs leading-5 font-medium text-ink-3">{group.label}</h2>
-          {group.sections.map((section) => (
-            <Link
-              key={section.value}
-              to="/admin/integrations"
-              search={{ tab: section.value }}
-              activeOptions={{ exact: true }}
-              aria-current={section.value === tab ? 'page' : undefined}
-              className={LINK}
-            >
-              <span className="shrink-0">{section.label}</span>
-              <span className="truncate text-xs font-normal text-ink-3">{section.protocol}</span>
-            </Link>
-          ))}
-        </div>
-      ))}
-    </nav>
-  )
-}
-
-function SectionSelect({ groups, tab }: { groups: readonly SectionGroup[]; tab: IntegrationTab }) {
-  const navigate = useNavigate()
-  return (
-    <Select value={tab} onValueChange={(value) => void navigate({ to: '/admin/integrations', search: integrationSearch({ tab: value }) })}>
-      <SelectTrigger aria-label="연동 항목" className="w-full @min-[860px]:hidden">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
-        <SelectGroup>
-          <SelectItem value="overview">현황</SelectItem>
-        </SelectGroup>
-        {groups.map((group) => (
-          <SelectGroup key={group.label}>
-            <SelectLabel>{group.label}</SelectLabel>
-            {group.sections.map((section) => (
-              <SelectItem key={section.value} value={section.value}>
-                {section.label}
-                <span className="text-xs font-normal text-ink-3">{section.protocol}</span>
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        ))}
-      </SelectContent>
-    </Select>
   )
 }

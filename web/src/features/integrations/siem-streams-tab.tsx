@@ -86,6 +86,7 @@ export function SiemStreamsTab() {
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
+        page
         title="감사 로그 내보내기 (SIEM)"
         description="감사 로그를 보안 관제 도구로 보내요. 켜 두면 5분마다 새 기록을 보내고, 실패하면 멈춘 곳부터 다시 보내요."
         action={streams.length ? add : null}

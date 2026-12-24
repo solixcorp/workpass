@@ -80,6 +80,7 @@ export function ApprovalsTab() {
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
+        page
         title="로그아웃 주소 승인 (OIDC 백채널)"
         description="사용자가 로그아웃하면 WorkPass가 앱에 알려 주는 주소예요. 여기서 승인한 주소만 OIDC 앱의 ‘백채널 로그아웃 주소’로 저장할 수 있어요."
         action={ids.length ? add : null}

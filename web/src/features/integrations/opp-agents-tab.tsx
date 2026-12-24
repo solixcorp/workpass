@@ -88,6 +88,7 @@ export function OppAgentsTab() {
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
+        page
         title="사내 서버 에이전트 (OPP)"
         description="사내망에 설치한 에이전트가 WorkPass에서 작업을 가져가, 밖에서 닿지 않는 시스템의 계정을 만들고 고쳐요."
         action={agents.length ? add : null}
