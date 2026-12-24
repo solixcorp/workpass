@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
+import { SegmentedControl } from 'noon-ui'
 import { toast } from 'sonner'
 import { setTheme, useThemeChoice, type ThemeChoice } from '@/lib/theme'
 import {
-  ActivityIcon,
   AppWindowIcon,
   BlocksIcon,
   Building2Icon,
@@ -21,12 +21,12 @@ import {
   MonitorIcon,
   MoonIcon,
   ScaleIcon,
+  ScrollTextIcon,
   SendIcon,
   SettingsIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   SunIcon,
-  UsersIcon,
   UsersRoundIcon,
 } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -87,12 +87,12 @@ const PORTAL_NAV: NavItem[] = [
 ]
 
 /** The console's pages, grouped by what they are about; a group with nothing this role may open is left out. */
-const ADMIN_NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
-  { label: '관리', items: [{ to: '/admin', label: '개요', icon: LayoutDashboardIcon, exact: true }] },
+const ADMIN_NAV_GROUPS: Array<{ label?: string; items: NavItem[] }> = [
+  { items: [{ to: '/admin', label: '개요', icon: LayoutDashboardIcon, exact: true }] },
   {
     label: '사람',
     items: [
-      { to: '/admin/users', label: '사용자', icon: UsersIcon },
+      { to: '/admin/users', label: '사용자', icon: UserRoundIcon },
       { to: '/admin/groups', label: '그룹', icon: UsersRoundIcon },
       { to: '/admin/accounts', label: '조직', icon: Building2Icon },
     ],
@@ -105,9 +105,9 @@ const ADMIN_NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
     ],
   },
   {
-    label: '보안 관리',
+    label: '보안',
     items: [
-      { to: '/admin/audit', label: '감사 로그', icon: ActivityIcon },
+      { to: '/admin/audit', label: '감사 로그', icon: ScrollTextIcon },
       { to: '/admin/reports', label: '의심 활동 신고', icon: ShieldAlertIcon },
       { to: '/admin/policies', label: '정책', icon: ScaleIcon },
       { to: '/admin/locations', label: '로그인 위치', icon: MapPinIcon },
@@ -137,13 +137,57 @@ function initials(name: string | undefined, email: string | undefined): string {
   return source.slice(0, 2).toUpperCase()
 }
 
-function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; counts?: NavCounts }) {
+/**
+ * The portal and the console are two places with a menu each, so neither has to be read through to find the
+ * other. This moves between them; the dot says that something waits on the side not shown. Folded to its icons,
+ * the sidebar has room for one button: the way to the other side.
+ */
+function PlaceSwitch({ console: inConsole, waiting }: { console: boolean; waiting: boolean }) {
+  const { state, isMobile } = useSidebar()
+  if (state === 'collapsed' && !isMobile) {
+    const [to, label, Icon] = inConsole ? (['/', '포털로 이동', AppWindowIcon] as const) : (['/admin', '관리로 이동', LayoutDashboardIcon] as const)
+    return (
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <SidebarMenuButton asChild tooltip={label} variant="outline">
+            <Link to={to} aria-label={label}>
+              <Icon />
+            </Link>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
+    )
+  }
+  return (
+    <SegmentedControl full role="navigation" aria-label="포털과 관리" className="shrink-0 max-md:h-10">
+      {([['/', '포털', !inConsole], ['/admin', '관리', inConsole]] as const).map(([to, label, active]) => (
+        <Link
+          key={to}
+          to={to}
+          data-active={active}
+          aria-current={active ? 'true' : undefined}
+          className="relative z-1 inline-flex h-full items-center justify-center gap-1.5 rounded-full text-[13px] font-medium text-ink-2 outline-none transition-colors duration-(--dur) hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ring-color) data-[active=true]:text-ink"
+        >
+          {label}
+          {waiting && !active ? (
+            <>
+              <span aria-hidden className="size-1.5 rounded-full bg-warn" />
+              <span className="sr-only">확인할 일 있음</span>
+            </>
+          ) : null}
+        </Link>
+      ))}
+    </SegmentedControl>
+  )
+}
+
+function NavGroup({ label, items, counts }: { label?: string; items: NavItem[]; counts?: NavCounts }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   // On a phone the sidebar covers the page, so it gets out of the way once a page is chosen.
   const { setOpenMobile } = useSidebar()
   return (
-    <SidebarGroup className="py-0.5">
-      <SidebarGroupLabel className="h-6">{label}</SidebarGroupLabel>
+    <SidebarGroup className="py-0">
+      {label ? <SidebarGroupLabel className="md:[@media(max-height:740px)]:h-6">{label}</SidebarGroupLabel> : null}
       <SidebarGroupContent>
         <SidebarMenu>
           {items.map((item) => {
@@ -151,14 +195,14 @@ function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; c
             const waiting = counts?.[item.to]
             return (
               <SidebarMenuItem key={item.to}>
-                <SidebarMenuButton asChild isActive={active} className="h-10 md:h-[29px]" tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
+                <SidebarMenuButton asChild isActive={active} className="h-10 md:h-9 md:[@media(max-height:740px)]:h-8" tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
                   <Link to={item.to} onClick={() => setOpenMobile(false)}>
                     <item.icon />
                     <span>{item.label}</span>
                   </Link>
                 </SidebarMenuButton>
                 {waiting ? (
-                  <SidebarMenuBadge data-tone={waiting.tone} className="text-[13px] md:top-1! data-[tone=warn]:font-medium data-[tone=warn]:text-warn-text" aria-label={`${waiting.count}건 대기`}>
+                  <SidebarMenuBadge data-tone={waiting.tone} className="text-[13px] md:top-2! md:[@media(max-height:740px)]:top-1.5! data-[tone=warn]:font-medium data-[tone=warn]:text-warn-text" aria-label={`${waiting.count}건 대기`}>
                     {waiting.count > 99 ? '99+' : waiting.count}
                   </SidebarMenuBadge>
                 ) : null}
@@ -218,6 +262,9 @@ export function AppShell() {
     document.title = title ? `${title} · WorkPass` : 'WorkPass'
   }, [pathname])
 
+  const inConsole = admin && /^\/admin(\/|$)/.test(pathname)
+  const waitsElsewhere = Object.keys(inConsole ? portalCounts : adminCounts).length > 0
+
   const leaving = useRef(false)
   async function signOut() {
     if (leaving.current) return
@@ -256,9 +303,15 @@ export function AppShell() {
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarHeader>
-        <SidebarContent>
-          <NavGroup label="포털" items={portalNav} counts={portalCounts} />
-          {admin ? adminNav.map((group) => <NavGroup key={group.label} label={group.label} items={group.items} counts={adminCounts} />) : null}
+        {admin ? (
+          <div className="px-2 pt-1 pb-3">
+            <PlaceSwitch console={inConsole} waiting={waitsElsewhere} />
+          </div>
+        ) : null}
+        <SidebarContent className="gap-3 pb-3 md:[@media(max-height:740px)]:gap-1.5">
+          {inConsole
+            ? adminNav.map((group) => <NavGroup key={group.label ?? group.items[0]!.to} label={group.label} items={group.items} counts={adminCounts} />)
+            : <NavGroup items={portalNav} counts={portalCounts} />}
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>

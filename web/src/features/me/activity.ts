@@ -1,6 +1,7 @@
 /** 최근 활동 as it is read: by day, with the same thing done in a row told once. */
 import { formatDay, formatTime } from '@/lib/format'
 import type { MyActivity } from '@/lib/me'
+import { countryName, deviceName } from '@/features/security/sessions'
 
 export type ActivityEvent = MyActivity['events'][number]
 export type ActivityRow = { id: string; events: ActivityEvent[] }
@@ -27,6 +28,16 @@ export function detailText(detail: string | null | undefined): string | null {
   if (!label) return null
   return rest.length ? `${label} · ${rest.join(' · ')}` : label
 }
+
+/** "Goyang-si, Gyeonggi-do, KR" as "Goyang-si, 대한민국": the city and the country, as on the security page. */
+export function placeText(place: string): string {
+  const parts = place.split(', ')
+  const country = parts.at(-1)!
+  if (!/^[A-Z]{2}$/.test(country)) return place
+  return parts.length > 1 ? `${parts[0]}, ${countryName(country)}` : countryName(country)
+}
+
+export const loginPlace = (login: Pick<MyActivity['logins'][number], 'location' | 'ip'>) => (login.location ? placeText(login.location) : (login.ip ?? '위치 알 수 없음'))
 
 const sameThing = (event: ActivityEvent) =>
   JSON.stringify([event.type, event.outcome, event.actor, event.byAdministrator, event.actorName, event.detail, event.device, event.place])
@@ -68,8 +79,8 @@ export function unusual(event: ActivityEvent, here: { device?: string | null; lo
   return [
     event.actor === 'administrator' || event.actor === 'system' ? whoDid(event) : null,
     detailText(event.detail),
-    event.device && event.device !== here.device ? event.device : null,
-    event.place && event.place !== here.location ? event.place : null,
+    event.device && event.device !== here.device ? deviceName(event.device) : null,
+    event.place && event.place !== here.location ? placeText(event.place) : null,
   ].filter((part): part is string => Boolean(part))
 }
 

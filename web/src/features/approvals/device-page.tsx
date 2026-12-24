@@ -13,6 +13,9 @@ import { ScopeList } from './scope-list'
 
 type Pending = { client_name: string; scopes: string[]; expires_in: number }
 
+/** "LHKZ-TZSP", as the device writes it, however it was typed here: the two are compared by eye. */
+const asShown = (code: string) => code.replace(/[\s-]/g, '').replace(/^(.{4})(.{4})$/, '$1-$2')
+
 /**
  * Enter the code a device shows, see what it asks for, then approve or deny.
  * A code that came in the link (`?user_code=`) may come from someone else's
@@ -67,7 +70,7 @@ export function DevicePage() {
           </p>
           <section className="flex flex-col gap-2">
             <h2 className="text-sm font-semibold text-ink">기기 코드</h2>
-            <p className="w-fit rounded-md bg-surface-2 px-3 py-1.5 font-mono text-lg tracking-widest text-ink">{pending.code}</p>
+            <p className="w-fit rounded-md bg-surface-2 px-3 py-1.5 font-mono text-lg tracking-widest text-ink">{asShown(pending.code)}</p>
             <p className="text-[13px] text-ink-2">기기에 표시된 코드와 같은지 확인해 주세요. 다르면 거절하세요.</p>
           </section>
           <section className="flex flex-col gap-3">

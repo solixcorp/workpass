@@ -1,6 +1,6 @@
 import { cn } from 'cn'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2Icon, ChevronDownIcon, FlagIcon, MonitorIcon, ShieldAlertIcon, SmartphoneIcon } from 'lucide-react'
+import { CheckCircle2Icon, ChevronDownIcon, MonitorIcon, ShieldAlertIcon, SmartphoneIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page'
@@ -8,7 +8,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
@@ -16,7 +17,8 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { eventLabel } from '@/lib/audit-labels'
 import { formatDateTime, formatWhen } from '@/lib/format'
 import { myActivityQuery, type MyActivity } from '@/lib/me'
-import { activityDays, detailText, firstRows, timeSpan, unusual, whoDid, type ActivityEvent } from './activity'
+import { deviceName } from '@/features/security/sessions'
+import { activityDays, detailText, firstRows, loginPlace, placeText, timeSpan, unusual, whoDid, type ActivityEvent } from './activity'
 import { TOUCH } from '@/features/portal/touch'
 
 type Login = MyActivity['logins'][number]
@@ -24,17 +26,16 @@ type Login = MyActivity['logins'][number]
 /** Recent sign-ins by device, security events of the last 30 days, and a way to report what is not theirs. */
 export function ActivityPage() {
   const activity = useQuery(myActivityQuery)
-  const [reporting, setReporting] = useState<Login | 'general' | null>(null)
+  const [reporting, setReporting] = useState(false)
 
   return (
     <div className={cn('mx-auto flex w-full max-w-4xl flex-col gap-8', TOUCH)}>
       <PageHeader
         title="최근 활동"
-        description="모르는 로그인이나 변경이 있으면 알려 주세요."
+        description="내 계정에 로그인한 기기와 바뀐 보안 설정이에요."
         actions={
-          <Button variant="outline" onClick={() => setReporting('general')}>
-            <FlagIcon data-icon="inline-start" />
-            의심스러운 활동 신고
+          <Button variant="outline" onClick={() => setReporting(true)}>
+            모르는 활동 신고
           </Button>
         }
       />
@@ -59,26 +60,20 @@ export function ActivityPage() {
             ) : (
               <ul className="flex flex-col divide-y rounded-lg border">
                 {activity.data.logins.map((login) => (
-                  <li key={login.loginId} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+                  <li key={login.loginId} className="flex items-center gap-3 px-4 py-3">
                     {login.os === 'iOS' || login.os === 'Android' ? <SmartphoneIcon className="size-4 shrink-0 text-ink-2" /> : <MonitorIcon className="size-4 shrink-0 text-ink-2" />}
-                    <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
-                        {login.device}
+                        {deviceName(login.device)}
                         {login.digestTag ? <span className="text-xs font-normal text-ink-3">기기 #{login.digestTag}</span> : null}
                         {login.current ? <Badge variant="secondary">이 기기</Badge> : null}
+                        {login.reported ? <Badge variant="outline">신고함</Badge> : null}
                       </span>
-                      <span className="text-[13px] text-ink-2" title={`${formatDateTime(login.lastAt)} · 로그인 ${login.count}회`}>
-                        {login.location ?? login.ip ?? '위치 알 수 없음'} · {formatWhen(login.lastAt)}
-                        {login.count > 1 ? ` · ${login.count}회` : ''}
-                      </span>
+                      <span className="text-[13px] text-ink-2">{loginPlace(login)}</span>
                     </div>
-                    {login.reported ? (
-                      <Badge variant="outline">신고함</Badge>
-                    ) : (
-                      <Button variant="outline" size="sm" aria-label={`${login.device} 로그인 신고`} onClick={() => setReporting(login)}>
-                        {login.current ? '신고' : '내가 아니에요'}
-                      </Button>
-                    )}
+                    <span className="shrink-0 text-right text-xs text-ink-3 tabular-nums" title={`${formatDateTime(login.lastAt)} · 로그인 ${login.count}회`}>
+                      {formatWhen(login.lastAt)}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -89,7 +84,7 @@ export function ActivityPage() {
         </>
       )}
 
-      <ReportDialog key={reporting === null ? 'closed' : typeof reporting === 'string' ? reporting : reporting.loginId} target={reporting} onClose={() => setReporting(null)} />
+      <ReportDialog key={String(reporting)} open={reporting} logins={activity.data?.logins ?? []} onClose={() => setReporting(false)} />
     </div>
   )
 }
@@ -150,7 +145,7 @@ function EventRow({ events, here }: { events: ActivityEvent[]; here: { device?: 
         {events.map((item) => (
           <li key={item.id} className="flex flex-col">
             <span className="text-ink tabular-nums">{formatDateTime(item.at)}</span>
-            <span className="break-words">{[whoDid(item), item.device, detailText(item.detail), item.place, item.ip].filter(Boolean).join(' · ')}</span>
+            <span className="break-words">{[whoDid(item), item.device && deviceName(item.device), detailText(item.detail), item.place && placeText(item.place), item.ip].filter(Boolean).join(' · ')}</span>
           </li>
         ))}
       </ul>
@@ -158,14 +153,20 @@ function EventRow({ events, here }: { events: ActivityEvent[]; here: { device?: 
   )
 }
 
-function ReportDialog({ target, onClose }: { target: Login | 'general' | null; onClose: () => void }) {
+const OTHER = 'other'
+
+/** One place to report from: which sign-in it was, or something else, and a word about it if they like. */
+function ReportDialog({ open, logins, onClose }: { open: boolean; logins: Login[]; onClose: () => void }) {
   const queryClient = useQueryClient()
   const [summary, setSummary] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
-  const login = target !== null && target !== 'general' ? target : null
+  const [picked, setPicked] = useState<string | null>(null)
+  // Their own browser is not a stranger's, and one already reported is with the administrator.
+  const choices = logins.filter((login) => !login.current && !login.reported)
+  const loginId = picked === OTHER ? undefined : (picked ?? undefined)
 
   const send = useMutation({
-    mutationFn: () => apiFetch('/api/me/suspicious-reports', { method: 'POST', body: JSON.stringify({ loginId: login?.loginId, summary: summary.trim() }) }),
+    mutationFn: () => apiFetch('/api/me/suspicious-reports', { method: 'POST', body: JSON.stringify({ loginId, summary: summary.trim() }) }),
     onSuccess: async () => {
       toast.success('관리자에게 알렸어요.')
       await queryClient.invalidateQueries({ queryKey: myActivityQuery.queryKey })
@@ -181,22 +182,31 @@ function ReportDialog({ target, onClose }: { target: Login | 'general' | null; o
   }
 
   return (
-    <Dialog open={target !== null} onOpenChange={(open) => !open && !send.isPending && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && !send.isPending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
-            <DialogTitle>의심스러운 활동 신고</DialogTitle>
-            <DialogDescription>
-              {login ? `${login.device} · ${login.location ?? login.ip ?? '위치 알 수 없음'}에서의 로그인을 내가 한 것이 아니라고 관리자에게 알려요.` : '내가 하지 않은 로그인이나 이상한 계정 활동을 관리자에게 알려요.'}
-            </DialogDescription>
+            <DialogTitle>모르는 활동 신고</DialogTitle>
+            <DialogDescription>내가 하지 않은 로그인이나 변경을 관리자에게 알려요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
+            {choices.length ? (
+              <FieldSet>
+                <FieldLegend variant="label">어떤 활동인가요?</FieldLegend>
+                <RadioGroup value={picked ?? ''} onValueChange={setPicked} className="max-h-60 overflow-y-auto">
+                  {choices.map((login) => (
+                    <Choice key={login.loginId} value={login.loginId} label={`${deviceName(login.device)}에서 로그인`} description={`${loginPlace(login)} · ${formatWhen(login.lastAt)}`} />
+                  ))}
+                  <Choice value={OTHER} label="다른 활동" />
+                </RadioGroup>
+              </FieldSet>
+            ) : null}
             <Field>
-              <FieldLabel htmlFor="report-summary">무슨 일이 있었나요? (선택)</FieldLabel>
+              <FieldLabel htmlFor="report-summary">자세한 내용 (선택)</FieldLabel>
               <Textarea id="report-summary" rows={3} maxLength={500} value={summary} onChange={(event) => setSummary(event.target.value)} />
             </Field>
           </FieldGroup>
-          <p className="text-[13px] text-ink-2">신고해도 계정이 자동으로 잠기지는 않아요. 바로 조치가 필요하면 비밀번호를 바꾸고 모든 세션을 종료하세요.</p>
+          <p className="text-[13px] text-ink-2">신고해도 계정이 잠기지는 않아요. 급하면 비밀번호를 바꾸고 다른 기기에서 로그아웃하세요.</p>
           {failure ? (
             <Alert variant="destructive">
               <AlertDescription>{failure}</AlertDescription>
@@ -206,7 +216,7 @@ function ReportDialog({ target, onClose }: { target: Login | 'general' | null; o
             <Button type="button" variant="outline" disabled={send.isPending} onClick={onClose}>
               취소
             </Button>
-            <Button type="submit" disabled={send.isPending}>
+            <Button type="submit" disabled={send.isPending || (choices.length > 0 && !picked)}>
               {send.isPending ? <Spinner data-icon="inline-start" /> : null}
               신고
             </Button>
@@ -214,5 +224,17 @@ function ReportDialog({ target, onClose }: { target: Login | 'general' | null; o
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function Choice({ value, label, description }: { value: string; label: string; description?: string }) {
+  return (
+    <Field orientation="horizontal">
+      <RadioGroupItem id={`report-${value}`} value={value} />
+      <FieldContent>
+        <FieldLabel htmlFor={`report-${value}`}>{label}</FieldLabel>
+        {description ? <FieldDescription>{description}</FieldDescription> : null}
+      </FieldContent>
+    </Field>
   )
 }

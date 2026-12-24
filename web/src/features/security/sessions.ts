@@ -24,7 +24,7 @@ export const deviceName = (label: string) => label.replace('Mac OS X', 'macOS')
 
 const regions = new Intl.DisplayNames(['ko'], { type: 'region' })
 
-function countryName(code: string): string {
+export function countryName(code: string): string {
   try {
     return regions.of(code) ?? code
   } catch {
