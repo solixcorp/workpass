@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { cn } from 'cn'
+import { ChevronRightIcon } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,70 +15,67 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ProfilePictureActions } from '@/components/profile-picture-editor'
 import { ApiError, apiFetch } from '@/lib/api'
-import { authClient } from '@/lib/auth-client'
-import { canEditOwn, isFieldLocked, myProfileQuery, type MyProfile } from '@/lib/me'
-import { enrollmentQuery } from '@/lib/mfa'
+import { canEditOwn, isFieldLocked, myProfileQuery, type MyProfile, type SelfEditField } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
-import { ChangePasswordDialog } from './change-password-dialog'
-import { ConnectedApps } from './connected-apps'
 import { SwaApps } from './swa-apps'
 import { VerifyPhoneDialog } from './verify-phone-dialog'
 import { needsReverification, useReverification } from '@/features/security/reverify'
 
-/** One line of a settings list: the title and its value on the left, the control on the right. */
-function Row({ label, children, action, note, media }: { label: string; children?: ReactNode; action?: ReactNode; note?: ReactNode; media?: ReactNode }) {
-  return (
-    <div className="flex items-center gap-4 border-b px-5 py-3.5 last:border-b-0 max-md:[&_a]:min-h-10 max-md:[&_button]:min-h-10">
-      {media}
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-sm leading-[1.45] font-medium text-ink">{label}</span>
-        {children ? <span className="text-[13px] leading-[1.55] break-keep wrap-anywhere text-ink-2">{children}</span> : null}
-        {note ? <span className="text-xs text-ink-3">{note}</span> : null}
+const ROW = 'flex min-h-13 w-full items-center gap-4 px-5 py-3 text-left'
+
+/**
+ * One line of the person's information: what it is, then its value. With `onEdit` the whole line opens the change
+ * and has an arrow to say so; without it, it is only there to be read.
+ */
+function Row({ label, children, action, onEdit }: { label: string; children?: ReactNode; action?: ReactNode; onEdit?: () => void }) {
+  const text = (
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-4">
+      <span className="shrink-0 text-[13px] leading-[1.55] text-ink-2 sm:w-40">{label}</span>
+      <span className="min-w-0 text-sm leading-[1.45] wrap-anywhere text-ink">{children ?? <span className="text-ink-3">등록하지 않았어요</span>}</span>
+    </span>
+  )
+  if (!onEdit) {
+    return (
+      <div className={ROW}>
+        {text}
+        {action}
       </div>
-      {action}
+    )
+  }
+  return (
+    // The line between rows is the wrapper's: a button's own border has the button's colour.
+    <div>
+      <button type="button" onClick={onEdit} className={cn(ROW, ROW_BUTTON)}>
+        {text}
+        <span className="sr-only">{children ? '수정' : '추가'}</span>
+        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+      </button>
     </div>
   )
 }
 
-/** A section of the settings list: a 15px heading, then its rows in one hairline box, split by hairlines. */
-function Card({ title, children }: { title: string; children: ReactNode }) {
+const ROW_BUTTON = 'cursor-pointer outline-none hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ring-color)'
+
+/** A section of the settings list: a 15px heading, its rows in one hairline box, and a word about them under it. */
+function Card({ title, note, children }: { title: string; note?: string | null; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">{title}</h2>
-      <div className="flex flex-col rounded-lg border bg-card">{children}</div>
+      <div className="flex flex-col divide-y overflow-hidden rounded-lg border bg-card">{children}</div>
+      {note ? <p className="text-xs break-keep text-ink-3">{note}</p> : null}
     </section>
   )
 }
 
-/** The person's own page: personal information, a way to the security settings, and what may use the account. */
+/** The person's own page: who they are and how to reach them. Signing in, devices and connected apps are on 보안. */
 export function MyAccountPage() {
   const profile = useQuery(myProfileQuery)
-  const enrollment = useQuery(enrollmentQuery)
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [settingTelegram, setSettingTelegram] = useState(false)
-  const [changingPassword, setChangingPassword] = useState(false)
-  const [confirm, setConfirm] = useState(false)
   const [verifying, setVerifying] = useState(false)
-
-  const endAll = useMutation({
-    mutationFn: async () => {
-      const result = await authClient.revokeSessions()
-      if (result.error) throw new Error('failed')
-    },
-    onSuccess: async () => {
-      queryClient.clear()
-      toast.success('모든 기기에서 로그아웃했어요.')
-      await navigate({ to: '/login', replace: true })
-    },
-    onError: () => {
-      toast.error('로그아웃하지 못했어요.')
-      setConfirm(false)
-    },
-  })
 
   if (profile.isPending) {
     return (
@@ -99,169 +96,82 @@ export function MyAccountPage() {
     )
   }
   const me = profile.data
-  const closedNote = '관리자가 관리하는 항목이에요.'
   const picture = picturePath(me.picture)
-  // The profile knows only of the authenticator app and mail codes; a hardware token or Duo counts as well.
-  const usesSecondFactor = me.twoFactorEnabled || Boolean(enrollment.data?.methods.some((method) => method.state === 'enrolled'))
-  // Said only where it changes something: a number still to be confirmed.
-  const phoneHint =
-    me.phoneNumber && !me.phoneVerified
-      ? me.smsAvailable
-        ? '확인을 마친 번호만 2차 인증 코드를 받을 수 있어요.'
-        : '지금은 문자를 보낼 수 없어서 번호를 확인할 수 없어요.'
-      : null
+  const open = (field: SelfEditField, edit: () => void) => (canEditOwn(me, field) ? edit : undefined)
+  // Said once under the section instead of beside every closed line.
+  const fixed = [canEditOwn(me, 'picture') ? null : '프로필 사진', canEditOwn(me, 'name') ? null : '이름', '이메일', me.login !== me.email ? '로그인 이름' : null].filter(Boolean).join(', ')
+  const fixedContact = [canEditOwn(me, 'telegramUsername') ? null : '텔레그램은', canEditOwn(me, 'phoneNumber') ? null : '휴대전화는'].filter(Boolean)
+  const work = ([['직함', me.fields.title], ['부서', me.fields.department], ['조직', me.fields.organization], ['관리자', me.fields.manager]] as const).filter(([, value]) => value)
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="내 정보" />
 
-      <Card title="개인 정보">
+      <Card title="기본 정보" note={`${fixed}은 관리자만 바꿀 수 있어요.`}>
         <Row
           label="프로필 사진"
-          media={
-            <Avatar className="size-11">
-              <AvatarImage src={picture ?? undefined} alt="" />
-              <AvatarFallback>{(me.name || me.email).slice(0, 2).toUpperCase()}</AvatarFallback>
-            </Avatar>
-          }
-          note={canEditOwn(me, 'picture') ? undefined : closedNote}
           action={
             canEditOwn(me, 'picture') ? (
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2 max-md:[&_button]:min-h-10">
                 <ProfilePictureActions endpoint="/api/me/picture" hasPicture={Boolean(picture)} onChanged={() => queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })} />
               </div>
             ) : undefined
           }
-        />
-        <Row
-          label="이름"
-          note={canEditOwn(me, 'name') ? undefined : closedNote}
-          action={
-            canEditOwn(me, 'name') ? (
-              <Button variant="outline" size="sm" onClick={() => setRenaming(true)}>
-                수정
-              </Button>
-            ) : undefined
-          }
         >
+          <Avatar className="size-11">
+            <AvatarImage src={picture ?? undefined} alt="" />
+            <AvatarFallback>{(me.name || me.email).slice(0, 2).toUpperCase()}</AvatarFallback>
+          </Avatar>
+        </Row>
+        <Row label="이름" onEdit={open('name', () => setRenaming(true))}>
           {me.name}
         </Row>
         <Row label="이메일">{me.email}</Row>
         {me.login !== me.email ? <Row label="로그인 이름">{me.login}</Row> : null}
-        <Row
-          label="휴대전화"
-          note={canEditOwn(me, 'phoneNumber') ? undefined : closedNote}
-          action={
-            <div className="flex items-center gap-2">
-              {me.phoneNumber && !me.phoneVerified ? (
-                <Button variant="default" size="sm" disabled={!me.smsAvailable} title={me.smsAvailable ? undefined : '문자 발송이 설정되어 있지 않아요'} onClick={() => setVerifying(true)}>
-                  번호 확인
-                </Button>
-              ) : null}
-              {canEditOwn(me, 'phoneNumber') ? (
-                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                  {me.phoneNumber ? '수정' : '추가'}
-                </Button>
-              ) : null}
-            </div>
-          }
-        >
+      </Card>
+
+      <Card title="연락처" note={fixedContact.length ? `${fixedContact.join(' ')} 관리자만 바꿀 수 있어요.`.replace('텔레그램은 휴대전화는', '텔레그램과 휴대전화는') : null}>
+        <Row label="휴대전화" onEdit={open('phoneNumber', () => setEditing(true))}>
           {me.phoneNumber ? (
-            <span className="flex items-center gap-2">
+            <span className="flex flex-wrap items-center gap-2">
               {me.phoneNumber}
               {me.phoneVerified ? <Badge variant="success">확인됨</Badge> : <Badge variant="outline">확인 전</Badge>}
             </span>
-          ) : (
-            <span className="text-ink-3">등록하지 않았어요</span>
-          )}
+          ) : null}
         </Row>
-        <Row
-          label="텔레그램 사용자 이름"
-          note={canEditOwn(me, 'telegramUsername') ? undefined : closedNote}
-          action={
-            canEditOwn(me, 'telegramUsername') ? (
-              <Button variant="outline" size="sm" onClick={() => setSettingTelegram(true)}>
-                {me.telegramUsername ? '수정' : '추가'}
+        {me.phoneNumber && !me.phoneVerified ? (
+          <div className={cn(ROW, 'justify-between')}>
+            <p className="text-[13px] leading-[1.55] break-keep text-ink-2">
+              {me.smsAvailable ? '번호를 확인하면 2차 인증 코드를 문자로 받을 수 있어요.' : '지금은 문자를 보낼 수 없어서 번호를 확인할 수 없어요.'}
+            </p>
+            {me.smsAvailable ? (
+              <Button size="sm" className="max-md:min-h-10" onClick={() => setVerifying(true)}>
+                번호 확인
               </Button>
-            ) : undefined
-          }
-        >
-          {me.telegramUsername ? `@${me.telegramUsername}` : <span className="text-ink-3">등록하지 않았어요</span>}
-        </Row>
-        {me.fields.title || me.fields.department || me.fields.organization || me.fields.manager ? (
-          <>
-            {me.fields.title ? <Row label="직함">{me.fields.title}</Row> : null}
-            {me.fields.department ? <Row label="부서">{me.fields.department}</Row> : null}
-            {me.fields.organization ? <Row label="조직">{me.fields.organization}</Row> : null}
-            {me.fields.manager ? <Row label="관리자">{me.fields.manager}</Row> : null}
-            <p className="border-b px-5 py-3 text-xs text-ink-3 last:border-b-0">업무 정보는 관리자가 관리해요.</p>
-          </>
+            ) : null}
+          </div>
         ) : null}
-        {phoneHint ? <p className="px-5 py-3 text-xs break-keep text-ink-3">{phoneHint}</p> : null}
-      </Card>
-
-      {/* What is set up is on the security page; here only the way there and the two things done to the whole account. */}
-      <Card title="로그인">
-        <Row
-          label="비밀번호"
-          action={
-            <Button variant="outline" size="sm" onClick={() => setChangingPassword(true)}>
-              바꾸기
-            </Button>
-          }
-        />
-        <Row
-          label="2차 인증과 로그인한 기기"
-          action={
-            <Button asChild variant="outline" size="sm">
-              <Link to="/security">보안 열기</Link>
-            </Button>
-          }
-        >
-          {usesSecondFactor || enrollment.isPending ? null : '2차 인증을 아직 쓰지 않아요. 켜면 계정이 더 안전해요.'}
-        </Row>
-        <Row
-          label="모든 기기에서 로그아웃"
-          action={
-            <Button variant="destructive-ghost" size="sm" onClick={() => setConfirm(true)}>
-              로그아웃
-            </Button>
-          }
-        >
-          지금 쓰는 기기도 로그아웃돼요.
+        <Row label="텔레그램 사용자 이름" onEdit={open('telegramUsername', () => setSettingTelegram(true))}>
+          {me.telegramUsername ? `@${me.telegramUsername}` : null}
         </Row>
       </Card>
 
-      <ConnectedApps />
+      {work.length ? (
+        <Card title="업무 정보" note="업무 정보는 관리자만 바꿀 수 있어요.">
+          {work.map(([label, value]) => (
+            <Row key={label} label={label}>
+              {value}
+            </Row>
+          ))}
+        </Card>
+      ) : null}
 
       <SwaApps />
 
       {me.phoneNumber ? <VerifyPhoneDialog key={`verify-${verifying}`} open={verifying} phone={me.phoneNumber} onClose={() => setVerifying(false)} /> : null}
       <PhoneDialog key={String(editing)} open={editing} onOpenChange={setEditing} me={me} />
-      <ChangePasswordDialog key={`pw-${changingPassword}`} open={changingPassword} onOpenChange={setChangingPassword} email={me.email} />
       <NameDialog key={`name-${renaming}`} open={renaming} onOpenChange={setRenaming} me={me} />
       <TelegramDialog key={`telegram-${settingTelegram}`} open={settingTelegram} onOpenChange={setSettingTelegram} me={me} />
-      <AlertDialog open={confirm} onOpenChange={(open) => !endAll.isPending && setConfirm(open)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>모든 기기에서 로그아웃할까요?</AlertDialogTitle>
-            <AlertDialogDescription>이 기기를 포함해 로그인해 둔 모든 기기에서 로그아웃되고, 다시 로그인해야 해요. 비밀번호가 새어 나갔다면 비밀번호도 바꾸세요.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={endAll.isPending}>취소</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={endAll.isPending}
-              onClick={(event) => {
-                event.preventDefault()
-                endAll.mutate()
-              }}
-            >
-              로그아웃
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   )
 }

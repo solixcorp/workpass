@@ -2,18 +2,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError } from '@/lib/api'
 import { formatDateTime, formatDay } from '@/lib/format'
 import { pushDevicesQuery, revokeDevice, type PushDevice } from '@/lib/push-device'
+import { LoadError, MethodFrame, Registered } from './method-page'
 import { EnrollDialog } from './push-enroll-dialog'
 import { useReverification } from './reverify'
-import { RowMenu, SubRow } from './row'
+import { ROW_BUTTON, RowMenu, Rows, SubRow } from './row'
 
-/** The browsers that may answer a sign-in on another device. Their requests show at the top of the page (push-requests.tsx). */
-export function usePushDevices() {
+/** The browsers that may answer a sign-in on another device. Their requests show at the top of the security page (push-requests.tsx). */
+export function PushDevicesPage() {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useQuery(pushDevicesQuery)
+  const query = useQuery(pushDevicesQuery)
+  const data = query.data
   const [adding, setAdding] = useState(false)
   const [target, setTarget] = useState<PushDevice | null>(null)
   const reverify = useReverification()
@@ -31,7 +35,7 @@ export function usePushDevices() {
 
   const devices = data?.devices ?? []
   const list = devices.length ? (
-    <ul className="flex flex-col pb-1.5">
+    <Rows>
       {devices.map((device) => (
         <SubRow
           key={device.id}
@@ -55,7 +59,7 @@ export function usePushDevices() {
           }
         />
       ))}
-    </ul>
+    </Rows>
   ) : null
 
   const dialogs = (
@@ -75,13 +79,30 @@ export function usePushDevices() {
     </>
   )
 
-  return {
-    count: isPending || error ? null : devices.length,
-    failed: Boolean(error),
-    /** This browser is not registered yet. */
-    canRegister: Boolean(data) && !data!.here,
-    register: () => void reverify.ask(() => setAdding(true)),
-    list,
-    dialogs,
-  }
+  return (
+    <MethodFrame
+      view="push"
+      title="승인 기기"
+      description="다른 곳에서 로그인할 때 이 기기에 뜨는 숫자를 눌러 확인해요."
+      actions={
+        // Not when this browser is one of them already.
+        data && !data.here ? (
+          <Button className={ROW_BUTTON} onClick={() => void reverify.ask(() => setAdding(true))}>
+            이 브라우저 등록
+          </Button>
+        ) : null
+      }
+    >
+      {data ? (
+        <Registered title="등록한 기기" empty={devices.length ? null : '아직 없어요.'}>
+          {list}
+        </Registered>
+      ) : query.error ? (
+        <LoadError text="승인 기기를 불러오지 못했어요." query={query} />
+      ) : (
+        <Skeleton className="h-32 rounded-lg" />
+      )}
+      {dialogs}
+    </MethodFrame>
+  )
 }

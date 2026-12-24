@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDownIcon, FingerprintIcon } from 'lucide-react'
+import { FingerprintIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -98,12 +98,7 @@ export function DbscSection() {
   const busy = bind.isPending || unbind.isPending
 
   return (
-    <details className="group">
-      <summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-1.5 text-[13px] text-ink-2 max-md:min-h-10 [&::-webkit-details-marker]:hidden">
-        <ChevronDownIcon aria-hidden="true" className="size-3.5 -rotate-90 group-open:rotate-0" />
-        고급 설정
-      </summary>
-      <div className="pt-2">
+    <>
         {error ? (
           <Alert variant="destructive">
             <AlertDescription>연결 상태를 불러오지 못했어요.</AlertDescription>
@@ -114,17 +109,13 @@ export function DbscSection() {
           <Rows>
             <Row
               icon={FingerprintIcon}
-              title={
-                <>
-                  이 브라우저에 로그인 연결 <span className="font-normal text-ink-3">DBSC</span>
-                </>
-              }
+              title={data.bound ? '연결됨' : '연결하지 않았어요'}
               hint={
                 data.bound
                   ? data.current
                     ? `${formatDateTime(data.proofExpiresAt)}까지 이 브라우저로 확인됐어요.`
                     : `${formatDateTime(data.proofExpiresAt)}에 확인이 끝났어요. 로그인은 그대로예요.`
-                  : '지금 로그인이 이 브라우저에서 쓰이는지 기록만 해요. 접속을 막지는 않아요.'
+                  : '연결하면 지금 로그인을 이 브라우저에서 쓰는지 확인할 수 있어요.'
               }
               actions={
                 <>
@@ -144,7 +135,6 @@ export function DbscSection() {
             />
           </Rows>
         )}
-      </div>
-    </details>
+    </>
   )
 }

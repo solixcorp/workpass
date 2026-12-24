@@ -237,7 +237,8 @@ trustedDeviceRoutes.delete("/sessions/:sessionId", async (context) => {
       const removed = await context.env.DB.prepare('DELETE FROM "session" WHERE id = ? AND "userId" = ?')
         .bind(sessionId, session.user.id).run();
       return {
-        response: removed.meta.changes === 1
+        // D1 also counts the rows of other tables that go with the session, such as its app sign-ins.
+        response: removed.meta.changes > 0
           ? Response.json({ status: true })
           : Response.json({ error: "Session not found" }, { status: 404 }),
         actorUserId: session.user.id,

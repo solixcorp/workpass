@@ -11,7 +11,6 @@ import {
   BuildingIcon,
   ChevronsUpDownIcon,
   HandHelpingIcon,
-  HistoryIcon,
   UserRoundIcon,
   InboxIcon,
   LayoutDashboardIcon,
@@ -73,7 +72,8 @@ import { ListGestures } from '@/components/list-gestures'
 import { SelectionKeys } from '@/components/selection-bar'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
 
-type NavItem = { to: string; label: string; icon: typeof AppWindowIcon; exact?: boolean }
+/** `also` is a page reached from this one, under which it stays marked. */
+type NavItem = { to: string; label: string; icon: typeof AppWindowIcon; exact?: boolean; also?: string }
 /** What waits on a page, beside its name in the sidebar: a muted number, amber when it needs someone soon. */
 type NavCounts = Record<string, { count: number; tone?: 'warn' }>
 
@@ -82,8 +82,7 @@ const PORTAL_NAV: NavItem[] = [
   { to: '/requests', label: '접근 요청', icon: HandHelpingIcon },
   { to: '/accounts', label: '내 조직', icon: BuildingIcon },
   { to: '/me', label: '내 정보', icon: UserRoundIcon },
-  { to: '/activity', label: '최근 활동', icon: HistoryIcon },
-  { to: '/security', label: '보안', icon: ShieldCheckIcon },
+  { to: '/security', label: '보안', icon: ShieldCheckIcon, also: '/activity' },
 ]
 
 /** The console's pages, grouped by what they are about; a group with nothing this role may open is left out. */
@@ -128,6 +127,7 @@ const ADMIN_NAV = ADMIN_NAV_GROUPS.flatMap((group) => group.items)
 function pageTitle(pathname: string): string {
   const adminItem = [...ADMIN_NAV].sort((a, b) => b.to.length - a.to.length).find((item) => (item.exact ? pathname === item.to : pathname.startsWith(item.to)) && pathname.startsWith('/admin'))
   if (adminItem) return adminItem.label.endsWith('관리') ? adminItem.label : `${adminItem.label} · 관리`
+  if (pathname === '/activity') return '최근 보안 활동'
   const portalItem = [...PORTAL_NAV].sort((a, b) => b.to.length - a.to.length).find((item) => (item.exact ? pathname === item.to : pathname.startsWith(item.to)))
   return portalItem?.label ?? ''
 }
@@ -191,7 +191,7 @@ function NavGroup({ label, items, counts }: { label?: string; items: NavItem[]; 
       <SidebarGroupContent>
         <SidebarMenu>
           {items.map((item) => {
-            const active = item.exact ? pathname === item.to : pathname.startsWith(item.to)
+            const active = item.exact ? pathname === item.to : pathname.startsWith(item.to) || pathname === item.also
             const waiting = counts?.[item.to]
             return (
               <SidebarMenuItem key={item.to}>

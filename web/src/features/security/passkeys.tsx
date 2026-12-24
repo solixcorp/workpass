@@ -1,39 +1,32 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { BanIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { Skeleton } from '@/components/ui/skeleton'
 import { authClient } from '@/lib/auth-client'
 import { formatDateTime, formatDay } from '@/lib/format'
+import { LoadError, MethodFrame, Registered } from './method-page'
 import { PasskeyNameDialog } from './passkey-dialog'
+import { passkeysQuery, usePasskeys, type Passkey } from './passkey-query'
 import { useReverification } from './reverify'
-import { RowMenu, SubRow } from './row'
-
-type PasskeyRow = { id: string; name?: string | null; createdAt?: string | Date | null }
+import { Row, ROW_BUTTON, RowMenu, Rows, SubRow } from './row'
 
 const DEFAULT_PASSKEY_NAME = '내 패스키'
-const SHOWN = 5
 
-/** The account's passkeys: what the methods list needs to show them, add one, rename and delete. */
-export function usePasskeys(enabled: boolean) {
+/** The account's passkeys: add one, rename, delete. */
+export function PasskeysPage() {
   const queryClient = useQueryClient()
-  const [target, setTarget] = useState<PasskeyRow | null>(null)
-  const [renaming, setRenaming] = useState<PasskeyRow | null>(null)
+  const passkeys = usePasskeys()
+  const list = passkeys.list ?? []
+  const [target, setTarget] = useState<Passkey | null>(null)
+  const [renaming, setRenaming] = useState<Passkey | null>(null)
   const [adding, setAdding] = useState(false)
-  const [all, setAll] = useState(false)
   const reverify = useReverification()
-  const { data, isPending, error } = useQuery({
-    queryKey: ['security', 'passkeys'],
-    enabled,
-    queryFn: async () => {
-      const result = await authClient.passkey.listUserPasskeys()
-      if (result.error) throw new Error(result.error.message ?? 'Failed to load passkeys')
-      return result.data as PasskeyRow[]
-    },
-  })
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['security', 'passkeys'] })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: passkeysQuery.queryKey })
 
   const add = useMutation({
     mutationFn: async (name: string) => {
@@ -74,34 +67,6 @@ export function usePasskeys(enabled: boolean) {
     onSettled: () => setTarget(null),
   })
 
-  const passkeys = data ?? []
-  const list = passkeys.length ? (
-    <ul className="flex flex-col pb-1.5">
-      {(all ? passkeys : passkeys.slice(0, SHOWN)).map((passkey) => (
-        <SubRow
-          key={passkey.id}
-          title={passkey.name || '패스키'}
-          hint={passkey.createdAt ? <span title={formatDateTime(passkey.createdAt)}>{formatDay(passkey.createdAt)} 등록</span> : null}
-          actions={
-            <RowMenu label={passkey.name || '패스키'} disabled={rename.isPending || remove.isPending}>
-              <DropdownMenuItem onSelect={() => setRenaming(passkey)}>이름 바꾸기</DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={() => setTarget(passkey)}>
-                삭제
-              </DropdownMenuItem>
-            </RowMenu>
-          }
-        />
-      ))}
-      {!all && passkeys.length > SHOWN ? (
-        <li className="pl-9">
-          <Button variant="ghost" size="sm" className="max-md:min-h-10" onClick={() => setAll(true)}>
-            {passkeys.length - SHOWN}개 더 보기
-          </Button>
-        </li>
-      ) : null}
-    </ul>
-  ) : null
-
   const dialogs = (
     <>
       {reverify.dialog}
@@ -131,7 +96,7 @@ export function usePasskeys(enabled: boolean) {
         open={target !== null}
         title="이 패스키를 삭제할까요?"
         description={
-          passkeys.length <= 1
+          list.length <= 1
             ? '마지막 패스키예요. 삭제하면 이 기기나 보안 키로는 더 이상 로그인할 수 없어요. 다른 로그인 방법이 있는지 먼저 확인하세요.'
             : '삭제하면 이 패스키로는 더 이상 로그인할 수 없고, 되돌릴 수 없어요.'
         }
@@ -144,14 +109,50 @@ export function usePasskeys(enabled: boolean) {
     </>
   )
 
-  return {
-    /** Null until the list is read, so nothing is suggested on a guess. */
-    count: !enabled || isPending || error ? null : passkeys.length,
-    failed: enabled && Boolean(error),
-    adding: add.isPending,
-    // Adding a passkey needs the same fresh password and second check as any factor.
-    add: () => void reverify.ask(() => setAdding(true)),
-    list,
-    dialogs,
-  }
+  return (
+    <MethodFrame
+      view="passkey"
+      title="패스키"
+      description="지문, 얼굴, 화면 잠금이나 보안 키로 비밀번호 없이 로그인해요."
+      actions={
+        passkeys.list ? (
+          // Adding a passkey needs the same fresh password and second check as any factor.
+          <Button className={ROW_BUTTON} disabled={add.isPending} onClick={() => void reverify.ask(() => setAdding(true))}>
+            패스키 추가
+          </Button>
+        ) : null
+      }
+    >
+      {passkeys.off ? (
+        <Rows>
+          <Row icon={BanIcon} title="지금 쓸 수 없어요" hint="회사에서 패스키를 쓰지 않아요." />
+        </Rows>
+      ) : passkeys.loading ? (
+        <Skeleton className="h-32 rounded-lg" />
+      ) : passkeys.failed ? (
+        <LoadError text="패스키를 불러오지 못했어요." query={{ isFetching: passkeys.fetching, refetch: passkeys.retry }} />
+      ) : (
+        <Registered title="등록한 패스키" empty={list.length ? null : '아직 없어요.'}>
+          <Rows>
+            {list.map((passkey) => (
+              <SubRow
+                key={passkey.id}
+                title={passkey.name || '패스키'}
+                hint={passkey.createdAt ? <span title={formatDateTime(passkey.createdAt)}>{formatDay(passkey.createdAt)} 등록</span> : null}
+                actions={
+                  <RowMenu label={passkey.name || '패스키'} disabled={rename.isPending || remove.isPending}>
+                    <DropdownMenuItem onSelect={() => setRenaming(passkey)}>이름 바꾸기</DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onSelect={() => setTarget(passkey)}>
+                      삭제
+                    </DropdownMenuItem>
+                  </RowMenu>
+                }
+              />
+            ))}
+          </Rows>
+        </Registered>
+      )}
+      {dialogs}
+    </MethodFrame>
+  )
 }

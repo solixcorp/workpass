@@ -58,7 +58,7 @@ export function ReportsPage() {
             <EmptyHeader>
               <EmptyTitle>{status === 'open' ? '처리할 신고가 없어요' : '처리한 신고가 없어요'}</EmptyTitle>
               <EmptyDescription>
-                {status === 'open' ? '사용자가 최근 활동에서 의심스러운 활동을 신고하면 여기에 나타나요.' : '처리 완료로 바꾼 신고가 여기에 남아요.'}
+                {status === 'open' ? '사용자가 최근 보안 활동에서 의심스러운 활동을 신고하면 여기에 나타나요.' : '처리 완료로 바꾼 신고가 여기에 남아요.'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>

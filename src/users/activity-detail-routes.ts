@@ -14,7 +14,7 @@ import { networksOfAddresses, type NetworkOwner } from "./network-owner";
 
 export const activityDetailRoutes = new Hono<{ Bindings: Env }>();
 
-type Entry = { at: string; ip: string | null; network: NetworkOwner | null; digest: string | null; login: boolean };
+type Entry = { at: string; ip: string | null; network: NetworkOwner | null; digest: string | null; method: string | null };
 
 async function signedIn(context: Context<{ Bindings: Env }>) {
   context.header("Cache-Control", "no-store");
@@ -24,9 +24,9 @@ async function signedIn(context: Context<{ Bindings: Env }>) {
 /** A sign-in of this person, or something they did themselves. Somebody else's address is not theirs to see. */
 async function findEntry(env: Env, userId: string, id: string): Promise<Entry | "others" | null> {
   const login = await env.DB.prepare(
-    "SELECT occurred_at AS at, ip, asn, as_organization AS organization, visitor_digest AS digest FROM login_history WHERE id = ? AND user_id = ?",
-  ).bind(id, userId).first<{ at: string; ip: string | null; asn: number | null; organization: string | null; digest: string | null }>();
-  if (login) return { at: login.at, ip: login.ip, network: login.asn ? { asn: login.asn, organization: login.organization } : null, digest: login.digest, login: true };
+    "SELECT occurred_at AS at, ip, asn, as_organization AS organization, visitor_digest AS digest, method FROM login_history WHERE id = ? AND user_id = ?",
+  ).bind(id, userId).first<{ at: string; ip: string | null; asn: number | null; organization: string | null; digest: string | null; method: string | null }>();
+  if (login) return { at: login.at, ip: login.ip, network: login.asn ? { asn: login.asn, organization: login.organization } : null, digest: login.digest, method: login.method };
 
   const event = await env.DB.prepare(
     "SELECT occurred_at AS at, actor_user_id AS actor, client_ip AS ip, event_context AS context FROM audit_events WHERE id = ? AND (actor_user_id = ? OR target_user_id = ?)",
@@ -40,7 +40,7 @@ async function findEntry(env: Env, userId: string, id: string): Promise<Entry | 
     `SELECT user_agent AS userAgent, visitor_digest AS digest FROM login_history
      WHERE user_id = ? AND ip = ? AND occurred_at <= ? AND visitor_digest IS NOT NULL ORDER BY occurred_at DESC LIMIT 10`,
   ).bind(userId, event.ip, event.at).all<{ userAgent: string | null; digest: string }>();
-  return { at: event.at, ip: event.ip, network: null, digest: before.results.find((row) => describeDevice(row.userAgent).label === device)?.digest ?? null, login: false };
+  return { at: event.at, ip: event.ip, network: null, digest: before.results.find((row) => describeDevice(row.userAgent).label === device)?.digest ?? null, method: null };
 }
 
 activityDetailRoutes.get("/api/me/security-state", async (context) => {
@@ -59,12 +59,13 @@ activityDetailRoutes.get("/api/me/activity/:id", async (context) => {
   if (!session) return context.json({ error: "로그인이 필요합니다." }, 401);
   const entry = await findEntry(context.env, session.user.id, context.req.param("id"));
   if (!entry) return context.json({ error: "활동을 찾을 수 없습니다." }, 404);
-  if (entry === "others") return context.json({ network: null, risk: null });
+  if (entry === "others") return context.json({ method: null, network: null, risk: null });
   const [networks, risk] = await Promise.all([
     entry.network?.organization ? null : networksOfAddresses(context.env, session.user.id, [entry.ip]),
     deviceTrustAt(context.env, session.user.id, entry.digest, entry.at),
   ]);
   return context.json({
+    method: entry.method,
     network: entry.network?.organization ? entry.network : (entry.ip && networks?.get(entry.ip)) || entry.network,
     risk: risk && { level: risk.level, score: risk.score, reasons: risk.reasons.map(({ label, severity }) => ({ label, severity })) },
   });

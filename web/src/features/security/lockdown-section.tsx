@@ -45,15 +45,12 @@ export function LockdownSection() {
   }
 
   return (
-    <section aria-labelledby="security-emergency" className="flex flex-col gap-3">
-      <h2 id="security-emergency" className="text-md font-semibold tracking-[-0.01em] text-ink">
-        계정이 도용된 것 같나요?
-      </h2>
+    <>
       <Rows>
         <Row
           icon={LockKeyholeIcon}
-          title="내 계정 잠그기"
-          hint="모든 기기에서 로그아웃되고, 관리자가 풀 때까지 로그인할 수 없어요."
+          title="바로 모든 기기에서 로그아웃돼요"
+          hint="관리자가 풀 때까지 나도 로그인할 수 없어요."
           actions={
             <Button variant="destructive-ghost" size="sm" className={ROW_BUTTON} onClick={() => setOpen(true)}>
               잠그기
@@ -91,6 +88,6 @@ export function LockdownSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </section>
+    </>
   )
 }

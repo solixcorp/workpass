@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
-import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -28,7 +27,6 @@ const FAILURE: Record<Exclude<ChangeOutcome, 'ok'>, string> = {
  * it can only tell that the proof worked, so the new password's rules are checked here.
  */
 export function ChangePasswordDialog({ open, onOpenChange, email }: { open: boolean; onOpenChange: (open: boolean) => void; email: string }) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [session, setSession] = useState<PasswordChangeSession | null>(null)
   const [current, setCurrent] = useState('')
@@ -88,7 +86,6 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
     setSession(null)
     onOpenChange(false)
     await queryClient.invalidateQueries({ queryKey: ['me'] })
-    void navigate({ to: '/me' })
   }
 
   return (

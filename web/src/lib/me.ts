@@ -80,6 +80,12 @@ export const myActivityQuery = queryOptions({
   queryFn: () => apiFetch<MyActivity>('/api/me/activity'),
 })
 
+/** The activity they said was theirs, and when the password was last changed. */
+export const securityStateQuery = queryOptions({
+  queryKey: ['me', 'security-state'],
+  queryFn: () => apiFetch<{ confirmedActivity: string[]; passwordChangedAt: string | null }>('/api/me/security-state'),
+})
+
 export type NotificationCategory = 'security' | 'apps' | 'requests'
 
 export type PagedNotification = Notification & { category: NotificationCategory }

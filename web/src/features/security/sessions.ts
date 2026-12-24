@@ -1,6 +1,6 @@
-import type { DeviceSession } from './lists'
+import type { DeviceSession, SignedOutDevice } from './lists'
 
-/** How the security page's list of signed-in places is ordered, grouped and worded. */
+/** How the devices of an account are ordered, grouped and worded. */
 
 export type SessionGroup = {
   /** Stays the same while the same browser and place are signed in, so picks survive a refetch. */
@@ -38,12 +38,16 @@ export function shortPlace(location: DeviceSession['location']): string {
   return [location.city ?? location.region, location.country && countryName(location.country)].filter(Boolean).join(', ')
 }
 
-export const riskOf = (session: DeviceSession) => (session.trust.level === 'risky' || session.trust.level === 'review' ? session.trust.level : null)
+/** "Goyang-si, Gyeonggi-do, 대한민국": all that is known of the place, a city named like its region once. */
+export function fullPlace(location: DeviceSession['location']): string {
+  if (!location) return ''
+  return [...new Set([location.city, location.region, location.country && countryName(location.country)])].filter(Boolean).join(', ')
+}
 
-export const RISK_TEXT = {
-  review: '확인이 필요한 로그인이었어요.',
-  risky: '위험 신호가 있었어요. 본인이 아니라면 로그아웃하세요.',
-} as const
+export const riskOf = ({ trust }: { trust: Pick<DeviceSession['trust'], 'level'> }) => (trust.level === 'risky' || trust.level === 'review' ? trust.level : null)
+
+/** What a sign-out leaves behind, and where that is ended. */
+export const APPS_STAY = '앱에 이미 연결해 둔 로그인은 남을 수 있어요. 의심스러우면 보안의 ‘연결된 앱’에서 연결을 해제하세요.'
 
 /**
  * This device first, on its own; then the other sign-ins by last activity. Sign-ins of the same browser
@@ -75,6 +79,120 @@ export function groupSessions(sessions: readonly DeviceSession[]): SessionGroup[
   }
   return [...groups.values()]
 }
+
+export type KindKey = 'mac' | 'windows' | 'ios' | 'android' | 'linux' | 'other'
+
+export const KIND_NAME: Record<KindKey, string> = { mac: 'Mac', windows: 'Windows', ios: 'iPhone·iPad', android: 'Android', linux: 'Linux', other: '알 수 없는 기기' }
+
+/** The kind of device by the operating system the server read (src/users/device.ts). */
+export function kindOf(os: string): KindKey {
+  if (os === 'Mac OS X') return 'mac'
+  if (os === 'iOS') return 'ios'
+  return os === 'Windows' || os === 'Android' || os === 'Linux' ? (os.toLowerCase() as KindKey) : 'other'
+}
+
+/** One device in the lists: a group of sign-ins, or one that is signed out (`group` is null). */
+export type Device = {
+  /** What its page is opened by: its newest sign-in. */
+  id: string
+  kind: KindKey
+  name: string
+  place: string
+  lastAt: string
+  firstSeenAt: string
+  current: boolean
+  trusted: boolean
+  risk: SessionGroup['risk']
+  apps: string[]
+  group: SessionGroup | null
+  /** The sign-in its address, network and risk are read from. */
+  newest: DeviceSession | SignedOutDevice
+}
+
+/** Every device, signed in first; both parts keep the order of their last activity. */
+export function devicesOf({ sessions, signedOut }: { sessions: readonly DeviceSession[]; signedOut: readonly SignedOutDevice[] }): Device[] {
+  return [
+    ...groupSessions(sessions).map((group): Device => {
+      const newest = group.sessions[0]!
+      return {
+        id: newest.id,
+        kind: kindOf(newest.os),
+        name: group.name,
+        place: group.place,
+        lastAt: group.lastActive,
+        firstSeenAt: group.sessions.reduce((first, session) => (Date.parse(session.firstSeenAt) < Date.parse(first) ? session.firstSeenAt : first), newest.firstSeenAt),
+        current: group.current,
+        trusted: group.trusted,
+        risk: group.risk,
+        apps: [...new Set(group.sessions.flatMap((session) => session.apps))].sort((a, b) => a.localeCompare(b, 'ko')),
+        group,
+        newest,
+      }
+    }),
+    ...signedOut.map(
+      (entry): Device => ({
+        id: entry.id,
+        kind: kindOf(entry.os),
+        name: deviceName(entry.label),
+        place: shortPlace(entry.location) || entry.ipAddress || '',
+        lastAt: entry.lastAt,
+        firstSeenAt: entry.firstSeenAt,
+        current: false,
+        trusted: false,
+        risk: riskOf(entry),
+        apps: [],
+        group: null,
+        newest: entry,
+      }),
+    ),
+  ]
+}
+
+/** The device a page was opened for, by any of its sign-ins. */
+export const findDevice = (devices: readonly Device[], id: string | null) =>
+  devices.find((device) => device.id === id || device.group?.sessions.some((session) => session.id === id)) ?? null
+
+export type DeviceKind = { key: KindKey; name: string; devices: Device[]; signIns: number; current: boolean; risky: number }
+
+/**
+ * The devices by kind: the kind in use first, then as they were last used. In a kind this device stands first
+ * and one with a risk after it, so "더 보기" never hides a warning.
+ */
+export function kindsOf(devices: readonly Device[]): DeviceKind[] {
+  const kinds = new Map<KindKey, Device[]>()
+  for (const device of devices) kinds.set(device.kind, [...(kinds.get(device.kind) ?? []), device])
+  const rank = (device: Device) => (device.current ? 0 : !device.group ? 3 : device.risk ? 1 : 2)
+  return [...kinds].map(([key, list]) => ({
+    key,
+    name: KIND_NAME[key],
+    devices: list.sort((a, b) => rank(a) - rank(b)),
+    signIns: list.reduce((sum, device) => sum + (device.group?.sessions.length ?? 0), 0),
+    current: list.some((device) => device.current),
+    risky: list.filter((device) => device.group && device.risk).length,
+  }))
+}
+
+/** The first few of a long list. Never all but one: "1개 더 보기" takes as much room as the one. */
+export const firstFew = <T>(items: readonly T[], few: number) => (items.length <= few + 1 ? items : items.slice(0, few))
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** How many days a signed-in device was not used, once that is more than 30. */
+export function unusedDays(device: Device, now = Date.now()): number | null {
+  const days = Math.floor((now - Date.parse(device.lastAt)) / DAY)
+  return device.group && !device.current && days > 30 ? days : null
+}
+
+/** What is wrong with a device, for its row; null for nearly all of them. A signed out one can do no harm. */
+export function deviceWarning(device: Device, now?: number): { tone: 'danger' | 'warn'; text: string } | null {
+  if (!device.group) return null
+  const days = unusedDays(device, now)
+  const parts = [device.risk === 'risky' ? '위험 신호가 있었어요' : device.risk ? '확인이 필요해요' : null, days ? `${days}일 동안 쓰지 않았어요` : null].filter(Boolean)
+  return parts.length ? { tone: device.risk === 'risky' ? 'danger' : 'warn', text: parts.join(' · ') } : null
+}
+
+/** "메일, 위키 +3" */
+export const appsText = (apps: readonly string[]) => apps.slice(0, 2).join(', ') + (apps.length > 2 ? ` +${apps.length - 2}` : '')
 
 /** Why there is no 신뢰하기 here; null when there is one. */
 export function trustBlockedReason(group: SessionGroup): string | null {

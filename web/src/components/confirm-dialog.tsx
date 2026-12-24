@@ -24,6 +24,7 @@ export function ConfirmDialog({
   description,
   details,
   confirmLabel,
+  harmless = false,
   pending,
   onConfirm,
   onCancel,
@@ -33,6 +34,8 @@ export function ConfirmDialog({
   description: ReactNode
   details?: ConfirmDetail[]
   confirmLabel: string
+  /** It takes nothing away, so its button is not red. */
+  harmless?: boolean
   pending: boolean
   onConfirm: () => void
   onCancel: () => void
@@ -49,7 +52,7 @@ export function ConfirmDialog({
             {details.map((detail) => (
               <div key={detail.label} className="contents">
                 <dt className="text-ink-3">{detail.label}</dt>
-                <dd className="break-words">{detail.value}</dd>
+                <dd className="min-w-0 break-words">{detail.value}</dd>
               </div>
             ))}
           </dl>
@@ -57,7 +60,7 @@ export function ConfirmDialog({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>취소</AlertDialogCancel>
           <AlertDialogAction
-            variant="destructive"
+            variant={harmless ? 'default' : 'destructive'}
             disabled={pending}
             onClick={(event) => {
               event.preventDefault()
@@ -102,7 +105,7 @@ export function ConfirmAction({
             {details.map((detail) => (
               <div key={detail.label} className="contents">
                 <dt className="text-ink-3">{detail.label}</dt>
-                <dd className="break-words">{detail.value}</dd>
+                <dd className="min-w-0 break-words">{detail.value}</dd>
               </div>
             ))}
           </dl>

@@ -45,7 +45,7 @@ describe("one entry of a person's own activity", () => {
 
   test("a sign-in keeps its network, and tells how the device was judged", async () => {
     const id = await loginId();
-    expect(await (await call(`/api/me/activity/${id}`)).json()).toEqual({ network: { asn: 4766, organization: "Korea Telecom" }, risk: null });
+    expect(await (await call(`/api/me/activity/${id}`)).json()).toEqual({ method: "password", network: { asn: 4766, organization: "Korea Telecom" }, risk: null });
 
     await db.prepare("UPDATE login_history SET visitor_digest = 'dev' WHERE id = ?").bind(id).run();
     await db.prepare("INSERT INTO auth_device_observations (id, user_id, visitor_digest, occurred_at, risk_action, risk_reasons, signals) VALUES ('o', ?, 'dev', ?, 'step_up', ?, ?)")
@@ -59,14 +59,14 @@ describe("one entry of a person's own activity", () => {
 
   test("an older sign-in finds the network of its address in the audit log", async () => {
     await db.prepare("INSERT INTO login_history (id, user_id, occurred_at, ip, user_agent) VALUES ('older', ?, ?, '198.51.100.9', ?)").bind(me, "2026-01-01T00:00:00.000Z", UA).run();
-    expect(await (await call("/api/me/activity/older")).json()).toEqual({ network: null, risk: null });
+    expect(await (await call("/api/me/activity/older")).json()).toEqual({ method: null, network: null, risk: null });
     await event("there", me, null, { geo: { asn: "9318", asOrganization: "SK Broadband" } }, "198.51.100.9");
     expect(await (await call("/api/me/activity/older")).json()).toMatchObject({ network: { asn: 9318, organization: "SK Broadband" } });
   });
 
   test("what an administrator did says nothing of where they were, and is not mine to confirm", async () => {
     await event("theirs", "someone-else", me, { geo: { asn: "1", asOrganization: "Secret" } });
-    expect(await (await call("/api/me/activity/theirs")).json()).toEqual({ network: null, risk: null });
+    expect(await (await call("/api/me/activity/theirs")).json()).toEqual({ method: null, network: null, risk: null });
     expect((await call("/api/me/activity/theirs/confirm", { method: "POST" })).status).toBe(404);
     await event("unrelated", "someone-else", "another", {});
     expect((await call("/api/me/activity/unrelated")).status).toBe(404);
@@ -94,5 +94,16 @@ describe("one entry of a person's own activity", () => {
     expect(sessions[0]!.loginId).toBe(await loginId());
     expect(signedOut).toHaveLength(1);
     expect(signedOut[0]).toMatchObject({ os: "iOS", network: { asn: 3786, organization: "LG U+" }, location: { city: "Busan" } });
+  });
+
+  test("ending a sign-in that opened apps succeeds, though rows of other tables go with it", async () => {
+    await call("/api/auth/sign-in/username", { method: "POST", signedOut: true, body: { username: "activityadmin", password: PASSWORD } });
+    const { sessions } = await (await call("/api/security/sessions/overview")).json() as { sessions: Array<{ id: string; current: boolean }> };
+    const other = sessions.find((session) => !session.current)!;
+    await db.prepare('INSERT INTO "oauthClient" (id, clientId, redirectUris) VALUES (\'c\', \'client\', \'[]\')').run();
+    await db.prepare('INSERT INTO "oauthRefreshToken" (id, token, clientId, sessionId, userId, expiresAt, createdAt, scopes) VALUES (\'r\', \'t\', \'client\', ?, ?, ?, ?, \'[]\')')
+      .bind(other.id, me, new Date(Date.now() + 60_000).toISOString(), new Date().toISOString()).run();
+    expect((await call(`/api/security/sessions/${other.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await call(`/api/security/sessions/${other.id}`, { method: "DELETE" })).status).toBe(404);
   });
 });

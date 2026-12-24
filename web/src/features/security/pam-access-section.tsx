@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DownloadIcon, ServerIcon } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { CopyField } from '@/features/admin/integration/parts'
@@ -25,18 +26,17 @@ type Credential =
   | { protocol: 'ssh'; content: string; expiresAt: number; privateKeyPem?: string; serial: number }
   | { protocol: 'rdp'; content: string; expiresAt: number }
 
-/** Servers this person may open for a short time. Someone without any sees nothing of it. */
+export const pamTargetsQuery = queryOptions({ queryKey: ['pam', 'targets'], queryFn: () => apiFetch<{ targets: PamTarget[] }>('/api/pam/targets') })
+
+/** Servers this person may open for a short time. */
 export function PamAccessSection() {
-  const { data, error } = useQuery({ queryKey: ['pam', 'targets'], queryFn: () => apiFetch<{ targets: PamTarget[] }>('/api/pam/targets') })
+  const { data, error } = useQuery(pamTargetsQuery)
   const [selected, setSelected] = useState<PamTarget | null>(null)
-  if (!error && !data?.targets.length) return null
+  if (!error && !data) return <Skeleton className="h-16 rounded-lg" />
+  if (!error && !data?.targets.length) return <p className="text-[13px] text-ink-2">접속할 수 있는 서버가 없어요.</p>
 
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">서버 접속 (SSH, RDP)</h2>
-        <p className="text-[13px] text-ink-2">필요할 때마다 잠깐만 쓸 수 있는 접속 권한을 받아요.</p>
-      </div>
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>접속할 수 있는 서버를 불러오지 못했어요.</AlertDescription>
