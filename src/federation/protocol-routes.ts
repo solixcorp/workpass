@@ -135,7 +135,13 @@ async function verifyToken(token: unknown, p: ProviderRow, nonce: string, jwks: 
 federationProtocolRoutes.use('/api/federation/*', async (c, next) => { c.header('Cache-Control','no-store'); await next(); });
 federationProtocolRoutes.use('/auth/federation/*', async (c, next) => { c.header('Cache-Control','no-store'); await next(); });
 federationProtocolRoutes.get('/api/federation/providers', async c => c.json({ providers: (await listProviders(c.env)).filter(p => p.enabled).map(publicProvider) }));
+/** One per address typed at a sign-in, and an office signs in from one address: wide enough for that, no wider. */
+export async function lookupRefused(c: Context<{ Bindings: Env }>): Promise<Response | null> {
+  const budget = await consumeBudget(c.env, `federation:lookup:${requestClientIp(c.req.raw)}`, 240, 60_000);
+  return budget?.allowed ? null : c.json({ error: 'Too many requests' }, 429, { 'Retry-After': String(budget?.retryAfter ?? 60) });
+}
 federationProtocolRoutes.get('/api/federation/lookup', async c => {
+  const refused = await lookupRefused(c); if (refused) return refused;
   const email = c.req.query('email')?.trim().toLowerCase() ?? '';
   const domain = /^[^@\s]+@([^@\s]+)$/.exec(email)?.[1];
   const p = domain && (await listProviders(c.env)).find(p => p.enabled && (JSON.parse(p.email_domains) as string[]).includes(domain));

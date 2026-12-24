@@ -9,7 +9,7 @@ import { parseSamlXml } from '../saml/sp-metadata-parser';
 import { requireAdministrator } from '../security/authorization';
 import { hasPrivilegedMfaRole } from '../security/pre-auth-network-gate';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
-import { finishFederatedLogin, refusedByNetwork } from './protocol-routes';
+import { finishFederatedLogin, lookupRefused, refusedByNetwork } from './protocol-routes';
 
 const PROTOCOL = 'urn:oasis:names:tc:SAML:2.0:protocol';
 const ASSERTION = 'urn:oasis:names:tc:SAML:2.0:assertion';
@@ -289,6 +289,8 @@ inboundSamlProtocolRoutes.use(`${PATH}/*`, noStore);
 inboundSamlProtocolRoutes.get('/api/federation/saml/providers', async c =>
   c.json({ providers: (await listProviders(c.env, true)).map(publicProvider) }));
 inboundSamlProtocolRoutes.get('/api/federation/saml/lookup', async c => {
+  const refused = await lookupRefused(c);
+  if (refused) return refused;
   const domain = emailPattern.exec(c.req.query('email')?.trim().toLowerCase() ?? '')?.[1];
   const row = domain && (await listProviders(c.env, true)).find(provider => emailDomains(provider).includes(domain));
   return c.json({ provider: row ? publicProvider(row) : null });

@@ -662,6 +662,10 @@ idxRoutes.post("/idp/idx/introspect", enforceEntryNetwork, async (context) => {
 });
 
 idxRoutes.post("/idp/idx/cancel", async (context) => {
+  if (!(await withinRateLimit(context))) {
+    const failure = errorBody(OUTCOME_MESSAGES.rate_limited, 429);
+    return context.json(failure.body, failure.status);
+  }
   const { handle, expiresAt } = await sealState(context.env, {});
   return context.json(await identifyResponse(context.env, handle, expiresAt));
 });
