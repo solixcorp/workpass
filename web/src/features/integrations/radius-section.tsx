@@ -70,6 +70,7 @@ export function RadiusSection() {
                     name={client.name}
                     enabled={client.enabled}
                     pending={actions.pending}
+                    offWarning={'이 장비를 거치는 VPN·Wi-Fi 접속이 거절돼요.'}
                     onToggle={(enabled) => actions.toggle(client, enabled)}
                     onEdit={() => setEditing(client)}
                     onDelete={() => actions.askDelete(client)}

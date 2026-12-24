@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon, RefreshCwIcon } from 'lucide-react'
+import { RefreshCwIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -10,13 +10,13 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { ActionsHead, AddButton, NameCell, RowControls } from './connection-parts'
 import { prepareJob, serverText, SLUG_HINT, slugProblem, suggestSlug } from './forms'
-import { ConnectDialog, DeleteButton, FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
+import { ConnectDialog, FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
 
 type Agent = { id: string; slug: string; name: string; application_slug: string | null; enabled: number; last_poll_at: string | null }
 type JobAction = 'create_user' | 'update_user' | 'deactivate_user' | 'sync_group'
@@ -66,7 +66,7 @@ export function OppAgentsTab() {
 
   const toggle = useMutation({
     mutationFn: (agent: Agent) => apiFetch(`${agentPath(agent.slug)}/${agent.enabled ? 'disable' : 'enable'}`, { method: 'POST' }),
-    onSuccess: (_result, agent) => toast.success(agent.enabled ? `${agent.name}을(를) 껐어요. 작업을 가져갈 수 없어요.` : `${agent.name}을(를) 켰어요.`),
+    onSuccess: (_result, agent) => toast.success(agent.enabled ? '에이전트를 껐어요. 작업을 가져갈 수 없어요.' : '에이전트를 켰어요.'),
     onError: (error) => toast.error(serverText(error, '상태를 바꾸지 못했어요.')),
     onSettled: refresh,
   })
@@ -83,18 +83,14 @@ export function OppAgentsTab() {
     onSettled: refresh,
   })
   const busy = toggle.isPending || remove.isPending
+  const add = <AddButton onClick={() => setCreating(true)}>에이전트 추가</AddButton>
 
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
-        title="사내 서버 에이전트 (온프레미스 프로비저닝)"
+        title="사내 서버 에이전트 (OPP)"
         description="사내망에 설치한 에이전트가 WorkPass에서 작업을 가져가, 밖에서 닿지 않는 시스템의 계정을 만들고 고쳐요."
-        action={
-          <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
-            <PlusIcon data-icon="inline-start" />
-            에이전트 추가
-          </Button>
-        }
+        action={agents.length ? add : null}
       />
       <ListState
         query={query}
@@ -102,6 +98,7 @@ export function OppAgentsTab() {
         empty={agents.length === 0}
         emptyTitle="에이전트가 없어요"
         emptyDescription="에이전트를 추가하면 사내 서버에 넣을 토큰을 드려요."
+        emptyAction={add}
       >
         <Table>
           <TableHeader>
@@ -109,29 +106,23 @@ export function OppAgentsTab() {
               <TableHead>이름</TableHead>
               <TableHead>앱</TableHead>
               <TableHead>마지막 연결</TableHead>
-              <TableHead className="bg-background sm:sticky sm:right-0">사용</TableHead>
+              <ActionsHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {agents.map((agent) => (
               <TableRow key={agent.id}>
-                <TableCell>
-                  <div className="flex flex-col">
-                    <span className="font-medium text-ink">{agent.name}</span>
-                    <span className="font-mono text-xs text-ink-3">{agent.slug}</span>
-                  </div>
-                </TableCell>
+                <NameCell name={agent.name} enabled={Boolean(agent.enabled)} detail={agent.slug} />
                 <TableCell className="text-ink-2">{agent.application_slug ? appName(agent.application_slug) : '—'}</TableCell>
                 <TableCell className="text-ink-2 tabular-nums">{agent.last_poll_at ? formatDateTime(agent.last_poll_at) : '아직 연결 안 됨'}</TableCell>
-                <TableCell className="bg-background sm:sticky sm:right-0">
-                  <div className="flex items-center gap-1.5">
-                    <Switch aria-label={`${agent.name} 사용`} checked={Boolean(agent.enabled)} disabled={busy} onCheckedChange={() => toggle.mutate(agent)} />
-                    <Button variant="outline" size="sm" className="ml-1" onClick={() => setJobsOf(agent)}>
-                      작업
-                    </Button>
-                    <DeleteButton label={`${agent.name} 삭제`} blocked={agent.enabled ? TURN_OFF_FIRST : null} disabled={busy} onClick={() => setDeleting(agent)} />
-                  </div>
-                </TableCell>
+                <RowControls
+                  name={agent.name}
+                  enabled={Boolean(agent.enabled)}
+                  pending={busy}
+                  onToggle={() => toggle.mutate(agent)}
+                  direct={{ label: '작업', onSelect: () => setJobsOf(agent) }}
+                  onDelete={() => setDeleting(agent)}
+                />
               </TableRow>
             ))}
           </TableBody>

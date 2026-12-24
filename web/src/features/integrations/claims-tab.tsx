@@ -83,15 +83,17 @@ export function ClaimsTab() {
         />
         {off.length ? (
           <Alert>
-            <AlertDescription>서버 설정에서 {off.join(', ')} 보내기가 꺼져 있어요. 여기서 허용해도 서버에서 켤 때까지는 나가지 않아요.</AlertDescription>
+            <AlertDescription>서버에서 {off.join(', ')} 보내기를 꺼 두었어요. 여기서 허용해도 서버에서 켤 때까지는 나가지 않아요.</AlertDescription>
           </Alert>
         ) : null}
+        {/* While every app uses the defaults, the table below is the whole answer. */}
+        {query.data && policies.length === 0 && unpoliced.length ? null : (
         <ListState
           query={query}
           failed="앱별 설정을 불러오지 못했어요."
           empty={policies.length === 0}
           emptyTitle="따로 정한 앱이 없어요"
-          emptyDescription={unpoliced.length ? '아래 목록에서 앱을 골라 보낼 정보를 정하세요.' : 'OIDC나 SAML 앱을 만들면 여기서 보낼 정보를 정할 수 있어요.'}
+          emptyDescription="OIDC나 SAML 앱을 만들면 여기서 보낼 정보를 정할 수 있어요."
         >
           <Table>
             <TableHeader>
@@ -134,6 +136,7 @@ export function ClaimsTab() {
             </TableBody>
           </Table>
         </ListState>
+        )}
       </section>
 
       {unpoliced.length ? (

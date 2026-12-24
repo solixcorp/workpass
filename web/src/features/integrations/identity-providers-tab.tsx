@@ -65,6 +65,7 @@ export function IdentityProvidersTab() {
                     name={provider.name}
                     enabled={provider.enabled}
                     pending={actions.pending}
+                    offWarning={'로그인 화면에서 이 계정으로 로그인하는 버튼이 사라져요. 이 방법으로만 로그인하던 사람은 들어올 수 없게 돼요.'}
                     onToggle={(enabled) => actions.toggle(provider, enabled)}
                     onEdit={() => setEditing(provider)}
                     onDelete={() => actions.askDelete(provider)}

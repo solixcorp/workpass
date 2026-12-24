@@ -9,10 +9,11 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/co
 import { Skeleton } from '@/components/ui/skeleton'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { serverFeatures, splitSections, type ServerFeature } from './overview'
 import { countItems, SUMMARY_PATHS, type Section, type SectionGroup, type SectionValue, type Tally } from './sections'
 import type { Status } from './types'
 
-/** Where to look first: what needs attention, what is on, what is not set up yet, and a way into each. */
+/** What needs attention, what is in use, what else there is to connect, and what the server itself switches. */
 export function OverviewSection({ groups }: { groups: readonly SectionGroup[] }) {
   const status = useQuery({ queryKey: ['admin', 'integrations', 'status'], queryFn: () => apiFetch<Status>('/api/admin/integrations/status') })
   const sections = groups.flatMap((group) => group.sections)
@@ -54,29 +55,17 @@ export function OverviewSection({ groups }: { groups: readonly SectionGroup[] })
   const s = status.data
   const unknown = s.scimOutbound.operationCounts.outcome_unknown
   const siem = tallyOf('siem-streams')?.data
-  const attention: Array<{ text: string; tab?: SectionValue }> = [
+  const attention: Array<{ text: string; tab: SectionValue }> = [
     ...(unknown ? [{ text: `외부 앱에 반영됐는지 알 수 없는 계정 변경이 ${unknown}건 있어요.`, tab: 'provisioning' as const }] : []),
     ...(siem?.failing ? [{ text: `감사 로그를 보내지 못하는 곳이 ${siem.failing}개 있어요.`, tab: 'siem-streams' as const }] : []),
   ]
 
-  const own = sections.filter((section) => !SERVER_SECTIONS.includes(section.value))
-  const used = own.filter((section) => tallyOf(section.value)?.data?.on)
-  const others = own.filter((section) => !used.includes(section))
-  const row = (section: Section) => {
-    const query = tallyOf(section.value)
-    return (
-      <Row key={section.value} title={section.label} protocol={section.protocol} description={section.description} tab={section.value}>
-        {!query ? (
-          // The server writes an audit entry each time the server list is read, so it is not read just to count.
-          <span className="text-xs text-ink-3">열어서 확인</span>
-        ) : query.data ? (
-          <TallyState tally={query.data} />
-        ) : (
-          <span className="text-xs text-danger-text">불러오지 못함</span>
-        )}
-      </Row>
-    )
-  }
+  const { used, others } = splitSections(sections, tallyOf)
+  const rest = groups.flatMap((group) => {
+    const entries = group.sections.filter((section) => others.includes(section))
+    return entries.length ? [{ label: group.label, sections: entries }] : []
+  })
+  const server = serverFeatures(s, formatDateTime)
 
   return (
     <div className="flex flex-col gap-8">
@@ -85,7 +74,7 @@ export function OverviewSection({ groups }: { groups: readonly SectionGroup[] })
           {attention.map((entry) => (
             <Alert key={entry.text} variant="warning">
               <AlertDescription>{entry.text}</AlertDescription>
-              {entry.tab && canOpen(entry.tab) ? (
+              {canOpen(entry.tab) ? (
                 <AlertAction>
                   <Button asChild variant="outline" size="sm">
                     <Link to="/admin/integrations" search={{ tab: entry.tab }}>
@@ -99,64 +88,76 @@ export function OverviewSection({ groups }: { groups: readonly SectionGroup[] })
         </div>
       ) : null}
 
-      {used.length ? <OverviewGroup title="쓰고 있는 기능">{used.map(row)}</OverviewGroup> : null}
-      {others.length ? <OverviewGroup title={used.length ? '그 밖의 기능' : '쓸 수 있는 기능'}>{others.map(row)}</OverviewGroup> : null}
+      {used.length ? (
+        <OverviewGroup title="쓰고 있는 기능">
+          {used.map((section) => {
+            const tally = tallyOf(section.value)?.data
+            return (
+              <Row key={section.value} title={section.label} protocol={section.protocol} description={section.description} tab={section.value}>
+                {tally ? <TallyState tally={tally} /> : <span className="text-xs text-danger-text">불러오지 못함</span>}
+              </Row>
+            )
+          })}
+        </OverviewGroup>
+      ) : null}
 
-      <OverviewGroup title="서버 설정으로 켜는 기능" description="배포할 때 환경변수로 켜고 꺼요. ‘설정 부족’은 필요한 값이 빠졌다는 뜻이에요.">
-        <Row
-          title="계정 보내기"
-          protocol="SCIM"
-          tab={canOpen('provisioning') ? 'provisioning' : undefined}
-          description={[
-            s.scimOutbound.baseUrlHost,
-            s.scimApplicationTargets.configured ? `앱 ${s.scimApplicationTargets.configured}개 연결, ${s.scimApplicationTargets.enabled}개 켜짐` : null,
-            `성공 ${s.scimOutbound.operationCounts.succeeded}, 실패 ${s.scimOutbound.operationCounts.failed}, 대기 ${s.scimOutbound.operationCounts.pending + s.scimOutbound.operationCounts.in_progress}`,
-            lastActivity(s.scimOutbound.lastActivityAt),
-          ]}
-        >
-          <SwitchState {...s.scimOutbound} />
-        </Row>
-        <Row title="계정 받기" protocol="SCIM" description={['외부 인사 시스템이 이곳의 사용자를 만들고 고쳐요.', lastActivity(s.scimInbound.lastActivityAt)]}>
-          <SwitchState {...s.scimInbound} />
-        </Row>
-        <Row
-          title="보안 이벤트 보내기"
-          protocol="SSF"
-          tab={canOpen('signals') ? 'signals' : undefined}
-          description={[`받는 시스템 ${s.ssfSender.streamCount}개`, lastActivity(s.ssfSender.lastActivityAt)]}
-        >
-          <SwitchState {...s.ssfSender} />
-        </Row>
-        <Row
-          title="보안 이벤트 받기"
-          protocol="SSF"
-          tab={canOpen('signals') ? 'signals' : undefined}
-          description={[`보내는 시스템 ${s.ssfReceiver.streamCount}개`, lastActivity(s.ssfReceiver.lastActivityAt)]}
-        >
-          <SwitchState {...s.ssfReceiver} />
-        </Row>
-        <Row
-          title="앱에 보내는 정보"
-          protocol="클레임"
-          tab={canOpen('claims') ? 'claims' : undefined}
-          description={[
-            `소속 조직 ${onOff(s.claims.accountClaimsEnabled)}`,
-            `속성 ${onOff(s.claims.attributeClaimsEnabled)}`,
-            `SCIM으로 속성 전달 ${onOff(s.claims.scimAttributeReleaseEnabled)}`,
-          ]}
-        >
-          <SwitchState enabled={s.claims.accountClaimsEnabled || s.claims.attributeClaimsEnabled} configured />
-        </Row>
+      {rest.length ? <Catalogue title={used.length ? '다른 기능' : '연결할 수 있는 기능'} groups={rest} /> : null}
+
+      <OverviewGroup
+        title="서버에서 켜는 기능"
+        description={`서버 관리자가 켜고 꺼요.${server.some((feature) => feature.state === 'incomplete') ? ' ‘설정 부족’은 필요한 값이 빠졌다는 뜻이에요.' : ''}`}
+      >
+        {server.map((feature) => (
+          <Row
+            key={feature.title}
+            title={feature.title}
+            protocol={feature.protocol}
+            description={feature.details.join(' · ')}
+            tab={feature.tab && canOpen(feature.tab) ? feature.tab : undefined}
+          >
+            <SwitchState state={feature.state} />
+          </Row>
+        ))}
       </OverviewGroup>
     </div>
   )
 }
 
-/** Their state comes from the server's settings, so they are listed with those. */
-const SERVER_SECTIONS: readonly SectionValue[] = ['provisioning', 'signals', 'claims']
+/** What is not set up yet: a name, a line, and the way in. */
+function Catalogue({ title, groups }: { title: string; groups: SectionGroup[] }) {
+  return (
+    <section className="@container flex flex-col gap-3">
+      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+      {groups.map((group) => (
+        <div key={group.label} className="flex flex-col gap-1">
+          <h3 className="text-xs font-medium text-ink-3">{group.label}</h3>
+          <ul className="-mx-2.5 grid gap-x-4 @min-[36rem]:grid-cols-2">
+            {group.sections.map((section) => (
+              <li key={section.value}>
+                <CatalogueLink section={section} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
+  )
+}
 
-const onOff = (on: boolean) => (on ? '켜짐' : '꺼짐')
-const lastActivity = (value: string | null) => (value ? `마지막 활동 ${formatDateTime(value)}` : null)
+function CatalogueLink({ section }: { section: Section }) {
+  return (
+    <Link
+      to="/admin/integrations"
+      search={{ tab: section.value }}
+      className="flex h-full min-h-10 flex-col rounded-md px-2.5 py-1.5 outline-none transition-colors duration-(--dur-fast) ease-noon hover:bg-surface-2 focus-visible:shadow-(--focus-ring)"
+    >
+      <span className="text-sm font-medium text-ink">
+        {section.label} <span className="text-xs font-normal text-ink-3">{section.protocol}</span>
+      </span>
+      <span className="text-[13px] text-pretty text-ink-2">{section.description}</span>
+    </Link>
+  )
+}
 
 function OverviewGroup({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
@@ -170,22 +171,10 @@ function OverviewGroup({ title, description, children }: { title: string; descri
   )
 }
 
-const ROW = 'flex-nowrap rounded-none border-x-0 border-t-0 border-b-border last:border-b-0'
+const ROW = 'min-h-11 flex-nowrap rounded-none border-x-0 border-t-0 border-b-border last:border-b-0'
 
 /** One feature: what it is, its state, and, for those who may open it, the way in. */
-function Row({
-  title,
-  protocol,
-  description,
-  tab,
-  children,
-}: {
-  title: string
-  protocol: string
-  description: string | Array<string | null>
-  tab?: SectionValue
-  children: ReactNode
-}) {
+function Row({ title, protocol, description, tab, children }: { title: string; protocol: string; description: string; tab?: SectionValue; children: ReactNode }) {
   const content = (
     <>
       <ItemContent className="min-w-0">
@@ -193,11 +182,12 @@ function Row({
           {title}
           <span className="text-xs font-normal text-ink-3">{protocol}</span>
         </ItemTitle>
-        <ItemDescription className="tabular-nums">{Array.isArray(description) ? description.filter(Boolean).join(' · ') : description}</ItemDescription>
+        {description ? <ItemDescription className="tabular-nums">{description}</ItemDescription> : null}
       </ItemContent>
       <ItemActions className="shrink-0">
         {children}
-        {tab ? <ChevronRightIcon aria-hidden="true" className="size-4 text-ink-3" /> : null}
+        {/* The same width with and without a way in, so the states line up. */}
+        <span className="flex size-4 items-center justify-center">{tab ? <ChevronRightIcon aria-hidden="true" className="size-4 text-ink-3" /> : null}</span>
       </ItemActions>
     </>
   )
@@ -213,11 +203,10 @@ function Row({
 
 function TallyState({ tally }: { tally: Tally }) {
   if (tally.on) return <Badge variant="success">{tally.on}개 사용 중</Badge>
-  if (tally.total) return <Badge variant="outline">{tally.total}개 꺼짐</Badge>
-  return <span className="text-xs text-ink-3">설정 안 함</span>
+  return <Badge variant="outline">{tally.total}개 꺼짐</Badge>
 }
 
-function SwitchState({ enabled, configured }: { enabled: boolean; configured: boolean }) {
-  if (!enabled) return <span className="text-xs text-ink-3">꺼짐</span>
-  return configured ? <Badge variant="success">켜짐</Badge> : <Badge variant="warning">설정 부족</Badge>
+function SwitchState({ state }: { state: ServerFeature['state'] }) {
+  if (state === 'off') return <span className="text-xs text-ink-3">꺼짐</span>
+  return state === 'on' ? <Badge variant="success">켜짐</Badge> : <Badge variant="warning">설정 부족</Badge>
 }

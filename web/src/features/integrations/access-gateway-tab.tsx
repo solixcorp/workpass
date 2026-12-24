@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon } from 'lucide-react'
+import { LinkIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -26,7 +26,8 @@ import {
   type GatewayApp,
   type GatewayDraft,
 } from './forms'
-import { ConnectDialog, DeleteButton, FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
+import { ConnectDialog, FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
+import { ActionsHead, AddButton, RowControls } from './connection-parts'
 
 const path = '/api/admin/access-gateway-apps'
 const queryKey = ['admin', 'integrations', 'access-gateway'] as const
@@ -60,7 +61,7 @@ export function AccessGatewayTab() {
 
   const toggle = useMutation({
     mutationFn: (app: GatewayApp) => apiFetch(`${appPath(app.slug)}/${app.enabled ? 'disable' : 'enable'}`, { method: 'POST' }),
-    onSuccess: (_result, app) => toast.success(app.enabled ? `${app.name}을(를) 껐어요. 이 주소로는 열 수 없어요.` : `${app.name}을(를) 켰어요.`),
+    onSuccess: (_result, app) => toast.success(app.enabled ? '앱을 껐어요. 이 주소로는 열 수 없어요.' : '앱을 켰어요.'),
     onError: (error) => toast.error(serverText(error, '상태를 바꾸지 못했어요.')),
     onSettled: refresh,
   })
@@ -77,6 +78,7 @@ export function AccessGatewayTab() {
     onSettled: refresh,
   })
   const busy = toggle.isPending || remove.isPending
+  const add = <AddButton onClick={() => setEditing('new')}>앱 추가</AddButton>
 
   const groupNames = (app: GatewayApp) => {
     if (app.allowed_group_ids.length === 0) return '모든 사용자'
@@ -87,13 +89,9 @@ export function AccessGatewayTab() {
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
-        title="기존 웹 앱 보호 (리버스 프록시)"
+        title="기존 웹 앱 보호 (프록시)"
         description="로그인 기능이 없는 웹 앱을 WorkPass 뒤에 두고, 로그인한 사용자만 열게 해요. 누가 들어왔는지는 요청 헤더로 앱에 알려 줘요."
-        action={
-          <Button variant="outline" size="sm" onClick={() => setEditing('new')}>
-            <PlusIcon data-icon="inline-start" />앱 추가
-          </Button>
-        }
+        action={apps.length ? add : null}
       />
       <ListState
         query={query}
@@ -101,13 +99,14 @@ export function AccessGatewayTab() {
         empty={apps.length === 0}
         emptyTitle="보호하는 앱이 없어요"
         emptyDescription="사내 위키나 관리 도구처럼 직접 고칠 수 없는 웹 앱을 추가할 수 있어요."
+        emptyAction={add}
       >
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>앱</TableHead>
               <TableHead>열 수 있는 사람</TableHead>
-              <TableHead className="bg-background sm:sticky sm:right-0">사용</TableHead>
+              <ActionsHead />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -125,18 +124,16 @@ export function AccessGatewayTab() {
                     {app.require_mfa ? <Badge variant="secondary">2차 인증 필수</Badge> : null}
                   </div>
                 </TableCell>
-                <TableCell className="bg-background sm:sticky sm:right-0">
-                  <div className="flex items-center gap-1.5">
-                    <Switch aria-label={`${app.name} 사용`} checked={app.enabled} disabled={busy} onCheckedChange={() => toggle.mutate(app)} />
-                    <Button variant="outline" size="sm" className="ml-1" onClick={() => setConnecting(app)}>
-                      연결 주소
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => setEditing(app)}>
-                      편집
-                    </Button>
-                    <DeleteButton label={`${app.name} 삭제`} blocked={app.enabled ? TURN_OFF_FIRST : null} disabled={busy} onClick={() => setDeleting(app)} />
-                  </div>
-                </TableCell>
+                <RowControls
+                  name={app.name}
+                  enabled={app.enabled}
+                  pending={busy}
+                  offWarning={'이 앱을 WorkPass를 거쳐 열 수 없게 돼요.'}
+                  onToggle={() => toggle.mutate(app)}
+                  onEdit={() => setEditing(app)}
+                  menu={[{ label: '연결 주소', icon: <LinkIcon />, onSelect: () => setConnecting(app) }]}
+                  onDelete={() => setDeleting(app)}
+                />
               </TableRow>
             ))}
           </TableBody>
@@ -178,7 +175,7 @@ export function AccessGatewayTab() {
       ) : null}
       <ConfirmDialog
         open={deleting !== null}
-        title={`${deleting?.name ?? ''}을(를) 삭제할까요?`}
+        title={`${deleting?.name ?? ''} 앱을 삭제할까요?`}
         description="연결 주소와 서명 키가 지워져요. 앱 서버 자체는 그대로 남아요."
         confirmLabel="삭제"
         pending={remove.isPending}

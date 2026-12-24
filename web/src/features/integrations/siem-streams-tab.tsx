@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { PlusIcon } from 'lucide-react'
+import { PlayIcon, SendIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -9,7 +9,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
@@ -25,7 +24,8 @@ import {
   type SiemProvider,
   type SiemStream,
 } from './forms'
-import { DeleteButton, FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
+import { ActionsHead, AddButton, RowControls } from './connection-parts'
+import { FormFailure, ListState, SectionHeading, TURN_OFF_FIRST } from './hub-parts'
 
 const path = '/api/admin/siem-streams'
 const key = ['admin', 'integrations', 'siem-streams'] as const
@@ -81,18 +81,14 @@ export function SiemStreamsTab() {
     onSettled: refresh,
   })
   const busy = toggle.isPending || test.isPending || flush.isPending || remove.isPending
+  const add = <AddButton onClick={() => setEditing('new')}>내보내기 추가</AddButton>
 
   return (
     <section className="flex flex-col gap-4">
       <SectionHeading
         title="감사 로그 내보내기 (SIEM)"
         description="감사 로그를 보안 관제 도구로 보내요. 켜 두면 5분마다 새 기록을 보내고, 실패하면 멈춘 곳부터 다시 보내요."
-        action={
-          <Button variant="outline" size="sm" onClick={() => setEditing('new')}>
-            <PlusIcon data-icon="inline-start" />
-            내보내기 추가
-          </Button>
-        }
+        action={streams.length ? add : null}
       />
       <ListState
         query={query}
@@ -100,13 +96,14 @@ export function SiemStreamsTab() {
         empty={streams.length === 0}
         emptyTitle="내보내는 곳이 없어요"
         emptyDescription="Splunk, Datadog, Microsoft Sentinel이나 HTTPS로 받는 도구를 추가할 수 있어요."
+        emptyAction={add}
       >
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>이름</TableHead>
               <TableHead>전송</TableHead>
-              <TableHead className="bg-background sm:sticky sm:right-0">사용</TableHead>
+              <ActionsHead />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -131,25 +128,18 @@ export function SiemStreamsTab() {
                     {stream.last_error ? <span className="text-xs break-words text-danger-text">{siemErrorText(stream.last_error)}</span> : null}
                   </div>
                 </TableCell>
-                <TableCell className="bg-background sm:sticky sm:right-0">
-                  <div className="flex items-center gap-1.5">
-                    <Switch aria-label={`${stream.name} 사용`} checked={stream.enabled} disabled={busy} onCheckedChange={() => toggle.mutate(stream)} />
-                    <Button variant="outline" size="sm" className="ml-1" disabled={busy} onClick={() => test.mutate(stream)}>
-                      {test.isPending && test.variables.id === stream.id ? <Spinner data-icon="inline-start" /> : null}
-                      테스트
-                    </Button>
-                    {stream.enabled ? (
-                      <Button variant="outline" size="sm" disabled={busy} onClick={() => flush.mutate(stream)}>
-                        {flush.isPending && flush.variables.id === stream.id ? <Spinner data-icon="inline-start" /> : null}
-                        지금 보내기
-                      </Button>
-                    ) : null}
-                    <Button variant="outline" size="sm" onClick={() => setEditing(stream)}>
-                      편집
-                    </Button>
-                    <DeleteButton label={`${stream.name} 삭제`} blocked={stream.enabled ? TURN_OFF_FIRST : null} disabled={busy} onClick={() => setDeleting(stream)} />
-                  </div>
-                </TableCell>
+                <RowControls
+                  name={stream.name}
+                  enabled={stream.enabled}
+                  pending={busy}
+                  onToggle={() => toggle.mutate(stream)}
+                  onEdit={() => setEditing(stream)}
+                  menu={[
+                    { label: '테스트', icon: <PlayIcon />, disabled: busy, onSelect: () => test.mutate(stream) },
+                    ...(stream.enabled ? [{ label: '지금 보내기', icon: <SendIcon />, disabled: busy, onSelect: () => flush.mutate(stream) }] : []),
+                  ]}
+                  onDelete={() => setDeleting(stream)}
+                />
               </TableRow>
             ))}
           </TableBody>
