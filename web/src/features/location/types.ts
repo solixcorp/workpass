@@ -27,7 +27,7 @@ export type LocationView = {
   edge: { available: boolean; country: string | null; city: string | null; ip?: string | null; asn?: number | null }
   self: Verdict
   /** A group's own set of places; its members are checked against these instead of the organization's. */
-  groupRules?: Array<{ groupId: string; groupName: string; placeIds: string[] }>
+  groupRules?: Array<{ groupId: string; groupName: string | null; placeIds: string[] }>
   /** An app that can only be signed in to from certain places, with its own mode. */
   appRules?: Array<{ subject: string; applicationName: string | null; applicationSlug: string | null; placeIds: string[]; mode: 'observe' | 'enforce' }>
   /** Applications a rule can be made for. */

@@ -101,7 +101,7 @@ function BackToDefault({ setting }: { setting: Setting }) {
   return (
     <span className="text-ink-3">
       <span title={formatDateTime(entry.updatedAt)}>{onDay(formatDay(entry.updatedAt))} 바꿨어요.</span>{' '}
-      <Button variant="link" size="xs" className="h-auto px-0 text-[13px] text-ink-2 underline underline-offset-4" onClick={() => setting.reset('기본값으로 되돌렸어요.')}>
+      <Button variant="link" size="xs" className="h-auto px-0 text-[13px] text-ink-2 underline! underline-offset-4" onClick={() => setting.reset('기본값으로 되돌렸어요.')}>
         기본값({settingText(entry, entry.default)})으로
       </Button>
     </span>
