@@ -97,13 +97,13 @@ export function ReportsPage() {
                     <TableCell className="w-px align-top">
                       <div className="flex flex-col items-end gap-1 md:flex-row md:justify-end md:gap-2">
                         {/* What the account did around then is where a report is checked. */}
-                        <Button asChild variant="ghost" size="sm">
+                        <Button asChild variant="ghost" size="sm" className="max-md:h-10">
                           <Link to="/admin/users/$id" params={{ id: report.userId }} search={{ tab: 'logs' } as never} aria-label={`${who} 활동 기록`}>
                             활동 기록
                           </Link>
                         </Button>
                         {report.status === 'open' ? (
-                          <Button variant="outline" size="sm" aria-label={`${who} 신고 처리 완료`} disabled={close.isPending} onClick={() => close.mutate(report.id)}>
+                          <Button variant="outline" size="sm" className="max-md:h-10" aria-label={`${who} 신고 처리 완료`} disabled={close.isPending} onClick={() => close.mutate(report.id)}>
                             처리 완료
                           </Button>
                         ) : report.handledAt ? (

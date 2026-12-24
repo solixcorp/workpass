@@ -52,7 +52,7 @@ function Card({ title, more, children, className }: { title: string; more?: Reac
   )
 }
 
-const MORE = 'flex items-center gap-0.5 text-[13px] text-ink-2 transition-colors hover:text-ink'
+const MORE = 'flex items-center gap-0.5 text-[13px] text-ink-2 transition-colors hover:text-ink max-md:-my-2.5 max-md:min-h-10'
 
 /** One line that leads somewhere, or a plain line when this role cannot go there. */
 function Line({ children, link }: { children: ReactNode; link?: Pick<ComponentProps<typeof Link>, 'to' | 'search'> }) {
@@ -179,7 +179,7 @@ export function AdminOverviewPage() {
             <p className="text-sm text-ink-2 tabular-nums">
               {/* Changing the rule is the full administrator's, on the settings page. */}
               {isSuperAdmin(session) ? (
-                <Link to="/admin/settings" search={{ section: 'mfa' }} className="underline-offset-4 hover:text-ink hover:underline">
+                <Link to="/admin/settings" search={{ section: 'mfa' }} className="underline-offset-4 hover:text-ink hover:underline max-md:-my-3 max-md:inline-block max-md:py-3">
                   2차 인증·패스키 등록 {percent}%
                 </Link>
               ) : (
@@ -223,7 +223,7 @@ export function AdminOverviewPage() {
                   </span>
                   {/* Mail and text messages are set up on the delivery page. */}
                   {service.state === 'off' && delivery && /메일|SMS/.test(service.name) ? (
-                    <Link to={delivery} className="text-right text-xs text-ink-2 underline underline-offset-4 hover:text-ink">
+                    <Link to={delivery} className="text-right text-xs text-ink-2 underline underline-offset-4 hover:text-ink max-md:-my-3 max-md:py-3">
                       {service.note}
                     </Link>
                   ) : (

@@ -271,7 +271,7 @@ function RequestsSection() {
                           confirmLabel="회수"
                           onConfirm={() => revoke.mutate(request.id)}
                         >
-                          <Button variant="destructive-ghost" size="sm" disabled={revoke.isPending}>
+                          <Button variant="destructive-ghost" size="sm" className="max-md:h-10" disabled={revoke.isPending}>
                             회수
                           </Button>
                         </ConfirmAction>

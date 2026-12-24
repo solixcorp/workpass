@@ -26,7 +26,7 @@ import { ADMIN_ROLE_DESCRIPTIONS } from '@/lib/admin-roles'
 import { sessionQuery } from '@/lib/queries'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { endAllSessions, serverText } from './people-data'
-import { useLockedDown } from './user-badges'
+import { useLockedDown } from './list-data'
 
 export type ManagedUser = {
   id: string

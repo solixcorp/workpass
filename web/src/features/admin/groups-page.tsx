@@ -46,7 +46,8 @@ import { useAdminAccess } from '@/lib/use-admin-access'
 import { GroupRulesSection } from './group-rules-section'
 import { directoryGroupsQuery, groupDetailQuery, MEMBER_LIMIT, serverText, usePeople, useUrlValue, type Group } from './people-data'
 import { matchesText } from './list-logic'
-import { Day, findUsers, OpenRow, RowMenu, SearchField } from './list-parts'
+import { findUsers } from './list-data'
+import { Day, OpenRow, RowMenu, SearchField } from './list-parts'
 
 type DirectoryUser = { id: string; name: string; email: string }
 

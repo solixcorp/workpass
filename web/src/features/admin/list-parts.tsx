@@ -6,10 +6,8 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { TableCell, TableRow } from '@/components/ui/table'
-import { authClient } from '@/lib/auth-client'
 import { formatDateTime, formatDay } from '@/lib/format'
 import { getPicked } from '@/lib/selection'
-import { userSearchFields } from './list-logic'
 
 /**
  * The one row pattern of the administrator's lists: the row opens the item, a "⋯" menu with words holds the
@@ -92,7 +90,7 @@ export function Day({ value, className }: { value: string | number | Date | null
   )
 }
 
-export function useDebounced(value: string, delay = 250): string {
+function useDebounced(value: string, delay = 250): string {
   const [settled, setSettled] = useState(value)
   useEffect(() => {
     const timer = setTimeout(() => setSettled(value), delay)
@@ -160,28 +158,4 @@ export function SearchField({ label, value, onSearch, className }: { label: stri
       ) : null}
     </InputGroup>
   )
-}
-
-/**
- * The account list, newest first, searched by name or address (the server takes one field at a time).
- * For the full administrator only, as the list itself is.
- */
-export async function findUsers<T>(search: string, limit: number, offset = 0): Promise<{ users: T[]; total: number }> {
-  const list = async (field?: 'email' | 'name') => {
-    const result = await authClient.admin.listUsers({
-      query: {
-        limit,
-        offset,
-        sortBy: 'createdAt',
-        sortDirection: 'desc',
-        ...(field ? { searchField: field, searchOperator: 'contains' as const, searchValue: search } : {}),
-      },
-    })
-    if (result.error) throw new Error(result.error.message ?? 'Failed to load users')
-    return result.data as unknown as { users: T[]; total: number }
-  }
-  if (!search) return list()
-  const [first, second] = userSearchFields(search)
-  const found = await list(first)
-  return found.total || !second ? found : list(second)
 }

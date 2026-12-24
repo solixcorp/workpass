@@ -209,7 +209,7 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
           {filters.q ? '검색 결과에는 조회 기록도 들어 있어요.' : hidesReads(filters) ? '콘솔을 열 때 남는 조회 기록(목록·항목 읽기)은 숨겼어요.' : '조회 기록까지 모두 보여요.'}
         </span>
         {filters.q ? null : (
-          <label className="flex items-center gap-2">
+          <label className="flex items-center gap-2 max-md:min-h-10">
             조회 기록 보기
             <Switch checked={filters.reads} onCheckedChange={(reads) => change({ reads })} />
           </label>

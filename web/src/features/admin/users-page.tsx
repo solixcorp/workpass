@@ -34,7 +34,8 @@ import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { UserActions } from './user-actions'
 import { UsersBulkBar } from './users-bulk-bar'
 import { PickAllHead, usePrunePicks } from '@/components/pick'
-import { Day, findUsers, OpenRow, SearchField } from './list-parts'
+import { findUsers, useLockedDown } from './list-data'
+import { Day, OpenRow, SearchField } from './list-parts'
 import { UserAppsDialog, type ActivityUser } from './user-apps-dialog'
 import { UserMfaDialog, type MfaUser } from './user-mfa-dialog'
 import {
@@ -53,7 +54,7 @@ import { useAdminAccess } from '@/lib/use-admin-access'
 import { DelegatedAdminsSection } from './delegated-admins-section'
 import { serverText, useUrlValue } from './people-data'
 import { PeopleFinder } from './people-finder'
-import { RoleBadges, StateBadge, useLockedDown } from './user-badges'
+import { RoleBadges, StateBadge } from './user-badges'
 
 const PAGE_SIZE = 25
 

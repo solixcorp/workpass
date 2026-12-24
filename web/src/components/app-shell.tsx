@@ -151,7 +151,7 @@ function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; c
             const waiting = counts?.[item.to]
             return (
               <SidebarMenuItem key={item.to}>
-                <SidebarMenuButton asChild isActive={active} className="md:h-[29px]" tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
+                <SidebarMenuButton asChild isActive={active} className="h-10 md:h-[29px]" tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
                   <Link to={item.to} onClick={() => setOpenMobile(false)}>
                     <item.icon />
                     <span>{item.label}</span>
