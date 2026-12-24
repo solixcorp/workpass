@@ -1,3 +1,4 @@
+import { cn } from 'cn'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
 import { ChevronLeftIcon, PencilIcon } from 'lucide-react'
@@ -21,6 +22,7 @@ import { AppBasics } from './app-basics'
 import { EntitlementsPanel } from './entitlements-panel'
 import { ProvisioningPanel } from './provisioning-panel'
 import { SignOnPanel } from './sign-on-panel'
+import { TOUCH } from '@/features/portal/touch'
 
 type AdminApplication = EditableApplication & {
   enabled: boolean
@@ -109,7 +111,7 @@ export function ApplicationPage() {
   const editable = can('PATCH', `/api/admin/applications/${app.slug}`)
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+    <div className={cn('mx-auto flex w-full max-w-4xl flex-col gap-6', TOUCH)}>
       <div className="flex flex-col gap-2 pt-6">
         <Button variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2 max-sm:min-h-10" asChild>
           <Link to="/admin/applications">

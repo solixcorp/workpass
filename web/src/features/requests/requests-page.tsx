@@ -1,3 +1,4 @@
+import { cn } from 'cn'
 import { ConfirmAction } from '@/components/confirm-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, XIcon } from 'lucide-react'
@@ -37,6 +38,7 @@ import { usePeople } from '@/features/admin/governance-data'
 import { reviewInboxQuery, stagedLabel, type StagedRequest } from '@/lib/certifications'
 import { CertificationReviewsSection } from './certification-reviews-section'
 import { mergeReviews, sendReview, type Review, type ReviewDecision } from './reviews'
+import { TOUCH } from '@/features/portal/touch'
 
 const requestableKey = ['access', 'requestable'] as const
 const mineKey = ['access', 'mine'] as const
@@ -67,7 +69,7 @@ export function RequestsPage() {
   usePrunePicks(!simple.isPending && !inbox.isPending && !mine.isPending ? own.flat() : undefined)
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+    <div className={cn('mx-auto flex w-full max-w-3xl flex-col gap-8', TOUCH)}>
       <PageHeader title="접근 요청" description="필요한 앱을 사유와 함께 요청해요." />
       <ReviewSection reviews={reviews} requesterName={(id) => requester(id).name} failed={simple.isError || inbox.isError} />
       <CertificationReviewsSection />

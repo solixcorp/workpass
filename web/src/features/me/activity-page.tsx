@@ -1,3 +1,4 @@
+import { cn } from 'cn'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2Icon, ChevronDownIcon, FlagIcon, MonitorIcon, ShieldAlertIcon, SmartphoneIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -16,6 +17,7 @@ import { eventLabel } from '@/lib/audit-labels'
 import { formatDateTime, formatWhen } from '@/lib/format'
 import { myActivityQuery, type MyActivity } from '@/lib/me'
 import { activityDays, detailText, firstRows, timeSpan, unusual, whoDid, type ActivityEvent } from './activity'
+import { TOUCH } from '@/features/portal/touch'
 
 type Login = MyActivity['logins'][number]
 
@@ -25,7 +27,7 @@ export function ActivityPage() {
   const [reporting, setReporting] = useState<Login | 'general' | null>(null)
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+    <div className={cn('mx-auto flex w-full max-w-4xl flex-col gap-8', TOUCH)}>
       <PageHeader
         title="최근 활동"
         description="모르는 로그인이나 변경이 있으면 알려 주세요."

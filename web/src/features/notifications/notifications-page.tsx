@@ -1,3 +1,4 @@
+import { cn } from 'cn'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { CheckIcon, EllipsisIcon, SettingsIcon, Trash2Icon } from 'lucide-react'
@@ -21,6 +22,7 @@ import { assignedApp, exactTime, noticeTime, noticeWords, pageDays } from './not
 import { AppMark, NoticeMark, NoticeSkeletons, NoticeTime, UnreadDot } from './notice-row'
 import { DETAIL, titleClass, useAppsByName, useNow, type AppsByName } from './notice-shared'
 import { NotificationSettings } from './notification-settings'
+import { TOUCH } from '@/features/portal/touch'
 
 const CATEGORY_LABELS: Record<NotificationCategory, string> = { security: '보안', apps: '앱', requests: '접근 요청' }
 
@@ -123,7 +125,7 @@ export function NotificationsPage() {
   const row = { now, apps, removing: remove.isPending || bulkRemove.isPending, onOpen: open, onRemove: (id: string) => remove.mutate(id) }
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+    <div className={cn('mx-auto flex w-full max-w-3xl flex-col gap-6', TOUCH)}>
       <PageHeader
         title="알림"
         className="[&_h1]:basis-24"
