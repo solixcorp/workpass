@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { KeyRoundIcon, LogOutIcon, MessageSquareIcon, PencilIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page'
@@ -28,12 +27,13 @@ import { VerifyPhoneDialog } from './verify-phone-dialog'
 import { needsReverification, useReverification } from '@/features/security/reverify'
 
 /** One line of a settings list: the title and its value on the left, the control on the right. */
-function Row({ label, children, action, note }: { label: string; children: ReactNode; action?: ReactNode; note?: ReactNode }) {
+function Row({ label, children, action, note, media }: { label: string; children?: ReactNode; action?: ReactNode; note?: ReactNode; media?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b px-5 py-3.5 last:border-b-0">
-      <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex items-center gap-4 border-b px-5 py-3.5 last:border-b-0 max-md:[&_a]:min-h-10 max-md:[&_button]:min-h-10">
+      {media}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-sm leading-[1.45] font-medium text-ink">{label}</span>
-        <span className="truncate text-[13px] leading-[1.55] text-ink-2">{children}</span>
+        {children ? <span className="text-[13px] leading-[1.55] break-keep wrap-anywhere text-ink-2">{children}</span> : null}
         {note ? <span className="text-xs text-ink-3">{note}</span> : null}
       </div>
       {action}
@@ -51,7 +51,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-/** The person's own page: personal information, security methods and sessions. */
+/** The person's own page: personal information, a way to the security settings, and what may use the account. */
 export function MyAccountPage() {
   const profile = useQuery(myProfileQuery)
   const enrollment = useQuery(enrollmentQuery)
@@ -71,11 +71,11 @@ export function MyAccountPage() {
     },
     onSuccess: async () => {
       queryClient.clear()
-      toast.success('모든 세션을 종료했어요.')
+      toast.success('모든 기기에서 로그아웃했어요.')
       await navigate({ to: '/login', replace: true })
     },
     onError: () => {
-      toast.error('세션을 종료하지 못했어요.')
+      toast.error('로그아웃하지 못했어요.')
       setConfirm(false)
     },
   })
@@ -103,6 +103,13 @@ export function MyAccountPage() {
   const picture = picturePath(me.picture)
   // The profile knows only of the authenticator app and mail codes; a hardware token or Duo counts as well.
   const usesSecondFactor = me.twoFactorEnabled || Boolean(enrollment.data?.methods.some((method) => method.state === 'enrolled'))
+  // Said only where it changes something: a number still to be confirmed.
+  const phoneHint =
+    me.phoneNumber && !me.phoneVerified
+      ? me.smsAvailable
+        ? '확인을 마친 번호만 2차 인증 코드를 받을 수 있어요.'
+        : '지금은 문자를 보낼 수 없어서 번호를 확인할 수 없어요.'
+      : null
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
@@ -111,6 +118,12 @@ export function MyAccountPage() {
       <Card title="개인 정보">
         <Row
           label="프로필 사진"
+          media={
+            <Avatar className="size-11">
+              <AvatarImage src={picture ?? undefined} alt="" />
+              <AvatarFallback>{(me.name || me.email).slice(0, 2).toUpperCase()}</AvatarFallback>
+            </Avatar>
+          }
           note={canEditOwn(me, 'picture') ? undefined : closedNote}
           action={
             canEditOwn(me, 'picture') ? (
@@ -119,19 +132,13 @@ export function MyAccountPage() {
               </div>
             ) : undefined
           }
-        >
-          <Avatar className="size-14">
-            <AvatarImage src={picture ?? undefined} alt="" />
-            <AvatarFallback>{(me.name || me.email).slice(0, 2).toUpperCase()}</AvatarFallback>
-          </Avatar>
-        </Row>
+        />
         <Row
           label="이름"
           note={canEditOwn(me, 'name') ? undefined : closedNote}
           action={
             canEditOwn(me, 'name') ? (
               <Button variant="outline" size="sm" onClick={() => setRenaming(true)}>
-                <PencilIcon data-icon="inline-start" />
                 수정
               </Button>
             ) : undefined
@@ -140,7 +147,7 @@ export function MyAccountPage() {
           {me.name}
         </Row>
         <Row label="이메일">{me.email}</Row>
-        <Row label="로그인 이름">{me.login}</Row>
+        {me.login !== me.email ? <Row label="로그인 이름">{me.login}</Row> : null}
         <Row
           label="휴대전화"
           note={canEditOwn(me, 'phoneNumber') ? undefined : closedNote}
@@ -148,13 +155,11 @@ export function MyAccountPage() {
             <div className="flex items-center gap-2">
               {me.phoneNumber && !me.phoneVerified ? (
                 <Button variant="default" size="sm" disabled={!me.smsAvailable} title={me.smsAvailable ? undefined : '문자 발송이 설정되어 있지 않아요'} onClick={() => setVerifying(true)}>
-                  <MessageSquareIcon data-icon="inline-start" />
                   번호 확인
                 </Button>
               ) : null}
               {canEditOwn(me, 'phoneNumber') ? (
                 <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                  <PencilIcon data-icon="inline-start" />
                   {me.phoneNumber ? '수정' : '추가'}
                 </Button>
               ) : null}
@@ -176,7 +181,6 @@ export function MyAccountPage() {
           action={
             canEditOwn(me, 'telegramUsername') ? (
               <Button variant="outline" size="sm" onClick={() => setSettingTelegram(true)}>
-                <PencilIcon data-icon="inline-start" />
                 {me.telegramUsername ? '수정' : '추가'}
               </Button>
             ) : undefined
@@ -190,56 +194,47 @@ export function MyAccountPage() {
             {me.fields.department ? <Row label="부서">{me.fields.department}</Row> : null}
             {me.fields.organization ? <Row label="조직">{me.fields.organization}</Row> : null}
             {me.fields.manager ? <Row label="관리자">{me.fields.manager}</Row> : null}
+            <p className="border-b px-5 py-3 text-xs text-ink-3 last:border-b-0">업무 정보는 관리자가 관리해요.</p>
           </>
         ) : null}
-        <p className="px-5 py-3 text-xs text-ink-3">직함과 부서 같은 업무 정보는 관리자가 관리해요. 확인을 마친 번호만 2차 인증 코드를 받는 데 쓰여요.{me.phoneNumber && !me.phoneVerified && !me.smsAvailable ? ' 지금은 문자 발송이 설정되어 있지 않아서 번호를 확인할 수 없어요.' : ''}</p>
+        {phoneHint ? <p className="px-5 py-3 text-xs break-keep text-ink-3">{phoneHint}</p> : null}
       </Card>
 
-      <Card title="보안 방법">
+      {/* What is set up is on the security page; here only the way there and the two things done to the whole account. */}
+      <Card title="로그인">
         <Row
           label="비밀번호"
           action={
             <Button variant="outline" size="sm" onClick={() => setChangingPassword(true)}>
-              <KeyRoundIcon data-icon="inline-start" />
               바꾸기
             </Button>
           }
-        >
-          바꾸면 다른 기기에서는 로그아웃돼요.
-        </Row>
+        />
         <Row
-          label="2차 인증"
+          label="2차 인증과 로그인한 기기"
           action={
             <Button asChild variant="outline" size="sm">
-              <Link to="/security">
-                <ShieldCheckIcon data-icon="inline-start" />
-                관리
-              </Link>
+              <Link to="/security">보안 열기</Link>
             </Button>
           }
         >
-          {usesSecondFactor ? '사용 중' : '사용하지 않음'}
+          {usesSecondFactor || enrollment.isPending ? null : '2차 인증을 아직 쓰지 않아요. 켜면 계정이 더 안전해요.'}
         </Row>
-        <p className="px-5 py-3 text-xs text-ink-3">패스키, 인증 앱, 보안 토큰과 신뢰한 기기는 보안 화면에서 관리해요.</p>
+        <Row
+          label="모든 기기에서 로그아웃"
+          action={
+            <Button variant="destructive-ghost" size="sm" onClick={() => setConfirm(true)}>
+              로그아웃
+            </Button>
+          }
+        >
+          지금 쓰는 기기도 로그아웃돼요.
+        </Row>
       </Card>
 
       <ConnectedApps />
 
       <SwaApps />
-
-      <Card title="세션">
-        <Row
-          label="로그인한 모든 기기"
-          action={
-            <Button variant="destructive-ghost" size="sm" onClick={() => setConfirm(true)}>
-              <LogOutIcon data-icon="inline-start" />
-              모든 세션 종료
-            </Button>
-          }
-        >
-          지금 쓰는 기기를 포함해 모든 기기에서 로그아웃해요.
-        </Row>
-      </Card>
 
       {me.phoneNumber ? <VerifyPhoneDialog key={`verify-${verifying}`} open={verifying} phone={me.phoneNumber} onClose={() => setVerifying(false)} /> : null}
       <PhoneDialog key={String(editing)} open={editing} onOpenChange={setEditing} me={me} />
@@ -249,8 +244,8 @@ export function MyAccountPage() {
       <AlertDialog open={confirm} onOpenChange={(open) => !endAll.isPending && setConfirm(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>모든 세션을 종료할까요?</AlertDialogTitle>
-            <AlertDialogDescription>이 기기를 포함해 로그인해 둔 모든 기기에서 로그아웃되고, 다시 로그인해야 해요.</AlertDialogDescription>
+            <AlertDialogTitle>모든 기기에서 로그아웃할까요?</AlertDialogTitle>
+            <AlertDialogDescription>이 기기를 포함해 로그인해 둔 모든 기기에서 로그아웃되고, 다시 로그인해야 해요. 비밀번호가 새어 나갔다면 비밀번호도 바꾸세요.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={endAll.isPending}>취소</AlertDialogCancel>
@@ -262,7 +257,7 @@ export function MyAccountPage() {
                 endAll.mutate()
               }}
             >
-              세션 종료
+              로그아웃
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

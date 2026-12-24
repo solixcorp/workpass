@@ -1,15 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BuildingIcon, CheckIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
@@ -32,14 +30,13 @@ export function AccountsPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <PageHeader title="조직" description="속한 조직을 확인하고, 일할 조직을 바꾸거나 새 조직에 참여해요." />
+      <PageHeader title="조직" description="일할 조직을 바꾸거나 초대 코드로 새 조직에 참여해요." />
 
       <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
           <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">내 조직</h2>
-          <p className="text-[13px] text-ink-2">
-            지금 일하는 조직을 골라요. 선택은 이 로그인 세션에만 적용돼요. 외부 구성원의 허용 앱 제한은 조직 선택과 관계없이 유지돼요.
-          </p>
+          {/* Only with a second organization is there anything to choose. */}
+          {data && data.accounts.length > 1 ? <p className="text-[13px] text-ink-2">고른 조직은 이 로그인에만 적용돼요.</p> : null}
         </div>
         {error ? (
           <Alert variant="destructive">
@@ -48,47 +45,29 @@ export function AccountsPage() {
         ) : isPending ? (
           <Skeleton className="h-20 rounded-lg" />
         ) : data.accounts.length === 0 ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>속한 조직이 없어요</EmptyTitle>
-              <EmptyDescription>초대 코드를 받았다면 아래에서 입력해 참여하세요.</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <p className="text-[13px] text-ink-2">속한 조직이 없어요. 초대 코드를 받았다면 아래에서 참여하세요.</p>
         ) : (
           <ItemGroup className="gap-2">
             {data.accounts.map((membership) => (
               <Item key={membership.account.id} variant="outline">
-                <ItemMedia variant="icon">
-                  <BuildingIcon />
-                </ItemMedia>
-                <ItemContent>
+                <ItemContent className="min-w-0">
                   <ItemTitle>
                     {membership.account.displayName}
-                    <Badge variant="secondary">{ORGANIZATION_KIND_LABELS[membership.account.kind]}</Badge>
-                    <Badge variant="secondary">{ROLE_LABELS[membership.role]}</Badge>
+                    {membership.account.kind === 'external' ? <Badge variant="outline">{ORGANIZATION_KIND_LABELS.external}</Badge> : null}
+                    {membership.role === 'admin' ? <Badge variant="secondary">{ROLE_LABELS.admin}</Badge> : null}
                     {membership.active ? <Badge variant="success">사용 중</Badge> : null}
                   </ItemTitle>
-                  <ItemDescription>
-                    조직 ID: {membership.account.name}
-                  </ItemDescription>
-                  <ItemDescription>
-                    {membership.account.description || `${formatDateTime(membership.grantedAt)}에 참여`}
+                  <ItemDescription title={`${formatDateTime(membership.grantedAt)}에 참여`}>
+                    {membership.account.description ? `${membership.account.description} · ` : ''}조직 ID {membership.account.name}
                   </ItemDescription>
                 </ItemContent>
-                <ItemActions>
-                  {membership.active ? (
-                    <CheckIcon className="text-ink-2" aria-label="사용 중" />
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={switchTo.isPending}
-                      onClick={() => switchTo.mutate(membership.account.id)}
-                    >
+                {membership.active ? null : (
+                  <ItemActions>
+                    <Button variant="outline" size="sm" className="max-md:min-h-10" disabled={switchTo.isPending} onClick={() => switchTo.mutate(membership.account.id)}>
                       이 조직으로 전환
                     </Button>
-                  )}
-                </ItemActions>
+                  </ItemActions>
+                )}
               </Item>
             ))}
           </ItemGroup>
@@ -123,6 +102,7 @@ function JoinSection() {
 
   function submit(event: FormEvent) {
     event.preventDefault()
+    if (!token.trim()) return setFailure('초대 코드를 입력하세요.')
     setFailure(null)
     join.mutate()
   }
@@ -134,16 +114,17 @@ function JoinSection() {
         <FieldGroup>
           <Field data-invalid={failure ? true : undefined}>
             <FieldLabel htmlFor="join-token">초대 코드</FieldLabel>
-            <div className="flex gap-2">
+            <div className="flex max-w-md gap-2">
               <Input
                 id="join-token"
                 autoComplete="off"
                 spellCheck={false}
                 className="font-mono"
+                aria-invalid={failure ? true : undefined}
                 value={token}
                 onChange={(event) => setToken(event.target.value)}
               />
-              <Button type="submit" disabled={join.isPending || !token.trim()}>
+              <Button type="submit" className="max-md:min-h-10" disabled={join.isPending}>
                 {join.isPending ? <Spinner data-icon="inline-start" /> : null}
                 참여
               </Button>

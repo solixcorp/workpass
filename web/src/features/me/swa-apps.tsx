@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { DownloadIcon, KeyRoundIcon } from 'lucide-react'
+import { DownloadIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -30,8 +30,7 @@ export function SwaApps() {
               <span className="truncate text-sm leading-[1.45] font-medium text-ink">{app.name}</span>
               <span className="truncate text-[13px] leading-[1.55] text-ink-2">{new URL(app.site).host}</span>
             </div>
-            <Button variant="outline" size="sm" aria-label={`${app.name} 로그인 정보`} onClick={() => setEditing(app)}>
-              <KeyRoundIcon data-icon="inline-start" />
+            <Button variant="outline" size="sm" className="max-md:min-h-10" aria-label={`${app.name} 로그인 정보`} onClick={() => setEditing(app)}>
               로그인 정보
             </Button>
           </div>
@@ -39,10 +38,9 @@ export function SwaApps() {
         <div className="flex items-center justify-between gap-4 px-5 py-3.5">
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-sm leading-[1.45] font-medium text-ink">브라우저 확장 프로그램</span>
-            <span className="text-[13px] leading-[1.55] text-ink-2 break-keep">위 앱의 로그인 화면에 사용자 이름과 비밀번호를 대신 넣어요. 쓰는 브라우저마다 한 번 설치하세요.</span>
+            <span className="text-[13px] leading-[1.55] text-ink-2 break-keep">위 앱에 대신 로그인해 줘요. 브라우저마다 한 번 설치하세요.</span>
           </div>
-          <Button variant="outline" size="sm" onClick={() => setInstalling(true)}>
-            <DownloadIcon data-icon="inline-start" />
+          <Button variant="outline" size="sm" className="max-md:min-h-10" onClick={() => setInstalling(true)}>
             설치
           </Button>
         </div>
