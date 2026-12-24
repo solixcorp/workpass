@@ -87,11 +87,12 @@ export const oidcOffboardingStatements = [
      (SELECT 1 FROM "user" WHERE id = NEW."userId" AND COALESCE(banned, 0) = 0)
    BEGIN SELECT RAISE(ABORT, 'inactive user cannot receive access tokens'); END`,
   // Clear pre-existing tokens too: installing a trigger is not retroactive.
-  `UPDATE "oauthRefreshToken" SET revoked = unixepoch() * 1000,
-     rotationReplayResponse = NULL, rotationReplayExpiresAt = NULL
-   WHERE "userId" IN (SELECT id FROM "user" WHERE banned = 1)`,
+  `UPDATE "oauthRefreshToken" SET revoked = COALESCE(revoked, unixepoch() * 1000),
+      rotationReplayResponse = NULL, rotationReplayExpiresAt = NULL
+   WHERE "userId" IN (SELECT id FROM "user" WHERE banned = 1)
+     AND (revoked IS NULL OR rotationReplayResponse IS NOT NULL OR rotationReplayExpiresAt IS NOT NULL)`,
   `UPDATE "oauthAccessToken" SET revoked = unixepoch() * 1000
-   WHERE "userId" IN (SELECT id FROM "user" WHERE banned = 1)`,
+   WHERE revoked IS NULL AND "userId" IN (SELECT id FROM "user" WHERE banned = 1)`,
 ] as const;
 
 export async function installOidcOffboardingGuards(env: Env): Promise<void> {

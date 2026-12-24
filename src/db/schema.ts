@@ -28,6 +28,20 @@ import { ensureSiemSchema } from "../siem/schema";
 import { ensureAccessGatewaySchema } from "../gateway/schema";
 import { ensurePamSchema } from "../pam/schema";
 
+// Only a concurrent migration adding the same column is safe to ignore.
+async function addColumns(env: Env, table: string, ...definitions: string[]): Promise<void> {
+  const columns = await env.DB.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+  for (const definition of definitions) {
+    const name = definition.split(" ")[0];
+    if (columns.results.some(column => column.name === name)) continue;
+    try {
+      await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${definition}`).run();
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("duplicate column")) throw error;
+    }
+  }
+}
+
 export async function ensureApplicationTables(env: Env): Promise<void> {
   // Some isolated callers initialise application tables without Better Auth.
   // The real migration creates its user table first.
@@ -98,16 +112,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   ).run();
   // Fingerprint event ids travel through the two-phase login on the
   // transcript row (added in place for existing databases).
-  try {
-    await env.DB.prepare("ALTER TABLE opaque_login_transcripts ADD COLUMN fingerprint_event_id TEXT").run();
-  } catch {
-    // Column already present.
-  }
-  try {
-    await env.DB.prepare("ALTER TABLE opaque_login_transcripts ADD COLUMN authenticator INTEGER NOT NULL DEFAULT 0").run();
-  } catch {
-    // Column already present.
-  }
+  await addColumns(env, "opaque_login_transcripts", "fingerprint_event_id TEXT", "authenticator INTEGER NOT NULL DEFAULT 0");
   // Codes that sign somebody in without a password (src/auth/login-codes.ts).
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS login_codes (
@@ -548,22 +553,11 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       want_authn_requests_signed INTEGER NOT NULL DEFAULT 1 CHECK (want_authn_requests_signed IN (0, 1))
     )`,
   ).run();
-  try {
-    await env.DB.prepare(
-      "ALTER TABLE saml_service_providers ADD COLUMN want_authn_requests_signed INTEGER NOT NULL DEFAULT 1 CHECK (want_authn_requests_signed IN (0, 1))",
-    ).run();
-  } catch {
-    /* already present */
-  }
-  try {
-    await env.DB.prepare("ALTER TABLE saml_service_providers ADD COLUMN acs_urls TEXT NOT NULL DEFAULT '[]'").run();
-  } catch { /* already present */ }
-  try {
-    await env.DB.prepare("ALTER TABLE saml_service_providers ADD COLUMN slo_url TEXT").run();
-  } catch { /* already present */ }
-  try {
-    await env.DB.prepare("ALTER TABLE saml_service_providers ADD COLUMN name_id_format TEXT NOT NULL DEFAULT 'emailAddress' CHECK (name_id_format IN ('emailAddress', 'persistent', 'transient', 'unspecified'))").run();
-  } catch { /* already present */ }
+  await addColumns(env, "saml_service_providers",
+    "want_authn_requests_signed INTEGER NOT NULL DEFAULT 1 CHECK (want_authn_requests_signed IN (0, 1))",
+    "acs_urls TEXT NOT NULL DEFAULT '[]'", "slo_url TEXT",
+    "name_id_format TEXT NOT NULL DEFAULT 'emailAddress' CHECK (name_id_format IN ('emailAddress', 'persistent', 'transient', 'unspecified'))",
+  );
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS saml_attribute_mappings (
       provider_id TEXT NOT NULL REFERENCES saml_service_providers (id) ON DELETE CASCADE,
@@ -858,11 +852,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS session_network_bindings_user_idx ON session_network_bindings (user_id)",
   ).run();
-  try {
-    await env.DB.prepare("ALTER TABLE session_network_bindings ADD COLUMN visitor_digest TEXT").run();
-  } catch {
-    // Column already present.
-  }
+  await addColumns(env, "session_network_bindings", "visitor_digest TEXT");
   // Step-up challenge requirements (docs/security/device-risk-and-trust.md):
   // sessions flagged by a risky decision must complete a second factor before
   // SSO issuance; a recorded proof satisfies the user's open challenges.
@@ -1005,11 +995,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   ).run();
   // When a revoked or expired grant's OIDC tokens and consent were dropped;
   // the scheduled cleanup handles expiry once per grant.
-  try {
-    await env.DB.prepare("ALTER TABLE app_temporal_grants ADD COLUMN access_withdrawn_at TEXT").run();
-  } catch {
-    // Column already present.
-  }
+  await addColumns(env, "app_temporal_grants", "access_withdrawn_at TEXT");
   // Independent audit backup watermark (docs/security/audit-backup.md): the
   // contiguous log position already exported to the R2 object store.
   await env.DB.prepare(
@@ -1281,13 +1267,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       updated_at TEXT NOT NULL
     )`,
   ).run();
-  for (const col of ["allowed_cidrs TEXT NOT NULL DEFAULT '[]'", "allowed_asns TEXT NOT NULL DEFAULT '[]'"]) {
-    try {
-      await env.DB.prepare(`ALTER TABLE location_places ADD COLUMN ${col}`).run();
-    } catch {
-      // Column already present.
-    }
-  }
+  await addColumns(env, "location_places", "allowed_cidrs TEXT NOT NULL DEFAULT '[]'", "allowed_asns TEXT NOT NULL DEFAULT '[]'");
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS location_policy (
       id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
@@ -1301,11 +1281,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       updated_at TEXT NOT NULL
     )`,
   ).run();
-  try {
-    await env.DB.prepare("ALTER TABLE location_policy ADD COLUMN corroboration_km INTEGER NOT NULL DEFAULT 40").run();
-  } catch {
-    // Column already present.
-  }
+  await addColumns(env, "location_policy", "corroboration_km INTEGER NOT NULL DEFAULT 40");
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS location_proofs (
       token_hash TEXT PRIMARY KEY NOT NULL,
@@ -1322,11 +1298,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   ).run();
   // A proof minted inside a signed-in session belongs to that account only
   // (added in place for existing databases).
-  try {
-    await env.DB.prepare("ALTER TABLE location_proofs ADD COLUMN user_id TEXT").run();
-  } catch {
-    // Column already present.
-  }
+  await addColumns(env, "location_proofs", "user_id TEXT");
   await ensureLocationProofChallengeSchema(env);
   // How e-mail and SMS leave this system, chosen by an administrator. Secrets
   // are sealed; this row replaces the matching deployment variables.
@@ -1376,6 +1348,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     PRIMARY KEY(entitlement_id, group_id)
   )`).run();
   await ensureScimGroupSyncSchema(env);
+  // The lazy SCIM setup ignores ALTER errors. A migration must catch a missing column.
+  await env.DB.prepare("SELECT sync_groups FROM app_provisioning_targets LIMIT 0").all();
   await ensureFederationSchema(env);
   await ensurePushMfaSchema(env);
   await ensureX509Schema(env);
