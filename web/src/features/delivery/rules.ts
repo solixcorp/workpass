@@ -103,11 +103,14 @@ export function fieldsOf(kind: Kind, provider: string, catalog: DeliveryView['ca
   }))
 }
 
-/** The plain values a form starts with. The port is always said: the server takes 465 for an empty one, whatever the encryption. */
+/** The port an older configuration without one is sent to: the server only takes 587 for STARTTLS. New ones always store theirs. */
+const storedPort = (values: Record<string, string>) => values.port || ((values.security || 'starttls') === 'starttls' ? '587' : '465')
+
+/** The plain values a form starts with. The port is always said. */
 export function startValues(provider: string, view: KindView): Record<string, string> {
   const stored = view.source === 'console' && view.provider === provider ? { ...view.values } : null
   if (provider !== 'smtp') return stored ?? {}
-  return stored ? { ...stored, security: stored.security || 'starttls', port: stored.port || '465' } : { security: 'starttls', port: '587' }
+  return stored ? { ...stored, security: stored.security || 'starttls', port: storedPort(stored) } : { security: 'starttls', port: '587' }
 }
 
 /** Another encryption takes its usual port along, unless the port was somebody's own choice. */
@@ -124,15 +127,19 @@ function hostOf(url: string | undefined): string | null {
   }
 }
 
-/** The address a secret is sent to. Another one must not get what was stored for this one. */
+/** Where a secret is sent, as the server compares it. Another place, or a less covered way there, must not get what was stored for this one. */
 function target(provider: string, values: Record<string, string>): string {
-  if (provider === 'smtp') return (values.host ?? '').trim().toLowerCase()
-  const url = (provider === 'webhook' ? values.url : provider === 'ses' ? values.endpoint : '')?.trim() ?? ''
-  try {
-    return url ? new URL(url).origin : ''
-  } catch {
-    return url
+  const address = (url: string | undefined) => {
+    try {
+      return new URL((url ?? '').trim()).href.replace(/\/+$/, '')
+    } catch {
+      return url ?? ''
+    }
   }
+  if (provider === 'smtp') return [(values.host ?? '').trim().toLowerCase(), storedPort(values), values.security || 'starttls'].join(' ')
+  if (provider === 'webhook') return address(values.url)
+  if (provider === 'ses') return address(values.endpoint?.trim() || `https://email.${(values.region ?? '').trim()}.amazonaws.com`)
+  return ''
 }
 
 export type Draft = {
@@ -160,7 +167,7 @@ export function prepareDelivery(provider: string, fields: readonly FieldSpec[], 
       const typed = draft.secrets[field.key]
       if (typeof typed === 'string' && typed.trim()) secrets[field.key] = typed.trim()
       else if (kept && typed === null) secrets[field.key] = null
-      else if (kept && moved) return stop(field.key, '보낼 곳을 바꾸면 이 값을 다시 입력해야 해요. 저장된 값은 새 주소로 보내지 않아요.')
+      else if (kept && moved) return stop(field.key, '보낼 곳이나 암호화 방식을 바꾸면 이 값을 다시 입력해야 해요. 저장된 값은 새로 정한 곳으로 보내지 않아요.')
       else if (!kept && field.required) return stop(field.key, ask)
       continue
     }

@@ -1,7 +1,8 @@
 /**
  * Generic SMTP provider. Any authenticated relay (including Cloudflare Email
  * Sending SMTP at smtp.mx.cloudflare.net:465 or Maileroo's SMTP relay) works
- * through here: implicit TLS on 465 by default, STARTTLS on 587 by default.
+ * through here. Without a port, the port follows the chosen security
+ * (`SMTP_DEFAULT_PORT`); without either it is implicit TLS on 465.
  * Plaintext is only reachable by explicitly setting MAIL_SMTP_SECURE=false
  * with STARTTLS unset — credential-bearing plaintext is operator-acknowledged
  * configuration, not a silent fallback.
@@ -21,9 +22,18 @@ export function resolveSmtpTransport(env: Env): SmtpTransport {
   return env.MAIL_SMTP_SECURE === "false" ? "off" : "starttls";
 }
 
+/** The port each kind of encryption uses when none was given. */
+export const SMTP_DEFAULT_PORT: Record<SmtpTransport, number> = { implicit_tls: 465, starttls: 587, off: 25 };
+
+/**
+ * The port that is dialed. An empty one is 587 only where STARTTLS was asked
+ * for. MAIL_SMTP_SECURE=false alone stays on 465, and so on implicit TLS: a
+ * missing port must never be what turns an encrypted connection into plaintext.
+ */
 export function smtpPort(env: Env): number {
   const parsed = Number(env.MAIL_SMTP_PORT ?? "");
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 465;
+  if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  return SMTP_DEFAULT_PORT[env.MAIL_SMTP_STARTTLS === "true" && env.MAIL_SMTP_SECURE !== "true" ? "starttls" : "implicit_tls"];
 }
 
 export function smtpOptions(env: Env): SmtpOptions {

@@ -8,7 +8,7 @@ import { sendTransactionEmail } from "../mail/send";
 import { requireAdministrator } from "../security/authorization";
 import { organizationName } from "../settings/registry";
 import { selectedSmsProvider, sendSms, smsAvailable } from "../sms/provider";
-import { allFields, CATALOG, COMMON_FIELDS, providerSpec, type DeliveryKind } from "./catalog";
+import { allFields, CATALOG, COMMON_FIELDS, providerSpec, secretDestination, smtpPortFor, type DeliveryField, type DeliveryKind } from "./catalog";
 import { OutboundDestinationError, outboundHttpsUrlProblem, SMTP_PORTS, smtpDestinationProblem } from "./outbound";
 import { deliveryOverrides, loadDelivery, removeDelivery, saveDelivery } from "./store";
 
@@ -68,57 +68,66 @@ deliveryRoutes.put("/delivery/:kind", async (context) => {
   const admin = await requireAdministrator(context);
   if (admin instanceof Response) return admin;
   const kind = kindOf(context.req.param("kind"));
-  if (!kind) return context.json({ error: "알 수 없는 종류입니다." }, 404);
+  if (!kind) return context.json({ error: "이메일과 문자만 설정할 수 있어요." }, 404);
   const body = (await context.req.json().catch(() => null)) as { provider?: unknown; values?: unknown; secrets?: unknown } | null;
   const provider = typeof body?.provider === "string" ? body.provider : "";
   const spec = providerSpec(kind, provider);
-  if (!spec) return context.json({ error: "지원하지 않는 공급자입니다." }, 400);
+  if (!spec) return context.json({ error: "고를 수 없는 서비스예요. 목록에서 다시 골라 주세요." }, 400);
   const fields = allFields(kind, provider);
   const input = (body?.values && typeof body.values === "object" ? body.values : {}) as Record<string, unknown>;
   const secretInput = (body?.secrets && typeof body.secrets === "object" ? body.secrets : {}) as Record<string, unknown>;
+  const refuse = (field: DeliveryField, error: string) => context.json({ error, field: field.key }, 400);
   const previous = await loadDelivery(context.env, kind, true);
   const keep = previous && previous.provider === provider ? previous : null;
 
   const values: Record<string, string> = {};
-  const secrets: Record<string, string> = {};
   for (const field of fields) {
-    if (field.secret) {
-      const given = secretInput[field.key];
-      // Omitted keeps what is stored; an empty string or null removes it.
-      const next = given === undefined ? keep?.secrets[field.key] ?? "" : typeof given === "string" ? given.trim() : "";
-      if (next.length > 1024 || CONTROL.test(next)) return context.json({ error: `${field.label} 값이 올바르지 않습니다.` }, 400);
-      if (next) secrets[field.key] = next;
-      else if (field.required) return context.json({ error: `${field.label}을(를) 입력하세요.` }, 400);
-    } else {
-      const raw = input[field.key];
-      const next = typeof raw === "string" ? raw.trim() : typeof raw === "number" ? String(raw) : "";
-      if (next.length > 512 || CONTROL.test(next)) return context.json({ error: `${field.label} 값이 올바르지 않습니다.` }, 400);
-      if (!next && field.required) return context.json({ error: `${field.label}을(를) 입력하세요.` }, 400);
-      if (field.type === "select" && next && !field.options?.some((o) => o.value === next)) return context.json({ error: `${field.label} 값이 올바르지 않습니다.` }, 400);
-      if (next) values[field.key] = next;
+    if (field.secret) continue;
+    const raw = input[field.key];
+    const next = typeof raw === "string" ? raw.trim() : typeof raw === "number" ? String(raw) : "";
+    if (next.length > 512 || CONTROL.test(next)) return refuse(field, `${field.label} 칸을 다시 확인해 주세요.`);
+    if (!next && field.required) return refuse(field, `${field.label} 칸을 채워 주세요.`);
+    if (field.type === "select" && next && !field.options?.some((o) => o.value === next)) return refuse(field, `${field.label} 칸을 다시 확인해 주세요.`);
+    if (next) values[field.key] = next;
+  }
+  // Written down, so that what is shown, checked and dialed is one port.
+  if (provider === "smtp") values.port ||= String(smtpPortFor(values));
+
+  const secrets: Record<string, string> = {};
+  const moved = keep !== null && secretDestination(kind, provider, keep.values) !== secretDestination(kind, provider, values);
+  for (const field of fields) {
+    if (!field.secret) continue;
+    const given = secretInput[field.key];
+    // Omitted keeps what is stored, but only for the destination it was given
+    // for; an empty string or null removes it.
+    if (given === undefined && moved && keep.secrets[field.key]) {
+      return context.json({ error: `보낼 곳이나 암호화 방식을 바꾸면 ${field.label} 칸을 다시 채워야 해요. 저장된 값은 새로 정한 곳으로 보내지 않아요.`, code: "secret_required", field: field.key }, 400);
     }
+    const next = given === undefined ? keep?.secrets[field.key] ?? "" : typeof given === "string" ? given.trim() : "";
+    if (next.length > 1024 || CONTROL.test(next)) return refuse(field, `${field.label} 칸을 다시 확인해 주세요.`);
+    if (next) secrets[field.key] = next;
+    else if (field.required) return refuse(field, `${field.label} 칸을 채워 주세요.`);
   }
   if (kind === "email") {
     const mailbox = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-    if (!mailbox.test(values.from ?? "")) return context.json({ error: "보내는 주소 형식이 올바르지 않습니다." }, 400);
-    if (values.replyTo && !mailbox.test(values.replyTo)) return context.json({ error: "회신 주소 형식이 올바르지 않습니다." }, 400);
-    if (values.port && !(Number.isInteger(Number(values.port)) && Number(values.port) >= 1 && Number(values.port) <= 65535)) return context.json({ error: "포트는 1에서 65535 사이여야 합니다." }, 400);
+    if (!mailbox.test(values.from ?? "")) return context.json({ error: "보내는 주소는 no-reply@example.com처럼 메일 주소로 입력해 주세요." }, 400);
+    if (values.replyTo && !mailbox.test(values.replyTo)) return context.json({ error: "회신 주소는 support@example.com처럼 메일 주소로 입력해 주세요." }, 400);
     if (provider === "smtp") {
       // The relay is dialed from the IdP's own network: only public hosts on
-      // a mail port. An unset port means the default (465).
-      if (values.port && !SMTP_PORTS.includes(Number(values.port))) return context.json({ error: `포트는 ${SMTP_PORTS.join(", ")} 중 하나여야 해요.` }, 400);
-      if (smtpDestinationProblem(values.host, values.port ? Number(values.port) : 465)) return context.json({ error: "서버 주소는 공개된 메일 서버여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
+      // a mail port.
+      if (!SMTP_PORTS.includes(Number(values.port))) return context.json({ error: `포트는 ${SMTP_PORTS.join(", ")} 중 하나여야 해요.` }, 400);
+      if (smtpDestinationProblem(values.host, Number(values.port))) return context.json({ error: "서버 주소는 공개된 메일 서버여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
     }
-    if (values.region && !/^[a-z0-9-]{4,30}$/.test(values.region)) return context.json({ error: "리전 형식이 올바르지 않습니다." }, 400);
-    if (values.endpoint && !/^https:\/\/[^\s]+$/.test(values.endpoint)) return context.json({ error: "엔드포인트는 https 주소여야 합니다." }, 400);
+    if (values.region && !/^[a-z0-9-]{4,30}$/.test(values.region)) return context.json({ error: "리전은 ap-northeast-2처럼 입력해 주세요." }, 400);
+    if (values.endpoint && !/^https:\/\/[^\s]+$/.test(values.endpoint)) return context.json({ error: "엔드포인트는 https://로 시작하는 주소로 입력해 주세요." }, 400);
     if (values.endpoint && outboundHttpsUrlProblem(values.endpoint)) return context.json({ error: "엔드포인트는 공개된 https 주소여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
   } else {
-    if (provider === "webhook" && !/^https:\/\/[^\s]+$/.test(values.url ?? "")) return context.json({ error: "웹훅 주소는 https 주소여야 합니다." }, 400);
+    if (provider === "webhook" && !/^https:\/\/[^\s]+$/.test(values.url ?? "")) return context.json({ error: "웹훅 주소는 https://로 시작하는 주소로 입력해 주세요." }, 400);
     if (provider === "webhook" && outboundHttpsUrlProblem(values.url)) return context.json({ error: "웹훅 주소는 공개된 https 주소여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
-    if (provider !== "webhook" && !/^[+0-9A-Za-z -]{3,40}$/.test(values.from ?? "")) return context.json({ error: "발신번호 형식이 올바르지 않습니다." }, 400);
+    if (provider !== "webhook" && !/^[+0-9A-Za-z -]{3,40}$/.test(values.from ?? "")) return context.json({ error: "발신번호를 다시 확인해 주세요." }, 400);
   }
   if (Object.keys(secrets).length > 0 && !context.env.AEAD_SEALING_KEY) {
-    return context.json({ error: "서버에 AEAD_SEALING_KEY가 설정되어 있지 않아 비밀값을 저장할 수 없습니다. 배포 설정에 키를 먼저 넣으세요." }, 409);
+    return context.json({ error: "서버에 암호화 키가 없어서 비밀번호나 API 키를 저장할 수 없어요. 서버를 운영하는 담당자에게 알려 주세요." }, 409);
   }
   return auditStandaloneOperation(context.env, `delivery.${kind}.update`, context.req.path, async () => {
     await saveDelivery(context.env, { kind, provider, values, secrets, adminId: admin.userId });
@@ -131,10 +140,10 @@ deliveryRoutes.delete("/delivery/:kind", async (context) => {
   const admin = await requireAdministrator(context);
   if (admin instanceof Response) return admin;
   const kind = kindOf(context.req.param("kind"));
-  if (!kind) return context.json({ error: "알 수 없는 종류입니다." }, 404);
+  if (!kind) return context.json({ error: "이메일과 문자만 설정할 수 있어요." }, 404);
   return auditStandaloneOperation(context.env, `delivery.${kind}.reset`, context.req.path, async () => {
     const removed = await removeDelivery(context.env, kind);
-    return { response: removed ? Response.json({ reset: true }) : Response.json({ error: "저장된 설정이 없습니다." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
+    return { response: removed ? Response.json({ reset: true }) : Response.json({ error: "저장된 설정이 없어요." }, { status: 404 }), actorUserId: admin.userId, targetUserId: null };
   });
 });
 
@@ -146,16 +155,16 @@ deliveryRoutes.delete("/delivery/:kind", async (context) => {
  * the full cause stays in the Worker log.
  */
 function testFailureMessage(error: unknown, secrets: string[]): string {
-  if (error instanceof OutboundDestinationError) return "보낼 주소가 내부망, 루프백, 사설 주소라서 보내지 않았어요. 공개된 주소로 설정하세요.";
+  if (error instanceof OutboundDestinationError) return "보낼 주소가 내부망, 루프백, 사설 주소라서 보내지 않았어요. 공개된 주소로 바꿔 주세요.";
   const text = error instanceof Error ? error.message : "";
   if (/not configured|is not supported|sender address/i.test(text) && !/ — |: \d{3}\b/.test(text)) {
-    return "발송 설정이 끝나지 않았어요. 공급자와 보내는 주소를 확인하세요.";
+    return "발송 설정이 끝나지 않았어요. 서비스와 보내는 주소를 확인해 주세요.";
   }
   const status = /\b(?:status|responded)\s+(\d{3})\b/i.exec(text)?.[1] ?? /:\s*(\d{3})\b/.exec(text)?.[1] ?? /\((\d{3})\)/.exec(text)?.[1];
   let logged = text;
   for (const secret of secrets) if (secret.length >= 4) logged = logged.split(secret).join("•••");
   console.error("delivery test failed", logged.slice(0, 400));
-  return status ? `발송하지 못했어요. 공급자가 ${status} 코드로 거절했어요.` : "발송하지 못했어요. 설정을 확인하세요.";
+  return status ? `발송하지 못했어요. 서비스가 ${status} 코드로 거절했어요.` : "발송하지 못했어요. 설정을 확인해 주세요.";
 }
 
 /** Send one real message with what is configured now, so a wrong key shows up here and not at someone's sign-in. */
@@ -163,11 +172,11 @@ deliveryRoutes.post("/delivery/:kind/test", async (context) => {
   const admin = await requireAdministrator(context);
   if (admin instanceof Response) return admin;
   const kind = kindOf(context.req.param("kind"));
-  if (!kind) return context.json({ error: "알 수 없는 종류입니다." }, 404);
+  if (!kind) return context.json({ error: "이메일과 문자만 설정할 수 있어요." }, 404);
   const body = (await context.req.json().catch(() => null)) as { to?: unknown } | null;
   const to = typeof body?.to === "string" ? body.to.trim() : "";
-  if (kind === "email" && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) return context.json({ error: "받을 이메일 주소를 확인하세요." }, 400);
-  if (kind === "sms" && !/^010\d{8}$/.test(to)) return context.json({ error: "받을 번호는 01012345678처럼 010으로 시작하는 숫자 11자리로 넣으세요." }, 400);
+  if (kind === "email" && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) return context.json({ error: "받을 이메일 주소를 확인해 주세요." }, 400);
+  if (kind === "sms" && !/^010\d{8}$/.test(to)) return context.json({ error: "받을 번호는 01012345678처럼 010으로 시작하는 숫자 11자리로 입력해 주세요." }, 400);
 
   const stored = await loadDelivery(context.env, kind, true);
   const effective = { ...context.env, ...(await deliveryOverrides(context.env)) } as Env;

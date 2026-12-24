@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
+import { invalidateDelivery, loadDelivery } from "../../src/delivery/store";
 import { createTestD1 } from "../test-d1";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
@@ -152,6 +153,96 @@ describe("e-mail and SMS providers", () => {
     expect((await call("/api/admin/delivery/email", { method: "DELETE" })).status).toBe(404);
     expect((await json(await call("/api/admin/delivery"))).email.source).toBe("none");
     expect((await json(await sendTest("email", "someone@example.com"))).ok).toBe(false);
+  });
+
+  test("a stored secret stays with the destination it was given for", async () => {
+    const smtp = (values: Record<string, string>, secrets: Record<string, unknown> = {}) =>
+      put("email", { provider: "smtp", values: { host: "smtp.delivery.test", security: "starttls", username: "mailer", from: "a@delivery.test", ...values }, secrets });
+    const storedPassword = async () => (await loadDelivery(env, "email", true))?.secrets.password ?? null;
+    expect((await smtp({}, { password: "first-password" })).status).toBe(200);
+
+    // Nothing about the destination: no question asked. The port that was left out is 587, said or not.
+    expect((await smtp({ fromName: "Solix", from: "b@delivery.test", username: "other" })).status).toBe(200);
+    expect((await smtp({ port: "587" })).status).toBe(200);
+    expect((await smtp({ host: "SMTP.delivery.test" })).status).toBe(200);
+    for (const moved of [{ host: "smtp.elsewhere.test" }, { port: "2525" }, { security: "implicit_tls" }, { security: "off" }, { security: "off", port: "587" }]) {
+      const refused = await smtp(moved);
+      expect([moved, refused.status]).toEqual([moved, 400]);
+      const body = await json(refused);
+      expect(body).toMatchObject({ code: "secret_required", field: "password" });
+      expect(body.error).toContain("다시 채워야 해요");
+    }
+    expect((await json(await call("/api/admin/delivery"))).email.values).toMatchObject({ host: "SMTP.delivery.test", port: "587", security: "starttls" });
+    expect(await storedPassword()).toBe("first-password");
+
+    // Giving it again, or giving it up, goes through.
+    expect((await smtp({ host: "smtp.elsewhere.test" }, { password: "second-password" })).status).toBe(200);
+    expect(await storedPassword()).toBe("second-password");
+    expect((await smtp({ host: "smtp.third.test" }, { password: null })).status).toBe(200);
+    expect(await storedPassword()).toBeNull();
+    // With nothing stored there is nothing to ask for.
+    expect((await smtp({ host: "smtp.fourth.test" })).status).toBe(200);
+  });
+
+  test("SES and webhook secrets follow the address, fixed services never ask", async () => {
+    const ses = (values: Record<string, string>, secrets: Record<string, unknown> = {}) => put("email", { provider: "ses", values: { region: "ap-northeast-2", from: "a@delivery.test", ...values }, secrets });
+    expect((await ses({}, { accessKeyId: "AKIA", secretAccessKey: "ses-secret" })).status).toBe(200);
+    expect((await ses({ fromName: "Solix" })).status).toBe(200);
+    // The region's own address, written out, is the same place.
+    expect((await ses({ endpoint: "https://email.ap-northeast-2.amazonaws.com/" })).status).toBe(200);
+    expect(await json(await ses({ endpoint: "https://ses.elsewhere.test" }))).toMatchObject({ code: "secret_required", field: "accessKeyId" });
+    expect(await json(await ses({ endpoint: "https://ses.elsewhere.test" }, { accessKeyId: "AKIA" }))).toMatchObject({ code: "secret_required", field: "secretAccessKey" });
+    expect((await ses({ region: "us-east-1" })).status).toBe(400);
+
+    const hook = (url: string, secrets: Record<string, unknown> = {}) => put("sms", { provider: "webhook", values: { url }, secrets });
+    expect((await hook("https://sms.delivery.test/send", { token: "hook-token" })).status).toBe(200);
+    expect((await hook("https://SMS.delivery.test/send")).status).toBe(200);
+    for (const url of ["https://sms.elsewhere.test/send", "https://sms.delivery.test/other", "https://sms.delivery.test:8443/send"]) expect(await json(await hook(url))).toMatchObject({ code: "secret_required", field: "token" });
+    expect((await hook("https://sms.elsewhere.test/send", { token: "new-token" })).status).toBe(200);
+
+    expect((await put("sms", { provider: "twilio", values: { accountSid: "AC123", from: "+12025550123" }, secrets: { authToken: "tok_abcdef" } })).status).toBe(200);
+    expect((await put("sms", { provider: "twilio", values: { accountSid: "AC123", from: "+12025550199" }, secrets: {} })).status).toBe(200);
+  });
+
+  test("an SMTP port that was left out is stored as the usual one of its encryption", async () => {
+    for (const [security, port] of [["implicit_tls", "465"], ["starttls", "587"], ["off", "25"], ["", "587"]] as const) {
+      expect((await put("email", { provider: "smtp", values: { host: "smtp.delivery.test", from: "a@delivery.test", security }, secrets: { password: "pw-123456" } })).status).toBe(200);
+      expect([security, (await loadDelivery(env, "email", true))?.values.port]).toEqual([security, port]);
+    }
+    // What was stored without a port before keeps its password while nothing changes, and stays encrypted.
+    const { secrets } = (await db.prepare("SELECT secrets FROM delivery_settings WHERE kind = 'email'").first<{ secrets: string }>())!;
+    const old = async (security: string) => {
+      await db.prepare("UPDATE delivery_settings SET config = ?, secrets = ? WHERE kind = 'email'").bind(JSON.stringify({ host: "smtp.delivery.test", from: "a@delivery.test", security }), secrets).run();
+      invalidateDelivery(env);
+    };
+    const save = (values: Record<string, string>) => put("email", { provider: "smtp", values: { host: "smtp.delivery.test", from: "a@delivery.test", ...values }, secrets: {} });
+    await old("starttls");
+    expect((await save({ security: "starttls" })).status).toBe(200);
+    await old("off");
+    expect((await save({ security: "off" })).status).toBe(400);
+    expect((await save({ security: "off", port: "465" })).status).toBe(200);
+    for (const port of ["abc", "0", "6379", "99999"]) expect((await save({ security: "starttls", port })).status).toBe(400);
+  });
+
+  test("what the console shows is said in its own tone", async () => {
+    const key = env.AEAD_SEALING_KEY;
+    delete (env as any).AEAD_SEALING_KEY;
+    const answers = [
+      await put("sms", { provider: "solapi", values: { apiKey: "NCSKEY", from: "0212345678" }, secrets: { apiSecret: "solapi_secret" } }),
+    ];
+    (env as any).AEAD_SEALING_KEY = key;
+    expect(answers[0]!.status).toBe(409);
+    answers.push(
+      await put("fax", {}), await put("email", { provider: "nope" }), await put("email", { provider: "resend", values: { from: "x" }, secrets: { apiKey: "k" } }),
+      await put("email", { provider: "resend", values: { from: "a@delivery.test" }, secrets: {} }), await put("sms", { provider: "webhook", values: { url: "http://a.test" } }), await sendTest("sms", "1"), await sendTest("email", "x"),
+    );
+    for (const answer of answers) {
+      const { error } = await json(answer);
+      expect(error).toEndWith("요.");
+      expect(error).not.toMatch(/니다|AEAD|배포 설정/);
+    }
+    const { catalog } = await json(await call("/api/admin/delivery"));
+    expect(JSON.stringify(catalog)).not.toContain("니다");
   });
 
   test("it is for administrators only", async () => {

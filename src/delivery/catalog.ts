@@ -4,6 +4,10 @@
  * the senders already read. A secret field is never returned to the console.
  */
 
+import type { Env } from "../env";
+import { resolveSmtpTransport, SMTP_DEFAULT_PORT, smtpPort } from "../mail/providers/smtp";
+import { sesEndpoint } from "../mail/providers/ses";
+
 export type DeliveryKind = "email" | "sms";
 
 export interface DeliveryField {
@@ -26,7 +30,7 @@ export interface DeliveryProviderSpec {
 
 /** Sender fields shared by every e-mail provider. */
 const EMAIL_COMMON: DeliveryField[] = [
-  { key: "from", label: "보내는 주소", required: true, placeholder: "no-reply@example.com", help: "공급자에서 발송을 허용한(도메인 인증을 마친) 주소여야 합니다." },
+  { key: "from", label: "보내는 주소", required: true, placeholder: "no-reply@example.com", help: "서비스에서 도메인 인증을 마친 주소여야 해요." },
   { key: "fromName", label: "보내는 이름", placeholder: "예: Solix 계정" },
   { key: "replyTo", label: "회신 주소", placeholder: "support@example.com" },
 ];
@@ -35,13 +39,13 @@ export const EMAIL_PROVIDERS: DeliveryProviderSpec[] = [
   {
     id: "resend",
     label: "Resend",
-    description: "HTTP API로 보냅니다. API 키 하나면 됩니다.",
+    description: "HTTP API로 보내요. API 키 하나면 돼요.",
     fields: [{ key: "apiKey", label: "API 키", secret: true, required: true, placeholder: "re_..." }],
   },
   {
     id: "smtp",
     label: "SMTP",
-    description: "일반 SMTP 서버로 보냅니다.",
+    description: "일반 SMTP 서버로 보내요.",
     fields: [
       { key: "host", label: "서버 주소", required: true, placeholder: "smtp.example.com" },
       { key: "port", label: "포트", type: "number", placeholder: "587" },
@@ -60,22 +64,22 @@ export const EMAIL_PROVIDERS: DeliveryProviderSpec[] = [
   {
     id: "cloudflare",
     label: "Cloudflare Email Sending",
-    description: "Cloudflare 계정의 이메일 발송 API로 보냅니다.",
+    description: "Cloudflare 계정의 이메일 발송 API로 보내요.",
     fields: [
       { key: "accountId", label: "계정 ID", required: true },
-      { key: "apiToken", label: "API 토큰", secret: true, required: true, help: "Email Sending 권한이 있는 토큰이어야 합니다." },
+      { key: "apiToken", label: "API 토큰", secret: true, required: true, help: "Email Sending 권한이 있는 토큰이어야 해요." },
     ],
   },
   {
     id: "maileroo",
     label: "Maileroo",
-    description: "Maileroo 기본 이메일 API로 보냅니다.",
+    description: "Maileroo 기본 이메일 API로 보내요.",
     fields: [{ key: "apiKey", label: "발송 키", secret: true, required: true }],
   },
   {
     id: "ses",
     label: "Amazon SES",
-    description: "Amazon SES v2로 보냅니다.",
+    description: "Amazon SES v2로 보내요.",
     fields: [
       { key: "region", label: "리전", required: true, placeholder: "ap-northeast-2" },
       { key: "accessKeyId", label: "액세스 키 ID", secret: true, required: true },
@@ -89,17 +93,17 @@ export const SMS_PROVIDERS: DeliveryProviderSpec[] = [
   {
     id: "solapi",
     label: "솔라피 (Solapi)",
-    description: "국내 문자 발송 서비스입니다. 010으로 시작하는 번호로만 보낼 수 있습니다.",
+    description: "국내 문자 발송 서비스예요. 010으로 시작하는 번호로만 보낼 수 있어요.",
     fields: [
       { key: "apiKey", label: "API Key", required: true, placeholder: "NCS..." },
       { key: "apiSecret", label: "API Secret", secret: true, required: true },
-      { key: "from", label: "발신번호", required: true, placeholder: "0212345678", help: "솔라피에 등록한 발신번호만 쓸 수 있습니다." },
+      { key: "from", label: "발신번호", required: true, placeholder: "0212345678", help: "솔라피에 등록한 발신번호만 쓸 수 있어요." },
     ],
   },
   {
     id: "twilio",
     label: "Twilio",
-    description: "해외 번호를 포함해 보낼 수 있습니다.",
+    description: "해외 번호로도 보낼 수 있어요.",
     fields: [
       { key: "accountSid", label: "Account SID", required: true, placeholder: "AC..." },
       { key: "authToken", label: "Auth Token", secret: true, required: true },
@@ -109,10 +113,10 @@ export const SMS_PROVIDERS: DeliveryProviderSpec[] = [
   {
     id: "webhook",
     label: "웹훅",
-    description: "직접 만든 문자 게이트웨이에 JSON으로 요청합니다. 본문은 { to, code, text, sentAt }입니다.",
+    description: "직접 만든 문자 게이트웨이에 JSON으로 요청해요. 본문은 { to, code, text, sentAt }이에요.",
     fields: [
       { key: "url", label: "웹훅 주소", required: true, placeholder: "https://sms.example.com/send" },
-      { key: "token", label: "Bearer 토큰", secret: true, help: "넣으면 Authorization 헤더로 함께 보냅니다." },
+      { key: "token", label: "Bearer 토큰", secret: true, help: "넣으면 Authorization 헤더로 함께 보내요." },
     ],
   },
 ];
@@ -162,4 +166,25 @@ export function envFor(kind: DeliveryKind, provider: string, v: Record<string, s
       };
     }
   }
+}
+
+/** The port to store for these values: the given one, or the usual one of the chosen encryption. */
+export function smtpPortFor(values: Record<string, string>): number {
+  // Written down next to "off" because somebody chose it; `smtpPort` keeps an older row without a port encrypted.
+  if (!values.port && values.security === "off") return SMTP_DEFAULT_PORT.off;
+  return smtpPort(envFor("email", "smtp", values) as unknown as Env);
+}
+
+/**
+ * Where a configuration's secrets are sent and how well they are covered on
+ * the way. A stored secret is only good for the destination it was given for.
+ * Every other provider is a fixed host.
+ */
+export function secretDestination(kind: DeliveryKind, provider: string, values: Record<string, string>): string {
+  const env = envFor(kind, provider, values) as unknown as Env;
+  const canonical = (url: string) => { try { return new URL(url).href; } catch { return url; } };
+  if (provider === "smtp") return [(values.host ?? "").toLowerCase(), smtpPort(env), resolveSmtpTransport(env), values.security || "starttls"].join(" ");
+  if (provider === "ses") return canonical(sesEndpoint(env));
+  if (provider === "webhook") return canonical(values.url ?? "");
+  return provider;
 }
