@@ -56,7 +56,7 @@ export function ModeSection({ view }: { view: LocationView }) {
   }
 
   return (
-    <SettingSection title="로그인 제한" description={<span className={state.warn ? 'text-warn-text' : undefined}>{state.text}</span>}>
+    <SettingSection title="로그인 제한" description={state ? <span className={state.warn ? 'text-warn-text' : undefined}>{state.text}</span> : undefined}>
       <ChoiceList
         id="location-mode"
         label="로그인 제한"

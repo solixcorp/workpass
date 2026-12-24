@@ -17,7 +17,7 @@ import { koreanText } from '@/lib/governance'
 import { useSelectAll } from '@/lib/selection'
 import { PlacesBulkBar } from './places-bulk-bar'
 import { PlaceForm } from './place-form'
-import { distance, placeLoss } from './rules'
+import { distance, lastPlaces, placeLoss } from './rules'
 import type { LocationView, Place } from './types'
 import { savePlace, useRefreshLocation } from './use-location'
 
@@ -68,6 +68,8 @@ export function PlacesSection({ view }: { view: LocationView }) {
   })
 
   function ask(place: Place, how: 'off' | 'delete') {
+    const last = lastPlaces(view, [place.id])
+    if (last) return void toast.error(last)
     setQuestion({ place, how })
     setAsking(true)
   }

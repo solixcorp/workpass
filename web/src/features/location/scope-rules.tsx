@@ -15,7 +15,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { RowMenu } from '@/features/admin/list-parts'
-import { ApiError, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import { koreanText } from '@/lib/governance'
 import { placeNames, ruleIsShut } from './rules'
 import type { LocationView } from './types'
@@ -178,7 +178,6 @@ function RuleForm({ rule, view, onClose }: { rule: Rule; view: LocationView; onC
     },
     onSettled: () => setAsking(false),
   })
-  const code = save.error instanceof ApiError ? (save.error.body as { code?: string } | null)?.code : undefined
 
   function submit() {
     if (!id) return setProblem({ field: 'target', text: `${what}을 골라 주세요.` })
@@ -261,7 +260,7 @@ function RuleForm({ rule, view, onClose }: { rule: Rule; view: LocationView; onC
       {save.error ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {code ? '저장하지 않았어요. 나도 이 그룹에 있는데 지금 접속이 고른 장소 안인지 확인되지 않아서, 저장하면 나도 로그인하지 못할 수 있어요.' : koreanText(save.error, '저장하지 못했어요. 잠시 후 다시 시도하세요.')}
+            {koreanText(save.error, '저장하지 못했어요. 잠시 후 다시 시도하세요.')}
           </AlertDescription>
         </Alert>
       ) : null}

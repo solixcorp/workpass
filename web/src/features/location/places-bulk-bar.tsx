@@ -1,16 +1,41 @@
 import { useMutation } from '@tanstack/react-query'
 import { PowerIcon, PowerOffIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { TargetList } from '@/components/pick'
 import { apiFetch } from '@/lib/api'
+import { koreanText } from '@/lib/governance'
 import { clearPicks, usePicked } from '@/lib/selection'
-import { distance, placeLoss } from './rules'
+import { distance, lastPlaces, placeLoss } from './rules'
 import type { LocationView, Place } from './types'
 import { savePlace, useRefreshLocation } from './use-location'
 
 const save = (place: Place, enabled: boolean) => savePlace({ ...place, enabled })
+
+/** Says why the server refused as well as that it did: usually the change would keep out whoever makes it. */
+async function changePlaces(places: Place[], run: (place: Place) => Promise<unknown>, copy: { done: (n: number) => string; partial: (done: number, failed: number) => string; failed: string }, undo?: (done: Place[]) => Promise<unknown>) {
+  let reason = ''
+  const told = (text: string) => (reason ? `${text} ${reason}` : text)
+  return runBulk(
+    places,
+    (place) =>
+      run(place).catch((cause: unknown) => {
+        reason ||= koreanText(cause, '')
+        throw cause
+      }),
+    {
+      done: copy.done,
+      partial: (done, failed) => told(copy.partial(done, failed)),
+      // Read only once everything has been answered.
+      get failed() {
+        return told(copy.failed)
+      },
+    },
+    undo,
+  )
+}
 
 /** What can be done to the picked places at once: turn them on or off, or delete them. */
 export function PlacesBulkBar({ view }: { view: LocationView }) {
@@ -30,7 +55,7 @@ export function PlacesBulkBar({ view }: { view: LocationView }) {
 
   const turn = (enabled: boolean) =>
     bulk.mutate(() =>
-      runBulk(
+      changePlaces(
         enabled ? off : on,
         (place) => save(place, enabled),
         enabled
@@ -41,6 +66,8 @@ export function PlacesBulkBar({ view }: { view: LocationView }) {
     )
 
   function ask(places: Place[], how: 'off' | 'delete') {
+    const last = lastPlaces(view, places.map((place) => place.id))
+    if (last) return void toast.error(last)
     setQuestion({ places, how })
     setConfirming(true)
   }
@@ -52,7 +79,7 @@ export function PlacesBulkBar({ view }: { view: LocationView }) {
       return turn(false)
     }
     await bulk.mutateAsync(async () => {
-      const result = await runBulk(question.places, (place) => apiFetch(`/api/admin/location/places/${place.id}`, { method: 'DELETE' }), {
+      const result = await changePlaces(question.places, (place) => apiFetch(`/api/admin/location/places/${place.id}`, { method: 'DELETE' }), {
         done: (n) => `장소 ${n}개를 삭제했어요.`,
         partial: (done, failed) => `${done}개는 삭제했지만 ${failed}개는 삭제하지 못했어요.`,
         failed: '삭제하지 못했어요.',

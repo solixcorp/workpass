@@ -237,12 +237,15 @@ describe("location proof scope and protocol handlers", () => {
   test("a proof stops counting when its place is disabled or deleted", async () => {
     expect((await putPolicy("enforce")).status).toBe(200);
     expect(await self()).toMatchObject({ pass: true, method: "browser", placeName: "Proof A" });
+    // Refused while it is what lets this administrator in, so it is watched from "observe".
+    expect((await call(`/api/admin/location/places/${a}`, { method: "PUT", body: { ...seoul, enabled: false } })).status).toBe(409);
+    expect((await putPolicy("observe")).status).toBe(200);
     expect((await call(`/api/admin/location/places/${a}`, { method: "PUT", body: { ...seoul, enabled: false } })).status).toBe(200);
-    expect(await self()).toMatchObject({ allowed: false, pass: false, method: "none" });
+    expect(await self()).toMatchObject({ pass: false, method: "none" });
     expect((await call(`/api/admin/location/places/${a}`, { method: "PUT", body: { ...seoul, enabled: true } })).status).toBe(200);
     expect(await self()).toMatchObject({ pass: true, method: "browser", placeName: "Proof A" });
     expect((await call(`/api/admin/location/places/${a}`, { method: "DELETE" })).status).toBe(200);
-    expect(await self()).toMatchObject({ allowed: false, pass: false, method: "none" });
+    expect(await self()).toMatchObject({ pass: false, method: "none" });
     expect((await putPolicy("off")).status).toBe(200);
     jar.delete("wp_location");
   });

@@ -4,7 +4,7 @@ import {
   type SettingEntry,
 } from "../../web/src/lib/admin-settings";
 import { channelState, fieldsOf, prepareDelivery, startValues, testTarget, withSecurity, type KindView } from "../../web/src/features/delivery/rules";
-import { coversIp, inForce, isPublicIp, narrowsSignal, ownConnection, parseCoordinates, placeDraft, placeLoss, preparePlace, rangeWarning } from "../../web/src/features/location/rules";
+import { coversIp, inForce, isPublicIp, lastPlaces, narrowsSignal, ownConnection, parseCoordinates, placeDraft, placeLoss, preparePlace, rangeWarning } from "../../web/src/features/location/rules";
 import type { LocationView, Place } from "../../web/src/features/location/types";
 import { CATALOG, COMMON_FIELDS } from "../../src/delivery/catalog";
 import { SETTINGS } from "../../src/settings/registry";
@@ -90,8 +90,10 @@ describe("message delivery", () => {
   });
 
   test("a stored secret that is left alone is not sent", () => {
-    expect(send("email", smtp, startValues("smtp", smtp)).body).toEqual({ provider: "smtp", values: { host: "smtp.a.example", port: "465", security: "starttls", from: "no-reply@a.example" }, secrets: {} });
-    expect(send("sms", hook, { url: "https://sms.a.example/other" }).body?.secrets).toEqual({});
+    expect(send("email", smtp, startValues("smtp", smtp)).body).toEqual({ provider: "smtp", values: { host: "smtp.a.example", port: "587", security: "starttls", from: "no-reply@a.example" }, secrets: {} });
+    // Neither is it when only the sender changes, or the address is written another way.
+    expect(send("email", smtp, { ...startValues("smtp", smtp), fromName: "새 이름" }).body?.secrets).toEqual({});
+    expect(send("sms", hook, { url: "https://SMS.a.example/send" }).body?.secrets).toEqual({});
   });
 
   test("another target needs the secret again, or without it", () => {
@@ -99,7 +101,8 @@ describe("message delivery", () => {
     expect(send("email", smtp, moved).problem?.field).toBe("password");
     expect(send("email", smtp, moved, { password: "new" }).body?.secrets).toEqual({ password: "new" });
     expect(send("email", smtp, moved, { password: null }).body?.secrets).toEqual({ password: null });
-    expect(send("sms", hook, { url: "https://sms.b.example/send" }).problem?.field).toBe("token");
+    for (const url of ["https://sms.b.example/send", "https://sms.a.example/other"]) expect(send("sms", hook, { url }).problem?.field).toBe("token");
+    for (const security of ["implicit_tls", "off"]) expect(send("email", smtp, withSecurity(startValues("smtp", smtp), security)).problem?.field).toBe("password");
   });
 
   test("a stored secret of another service is not taken for this one", () => {
@@ -119,6 +122,9 @@ describe("message delivery", () => {
 
   test("the port follows the encryption until somebody chose another", () => {
     expect(startValues("smtp", none)).toEqual({ security: "starttls", port: "587" });
+    // Stored before ports were always written: where the server sends it today.
+    const old = (security: string) => startValues("smtp", { ...smtp, values: { ...smtp.values, security } }).port;
+    expect([old("starttls"), old("implicit_tls"), old("off")]).toEqual(["587", "465", "465"]);
     expect(withSecurity({ security: "starttls", port: "587" }, "implicit_tls").port).toBe("465");
     expect(withSecurity({ security: "starttls", port: "2525" }, "implicit_tls").port).toBe("2525");
   });
@@ -138,10 +144,11 @@ describe("sign-in places", () => {
   const app = (placeIds: string[], mode: "observe" | "enforce" = "enforce") => ({ subject: "oidc:a", applicationName: "급여", applicationSlug: "a", placeIds, mode });
 
   test("what is in force is said, with the apps that have places of their own", () => {
-    expect(inForce(view()).text).toBe("지금은 본사, 공장에서만 로그인할 수 있어요.");
-    expect(inForce(view({}, "off"))).toEqual({ text: "지금은 어디서나 로그인할 수 있어요.", warn: false });
-    expect(inForce(view({ appRules: [app(["본사"]), app(["본사"], "observe")] }, "off")).text).toEndWith("앱 1개는 정한 장소에서만 열려요.");
-    expect(inForce(view({ places: [place("창고", false)] })).warn).toBe(true);
+    expect(inForce(view())?.text).toBe("지금은 본사, 공장에서만 로그인할 수 있어요.");
+    // The chosen mode says it itself.
+    expect([inForce(view({}, "off")), inForce(view({}, "observe"))]).toEqual([null, null]);
+    expect(inForce(view({ appRules: [app(["본사"]), app(["본사"], "observe")] }, "off"))).toEqual({ text: "앱 1개는 정한 장소에서만 열려요.", warn: false });
+    expect(inForce(view({ places: [place("창고", false)] }))?.warn).toBe(true);
   });
 
   test("turning off or deleting a place says who it keeps out", () => {
@@ -149,7 +156,9 @@ describe("sign-in places", () => {
     expect(placeLoss(view({}, "observe"), ["본사"], "delete")).toEqual([]);
     expect(placeLoss(view(), ["창고"], "delete")).toEqual([]);
     expect(placeLoss(view(), ["본사"], "off")).toEqual(["이곳에서는 더 이상 로그인할 수 없어요."]);
-    expect(placeLoss(view(), ["본사", "공장"], "off")[0]).toContain("어디서나 로그인할 수 있게 돼요");
+    // The last one that is on stays while places are in force, as on the server.
+    expect(lastPlaces(view(), ["본사", "공장"])).toContain("하나는 있어야 해요");
+    expect([lastPlaces(view(), ["본사"]), lastPlaces(view(), ["창고"]), lastPlaces(view({}, "off"), ["본사", "공장"]), lastPlaces(view({ places: [place("창고", false)] }), ["창고"])]).toEqual([null, null, null, null]);
     const group = { groupId: "g", groupName: "재무", placeIds: ["본사"] };
     expect(placeLoss(view({ groupRules: [group] }), ["본사"], "off")).toContain("이 그룹은 로그인할 수 없게 돼요: 재무");
     // Deleting its only place deletes the rule, so the group is not shut out.

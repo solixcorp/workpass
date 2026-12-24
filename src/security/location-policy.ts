@@ -223,6 +223,8 @@ async function validProof(
   token: string,
   request: Request,
   userId: string | null,
+  /** The places as they would be after a change that is not written yet. */
+  candidates?: Place[],
 ): Promise<{ placeId: string; placeName: string; distanceM: number } | null> {
   const row = await env.DB.prepare(
     `SELECT p.distance_m AS distanceM, p.client_ip AS clientIp, p.user_id AS userId,
@@ -235,10 +237,19 @@ async function validProof(
     name: string; placeId: string; latitude: number; longitude: number; radiusM: number;
   }>().catch(() => null);
   if (!row) return null;
+  if (candidates) {
+    // The position itself was not kept, only how far it was from the centre,
+    // so a place that moves or shrinks must still hold it at worst.
+    const next = candidates.find((place) => place.id === row.placeId && place.enabled);
+    if (!next) return null;
+    const movedM = haversineKm({ ...row, source: "event" }, { ...next, source: "event" }) * 1000;
+    if ((movedM > 0 || next.radiusM !== row.radiusM) && row.distanceM + movedM > next.radiusM) return null;
+    Object.assign(row, { latitude: next.latitude, longitude: next.longitude, radiusM: next.radiusM, name: next.name });
+  }
   // Bound to where and for whom it was minted, and still not contradicted by the edge.
   if (row.clientIp !== proofClientIp(request)) return null;
   if (row.userId && userId && row.userId !== userId) return null;
-  if (await hasDisqualifyingLocationSignals(env, request, userId ?? row.userId)) return null;
+  if (await hasDisqualifyingLocationSignals(env, request, userId ?? row.userId, null, candidates)) return null;
   const policy = await loadLocationPolicy(env);
   if (!networkCorroborates(request, row, { authBaseUrl: env.AUTH_BASE_URL, corroborationKm: policy.corroborationKm })) return null;
   return { placeId: row.placeId, placeName: row.name, distanceM: row.distanceM };
@@ -254,9 +265,12 @@ export async function hasDisqualifyingLocationSignals(
   request: Request,
   userId: string | null,
   fingerprintEventId?: string | null,
+  candidates?: Place[],
 ): Promise<boolean> {
   if ((request as unknown as { cf?: { country?: unknown } }).cf?.country === "T1") return true;
-  const corporate = await matchCorporateNetwork(env, { request });
+  const corporate = candidates
+    ? matchCorporatePlaces(candidates, { ip: request.headers.get("cf-connecting-ip")?.trim(), asns: [parseAsnNumber((request as unknown as { cf?: { asn?: unknown } }).cf?.asn)] })
+    : await matchCorporateNetwork(env, { request });
   const isDisqualifyingReason = (reason: string) => DISQUALIFYING_LOCATION_REASONS.has(reason) &&
     (reason !== "datacenter_ip_detected" || !corporate.matched);
 
@@ -300,18 +314,30 @@ async function exempt(env: Env, policy: LocationPolicy, userId: string): Promise
   return row !== null;
 }
 
-/** Check a request against the policy. `policy` overrides the stored one (to test a change before saving it). */
+/** A change to the places or to one app's rule, judged before it is written. `places` is the whole list after it. */
+export interface LocationCandidate {
+  places?: Place[];
+  /** The rule of `subject`; null when it is taken away. */
+  appRule?: { placeIds: string[]; mode: "observe" | "enforce" } | null;
+}
+
+/** Check a request against the policy. `policy`, `groupOverride` and `candidate` stand in for what is stored (to test a change before saving it). */
 export async function evaluateLocation(
   env: Env,
-  input: { request: Request; userId: string | null; policy?: LocationPolicy; subject?: string; groupOverride?: { groupId: string; placeIds: string[] } },
+  input: { request: Request; userId: string | null; policy?: LocationPolicy; subject?: string; groupOverride?: { groupId: string; placeIds: string[] }; candidate?: LocationCandidate },
 ): Promise<LocationVerdict> {
   let policy = input.policy ?? await loadLocationPolicy(env);
   let scopedIds: string[] | null = null;
+  const candidates = input.candidate?.places;
+  // Deleting a place takes it out of the rules, and a rule left without places goes with it.
+  const afterChange = (ids: string[]) => candidates ? ids.filter((id) => candidates.some((place) => place.id === id)) : ids;
   if (input.subject) {
-    const rule = await env.DB.prepare("SELECT place_ids, mode FROM location_app_rules WHERE subject = ?").bind(input.subject).first<{ place_ids: string; mode: "observe" | "enforce" }>();
-    if (!rule) return { allowed: true, pass: true, mode: "off", method: "off", needsBrowser: false, reason: "ok", placeName: null, distanceM: null };
+    const row = input.candidate?.appRule !== undefined ? null
+      : await env.DB.prepare("SELECT place_ids, mode FROM location_app_rules WHERE subject = ?").bind(input.subject).first<{ place_ids: string; mode: "observe" | "enforce" }>();
+    const rule = row ? { placeIds: afterChange(parsePlaceIds(row.place_ids)), mode: row.mode } : input.candidate?.appRule;
+    if (!rule || (candidates && rule.placeIds.length === 0)) return { allowed: true, pass: true, mode: "off", method: "off", needsBrowser: false, reason: "ok", placeName: null, distanceM: null };
     policy = { ...policy, mode: rule.mode };
-    scopedIds = parsePlaceIds(rule.place_ids);
+    scopedIds = rule.placeIds;
   }
   const result = (pass: boolean, rest: Partial<LocationVerdict>): LocationVerdict => ({
     allowed: pass || policy.mode !== "enforce", pass, mode: policy.mode, method: "none", needsBrowser: false,
@@ -321,14 +347,14 @@ export async function evaluateLocation(
   if (input.userId && await exempt(env, policy, input.userId)) return result(true, { method: "exempt" });
   if (!input.subject && input.userId) {
     const rows = await env.DB.prepare("SELECT r.group_id, r.place_ids FROM location_group_rules r JOIN directory_group_members m ON m.group_id = r.group_id WHERE m.user_id = ?").bind(input.userId).all<{ group_id: string; place_ids: string }>();
-    const rules = rows.results.filter((row) => row.group_id !== input.groupOverride?.groupId).map((row) => parsePlaceIds(row.place_ids));
+    const rules = rows.results.filter((row) => row.group_id !== input.groupOverride?.groupId).map((row) => afterChange(parsePlaceIds(row.place_ids))).filter((ids) => !candidates || ids.length > 0);
     if (input.groupOverride) {
       const member = await env.DB.prepare("SELECT 1 FROM directory_group_members WHERE group_id = ? AND user_id = ?").bind(input.groupOverride.groupId, input.userId).first();
       if (member && input.groupOverride.placeIds.length) rules.push(input.groupOverride.placeIds);
     }
     if (rules.length) scopedIds = [...new Set(rules.flat())];
   }
-  const places = (await listPlaces(env, true, true)).filter((place) => scopedIds === null || scopedIds.includes(place.id));
+  const places = (candidates?.filter((place) => place.enabled) ?? await listPlaces(env, true, true)).filter((place) => scopedIds === null || scopedIds.includes(place.id));
   if (places.length === 0) return result(scopedIds === null, { reason: "no_places" });
 
   const cfCountry = (input.request as unknown as { cf?: { country?: unknown } }).cf?.country;
@@ -350,7 +376,7 @@ export async function evaluateLocation(
   }
   if (policy.signal !== "network") {
     const token = proofTokenFromRequest(input.request);
-    const proof = token ? await validProof(env, token, input.request, input.userId) : null;
+    const proof = token ? await validProof(env, token, input.request, input.userId, candidates) : null;
     if (proof && places.some((place) => place.id === proof.placeId)) return result(true, { method: "browser", placeName: proof.placeName, distanceM: proof.distanceM });
   }
   const needsBrowser = policy.signal !== "network";

@@ -12,15 +12,16 @@ export const placeNames = (places: readonly { name: string }[], limit = 3) =>
 
 const enabled = (view: LocationView) => view.places.filter((place) => place.enabled)
 
-/** Who can sign in from where, now. */
-export function inForce(view: LocationView): { text: string; warn: boolean } {
+/** Who can sign in from where, as far as the chosen mode below it does not say so already. */
+export function inForce(view: LocationView): { text: string; warn: boolean } | null {
   const open = enabled(view)
   const blockedApps = view.appRules?.filter((rule) => rule.mode === 'enforce').length ?? 0
-  const apps = blockedApps ? ` 앱 ${blockedApps}개는 정한 장소에서만 열려요.` : ''
-  if (view.policy.mode === 'off') return { text: `지금은 어디서나 로그인할 수 있어요.${apps}`, warn: false }
-  if (open.length === 0) return { text: `켜 둔 장소가 없어서 지금은 어디서나 로그인할 수 있어요.${apps}`, warn: true }
-  if (view.policy.mode === 'observe') return { text: `지금은 막지 않고, 장소 밖에서 로그인하면 감사 로그에 남겨요.${apps}`, warn: false }
-  return { text: `지금은 ${placeNames(open)}에서만 로그인할 수 있어요.${apps}`, warn: false }
+  const apps = blockedApps ? `앱 ${blockedApps}개는 정한 장소에서만 열려요.` : ''
+  const said = (text: string, warn = false) => (text || apps ? { text: [text, apps].filter(Boolean).join(' '), warn } : null)
+  if (view.policy.mode === 'off') return said('')
+  if (open.length === 0) return said('켜 둔 장소가 없어서 지금은 어디서나 로그인할 수 있어요.', true)
+  if (view.policy.mode === 'observe') return said('')
+  return said(`지금은 ${placeNames(open)}에서만 로그인할 수 있어요.`)
 }
 
 /** How the administrator's own connection does; null while nothing is checked. */
@@ -45,6 +46,13 @@ export function connectionText({ city, country, ip, asn }: LocationView['edge'])
 const groupName = (rule: NonNullable<LocationView['groupRules']>[number]) => rule.groupName ?? '삭제된 그룹'
 const appName = (rule: NonNullable<LocationView['appRules']>[number]) => rule.applicationName ?? '삭제된 앱'
 
+/** Why these places cannot all go, or null: the server keeps one place on while sign-ins are held to places. */
+export function lastPlaces(view: LocationView, ids: readonly string[]): string | null {
+  const open = enabled(view)
+  if (view.policy.mode !== 'enforce' || !open.length || open.some((place) => !ids.includes(place.id))) return null
+  return '로그인 제한을 적용하는 동안에는 켜 둔 장소가 하나는 있어야 해요. 다른 장소를 먼저 켜거나 로그인 제한을 꺼 주세요.'
+}
+
 /** What happens to people when places are turned off or deleted; empty when nobody notices. */
 export function placeLoss(view: LocationView, ids: readonly string[], how: 'off' | 'delete'): string[] {
   const gone = new Set(ids)
@@ -52,7 +60,7 @@ export function placeLoss(view: LocationView, ids: readonly string[], how: 'off'
   const left = enabled(view).filter((place) => !gone.has(place.id)).map((place) => place.id)
   const enforced = view.policy.mode === 'enforce'
   const effects: string[] = []
-  if (enforced && wasOpen) effects.push(left.length ? '이곳에서는 더 이상 로그인할 수 없어요.' : '켜진 장소가 없어져서 누구나 어디서나 로그인할 수 있게 돼요.')
+  if (enforced && wasOpen) effects.push('이곳에서는 더 이상 로그인할 수 없어요.')
 
   const groups = view.groupRules ?? []
   const apps = view.appRules ?? []
