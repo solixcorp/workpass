@@ -15,6 +15,8 @@
     "saml:keygen": "bun run scripts/generate-saml-key.ts",
     "smoke": "bun run scripts/run-all-smokes.ts",
     "rollout": "bun run scripts/rollout/cli.ts",
+    "env:check": "bun run scripts/env.ts check",
+    "env:push": "bun run scripts/env.ts push",
     "verify:web": "bun run scripts/verify-web-deploy.ts",
     "provision:r2": "bun run scripts/ensure-audit-backup-bucket.ts",
     "predeploy": "bun run scripts/ensure-audit-backup-bucket.ts",

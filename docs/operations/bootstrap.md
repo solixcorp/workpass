@@ -145,6 +145,17 @@ disabled and does not call it.
 | `INVITATION_EMAIL_WEBHOOK_URL`, `MFA_OTP_EMAIL_WEBHOOK_URL`, `MFA_SMS_WEBHOOK_URL`, `DUO_*` | unset | Development receivers and Duo Push providers. |
 | `OPAQUE_MASTER_KEY` | unset | enables OPAQUE (RFC 9807) zero-password login; its sessions pass the login gate (banned accounts and device risk) before issuance. Rotation = re-enrollment of every credential. |
 
+### Production secrets in one file
+
+Copy `.env.prod.example` to `.env.prod` (git ignores it) and fill in what is new. `bun run env:check` compares it with
+the live Worker by name and says what is missing. `bun run env:push` sends what is filled in with one request. Empty
+lines change nothing, values are never printed, and a live `AUTH_SECRET`, `AUDIT_CHAIN_SECRET`, `OPAQUE_MASTER_KEY` or
+`AEAD_SEALING_KEY` is never replaced. A pushed secret is live at once, for the code that runs then: push right before
+`bun run rollout run`. Cloudflare does not give values back, so keep the file in the company's password store.
+
+IP addresses, places and networks (AS) need no key. Cloudflare puts them on every request (`CF-Connecting-IP`,
+`request.cf`). Device risk comes from Fingerprint (`FINGERPRINT_*`).
+
 ### Cloudflare Email Sending
 
 1. [Onboard the sender domain](https://developers.cloudflare.com/email-service/get-started/send-emails/) `auth.solixllc.com` in Cloudflare Email Service and complete its DNS checks. Workers Free plans can send only to verified recipients.
