@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { eventLabel } from '@/lib/audit-labels'
-import { formatDateTime } from '@/lib/format'
+import { formatExact } from '@/lib/format'
 import { requestFailureOf } from '@/lib/trace-search'
 import { placeOf, type AuditEvent, type Person } from './types'
 
@@ -70,7 +70,7 @@ export function AuditDetail({ event, onClose, onTrace }: { event: AuditEvent | n
               <SheetDescription className="font-mono text-xs">{event.event_type}</SheetDescription>
             </SheetHeader>
             <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 px-5 pb-6 text-[13px]">
-              <Row label="시각">{formatDateTime(event.occurred_at)}</Row>
+              <Row label="시각">{formatExact(event.occurred_at)}</Row>
               <Row label="결과">
                 <Badge variant={event.outcome === 'failure' ? 'destructive' : event.outcome === 'success' ? 'secondary' : 'outline'}>
                   {event.outcome === 'success' ? '성공' : event.outcome === 'failure' ? '실패' : '시작'}
