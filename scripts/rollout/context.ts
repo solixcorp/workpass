@@ -35,6 +35,8 @@ export interface Context {
   /** A fresh random token each call, at least 32 bytes of entropy, header-safe. */
   randomToken: () => string;
   expectedSchema: () => Promise<SchemaShape>;
+  /** The statements that bring a database with these definitions to the schema of HEAD. */
+  additions: (definitions: readonly string[]) => Promise<string[]>;
   /** The TypeScript files of src/, to tell tables made by this code from tables made by something else. */
   readSourceFiles: () => SourceFile[];
   /** The text of scripts/rollout/acknowledged-live-data.txt. */

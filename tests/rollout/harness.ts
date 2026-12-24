@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DEFAULT_TIMING, Interrupted, type Timing } from "../../scripts/rollout/context";
 import { main } from "../../scripts/rollout/cli";
 import { computeExpectedSchema } from "../../scripts/rollout/expected-schema";
-import type { SchemaShape } from "../../scripts/rollout/schema";
+import { schemaGaps, type SchemaShape } from "../../scripts/rollout/schema";
 import { FakeProduction } from "./fake-production";
 
 export const TOKEN = "T0KEN-7f3a9c1e5b2d4a6c8e0f1a2b3c4d5e6f7a8b9c0d";
@@ -55,6 +55,17 @@ export interface Setup {
   run: (argv: string[], extra?: { timing?: Partial<Timing> }) => Promise<number>;
 }
 
+/** The fake keeps names only, so its additions are made from names; upgrade.test.ts makes the real ones. */
+function fakeAdditions(expected: SchemaShape, live: SchemaShape): string[] {
+  const gaps = schemaGaps(expected, live);
+  return [
+    ...gaps.tables.map((name) => `CREATE TABLE "${name}" (${expected.tables[name]!.map((column) => `"${column}"`).join(", ")})`),
+    ...gaps.columns.map((key) => `ALTER TABLE "${key.split(".")[0]}" ADD COLUMN "${key.split(".")[1]}" TEXT`),
+    ...gaps.indexes.map((name) => `CREATE INDEX "${name}" ON "${expected.indexes[name]}" ("id")`),
+    ...gaps.triggers.map((name) => `CREATE TRIGGER "${name}" AFTER INSERT ON "${expected.triggers[name]}" BEGIN SELECT 1; END`),
+  ];
+}
+
 /** A production whose schema is the expected one, minus what `missing` removes, plus a table the migration does not create. */
 export async function setup(options: { missing?: Missing[]; lag?: number; acknowledged?: string } = {}): Promise<Setup> {
   const expected = await expectedSchema();
@@ -94,6 +105,7 @@ export async function setup(options: { missing?: Missing[]; lag?: number; acknow
       },
       randomToken: () => TOKEN,
       expectedSchema: async () => expected,
+      additions: async ([live]) => fakeAdditions(expected, JSON.parse(live!) as SchemaShape),
       readSourceFiles: repoSourceFiles,
       readAcknowledged: () => options.acknowledged ?? ACKNOWLEDGED_TEXT,
       timing: { ...DEFAULT_TIMING, ...extra.timing },

@@ -19,7 +19,7 @@ import { compareSnapshots, formatComparison } from "./compare";
 import { parseRolloutConfig } from "./config";
 import { DEFAULT_TIMING, Interrupted, type Context } from "./context";
 import { Gate, WRANGLER_CONFIG, type Backend } from "./gate";
-import { closeFlagInstruction, WINDOW_MARKER } from "./preflight";
+import { ADDITIONS_MARKER, closeFlagInstruction, WINDOW_MARKER } from "./preflight";
 import { plan, run } from "./run";
 import { readSnapshot, rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { SchemaShape } from "./schema";
@@ -33,6 +33,7 @@ export interface CliDeps {
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   randomToken: () => string;
   expectedSchema: () => Promise<SchemaShape>;
+  additions: (definitions: readonly string[]) => Promise<string[]>;
   readSourceFiles: () => SourceFile[];
   readAcknowledged: () => string;
   timing: typeof DEFAULT_TIMING;
@@ -88,6 +89,7 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       sleep: deps.sleep,
       randomToken: deps.randomToken,
       expectedSchema: deps.expectedSchema,
+      additions: deps.additions,
       readSourceFiles: deps.readSourceFiles,
       readAcknowledged: deps.readAcknowledged,
       out: (line) => deps.out(commandGate.scrub(line)),
@@ -112,7 +114,10 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       for (const bucket of snapshot.buckets) if (bucket.exists !== true) ctx.out(`warning: bucket ${bucket.name} ${bucket.exists === null ? `unknown (${bucket.error})` : "does not exist"}`);
       return 0;
     }
-    const options = { forceMigrate: args.values.has("--migrate"), acceptLiveVersion: accept, changeVars };
+    // The schema may be complete already while the data part of that migration never ran.
+    const unfinished = existsSync(join(rolloutDirectory(deps.cwd), ADDITIONS_MARKER));
+    if (unfinished) ctx.out("an earlier run added to the schema and stopped before the migration finished; it runs again");
+    const options = { forceMigrate: args.values.has("--migrate") || unfinished, acceptLiveVersion: accept, changeVars };
     return command === "plan" ? await plan(ctx, options) : await run(ctx, options, hasWindowMarker);
   } catch (error) {
     const detail = `error: ${error instanceof Error ? error.message : String(error)}`;
@@ -170,6 +175,7 @@ function withDefaults(overrides: Partial<CliDeps>): CliDeps {
     sleep: overrides.sleep ?? realSleep,
     randomToken: overrides.randomToken ?? (() => randomBytes(32).toString("base64url")),
     expectedSchema: overrides.expectedSchema ?? (async () => (await import("./expected-schema")).computeExpectedSchema()),
+    additions: overrides.additions ?? (async (definitions) => (await import("./additions")).computeAdditions(definitions)),
     readSourceFiles: overrides.readSourceFiles ?? (() => readSourceFiles(join(cwd, "src"))),
     readAcknowledged: overrides.readAcknowledged ?? (() => readFileSync(join(cwd, "scripts", "rollout", "acknowledged-live-data.txt"), "utf8")),
     timing: overrides.timing ?? DEFAULT_TIMING,

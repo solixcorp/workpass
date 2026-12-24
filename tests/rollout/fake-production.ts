@@ -1,5 +1,6 @@
 import type { Backend, ExecResult, HttpInit, HttpResult } from "../../scripts/rollout/gate";
-import { COLUMNS_SQL, OBJECTS_SQL, type SchemaShape } from "../../scripts/rollout/schema";
+import { additionRefusal } from "../../scripts/rollout/addition-sql";
+import { COLUMNS_SQL, DEFINITIONS_SQL, OBJECTS_SQL, type SchemaShape } from "../../scripts/rollout/schema";
 import { parseRolloutConfig } from "../../scripts/rollout/config";
 import { needed } from "../../scripts/rollout/secrets";
 import { createHash } from "node:crypto";
@@ -255,7 +256,7 @@ export class FakeProduction implements Backend {
 
   private isWrite(argv: string[]): boolean {
     const key = argv.join(" ");
-    return /^bun run (web:build|scripts\/ensure-audit-backup-bucket\.ts --rollout)$/.test(key) || /^bunx wrangler (deploy( |$)|secret put)/.test(key) || key.startsWith("git notes");
+    return /^bun run (web:build|scripts\/ensure-audit-backup-bucket\.ts --rollout)$/.test(key) || /^bunx wrangler (deploy( |$)|secret put)/.test(key) || (argv[2] === "d1" && additionRefusal(argv[8] ?? "") === null) || key.startsWith("git notes");
   }
 
   /** whether a before snapshot was on disk when the first write happened (null until then) */
@@ -353,6 +354,16 @@ export class FakeProduction implements Backend {
         ...Object.entries(this.schema.indexes).map(([name, table]) => ({ type: "index", name, tbl_name: table })),
         ...Object.entries(this.schema.triggers).map(([name, table]) => ({ type: "trigger", name, tbl_name: table })),
       ]);
+    }
+    if (sql === DEFINITIONS_SQL) return rows([{ sql: JSON.stringify(this.schema) }]);
+    if (additionRefusal(sql) === null) {
+      const [, kind, name, on] = /^(CREATE \w+|ALTER TABLE) "(\w+)"(?: ON "(\w+)")?/.exec(sql.replace(" AFTER INSERT ON", " ON"))!;
+      if (kind === "CREATE TABLE") this.schema.tables[name!] = [...sql.matchAll(/[(,] ?"(\w+)"/g)].map((match) => match[1]!);
+      else if (kind === "CREATE INDEX") this.schema.indexes[name!] = on!;
+      else if (kind === "CREATE TRIGGER") this.schema.triggers[name!] = on!;
+      else this.schema.tables[name!]!.push(/ADD COLUMN "(\w+)"/.exec(sql)![1]!);
+      if (kind === "CREATE TABLE") this.rows[name!] = 0;
+      return rows([]);
     }
     if (sql === COLUMNS_SQL) {
       return rows(Object.entries(this.schema.tables).flatMap(([t, columns]) => columns.map((c) => ({ t, c }))));

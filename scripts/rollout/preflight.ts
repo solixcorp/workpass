@@ -13,15 +13,17 @@ import { flagAnswer } from "./flag";
 import { MARK_PATTERN, resolveLineage, type Lineage, type VersionFacts } from "./lineage";
 import { buildSourceIndex, describeUnknown, findUnknownLiveData, parseAcknowledged, type UnknownLiveData } from "./live-data";
 import { needed } from "./secrets";
-import { hasGaps, schemaGaps, type SchemaGaps } from "./schema";
+import { DEFINITIONS_SQL, hasGaps, schemaGaps, type SchemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
-import { deploymentsList, failureDetail, versionView, whoami, type VersionView } from "./wrangler";
+import { d1Select, deploymentsList, failureDetail, versionView, whoami, type VersionView } from "./wrangler";
 
 export interface MigrationNeed {
   needed: boolean;
   forced: boolean;
   gaps: SchemaGaps;
+  /** how many statements run before the first deploy */
+  additions: number;
   expected: { tables: number; columns: number; indexes: number; triggers: number };
 }
 
@@ -49,6 +51,8 @@ export interface Assessment {
 }
 
 export const WINDOW_MARKER = "flag-window.json";
+/** Exists from the first schema addition until the migration has answered 200. */
+export const ADDITIONS_MARKER = "schema-additions.json";
 
 export function closeFlagInstruction(ctx: Context): string {
   const probe = `curl -s -o /dev/null -w "%{http_code}" -X POST ${ctx.config.origin}/_internal/migrate`;
@@ -56,6 +60,12 @@ export function closeFlagInstruction(ctx: Context): string {
     `FLAG MAY STILL BE ON: ENABLE_MIGRATIONS may be true in production. Turn it off with: BUN_OPTIONS=--no-env-file bunx wrangler deploy --config wrangler.jsonc --env-file /dev/null (in ${ctx.cwd}, on a clean checkout with the production account and no Wrangler target overrides), ` +
     `then run '${probe}' until it prints 404 several times in a row (401 means a flag-on version is still serving).`
   );
+}
+
+/** What production's schema lacks now, as statements in the order the migration runs them. */
+export async function pendingAdditions(ctx: Context): Promise<string[]> {
+  const rows = await d1Select(ctx.gate, ctx.config.d1Name, DEFINITIONS_SQL);
+  return ctx.additions(rows.map((row) => String(row.sql)));
 }
 
 export interface AssessOptions {
@@ -153,10 +163,21 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
   try {
     const expected = await ctx.expectedSchema();
     const gaps = schemaGaps(expected, snapshot.schema);
+    const missing = hasGaps(gaps);
+    let additions = 0;
+    if (missing) {
+      // Rehearse the migration on a copy of production's schema before anything is touched.
+      try {
+        additions = (await pendingAdditions(ctx)).length;
+      } catch (error) {
+        reasons.push(`the migration does not work on a copy of production's schema: ${gate.scrub((error as Error).message).slice(0, 200)}`);
+      }
+    }
     migration = {
-      needed: options.forceMigrate || hasGaps(gaps),
+      needed: options.forceMigrate || missing,
       forced: options.forceMigrate,
       gaps,
+      additions,
       expected: {
         tables: Object.keys(expected.tables).length,
         columns: Object.values(expected.tables).reduce((sum, columns) => sum + columns.length, 0),

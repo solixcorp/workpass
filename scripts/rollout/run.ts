@@ -2,8 +2,10 @@
  * `plan` and `run`.
  *
  * Order of a run: preflight and the before snapshot (reads); the web build and
- * the bucket step; when a migration is needed, a fresh MIGRATION_TOKEN and a
- * flag-on deploy, observed with tokenless requests, then the one authorized
+ * the bucket step; when a migration is needed, first the tables, columns,
+ * indexes and triggers production lacks, while the old version still serves (it
+ * ignores them, the new one cannot sign people in without them), then a fresh
+ * MIGRATION_TOKEN and a flag-on deploy, observed with tokenless requests, then the one authorized
  * migrate call; the flag-off deploy, observed the same way; the after snapshot
  * and the comparison. Once the flag may be on, the run always ends by
  * deploying with it off and observing that, whatever failed in between.
@@ -16,11 +18,11 @@ import { Interrupted, throwIfInterrupted, type Context } from "./context";
 import { confirmFlagOff, sendMigration, servesOnly, waitForFlag } from "./flag";
 import { wranglerCommand, type ExecResult } from "./gate";
 import { rolloutMessage } from "./lineage";
-import { assess, closeFlagInstruction, describeGaps, WINDOW_MARKER, type Assessment } from "./preflight";
+import { ADDITIONS_MARKER, assess, closeFlagInstruction, describeGaps, pendingAdditions, WINDOW_MARKER, type Assessment } from "./preflight";
 import { hasGaps, schemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
-import { failureDetail, stripAnsi } from "./wrangler";
+import { d1Select, failureDetail, stripAnsi } from "./wrangler";
 
 export interface RunOptions {
   /** Run the migrate cycle even when nothing is missing. */
@@ -59,6 +61,7 @@ export async function plan(ctx: Context, options: RunOptions): Promise<number> {
     `${BUCKET_STEP.join(" ")} (${snapshot.buckets.length} bucket(s); ${creating.length > 0 ? `creates ${creating.join(", ")}` : "none to create"})`,
     ...(migration.needed
       ? [
+        ...(migration.additions > 0 ? [`add what the schema lacks while the old version still serves: ${migration.additions} statements, one at a time`] : []),
         "wrangler secret put MIGRATION_TOKEN (fresh random token, through stdin)",
         "wrangler deploy --var ENABLE_MIGRATIONS:true",
         `observe the flag on: tokenless POST /_internal/migrate answers 401 ${ctx.timing.flagConsecutive} times in a row`,
@@ -126,6 +129,8 @@ export async function run(ctx: Context, options: RunOptions, hasWindowMarker: bo
     await command(ctx, BUCKET_STEP, "bucket step");
     ctx.out(`bucket step: ok (${before.buckets.map((bucket) => bucket.name).join(", ") || "no buckets"})`);
 
+    if (hasGaps(migration.gaps)) ctx.out(`schema additions: ok (${await addToSchema(ctx, before.commit)} statements, the old version still serves)`);
+
     if (migration.needed) {
       const token = ctx.randomToken();
       ctx.gate.protect(token);
@@ -151,6 +156,7 @@ export async function run(ctx: Context, options: RunOptions, hasWindowMarker: bo
       state.migrationStatus = "failed";
       const sent = await sendMigration(ctx, token, ctx.signal);
       state.migrationStatus = "ran";
+      rmSync(join(rolloutDirectory(ctx.cwd), ADDITIONS_MARKER), { force: true });
       ctx.out(`migrate: 200 (attempt ${sent.attempts})`);
     }
 
@@ -235,6 +241,39 @@ export async function run(ctx: Context, options: RunOptions, hasWindowMarker: bo
     return 3;
   }
   return ok ? 0 : 1;
+}
+
+/** Rounds of adding what is missing. The list is made from the live schema each time, so a lost answer or a stop half way is no problem. */
+const ADDITION_ROUNDS = 3;
+
+async function addToSchema(ctx: Context, commit: string): Promise<number> {
+  writeFileSync(
+    join(rolloutDirectory(ctx.cwd), ADDITIONS_MARKER),
+    `${JSON.stringify({ since: ctx.now().toISOString(), commit, note: "the migration has to run to its end" })}\n`,
+    { mode: 0o600 },
+  );
+  let done = 0;
+  let failure: Error | null = null;
+  for (let round = 0; round < ADDITION_ROUNDS; round += 1) {
+    const statements = await pendingAdditions(ctx);
+    if (statements.length === 0) return done;
+    failure = null;
+    ctx.out(`schema additions: ${statements.length} to run`);
+    for (const sql of statements) {
+      throwIfInterrupted(ctx.signal);
+      try {
+        await d1Select(ctx.gate, ctx.config.d1Name, sql);
+        done += 1;
+      } catch (error) {
+        failure = error as Error;
+        ctx.out(`schema additions: ${describeError(ctx, failure)}`);
+        break;
+      }
+    }
+  }
+  const left = (await pendingAdditions(ctx)).length;
+  if (left === 0) return done;
+  throw new StepFailed(`${left} schema additions are still missing; nothing was deployed and the old version still serves${failure ? `: ${failure.message}` : ""}`);
 }
 
 async function command(ctx: Context, argv: string[], what: string, stdin?: string): Promise<ExecResult> {

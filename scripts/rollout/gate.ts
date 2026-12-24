@@ -13,6 +13,7 @@
  *   header of the migrate request, and neither is recorded.
  */
 
+import { additionRefusal } from "./addition-sql";
 import { MARK_PATTERN } from "./lineage";
 
 export type CallClass = "read" | "write";
@@ -147,8 +148,10 @@ export function classifyExec(argv: string[], target: GateTarget, hasStdin: boole
     if (
       words.length !== 7 || words[2] !== target.d1Name || words[3] !== "--remote" || words[4] !== "--json" || words[5] !== "--command"
     ) {
-      return refuse("d1 execute is allowed only as: d1 execute <database> --remote --json --command <SELECT>");
+      return refuse("d1 execute is allowed only as: d1 execute <database> --remote --json --command <statement>");
     }
+    // One CREATE TABLE, INDEX or TRIGGER, or one ADD COLUMN: nothing that touches what is already there.
+    if (additionRefusal(words[6]!) === null) return { class: "write", name: "d1-add" };
     const why = selectRefusal(words[6]!);
     if (why) throw new CallRefused(`refused d1 execute: ${why}`);
     return { class: "read", name: "d1-select" };

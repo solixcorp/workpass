@@ -25,6 +25,11 @@ export const COLUMNS_SQL =
   "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_info(m.name) p " +
   "WHERE m.type = 'table' AND substr(m.name, 1, 7) <> 'sqlite_' AND substr(m.name, 1, 4) <> '_cf_' ORDER BY m.name, p.cid";
 
+/** `sql` of everything in the live database, tables before what is built on them. */
+export const DEFINITIONS_SQL =
+  "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 4) <> '_cf_' " +
+  "ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name";
+
 export interface ObjectRow { type: string; name: string; tbl_name: string }
 export interface ColumnRow { t: string; c: string }
 

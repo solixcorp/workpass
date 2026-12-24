@@ -204,8 +204,14 @@ describe("d1 execute", () => {
     ["an UPDATE", "UPDATE \"user\" SET role = 'admin'"],
     ["a DELETE", "DELETE FROM session"],
     ["a DROP", "DROP TABLE session"],
-    ["an ALTER", "ALTER TABLE \"user\" ADD COLUMN x TEXT"],
-    ["a CREATE", "CREATE TABLE t (a)"],
+    ["an ALTER that renames", "ALTER TABLE \"user\" RENAME COLUMN email TO mail"],
+    ["an ALTER that drops a column", "ALTER TABLE \"user\" DROP COLUMN email"],
+    ["an addition with a second statement", "ALTER TABLE \"user\" ADD COLUMN x TEXT; DROP TABLE session"],
+    ["a CREATE with a second statement", "CREATE TABLE t (a); DELETE FROM session"],
+    ["a CREATE TABLE AS", "CREATE TABLE t AS SELECT * FROM session"],
+    ["a CREATE VIEW", "CREATE VIEW v AS SELECT 1"],
+    ["a trigger with a statement behind it", "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END; DROP TABLE session; SELECT 1; END"],
+    ["an addition with a comment", "CREATE TABLE t (a) -- x"],
     ["a PRAGMA", "PRAGMA writable_schema = 1"],
     ["a WITH statement", "WITH x AS (SELECT 1) SELECT * FROM x"],
     ["two statements", "SELECT 1; DELETE FROM session"],
@@ -224,6 +230,20 @@ describe("d1 execute", () => {
       expect(backend.spawned).toEqual([]);
     });
   }
+
+  test("one addition to the schema is a write: allowed in a run, refused in a read-only command", async () => {
+    for (const sql of [
+      "CREATE TABLE IF NOT EXISTS t (a TEXT)", 'create table "t" ("a" text)', "CREATE UNIQUE INDEX i ON t(a) WHERE a = 'x'",
+      "ALTER TABLE t ADD COLUMN b TEXT", "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT CASE WHEN 1 THEN 2 END; END",
+    ]) {
+      const { backend, result } = run(sql);
+      await result;
+      expect(backend.spawned).toHaveLength(1);
+      const reader = recordingBackend();
+      await expect(new Gate(reader, TARGET, "read-only").exec(wrangler("d1", "execute", "internal-auth", "--remote", "--json", "--command", sql))).rejects.toBeInstanceOf(WriteRefused);
+      expect(reader.spawned).toEqual([]);
+    }
+  });
 
   test("refuses extra arguments after the command", async () => {
     const backend = recordingBackend();

@@ -13,8 +13,8 @@ import { buildShape, COLUMNS_SQL, OBJECTS_SQL, type ColumnRow, type ObjectRow, t
 const ORIGIN = "http://127.0.0.1:8787";
 const TOKEN = "expected-schema-token-0123456789abcdef-0123456789";
 
-export async function computeExpectedSchema(): Promise<SchemaShape> {
-  const { db, sqlite } = createTestD1();
+/** Runs the migration route of the code at HEAD on an in-memory database. */
+export async function migrateInMemory(db: D1Database): Promise<void> {
   const env = {
     DB: db,
     AUTH_SECRET: "expected-schema-secret-0123456789abcdef-0123",
@@ -30,8 +30,13 @@ export async function computeExpectedSchema(): Promise<SchemaShape> {
     context,
   );
   if (response.status !== 200) {
-    throw new Error(`the in-memory migration answered ${response.status}; the expected schema cannot be computed`);
+    throw new Error(`the in-memory migration answered ${response.status}`);
   }
+}
+
+export async function computeExpectedSchema(): Promise<SchemaShape> {
+  const { db, sqlite } = createTestD1();
+  await migrateInMemory(db);
   const objects = sqlite.query(OBJECTS_SQL).all() as ObjectRow[];
   const columns = sqlite.query(COLUMNS_SQL).all() as ColumnRow[];
   return buildShape(objects, columns);

@@ -25,6 +25,7 @@ function kind(event: Event): string {
   if (event.what.startsWith("bunx wrangler secret put")) return "secret-put";
   if (event.what.startsWith("bunx wrangler deploy")) return event.what.includes("--var ENABLE_MIGRATIONS:true") ? "deploy-on" : "deploy-off";
   if (event.what.startsWith("git notes")) return "note";
+  if (event.what.includes(" d1 execute ")) return "add";
   if (event.what.startsWith("POST /_internal/migrate")) return "migrate";
   return event.what;
 }
@@ -217,6 +218,7 @@ describe("whether a migration is needed is computed", () => {
   test("after the cycle the live schema must hold everything expected, or the run fails", async () => {
     const s = await needing();
     s.fake.migrationIsNoop = true;
+    s.fake.afterDeploy = () => { delete s.fake.schema.tables.saml_attribute_mappings; };
     expect(await s.run(["run"])).toBe(1);
     expect(s.out.join("\n")).toContain("production still lacks");
     expect(s.out.join("\n")).toContain("saml_attribute_mappings");
@@ -227,7 +229,7 @@ describe("a complete run with a migration", () => {
   test("goes in the intended order, proves nothing was lost and records itself", async () => {
     const s = await needing();
     expect(await s.run(["run"])).toBe(0);
-    expect(writes(s.fake)).toEqual(["build", "bucket", "secret-put", "deploy-on", "migrate", "deploy-off", "note"]);
+    expect(writes(s.fake)).toEqual(["build", "bucket", "add", "add", "add", "secret-put", "deploy-on", "migrate", "deploy-off", "note"]);
     expect(s.fake.beforeSnapshotAtFirstWrite).toBe(true);
     expect(s.fake.servedFlag).toBe(false);
     expect(s.fake.active.flag).toBe(false);
@@ -254,6 +256,57 @@ describe("a complete run with a migration", () => {
       `bunx wrangler deploy --var ENABLE_MIGRATIONS:true --message rollout commit=${HEAD} flag=on --config wrangler.jsonc --env-file /dev/null`,
       `bunx wrangler deploy --message rollout commit=${HEAD} flag=off --config wrangler.jsonc --env-file /dev/null`,
     ]);
+  });
+});
+
+describe("the schema is complete before new code takes a request", () => {
+  const adding = (argv: string[]): boolean => argv[2] === "d1" && /^(CREATE|ALTER)/.test(argv[8] ?? "");
+
+  test("everything is there when the first deploy happens", async () => {
+    const s = await needing();
+    let atDeploy: string[] | null = null;
+    s.fake.afterDeploy = () => { atDeploy ??= Object.keys(s.fake.schema.tables); };
+    expect(await s.run(["run"])).toBe(0);
+    expect(atDeploy!).toContain("saml_attribute_mappings");
+  });
+
+  test("a statement that fails, or whose answer is lost, is made up for from the live schema", async () => {
+    for (const how of ["failExec", "failAfterEffect"] as const) {
+      const s = await needing();
+      s.fake[how].push({ match: (argv) => adding(argv) && argv[8]!.startsWith("ALTER"), times: 1 });
+      expect(await s.run(["run"])).toBe(0);
+      expect(s.fake.schema.tables.user!.filter((column) => column === "telegramUsername")).toHaveLength(1);
+    }
+  });
+
+  test("when it cannot be completed nothing is deployed, and the next run still does the whole migration", async () => {
+    const s = await needing();
+    s.fake.failExec.push({ match: (argv) => adding(argv) && argv[8]!.startsWith("CREATE INDEX"), times: 3 });
+    expect(await s.run(["run"])).toBe(1);
+    expect(s.out.join("\n")).toContain("nothing was deployed");
+    expect(s.fake.versions).toHaveLength(2);
+    expect(rolloutFiles(s.cwd)).toContain("schema-additions.json");
+    expect(await s.run(["run"])).toBe(0);
+    expect(s.fake.migrationRuns).toBe(1);
+    expect(rolloutFiles(s.cwd)).not.toContain("schema-additions.json");
+  });
+
+  test("a migration that failed after the additions runs again, though the schema looks complete", async () => {
+    const s = await needing();
+    s.fake.authorizedOverride = 500;
+    expect(await s.run(["run"])).toBe(1);
+    s.fake.authorizedOverride = null;
+    s.fake.ancestors.add(HEAD);
+    expect(await s.run(["run"])).toBe(0);
+    expect(s.fake.migrationRuns).toBe(1);
+  });
+
+  test("a signal between two statements stops before any deploy", async () => {
+    const s = await needing();
+    s.fake.onEvent = (event) => { if (event.what.includes("CREATE TABLE")) s.controller.abort(); };
+    expect(await s.run(["run"])).toBe(1);
+    expect(writes(s.fake).slice(0, 3)).toEqual(["build", "bucket", "add"]);
+    expect(s.fake.versions).toHaveLength(2);
   });
 });
 
