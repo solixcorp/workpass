@@ -111,7 +111,10 @@ const FEDERATION_DENIED = '이 외부 계정으로는 로그인할 수 없어요
 const SESSION_MOVED = '접속 네트워크 또는 위치가 변경되어 보안을 위해 세션이 종료되었어요. 다시 로그인해 주세요.'
 const REQUEST_LOST = '로그인 요청을 확인하지 못했어요. 다시 로그인해 주세요.'
 /** Why the sign-in before this one ended. */
-const REFUSED: Record<SignInRefusal, string> = { denied: FEDERATION_DENIED, oauth: REQUEST_LOST, moved: SESSION_MOVED }
+const REFUSED: Record<SignInRefusal, string> = {
+  denied: FEDERATION_DENIED, oauth: REQUEST_LOST, moved: SESSION_MOVED,
+  challenge_terminated: '인증 코드를 5번 잘못 입력해 로그인이 종료됐어요. 15분 뒤 다시 로그인하세요.',
+}
 const SMART_CARD_REFUSED = '스마트카드로 로그인할 수 없어요. 카드가 꽂혀 있는지 확인하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_DOWN = '외부 로그인에 연결할 수 없어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_GONE = '지금은 쓸 수 없는 외부 로그인이에요. 다른 방법으로 로그인하세요.'
@@ -228,7 +231,7 @@ export function LoginPage() {
   function refuse(cause: unknown, fallback: string | undefined): never {
     if (!(cause instanceof ApiError) || cause.status >= 500) throw cause
     const own = /[가-힣]/.test(cause.message) ? cause.message : null
-    if (cause.status === 429) throw new Refusal({ text: messages.current?.rate_limited ?? own ?? '', place: 'box', wait: cause.retryAfter })
+    if (cause.status === 429) throw new Refusal({ text: cause.codeLocked ? cause.message : messages.current?.rate_limited ?? own ?? '', place: 'box', wait: cause.retryAfter })
     throw new Refusal({ text: own ?? fallback ?? '지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.', place: 'box' })
   }
 
@@ -346,7 +349,8 @@ export function LoginPage() {
     showIdx(next, 'back')
     forget()
     setValues({ identifier: email })
-    if (takeRefused() === 'moved') throw new Refusal({ text: SESSION_MOVED, place: 'box' })
+    const reason = takeRefused()
+    if (reason) throw new Refusal({ text: REFUSED[reason], place: 'box' })
     return { note: STARTED_OVER }
   }
 
@@ -567,7 +571,7 @@ export function LoginPage() {
 
   function refusePassword(result: OpaqueSignInResult, message: keyof IdxUiMessages): never {
     throw new Refusal({
-      text: messages.current?.[message] ?? '',
+      text: result.status === 'rate_limited' && result.message ? result.message : messages.current?.[message] ?? '',
       place: 'box',
       focus: true,
       wait: result.status === 'rate_limited' ? result.retryAfter : null,
@@ -620,6 +624,7 @@ export function LoginPage() {
     try {
       owed = await attempt.request((signal) => idxVerifyCode(stateHandle, code, { fingerprintEventId: eventId, rememberMe, signal }))
     } catch (cause) {
+      if (cause instanceof ApiError && cause.codeLocked) setValues({})
       if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
       if (cause.status === 401) return startOver(attempt, identifier)
       setValues({})
@@ -657,9 +662,9 @@ export function LoginPage() {
   /** The primary button of the step, or Enter in its field. */
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!idx || (missing && !(state.key === 'submit' && (state.stage === 'waiting' || state.stage === 'failed')))) return
+    if (!idx || (missing && !(state.key === submitKey && (state.stage === 'waiting' || state.stage === 'failed')))) return
     const { stateHandle, ui: { action } } = idx
-    attempts.press('submit', () => {
+    attempts.press(submitKey, () => {
       if (action === 'identify') {
         const email = normalizeIdentifier(values.identifier ?? '')
         setIdentifier(email)
@@ -681,9 +686,9 @@ export function LoginPage() {
       } else if (action === 'send-code') {
         const channel = idx.ui.badge ?? 'email'
         const last4 = values.last4
-        attempts.start('submit', (attempt) => sendCode(attempt, { channel, ...(last4 ? { last4 } : {}) }))
+        attempts.start(submitKey, (attempt) => sendCode(attempt, { channel, ...(last4 ? { last4 } : {}) }))
       } else if (action === 'verify-code') {
-        attempts.start('submit', verifyCode(stateHandle, values.code ?? '', idx.ui.badge ?? 'email'))
+        attempts.start(submitKey, verifyCode(stateHandle, values.code ?? '', idx.ui.badge ?? 'email'))
       } else if (action === 'opaque-password') {
         // The form is emptied before the device agent first loads: it is third-party code in this
         // origin and must not find the password in the page. It is never put back; until the server
@@ -711,7 +716,7 @@ export function LoginPage() {
         }, forget)
       } else if (action === 'authenticator-code') {
         const code = values.authenticatorCode ?? ''
-        attempts.start('submit', async (attempt) => {
+        attempts.start(submitKey, async (attempt) => {
           const kept = held.current
           if (!kept) return passwordAgain(attempt, { text: TYPE_AGAIN, place: 'note', focus: true })
           const result = await tryPassword(attempt, () => kept.password, code)
@@ -972,6 +977,9 @@ export function LoginPage() {
   }
 
   const { ui } = idx
+  // A code cooldown must leave the password and other accounts usable.
+  const submitKey = ui.action === 'send-code' || ui.action === 'verify-code' || ui.action === 'authenticator-code'
+    ? `${ui.action}:${screen.step}` : 'submit'
   const account = idx.identifier
   // Beside a known account the pill's "변경" is the way back; without one the server's own link stays.
   const cancel = account ? ui.alternatives.find((alternative) => alternative.action === 'cancel') : undefined
@@ -1132,7 +1140,7 @@ export function LoginPage() {
               </label>
             ) : null}
             <Field>
-              <ActionButton {...controls} name="submit" label={ui.submit.label} type="submit" size="lg" className="w-full" empty={missing} />
+              <ActionButton {...controls} name={submitKey} label={ui.submit.label} type="submit" size="lg" className="w-full" empty={missing} />
             </Field>
           </FieldGroup>
         </form>

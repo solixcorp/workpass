@@ -115,6 +115,7 @@ export async function verifyPhoneCode(env: Env, userId: string, code: string): P
     .bind(userId).first<{ phone: string; hash: string; attempts: number; expiresAt: string }>();
   if (!row?.hash || row.hash.startsWith(SENDING_PREFIX)) return { ok: false, reason: "no_code" };
   const isKoreaAiTel = row.hash.startsWith(KAT_PREFIX);
+  if (isKoreaAiTel && !usesKoreaAiTel(env)) return { ok: false, reason: "unavailable" };
   // A spent provider challenge still carries the account's local send limits.
   const discardSql = isKoreaAiTel ? "UPDATE phone_verifications SET code_hash = ''" : "DELETE FROM phone_verifications";
   const discard = env.DB.prepare(`${discardSql} WHERE user_id = ? AND phone = ? AND code_hash = ? AND expires_at = ?`)
@@ -140,10 +141,12 @@ export async function verifyPhoneCode(env: Env, userId: string, code: string): P
   let result: "verified" | "wrong" | "expired" | "exhausted" = "wrong";
   if (/^[0-9]{6}$/.test(code)) {
     if (isKoreaAiTel) {
-      if (!usesKoreaAiTel(env)) return { ok: false, reason: "unavailable" };
       try {
         result = await checkKoreaAiTelVerification(env, row.hash.slice(KAT_PREFIX.length), code);
       } catch (error) {
+        await env.DB.prepare(`UPDATE phone_verifications SET attempts = attempts - 1
+          WHERE user_id = ? AND phone = ? AND code_hash = ? AND expires_at = ? AND attempts > 0`)
+          .bind(userId, row.phone, row.hash, row.expiresAt).run();
         if (error instanceof KoreaAiTelRateLimitError) return { ok: false, reason: "rate_limited", retryAfterSeconds: error.retryAfterSeconds };
         return { ok: false, reason: "unavailable" };
       }

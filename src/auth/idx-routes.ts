@@ -41,7 +41,8 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { fingerprintMode } from "../security/fingerprint";
 import { keepSignedInAllowed } from "./login-session";
 import { afterAnswer, secondsToNextMinute } from "./opaque-routes";
-import { deliverLoginCode, loginCodeBudget, loginCodeChannels, redeemLoginCode } from "./login-codes";
+import { deliverLoginCode, identifierKey, loginCodeBudget, loginCodeChannels, redeemLoginCode } from "./login-codes";
+import { beginCodeCheck, codeLock } from "../security/code-attempts";
 import { evaluateOpaqueLoginGate } from "./opaque-login";
 import { issueLogin } from "./issue-login";
 import { authenticatorAllowed } from "../mfa/authenticator-code";
@@ -777,6 +778,8 @@ idxRoutes.post("/idp/idx/code/send", enforceProofNetwork, async (context) => {
     return refuse("사용할 수 없는 로그인 방법입니다.", 400);
   }
   if (channel === "sms" && (typeof last4 !== "string" || !/^\d{4}$/.test(last4))) return refuse("휴대폰 번호 뒷자리 4자리를 입력하세요.", 400);
+  const locked = await codeLock(env, await identifierKey(env, "login_verify", identifier));
+  if (locked) return locked;
   const budget = await loginCodeBudget(env, identifier, requestClientIp(context.req.raw));
   if (!budget) return context.json({ error: OUTCOME_MESSAGES.unavailable }, 503);
   if (!budget.allowed) {
@@ -812,13 +815,18 @@ idxRoutes.post("/idp/idx/code/verify", enforceProofNetwork, async (context) => {
   const { channel, id } = state.code;
   if (!(await policyAuthenticators(env)).includes(channel)) return refuse("사용할 수 없는 로그인 방법입니다.", 400);
   const code = typeof body.code === "string" ? body.code.trim() : "";
-  const result = /^\d{6}$/.test(code)
-    ? await redeemLoginCode(env, { id, identifier: state.identifier, channel, code })
-    : { ok: false, userId: null };
+  // Count every well-formed public guess, even for a nonexistent mailbox. A
+  // different lock response for an unknown account would disclose membership.
+  const check = /^\d{6}$/.test(code) ? await beginCodeCheck(env, await identifierKey(env, "login_verify", state.identifier)) : null;
+  if (check instanceof Response) return check;
+  const result = check ? await redeemLoginCode(env, { id, identifier: state.identifier, channel, code }) : { ok: false, userId: null };
   if (!result.ok || !result.userId) {
+    const locked = await check?.wrong();
     await recordReputationOutcome(env, policyClientIp(context.req.raw), result.userId, false).catch(() => undefined);
+    if (locked) return locked;
     return context.json({ ...errorBody(OUTCOME_MESSAGES.code_invalid, 400).body, code: "code_invalid" }, 400);
   }
+  await check?.success();
 
   const { userId } = result;
   const requestPath = "/idp/idx/code/verify";

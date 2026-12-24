@@ -228,6 +228,16 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
       {
         id: "workpass-logout",
         endpoints: {
+          // Before Better Auth issues a session the signed continuation is
+          // the only trusted way to identify whose MFA allowance applies.
+          pendingFactorOwner: createAuthEndpoint.serverOnly({
+            method: "GET",
+            requireHeaders: true,
+          }, async (ctx) => {
+            const key = await ctx.getSignedCookie(ctx.context.createAuthCookie("two_factor").name, ctx.context.secret);
+            const pending = key && await ctx.context.internalAdapter.findVerificationValue(key);
+            return ctx.json(key && pending && pending.expiresAt.getTime() > Date.now() ? { userId: pending.value, key } : null);
+          }),
           // Run inside Better Auth's endpoint context so the provider's session
           // delete hooks revoke tokens and notify RPs even without a browser cookie.
           endHintedSession: createAuthEndpoint.serverOnly({

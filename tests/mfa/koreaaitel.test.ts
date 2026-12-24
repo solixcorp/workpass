@@ -40,6 +40,7 @@ describe("KoreaAI Tel Verify in the WorkPass MFA routes", () => {
           expiresAt: new Date(Date.now() + body.ttlSeconds * 1000).toISOString() }, { status: 201 });
       }
       if (url.startsWith(`${api}/`) && url.endsWith("/check")) {
+        if (checkStatus === 422) return Response.json({ code: "max_attempts_reached" }, { status: 422 });
         if (checkStatus !== 200) return Response.json({ error: "private provider error" }, { status: checkStatus });
         const valid = body.code === correct;
         return Response.json({ verificationId: url.split("/").at(-2), valid, status: valid ? "verified" : "pending" });
@@ -92,6 +93,44 @@ describe("KoreaAI Tel Verify in the WorkPass MFA routes", () => {
     expect(calls.map((c) => c.url)).toEqual([api, `${api}/VEtest1/check`, `${api}/VEtest1/check`]);
   });
 
+  test("SMS and email failures across sessions end only the pending sign-in that used the fifth try", async () => {
+    await enable();
+    const browser = h.browser();
+    expect(await (await browser.signIn("katadmin")).json()).toMatchObject({ twoFactorRedirect: true });
+    expect((await browser.call(send, post())).status).toBe(200);
+    for (let i = 0; i < 2; i++) expect((await browser.call(verify, post({ code: "999999" }))).status).toBe(401);
+    expect((await h.admin.call(send, post(toEmail))).status).toBe(200);
+    const emailCode = String(calls.at(-1)!.body.otp);
+    const wrong = emailCode === "000000" ? "000001" : "000000";
+    for (let i = 0; i < 2; i++) expect((await h.admin.call(verify, post({ code: wrong }))).status).toBe(401);
+    const ended = await browser.call(verify, post({ code: "999999" }));
+    expect(ended.status).toBe(429);
+    expect(await ended.json()).toMatchObject({ code: "challenge_terminated", retryAfterSeconds: 900 });
+    expect((await browser.call(verify, post({ code: correct }))).status).toBe(401);
+    expect((await h.admin.call(send, post(toPhone))).status).toBe(429);
+    expect((await h.admin.call(verify, post({ code: emailCode }))).status).toBe(429);
+    expect(await (await h.admin.call("/api/auth/get-session")).json()).toMatchObject({ user: { id: userId } });
+    expect(calls).toHaveLength(5);
+    expect(await (await browser.signIn("katadmin")).json()).toMatchObject({ twoFactorRedirect: true });
+    expect(await (await browser.call(send, post())).json()).toMatchObject({ code: "code_locked" });
+  });
+
+  test("Verify's max_attempts_reached on the fifth wrong SMS ends that login and blocks another send", async () => {
+    await enable();
+    const browser = h.browser();
+    expect(await (await browser.signIn("katadmin")).json()).toMatchObject({ twoFactorRedirect: true });
+    expect((await browser.call(send, post())).status).toBe(200);
+    for (let i = 0; i < 4; i++) expect((await browser.call(verify, post({ code: "999999" }))).status).toBe(401);
+    checkStatus = 422;
+    const ended = await browser.call(verify, post({ code: "999999" }));
+    expect(ended.status).toBe(429);
+    expect(ended.headers.get("Retry-After")).toBe("900");
+    expect(await ended.json()).toMatchObject({ code: "challenge_terminated" });
+    expect((await browser.call(send, post())).status).toBe(401);
+    expect(await (await h.admin.call(send, post(toPhone))).json()).toMatchObject({ code: "code_locked" });
+    expect(calls).toHaveLength(6);
+  });
+
   test("the enrollment gate and OTP enrollment have separate single-use verifications", async () => {
     await h.passwordProof(h.admin.token(), userId);
     expect(await (await h.admin.call("/api/mfa/enrollment")).json()).toMatchObject({ labels: { otpDestination: "인증된 휴대전화" } });
@@ -129,6 +168,7 @@ describe("KoreaAI Tel Verify in the WorkPass MFA routes", () => {
     expect((await h.admin.call(send, post(toPhone))).ok).toBeTrue();
     checkStatus = 503;
     expect((await h.admin.call(verify, post({ code: correct }))).status).toBe(503);
+    expect(await h.db.prepare("SELECT 1 FROM code_verification_attempts").first()).toBeNull();
     expect(await getSessionMfaProof(h.env, h.admin.token())).toBeNull();
     delete h.env.KAT_API_KEY;
     expect(smsOtpAvailable(h.env)).toBeFalse();

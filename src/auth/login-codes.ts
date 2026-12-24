@@ -172,6 +172,7 @@ async function redeem(env: Env, input: { id: string; identifier: string; channel
 export async function cleanupLoginCodes(env: Env, now: Date): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM login_codes WHERE expires_at <= ?").bind(now.toISOString()),
+    env.DB.prepare("DELETE FROM code_verification_attempts WHERE expires_at <= ?").bind(now.getTime()),
     env.DB.prepare('DELETE FROM session_first_factors WHERE session_token NOT IN (SELECT token FROM "session")'),
   ]);
 }

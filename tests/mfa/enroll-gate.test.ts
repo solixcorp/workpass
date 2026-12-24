@@ -169,10 +169,12 @@ describe("second-factor enrollment gate", () => {
     expect((await call("/api/mfa/gate/code/start", { method: "POST" })).status).toBe(200);
     const good = otp;
     const bad = good === "123456" ? "654321" : "123456";
-    for (let i = 0; i < 5; i++) expect((await call("/api/mfa/gate/code/confirm", { method: "POST", body: { code: bad } })).status).toBe(400);
+    for (let i = 0; i < 5; i++) expect((await call("/api/mfa/gate/code/confirm", { method: "POST", body: { code: bad } })).status).toBe(i === 4 ? 429 : 400);
     expect((await call("/api/mfa/gate/code/confirm", { method: "POST", body: { code: good } })).status).toBe(429);
     expect((await enrollment()).verification.steps.secondOk).toBe(false);
 
+    expect((await call("/api/mfa/gate/code/start", { method: "POST" })).status).toBe(429);
+    await db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
     expect((await call("/api/mfa/gate/code/start", { method: "POST" })).status).toBe(200);
     await db.prepare("UPDATE mfa_enroll_gates SET code_expires_at = ?").bind(Date.now() - 1000).run();
     expect((await call("/api/mfa/gate/code/confirm", { method: "POST", body: { code: otp } })).status).toBe(400);

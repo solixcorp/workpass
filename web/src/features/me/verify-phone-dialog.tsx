@@ -42,6 +42,7 @@ export function VerifyPhoneDialog({ open, phone, onClose }: { open: boolean; pho
         return
       }
       if (error instanceof ApiError && error.status === 429) {
+        if (error.codeLocked) setSent(false)
         const retry = (error.body as { retryAfterSeconds?: number } | null)?.retryAfterSeconds
         if (retry) setWait(retry)
       }
@@ -59,6 +60,10 @@ export function VerifyPhoneDialog({ open, phone, onClose }: { open: boolean; pho
       if (needsReverification(error)) {
         void reverify.ask(() => verify.mutate())
         return
+      }
+      if (error instanceof ApiError && error.codeLocked) {
+        setSent(false)
+        setWait(error.retryAfter ?? 0)
       }
       const left = (error instanceof ApiError ? (error.body as { attemptsLeft?: number } | null)?.attemptsLeft : undefined)
       setFailure(`${errorText(error, '확인하지 못했어요.')}${left !== undefined ? ` 남은 시도 ${left}번` : ''}`)
@@ -115,9 +120,9 @@ export function VerifyPhoneDialog({ open, phone, onClose }: { open: boolean; pho
                   </Button>
               </>
               ) : (
-                <Button type="button" disabled={send.isPending} onClick={() => send.mutate()}>
+                <Button type="button" disabled={send.isPending || wait > 0} onClick={() => send.mutate()}>
                   {send.isPending ? <Spinner data-icon="inline-start" /> : null}
-                  코드 보내기
+                  {wait > 0 ? `코드 보내기 (${wait}초)` : '코드 보내기'}
                 </Button>
               )}
             </DialogFooter>

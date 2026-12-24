@@ -112,6 +112,24 @@ describe("second factor owed by a password-only session", () => {
     expect(blocked?.status).toBe(403);
     expect(await blocked?.json()).toEqual({ error: "access_denied", reason: "step_up_required" });
   });
+
+  test("authenticator and backup codes share the allowance across challenged sessions", async () => {
+    const token = attacker.token();
+    await openStepUpChallenge({ env: h.env, sessionToken: token, userId, reasons: ["mfa_required"], requestPath: "/api/opaque/auth/finish" });
+    const totp = "/api/auth/two-factor/verify-totp";
+    const backup = "/api/auth/two-factor/verify-backup-code";
+    const invalid = { method: "POST", body: { code: "invalid" } };
+    expect((await attacker.call(totp, { ...invalid, origin: "https://other.test" })).status).toBe(403);
+    for (const path of [totp, backup, totp, backup]) {
+      expect((await attacker.call(path, invalid)).status).toBe(401);
+    }
+    const ended = await attacker.call(totp, invalid);
+    expect(ended.status).toBe(429);
+    expect(await ended.json()).toMatchObject({ code: "challenge_terminated" });
+    expect(await (await attacker.call("/api/auth/get-session")).json()).toBeNull();
+    expect((await h.admin.call(totp, { method: "POST", body: { code: await totpNow(secret) } })).status).toBe(429);
+    expect(await (await h.admin.call("/api/auth/get-session")).json()).not.toBeNull();
+  });
 });
 
 describe("one-time code budgets", () => {
@@ -136,17 +154,18 @@ describe("one-time code budgets", () => {
     const wrong = code === "000000" ? "000001" : "000000";
     const answers = await Promise.all(Array.from({ length: 12 }, () =>
       h.admin.call("/api/mfa/gate/code/confirm", { method: "POST", body: { code: wrong } }).then(async (r) => (await r.json() as { error: string }).error)));
-    expect(answers.filter((error) => error === "코드가 올바르지 않습니다.").length).toBeLessThanOrEqual(5);
+    expect(answers.filter((error) => error === "코드가 올바르지 않습니다.")).toHaveLength(4);
     // The code is used up: even the right one no longer opens the gate.
     expect((await h.admin.call("/api/mfa/gate/code/confirm", { method: "POST", body: { code } })).ok).toBeFalse();
     const gate = await h.db.prepare("SELECT second_at, code_attempts FROM mfa_enroll_gates WHERE user_id = ?").bind(userId).first<{ second_at: number | null; code_attempts: number }>();
     expect(gate!.second_at).toBeNull();
-    expect(gate!.code_attempts).toBeLessThanOrEqual(5);
+    expect(gate!.code_attempts).toBe(5);
   });
 
   test("sending reverification and enrollment codes is capped per hour", async () => {
-    // One send already happened above.
-    for (let i = 0; i < 9; i += 1) expect((await h.admin.call("/api/mfa/gate/code/start", { method: "POST" })).status).toBe(200);
+    await h.db.prepare("DELETE FROM code_verification_attempts").run();
+    await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
+    for (let i = 0; i < 10; i += 1) expect((await h.admin.call("/api/mfa/gate/code/start", { method: "POST" })).status).toBe(200);
     expect((await h.admin.call("/api/mfa/gate/code/start", { method: "POST" })).status).toBe(429);
 
     await grantEnrollGate(h.db);
@@ -155,13 +174,16 @@ describe("one-time code budgets", () => {
   });
 
   test("the enrollment code confirm counts parallel guesses atomically", async () => {
+    await grantEnrollGate(h.db);
+    await h.dropCredentialPasswords();
+    await h.db.prepare("DELETE FROM code_verification_attempts").run();
     await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
     expect((await h.admin.call("/api/mfa/otp/start", { method: "POST" })).status).toBe(200);
     const code = lastCode;
     const wrong = code === "000000" ? "000001" : "000000";
     const errors = await Promise.all(Array.from({ length: 12 }, () =>
       h.admin.call("/api/mfa/otp/confirm", { method: "POST", body: { code: wrong } }).then(async (r) => (await r.json() as { error: string }).error)));
-    expect(errors.filter((error) => error === "Invalid verification code").length).toBeLessThanOrEqual(5);
+    expect(errors.filter((error) => error === "Invalid verification code")).toHaveLength(4);
     expect((await h.admin.call("/api/mfa/otp/confirm", { method: "POST", body: { code } })).ok).toBeFalse();
     expect((await h.db.prepare('SELECT "twoFactorEnabled" AS e FROM "user" WHERE id = ?').bind(userId).first<{ e: number | null }>())!.e).not.toBe(1);
   });

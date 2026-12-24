@@ -120,6 +120,15 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     )`,
   ).run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS login_codes_expiry_idx ON login_codes (expires_at)").run();
+  // One short reservation per code check, retained only for wrong answers.
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS code_verification_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    bucket TEXT NOT NULL,
+    failed INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL
+  )`).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS code_attempts_bucket_idx ON code_verification_attempts (bucket, expires_at)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS code_attempts_expiry_idx ON code_verification_attempts (expires_at)").run();
   // Sessions such a code opened: another code is no second factor for them.
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS session_first_factors (

@@ -33,7 +33,7 @@ describe("a code answers a risky sign-in", () => {
   afterAll(() => { globalThis.fetch = realFetch; });
   beforeEach(async () => {
     sent = [];
-    for (const table of ["session_step_up_requirements", "session_mfa_proofs", "session_first_factors", "mfa_enroll_gates", "fingerprint_lookup_limits"]) await h.db.prepare(`DELETE FROM ${table}`).run();
+    for (const table of ["session_step_up_requirements", "session_mfa_proofs", "session_first_factors", "mfa_enroll_gates", "fingerprint_lookup_limits", "code_verification_attempts"]) await h.db.prepare(`DELETE FROM ${table}`).run();
     await h.db.prepare('UPDATE "user" SET "twoFactorEnabled" = 0, "phoneNumber" = NULL, "phoneNumberVerified" = 0 WHERE id = ?').bind(userId).run();
   });
 
@@ -75,12 +75,25 @@ describe("a code answers a risky sign-in", () => {
     expect((await typed(sent[0]!.otp)).ok).toBeFalse();
   });
 
-  test("five wrong tries end the code, also for the right one", async () => {
-    await open();
-    await h.admin.call(send, toMail);
+  test("the fifth error ends only the challenged login, and another session cannot resend", async () => {
+    const other = h.browser();
+    expect((await other.signIn("riskadmin")).ok).toBeTrue();
+    const acting = other.token();
+    await openStepUpChallenge({ env: h.env, sessionToken: acting, userId, reasons: RISK, requestPath: "/x" });
+    await other.call(send, toMail);
     const { otp } = sent[0]!;
-    for (let i = 0; i < 5; i++) expect((await typed(another(otp))).status).toBe(400);
-    expect((await typed(otp)).status).toBe(429);
+    const attempt = (code: string) => other.call(verify, { method: "POST", body: { code } });
+    for (let i = 0; i < 4; i++) expect((await attempt(another(otp))).status).toBe(400);
+    const ended = await attempt(another(otp));
+    expect(ended.status).toBe(429);
+    expect(await ended.json()).toMatchObject({ code: "challenge_terminated", retryAfterSeconds: 900 });
+    expect(await (await other.call("/api/auth/get-session")).json()).toBeNull();
+    expect((await attempt(otp)).status).toBe(401);
+    expect(await h.db.prepare("SELECT 1 FROM mfa_enroll_gates WHERE session_token = ?").bind(acting).first()).toBeNull();
+    expect(await (await h.admin.call("/api/auth/get-session")).json()).toMatchObject({ user: { id: userId } });
+    await open();
+    expect((await h.admin.call(send, toMail)).status).toBe(429);
+    expect(sent).toHaveLength(1);
     expect(await state()).toBe("pending");
   });
 

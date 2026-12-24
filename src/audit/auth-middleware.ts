@@ -24,6 +24,8 @@ import { administratorMfaAllowed } from "../security/authorization";
 import { sessionChallengeBlocks, transferVerifiedStepUpChallenge } from "../security/step-up";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
 import { answersRiskByCode, sendRiskCode, verifyRiskCode } from "../security/risk-code";
+import { beginCodeCheck, codeLock, mfaBucket } from "../security/code-attempts";
+import { sentByAnotherSite } from "../security/request-origin";
 import { PASSKEY_LOGIN_PATH, rememberLogin } from "../auth/login-session";
 
 const auditEventTypes: Record<string, string> = {
@@ -140,7 +142,7 @@ async function lastAdminConflict(env: Env, path: string, targetUserId: string | 
 }
 
 export async function auditAuthRequest(request: Request, env: Env): Promise<Response> {
-  const path = new URL(request.url).pathname;
+  const path = new URL(request.url).pathname.replace(/\/+$/, "");
   const login = request.method === "POST" && isFingerprintRiskLogin(path);
   const body = login ? await request.clone().json().catch(() => null) as { rememberMe?: unknown } | null : null;
   const rememberMe = rememberLogin(env, body?.rememberMe);
@@ -186,7 +188,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
 
   if ((request.method === "POST" && (path.startsWith("/api/auth/two-factor/") || path.startsWith("/api/auth/passkey/"))) ||
       (request.method === "GET" && path === "/api/auth/passkey/generate-register-options")) {
-    const actor = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    const actor = await auth.api.getSession({ headers: request.headers });
     // A password-only session holding an open challenge may answer it and do
     // nothing else here: reading the authenticator key, minting backup codes
     // or turning the factor off would each let it skip the challenge.
@@ -198,6 +200,12 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     // An account without a second factor answers a risky sign-in with a code. Better Auth would turn
     // that code into an enrolled factor, so it is sent and checked here.
     const codePath = path === "/api/auth/two-factor/send-otp" || path === "/api/auth/two-factor/verify-otp";
+    const checking = twoFactorVerifyPaths.has(path);
+    if ((checking || codePath) && sentByAnotherSite(env, request.headers)) return Response.json({ error: "Invalid origin" }, { status: 403 });
+    // Like Better Auth, prefer the live session when both cookies are present.
+    const pending = !actor && (checking || codePath) ? await auth.api.pendingFactorOwner({ headers: request.headers }) : null;
+    const factorUserId = actor?.user.id ?? pending?.userId;
+    if ((checking || codePath) && !factorUserId) return Response.json({ error: "Unauthorized" }, { status: 401 });
     let riskOwner: { token: string; userId: string } | null = null;
     if (actor && codePath) {
       const owner = { token: actor.session.token, userId: actor.user.id };
@@ -215,6 +223,8 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       }
     }
     if (request.method === "POST" && path === "/api/auth/two-factor/send-otp") {
+      const locked = await codeLock(env, mfaBucket(factorUserId!));
+      if (locked) return locked;
       const headers = new Headers(request.headers);
       headers.delete(OTP_CHANNEL_HEADER);
       if (actor) {
@@ -256,10 +266,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
         return Response.json({ error: "Factor enrollment could not be checked" }, { status: 503 });
       }
     }
-  }
-
-  if (request.method === "POST" && twoFactorVerifyPaths.has(path)) {
-    return auditTwoFactorVerification(request, env, auth);
+    if (checking && factorUserId) return auditTwoFactorVerification(request, env, auth, factorUserId, actor, pending?.key);
   }
 
   if (request.method === "POST" && path === "/api/auth/sign-up/email") {
@@ -521,23 +528,37 @@ export async function handleTwoFactorVerification(request: Request, env: Env, au
   return (await performTwoFactorVerification(request, env, auth)).response;
 }
 
-async function auditTwoFactorVerification(request: Request, env: Env, auth: AuthInstance): Promise<Response> {
-  const path = new URL(request.url).pathname;
+async function auditTwoFactorVerification(request: Request, env: Env, auth: AuthInstance, userId: string, prior: Awaited<ReturnType<AuthInstance["api"]["getSession"]>>, pendingKey?: string) {
+  const path = new URL(request.url).pathname.replace(/\/+$/, "");
   const factor = path.endsWith("verify-totp") ? "totp" : path.endsWith("verify-backup-code") ? "backup_code" : "otp";
-  const prior = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const impersonatedBy = impersonatorOf(prior);
   return auditStandaloneOperation(env, `mfa.${factor}.verify`, path, async () => {
+    const check = await beginCodeCheck(env, mfaBucket(userId));
+    if (check instanceof Response) return { response: check, actorUserId: userId, eventContext: { method: factor, locked: true } };
     const result = await performTwoFactorVerification(request, env, auth);
+    if (result.response.ok) await check.success();
+    else {
+      const body = await result.response.clone().json<{ code?: string }>().catch(() => null);
+      if (body?.code === "INVALID_CODE" || body?.code === "INVALID_BACKUP_CODE" || body?.code === "OTP_EXHAUSTED") {
+        const locked = await check.wrong(prior ? { userId, token: prior.session.token } : pendingKey ? {
+          userId, endPending: async () => {
+            const { internalAdapter } = await auth.$context;
+            await internalAdapter.deleteVerificationByIdentifier(pendingKey);
+          },
+        } : undefined);
+        if (locked) return { response: locked, actorUserId: userId, eventContext: { method: factor, locked: true } };
+      } else await check.cancel();
+    }
     return {
       response: result.response,
-      actorUserId: result.userId ?? prior?.user.id,
+      actorUserId: result.userId ?? userId,
       eventContext: { method: result.method ?? factor, ...(impersonatedBy ? { impersonatedBy } : {}) },
     };
   }, { method: factor, ...(impersonatedBy ? { impersonatedBy } : {}) });
 }
 
 async function performTwoFactorVerification(request: Request, env: Env, auth: AuthInstance): Promise<{ response: Response; userId?: string; method?: string }> {
-  const verifyPath = new URL(request.url).pathname;
+  const verifyPath = new URL(request.url).pathname.replace(/\/+$/, "");
   let otpCode: string | undefined;
   if (verifyPath === "/api/auth/two-factor/verify-otp") {
     const body = await request.clone().json().catch(() => null) as { code?: unknown } | null;

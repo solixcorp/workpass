@@ -5,6 +5,7 @@
  */
 
 import type { Env } from "../env";
+import { beginCodeCheck, mfaBucket } from "../security/code-attempts";
 import type { OtpChannel } from "./otp-destination";
 import { checkOtpChallenge, otpUnavailable, sendOtpWithFallback, type OtpChallenge } from "./otp-senders";
 
@@ -31,6 +32,8 @@ export async function sendSessionCode(env: Env, purpose: Purpose, { token, userI
 export async function useSessionCode(env: Env, purpose: Purpose, { token, userId }: Owner, code: string): Promise<OtpChannel | Response> {
   const refuse = (error: string, status = 400) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
   if (!/^[0-9]{6}$/.test(code)) return refuse("6자리 코드를 입력하세요.");
+  const check = await beginCodeCheck(env, mfaBucket(userId));
+  if (check instanceof Response) return check;
   const now = Date.now();
   const clear = (digest: string) => env.DB.prepare("UPDATE mfa_enroll_gates SET code_digest = NULL, code_expires_at = NULL, code_attempts = 0 WHERE session_token = ? AND code_digest = ?").bind(token, digest).run();
   // Check and count the try in one statement: a parallel burst cannot read
@@ -41,6 +44,7 @@ export async function useSessionCode(env: Env, purpose: Purpose, { token, userId
      RETURNING code_digest AS digest`,
   ).bind(token, userId, now, MAX_ATTEMPTS).first<{ digest: string }>();
   if (!row) {
+    await check.cancel();
     const stale = await env.DB.prepare(
       "SELECT user_id AS userId, code_digest AS digest, code_expires_at AS expiresAt, code_attempts AS attempts FROM mfa_enroll_gates WHERE session_token = ?",
     ).bind(token).first<{ userId: string; digest: string | null; expiresAt: number | null; attempts: number }>();
@@ -53,17 +57,30 @@ export async function useSessionCode(env: Env, purpose: Purpose, { token, userId
   try {
     method = await checkOtpChallenge(env, userId, `${purpose}:${token}`, row.digest, code);
   } catch (error) {
+    await check.cancel();
+    await env.DB.prepare("UPDATE mfa_enroll_gates SET code_attempts = code_attempts - 1 WHERE session_token = ? AND code_digest = ? AND code_attempts > 0")
+      .bind(token, row.digest).run();
     return otpUnavailable(error);
   }
-  if (method === "wrong") return refuse("코드가 올바르지 않습니다.");
-  if (method === "expired" || method === "exhausted") {
+  if (method === "wrong" || method === "exhausted") {
+    const locked = await check.wrong({ userId, token });
+    if (method === "exhausted") await clear(row.digest);
+    return locked ?? (method === "exhausted" ? refuse("새 코드를 요청하세요.", 429) : refuse("코드가 올바르지 않습니다."));
+  }
+  if (method === "expired") {
+    await check.cancel();
     await clear(row.digest);
-    return refuse("새 코드를 요청하세요.", method === "expired" ? 400 : 429);
+    return refuse("새 코드를 요청하세요.");
   }
   // Spend the code with the same compare-and-set, so it counts once.
   const spent = await env.DB.prepare(
     `UPDATE mfa_enroll_gates SET ${purpose === "gate" ? "second_at = ?1, " : ""}code_digest = NULL, code_expires_at = NULL, code_attempts = 0
      WHERE session_token = ?2 AND user_id = ?3 AND code_digest = ?4 AND code_expires_at > ?1`,
   ).bind(Date.now(), token, userId, row.digest).run();
-  return spent.meta.changes === 1 ? method : refuse("먼저 코드를 받으세요.");
+  if (spent.meta.changes !== 1) {
+    await check.cancel();
+    return refuse("먼저 코드를 받으세요.");
+  }
+  await check.success();
+  return method;
 }

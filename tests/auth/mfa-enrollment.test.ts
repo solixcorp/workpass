@@ -113,8 +113,10 @@ describe("second-factor enrollment", () => {
       expect(await db.prepare("SELECT * FROM mfa_enroll_verifications WHERE user_id = ?").bind(id).first()).toBeNull();
       await call("/api/mfa/otp/start", { method: "POST" });
       const wrongAgain = otp === "000000" ? "000001" : "000000";
-      for (let i = 0; i < 5; i++) expect((await call("/api/mfa/otp/confirm", { method: "POST", body: { code: wrongAgain } })).status).toBe(400);
+      for (let i = 0; i < 5; i++) expect((await call("/api/mfa/otp/confirm", { method: "POST", body: { code: wrongAgain, password: PASSWORD } })).status).toBe(i === 4 ? 429 : 400);
       expect((await call("/api/mfa/otp/confirm", { method: "POST", body: { code: otp } })).status).toBe(429);
+      expect((await call("/api/mfa/otp/start", { method: "POST" })).status).toBe(429);
+      await db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
       await call("/api/mfa/otp/start", { method: "POST" });
       const confirm = await call("/api/mfa/otp/confirm", { method: "POST", body: { code: otp, password: PASSWORD } });
       expect(confirm.status).toBe(200);

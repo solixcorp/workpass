@@ -324,7 +324,8 @@ export async function enforceSessionNetworkBinding(input: {
 /** Atomically revoke a session and its token-bound application state. */
 export async function revokeBoundSession(env: Env, token: string, userId: string): Promise<void> {
   await env.DB.batch([
-    ...["session_mfa_proofs", "session_step_up_requirements", "session_network_bindings", "account_session_contexts"]
+    ...["session_mfa_proofs", "session_step_up_requirements", "session_network_bindings", "account_session_contexts",
+      "session_first_factors", "mfa_enroll_gates", "mfa_gate_transcripts"]
       .map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE session_token = ? AND user_id = ?`).bind(token, userId)),
     env.DB.prepare('DELETE FROM "session" WHERE token = ? AND "userId" = ?').bind(token, userId),
   ]);

@@ -237,7 +237,7 @@ export function HotpTokenRow({
       setVerifyError(null)
       return queryClient.invalidateQueries({ queryKey: enrollmentKey })
     },
-    onError: () => setVerifyError('코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.'),
+    onError: (cause) => setVerifyError(message(cause, '코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.')),
   })
   const remove = useMutation({
     mutationFn: () => apiFetch(`/api/mfa/hotp/${id}`, { method: 'DELETE' }),
@@ -430,7 +430,7 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
     const result = await authClient.twoFactor.verifyTotp({ code })
     setPending(false)
     if (result.error) {
-      setError('코드가 올바르지 않아요. 앱에 표시된 최신 코드를 입력하세요.')
+      setError(message(result.error, '코드가 올바르지 않아요. 앱에 표시된 최신 코드를 입력하세요.'))
       setCode('')
       return
     }
@@ -635,8 +635,8 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
       await apiFetch('/api/mfa/hotp/verify', { method: 'POST', body: JSON.stringify({ code, tokenId: token!.tokenId }) })
       setDone(true)
       await refresh()
-    } catch {
-      setError('코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.')
+    } catch (cause) {
+      setError(message(cause instanceof ApiError ? cause : null, '코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.'))
       setCode('')
     } finally {
       setPending(false)

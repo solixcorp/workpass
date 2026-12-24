@@ -7,7 +7,7 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { AppShell } from '@/components/app-shell'
-import { onSessionMoved } from '@/lib/api'
+import { onSessionEnded } from '@/lib/api'
 import { signInRefused, type LoginRedirectError } from '@/lib/federation'
 import { enrollmentQuery } from '@/lib/mfa'
 import { GroupsPage } from '@/features/admin/groups-page'
@@ -55,6 +55,7 @@ import {
   authorizeSearchFromSignedQuery,
   recallSignedQuery,
   rememberSignedQuery,
+  resumableRequest,
 } from '@/lib/authorize-url'
 import { sessionQuery } from '@/lib/queries'
 import { traceFrom } from '@/lib/trace'
@@ -467,10 +468,18 @@ export const router = createRouter({
   defaultNotFoundComponent: NotFoundPage,
 })
 
-// The server ended the session because the network or the place changed: the sign-in says so. On a public
-// page only the reason is kept, for whenever the person signs in next.
-onSessionMoved(() => {
-  signInRefused('moved')
+// Restart the same authorization request with fresh page state and no held password.
+onSessionEnded((reason) => {
+  signInRefused(reason)
+  if (reason === 'challenge_terminated' && router.state.matches.some((match) => match.routeId === loginRoute.id)) {
+    window.location.reload()
+    return
+  }
+  if (reason === 'challenge_terminated' && router.state.matches.some((match) => match.routeId === verifyDeviceRoute.id)) {
+    const target = resumableRequest(new URLSearchParams(window.location.search).get('next'))
+    void leaveFor(target ?? workpassLoginUrl(undefined))
+    return
+  }
   if (router.state.matches.some((match) => match.routeId === authenticatedRoute.id)) {
     const { pathname, search, hash } = window.location
     void startWorkpassLogin(`${pathname}${search}${hash}`)

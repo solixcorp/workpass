@@ -42,7 +42,7 @@ export type OpaqueSignInResult =
   // A code from the authenticator app is wanted too. `passwordHeld`: the password itself was right;
   // otherwise it was not looked at.
   | { status: 'authenticator_required'; passwordHeld: boolean }
-  | { status: 'rate_limited'; retryAfter: number | null }
+  | { status: 'rate_limited'; retryAfter: number | null; message?: string }
   | { status: 'denied' | 'location_denied'; trace: string | null }
   | { status: 'unavailable' }
 
@@ -97,7 +97,7 @@ export async function opaqueSignIn(
   } catch (error) {
     if (!(error instanceof ApiError) || error.status >= 500) throw error
     if (wantsAuthenticator(error)) return { status: 'authenticator_required', passwordHeld: false }
-    return error.status === 429 ? { status: 'rate_limited', retryAfter: error.retryAfter } : { status: 'unavailable' }
+    return error.status === 429 ? { status: 'rate_limited', retryAfter: error.retryAfter, ...(error.codeLocked ? { message: error.message } : {}) } : { status: 'unavailable' }
   }
 
   const ke2 = KE2.deserialize(config, fromWire(start.ke2))
@@ -124,7 +124,7 @@ export async function opaqueSignIn(
   } catch (error) {
     if (!(error instanceof ApiError) || error.status >= 500) throw error
     if (error.status === 401) return { status: 'invalid_credentials' }
-    if (error.status === 429) return { status: 'rate_limited', retryAfter: error.retryAfter }
+    if (error.status === 429) return { status: 'rate_limited', retryAfter: error.retryAfter, ...(error.codeLocked ? { message: error.message } : {}) }
     if (error.status !== 403) return { status: 'unavailable' }
     if (wantsAuthenticator(error)) return { status: 'authenticator_required', passwordHeld: true }
     // The place is only named once the password proved right.

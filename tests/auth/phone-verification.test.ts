@@ -185,7 +185,9 @@ describe("phone number verification", () => {
     const wrong = code === "111111" ? "222222" : "111111";
     for (let i = 0; i < 4; i += 1) expect((await verify(wrong)).status).toBe(400);
     expect((await json(await verify(wrong))).reason).toBe("too_many_attempts");
-    // Even the right code no longer works: the guesses were used up.
+    expect((await verify(code)).status).toBe(429);
+    expect(await json(await send())).toMatchObject({ code: "code_locked", retryAfterSeconds: 900 });
+    await db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
     expect((await json(await verify(code))).reason).toBe("no_code");
   });
 
@@ -246,6 +248,8 @@ describe("phone number verification", () => {
     expect(throttled.headers.get("Retry-After")).toBe("4");
     kat.overrides.check = async () => new Response(null, { status: 503 });
     expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("unavailable");
+    expect(await db.prepare("SELECT attempts FROM phone_verifications WHERE user_id = ?").bind(adminId).first<number>("attempts")).toBe(0);
+    expect(await db.prepare("SELECT 1 FROM code_verification_attempts").first()).toBeNull();
     expect(await kat.verified()).toBe(0);
     delete kat.overrides.check;
     expect(await json(await kat.verify({ code: kat.code }))).toEqual({ verified: true });
@@ -280,11 +284,14 @@ describe("phone number verification", () => {
       expect(await json(await kat.verify({ code: "000000" }))).toMatchObject({ reason: "wrong", attemptsLeft: left });
     }
     expect((await json(await kat.verify({ code: "000000" }))).reason).toBe("too_many_attempts");
-    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect((await kat.verify({ code: kat.code })).status).toBe(429);
     expect((await kat.send()).status).toBe(429);
     expect(kat.requests).toHaveLength(6);
 
     await age("sent_at", -61_000);
+    expect((await kat.send()).status).toBe(429);
+    await db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
     expect((await kat.send()).status).toBe(200);
     await age("expires_at", -1_000);
     expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("expired");

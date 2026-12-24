@@ -21,6 +21,7 @@ import { otpUnavailable } from "./otp-senders";
 import { sendSessionCode, useSessionCode } from "./session-code";
 import { enrollGateState, ENROLL_GATE_TTL_MS } from "./second-factor";
 import { consumeBudget } from "../security/rate-budget";
+import { codeLock, mfaBucket } from "../security/code-attempts";
 
 export const mfaEnrollGateRoutes = new Hono<{ Bindings: Env }>();
 
@@ -134,6 +135,8 @@ mfaEnrollGateRoutes.post("/mfa/gate/code/start", async (context) => {
     return context.json({ error: "확인 상태를 불러오지 못했습니다." }, 503);
   }
   if (state.secondMode !== "email") return context.json({ error: "이미 등록한 인증 수단으로 확인하세요." }, 409);
+  const locked = await codeLock(context.env, mfaBucket(acting.userId));
+  if (locked) return locked;
   // The per-minute bucket above stops bursts; this stops a steady trickle of
   // mail (or texts, once a phone is verified) through a long-lived session.
   const sends = await consumeBudget(context.env, `gate_code_send:${acting.userId}`, MAX_CODE_SENDS_PER_HOUR, 60 * 60 * 1000);

@@ -126,7 +126,7 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
   /** What a refusal means here. A failed request is not one, and goes on to the clock. */
   function refuse(cause: unknown, place: 'box' | 'field', message: string): never {
     if (!(cause instanceof ApiError) || cause.status >= 500) throw cause
-    if (cause.status === 429) throw new Refusal({ text: ui.messages.rate_limited, place: 'box', wait: cause.retryAfter })
+    if (cause.status === 429) throw new Refusal({ text: cause.codeLocked ? cause.message : ui.messages.rate_limited, place: 'box', wait: cause.retryAfter })
     throw new Refusal({ text: message, place })
   }
 

@@ -58,7 +58,7 @@ export function authOtpOptions(env: Env) {
         // its normal failed-attempt path and preserves the challenge for retry.
         if (result === "wrong") return code + "!";
         if (result === "expired") throw new APIError("BAD_REQUEST", { message: "코드가 만료되었습니다." });
-        if (result === "exhausted") throw new APIError("TOO_MANY_REQUESTS", { message: "새 코드를 요청하세요." });
+        if (result === "exhausted") throw new APIError("TOO_MANY_REQUESTS", { code: "OTP_EXHAUSTED", message: "새 코드를 요청하세요." });
         await rememberOtpChannel(env, userId, code, result);
         return code;
       },

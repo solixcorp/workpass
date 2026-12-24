@@ -77,6 +77,7 @@ beforeEach(async () => {
   env.LOGIN_ALLOW_EMAIL_CODE = "on";
   env.LOGIN_ALLOW_SMS_CODE = "on";
   await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
+  await h.db.prepare("DELETE FROM code_verification_attempts").run();
 });
 
 type Browser = ReturnType<typeof h.browser>;
@@ -169,10 +170,15 @@ describe("signing in with a code", () => {
         const asked = await askCode(b, email);
         out.push(asked.status, asked.body.remediation?.value[0].ui ?? asked.body);
         if (i === 0) {
-          for (let n = 0; n <= LOGIN_CODE_TRIES; n += 1) {
+          for (let n = 0; n < LOGIN_CODE_TRIES; n += 1) {
             const no = await enter(b, asked, sent[0] ? other(sent[0].otp!) : "123456");
+            expect(no.status).toBe(n === LOGIN_CODE_TRIES - 1 ? 429 : 400);
             out.push(no.status, await no.json());
           }
+          const blocked = await askCode(h.browser(), email.toUpperCase(), { channel: "sms", last4: "0000" });
+          expect(blocked.status).toBe(429);
+          expect(blocked.body.code).toBe("code_locked");
+          await h.db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
         }
       }
       return out;
@@ -189,6 +195,9 @@ describe("signing in with a code", () => {
     const b = h.browser();
     const tired = await askCode(b, PLAIN);
     for (let i = 0; i < LOGIN_CODE_TRIES; i += 1) await enter(b, tired, other(sent[0]!.otp!));
+    expect((await enter(b, tired, sent[0]!.otp!)).status).toBe(429);
+    expect((await askCode(b, PLAIN)).status).toBe(429);
+    await h.db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
     expect((await enter(b, tired, sent[0]!.otp!)).status).toBe(400);
     const late = await askCode(b, PLAIN);
     await h.db.prepare("UPDATE login_codes SET expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
@@ -203,6 +212,24 @@ describe("signing in with a code", () => {
     await h.db.prepare("UPDATE login_codes SET expires_at = '2020'").run();
     await cleanupLoginCodes(env, new Date());
     expect(await h.db.prepare("SELECT 1 AS n FROM login_codes").first()).toBeNull();
+  });
+
+  test("the failure count follows the address across sessions, resends and channels", async () => {
+    const b = h.browser();
+    const email = await askCode(b, PLAIN);
+    for (let i = 0; i < 3; i++) expect((await enter(b, email, other(sent[0]!.otp!))).status).toBe(400);
+    const second = h.browser();
+    const text = await askCode(second, PLAIN.toUpperCase(), { channel: "sms", last4: "5678" });
+    const code = sent[1]!.code ?? sent[1]!.otp!;
+    expect((await enter(second, text, other(code))).status).toBe(400);
+    const locked = await enter(second, text, other(code));
+    expect(locked.status).toBe(429);
+    expect(locked.headers.get("Retry-After")).toBe("900");
+    expect((await enter(b, email, sent[0]!.otp!)).status).toBe(429);
+    expect((await post(b, "/idp/idx/code/send", { stateHandle: email.body.stateHandle })).status).toBe(429);
+    expect(sent).toHaveLength(2);
+    expect((await askCode(b, MEMBER)).status).toBe(200);
+    expect(await signedIn(b)).toBeNull();
   });
 
   test("another site cannot sign a browser in, and turning the setting off stops a code on its way", async () => {
@@ -319,6 +346,23 @@ describe("the password together with the authenticator app", () => {
     const code = await step(1);
     for (let i = 0; i < 3; i += 1) expect(await login(h.browser(), MEMBER, "wrong password", code)).toBe("wrong");
     expect(await login(h.browser(), MEMBER, PASSWORD, code)).toBe("wrong");
+    expect(await login(h.browser(), MEMBER, "wrong password", "000000")).toBe("wrong");
+    expect(await login(h.browser(), MEMBER, PASSWORD, await step())).toBe("code_locked");
+  });
+
+  test("an active MFA lock also stops the combined password and app code sign-in", async () => {
+    const b = h.browser();
+    expect(await login(b, MEMBER, PASSWORD)).toBe("second factor");
+    for (let i = 1; i <= 5; i++) {
+      const result = await post(b, "/api/auth/two-factor/verify-totp", { code: "invalid" });
+      expect(result.status).toBe(i === 5 ? 429 : 401);
+    }
+    expect(await signedIn(b)).toBeNull();
+    const next = h.browser();
+    expect(await login(next, MEMBER, PASSWORD, await step())).toBe("wrong");
+    expect(await signedIn(next)).toBeNull();
+    await h.db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
+    expect(await login(next, MEMBER, PASSWORD, await step())).toBe(200);
   });
 
   test("with the app switched off for everyone nobody is asked for it", async () => {

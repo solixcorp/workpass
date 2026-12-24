@@ -18,6 +18,7 @@ import type { Env } from "../env";
 import { createAuth } from "./config";
 import { issueLogin } from "./issue-login";
 import { identifierKey } from "./login-codes";
+import { beginCodeCheck, clearCodeFailures, codeLock, mfaBucket } from "../security/code-attempts";
 import { authenticatorAllowed, authenticatorCodeValid } from "../mfa/authenticator-code";
 import {
   base64Decode,
@@ -156,12 +157,6 @@ export async function rateBucket(env: Env, ip: string): Promise<boolean> {
 
 export const PASSWORD_TRY_LIMIT = 10;
 export const PASSWORD_TRY_WINDOW_MS = 15 * 60 * 1000;
-/**
- * Codes tried in place of the limit above. A guessed code is right three times
- * in a million and then opens one password try, so this only has to stop a
- * flood; a low limit would let anyone lock the owner out.
- */
-const AUTHENTICATOR_TRY_LIMIT = 1000;
 
 /** The counter of password tries for an address. */
 export const passwordTryKey = (env: Env, identifier: string): Promise<string> => identifierKey(env, "password_try", identifier);
@@ -383,10 +378,15 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
       withheld = true;
     }
   } else {
-    const codes = await consumeBudget(context.env, await identifierKey(context.env, "password_code", username), AUTHENTICATOR_TRY_LIMIT, PASSWORD_TRY_WINDOW_MS);
-    if (!codes) throw new Error("Authenticator tries could not be counted");
-    if (!codes.allowed) return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": String(codes.retryAfter) });
-    authenticator = await authenticatorCodeValid(context.env, user?.id ?? null, authenticatorCode);
+    const check = await beginCodeCheck(context.env, await identifierKey(context.env, "password_code", username));
+    if (check instanceof Response) return check;
+    // The client may never finish a wrong password exchange. Count starts and
+    // clear only after BOTH proofs, so lock timing cannot identify a valid TOTP.
+    await check.wrong();
+    // A live MFA lock also applies here. Keep the start indistinguishable from
+    // an unknown address, since the client has proved neither factor yet.
+    const locked = await codeLock(context.env, mfaBucket(user?.id ?? ""));
+    authenticator = await authenticatorCodeValid(context.env, locked ? null : user?.id ?? null, authenticatorCode);
     withheld = !authenticator;
   }
   const stored = user ? await loadCredentialRecord(context.env, user.id) : null;
@@ -520,6 +520,13 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 403);
   }
 
+  if (authenticator) {
+    // Both factors are now proven. Respect any lock set during the exchange
+    // and clear only the completed MFA failures on a successful proof.
+    const check = await beginCodeCheck(context.env, mfaBucket(transcriptRow.user_id));
+    if (check instanceof Response) return check;
+    await check.success();
+  }
   const response = await issueLogin(context, {
     userId: transcriptRow.user_id,
     method: "password",
@@ -531,6 +538,9 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     unavailable: () => opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503),
   });
   // For the address the tries were counted under, never the one this request names.
-  if (response.ok) await resetBudget(context.env, await passwordTryKey(context.env, transcriptRow.client_identity));
+  if (response.ok) {
+    await resetBudget(context.env, await passwordTryKey(context.env, transcriptRow.client_identity));
+    if (authenticator) await clearCodeFailures(context.env, await identifierKey(context.env, "password_code", transcriptRow.client_identity));
+  }
   return response;
 });

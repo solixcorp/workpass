@@ -6,6 +6,10 @@ export class ApiError extends Error {
   /** Seconds the server asks to wait before the next try. */
   readonly retryAfter: number | null
 
+  get codeLocked(): boolean {
+    return this.status === 429 && (this.body as { code?: unknown } | null)?.code === 'code_locked'
+  }
+
   constructor(status: number, message: string, body: unknown, headers?: Headers) {
     super(message)
     this.name = 'ApiError'
@@ -36,16 +40,18 @@ function retryAfterOf(headers: Headers): number | null {
 
 /** The server's words when it ends a session itself (src/security/session-geo-binding.ts). Any address can answer so. */
 const SESSION_MOVED = 'Session was terminated because the network or location changed'
-let whenMoved: () => void = () => undefined
+type SessionEnd = 'moved' | 'challenge_terminated'
+let whenEnded: (reason: SessionEnd) => void = () => undefined
 
 /** What to do about it. The router sets this: it knows the page and the way to the sign-in. */
-export function onSessionMoved(run: () => void): void {
-  whenMoved = run
+export function onSessionEnded(run: (reason: SessionEnd) => void): void {
+  whenEnded = run
 }
 
 /** Every refused answer passes here, also of requests that do not use `apiFetch`. The server says it only once. */
 export function noticeRefusal(status: number, body: unknown): void {
-  if (status === 401 && (body as { error?: unknown } | null)?.error === SESSION_MOVED) whenMoved()
+  if (status === 401 && (body as { error?: unknown } | null)?.error === SESSION_MOVED) whenEnded('moved')
+  if (status === 429 && (body as { code?: unknown } | null)?.code === 'challenge_terminated') whenEnded('challenge_terminated')
 }
 
 function errorMessage(body: unknown, status: number): string {

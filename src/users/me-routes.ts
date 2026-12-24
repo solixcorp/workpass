@@ -12,6 +12,7 @@ import type { Env } from "../env";
 import { describeDevice } from "./device";
 import { categoryOfKind, notifyAdmins, notifyUser } from "./notifications";
 import { sendPhoneCode, verifyPhoneCode } from "./phone-verification";
+import { beginCodeCheck, codeLock, phoneBucket } from "../security/code-attempts";
 import { smsOtpAvailable } from "../sms/verification";
 import { readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
 import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
@@ -297,6 +298,8 @@ meRoutes.post("/api/me/phone/send-code", async (context) => {
   const refused = await phoneChangeGate(context.env, me, false);
   if (refused) return refused;
   return auditStandaloneOperation(context.env, "identity.user.phone_code_sent", context.req.path, async () => {
+    const locked = await codeLock(context.env, phoneBucket(me.userId));
+    if (locked) return { response: locked, actorUserId: me.userId, targetUserId: me.userId };
     const outcome = await sendPhoneCode(context.env, me.userId);
     const audit = { actorUserId: me.userId, targetUserId: me.userId };
     if (outcome.ok) return { response: Response.json({ sent: true, expiresInSeconds: outcome.expiresInSeconds }), ...audit };
@@ -323,12 +326,20 @@ meRoutes.post("/api/me/phone/verify", async (context) => {
   const refused = await phoneChangeGate(context.env, me, false);
   if (refused) return refused;
   return auditStandaloneOperation(context.env, "identity.user.phone_verify", context.req.path, async () => {
-    const outcome = await verifyPhoneCode(context.env, me.userId, code);
     const audit = { actorUserId: me.userId, targetUserId: me.userId };
+    const check = await beginCodeCheck(context.env, phoneBucket(me.userId));
+    if (check instanceof Response) return { response: check, ...audit };
+    const outcome = await verifyPhoneCode(context.env, me.userId, code);
     if (outcome.ok) {
+      await check.success();
       await notifyUser(context.env, me.userId, { kind: "phone_verified", title: "휴대전화 번호를 확인했습니다", body: "이 번호로 2차 인증 코드를 받을 수 있습니다.", link: "/me" });
       return { response: Response.json({ verified: true }), ...audit };
     }
+    if (outcome.reason === "wrong" || outcome.reason === "too_many_attempts") {
+      const locked = await check.wrong();
+      if (locked) return { response: locked, ...audit };
+      if (outcome.reason === "wrong") outcome.attemptsLeft = Math.min(outcome.attemptsLeft ?? Infinity, check.remaining);
+    } else await check.cancel();
     const message = {
       no_code: "인증 코드를 먼저 요청하세요.",
       expired: "코드가 만료되었습니다. 새 코드를 요청하세요.",

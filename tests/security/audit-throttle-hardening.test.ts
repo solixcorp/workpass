@@ -16,7 +16,7 @@ describe("hardware token and Duo budgets", () => {
     expect((await h.admin.call("/api/mfa/hotp/verify", { method: "POST", body: { tokenId: enroll.tokenId, code: await hotp(secret, 0) } })).status).toBe(200);
     const right = await hotp(secret, 1);
     const wrong = right === "000000" ? "000001" : "000000";
-    for (let i = 0; i < 5; i += 1) expect((await h.admin.call("/api/mfa/hotp/verify", { method: "POST", body: { code: wrong } })).status).toBe(400);
+    for (let i = 0; i < 5; i += 1) expect((await h.admin.call("/api/mfa/hotp/verify", { method: "POST", body: { code: wrong } })).status).toBe(i === 4 ? 429 : 400);
     const locked = await h.admin.call("/api/mfa/hotp/verify", { method: "POST", body: { code: right } });
     expect(locked.status).toBe(429);
     expect(locked.headers.get("Retry-After")).not.toBeNull();
@@ -25,9 +25,9 @@ describe("hardware token and Duo budgets", () => {
       .bind(userId, "보안 토큰 코드가 여러 번 틀렸어요").all();
     expect(told.results).toHaveLength(1);
     // Once the window passes, the right code works and clears the count.
-    await h.db.prepare("DELETE FROM fingerprint_lookup_limits WHERE budget_key LIKE 'hotp_verify:%'").run();
+    await h.db.prepare("UPDATE code_verification_attempts SET expires_at = 0").run();
     expect((await h.admin.call("/api/mfa/hotp/verify", { method: "POST", body: { code: right } })).status).toBe(200);
-    expect(await h.db.prepare("SELECT 1 FROM fingerprint_lookup_limits WHERE budget_key = ?").bind(`hotp_verify:${userId}`).first()).toBeNull();
+    expect(await h.db.prepare("SELECT 1 FROM code_verification_attempts WHERE bucket = ?").bind(`mfa:${userId}`).first()).toBeNull();
   });
 });
 

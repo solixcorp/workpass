@@ -16,11 +16,11 @@ import { generateHotpSecret, hotpEnrollVerify, hotpVerify, userHasHotpToken } fr
 import { mayEnrollFactor, recordSessionMfaProof } from "./second-factor";
 import { mfaPolicy } from "./policy";
 import { checkOtpChallenge, otpUnavailable, sendOtpWithFallback } from "./otp-senders";
-import { consumeBudget, resetBudget } from "../security/rate-budget";
+import { consumeBudget } from "../security/rate-budget";
+import { beginCodeCheck, codeLock, mfaBucket } from "../security/code-attempts";
 import { notifySecurity } from "../users/notifications";
 
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
-const HOTP_FAILURES_PER_WINDOW = 5;
 const DUO_PUSHES_PER_WINDOW = 5;
 const OTP_SENDS_PER_HOUR = 10;
 const OTP_MAX_ATTEMPTS = 5;
@@ -139,24 +139,13 @@ mfaRoutes.post("/mfa/hotp/verify", async (context) => {
     }
   }
   return auditStandaloneOperation(context.env, "mfa.hotp.verify", "/api/mfa/hotp/verify", async () => {
-    // Six digits and a lookahead window fall to guessing without a cap. The
-    // try is counted before the code is compared, so a parallel burst cannot
-    // win extra guesses; the right code clears the count.
-    const failureKey = `hotp_verify:${session.user.id}`;
-    const budget = await consumeBudget(context.env, failureKey, HOTP_FAILURES_PER_WINDOW, FAILURE_WINDOW_MS);
-    if (!budget) return { response: Response.json({ error: "The verification cannot be processed" }, { status: 503 }), actorUserId: session.user.id };
-    if (!budget.allowed) {
-      if (budget.count === HOTP_FAILURES_PER_WINDOW + 1) await notifySecurity(context.env, session.user.id, hotpLockedNotice);
-      return {
-        response: Response.json({ error: "시도가 너무 많아요. 잠시 후 다시 시도하세요." }, { status: 429, headers: { "Retry-After": String(budget.retryAfter) } }),
-        actorUserId: session.user.id,
-        eventContext: { locked: true },
-      };
-    }
+    const check = await beginCodeCheck(context.env, mfaBucket(session.user.id));
+    if (check instanceof Response) return { response: check, actorUserId: session.user.id, eventContext: { locked: true } };
     const enrolled = tokenId
       ? await hotpEnrollVerify(context.env, session.user.id, tokenId, code)
       : null;
     if (tokenId && enrolled && !enrolled.verified && enrolled.notFound) {
+      await check.cancel();
       return { response: Response.json({ error: "That token is not enrolled" }, { status: 404 }), actorUserId: session.user.id };
     }
     const result = tokenId
@@ -164,8 +153,14 @@ mfaRoutes.post("/mfa/hotp/verify", async (context) => {
       // Re-verifying an already-verified token still counts: the code proved
       // possession again.
       : await hotpVerify(context.env, session.user.id, code);
-    if (result.verified) {
-      await resetBudget(context.env, failureKey);
+    if (!result.verified) {
+      const locked = await check.wrong({ userId: session.user.id, token: session.session.token });
+      if (locked) {
+        await notifySecurity(context.env, session.user.id, hotpLockedNotice);
+        return { response: locked, actorUserId: session.user.id, eventContext: { locked: true } };
+      }
+    } else {
+      await check.success();
       const token = proofSessionToken(session);
       const recorded = token !== null && await recordSessionMfaProof(context.env, token, session.user.id, "hotp");
       if (!recorded) {
@@ -191,6 +186,8 @@ mfaRoutes.post("/mfa/otp/start", async (context) => {
     .first<{ email: string; twoFactorEnabled: number | boolean }>();
   if (!user?.email) return context.json({ error: "The enrollment cannot be processed" }, 400);
   if (user.twoFactorEnabled) return context.json({ error: "Two-factor authentication is already enabled" }, 409);
+  const locked = await codeLock(context.env, mfaBucket(session.user.id));
+  if (locked) return locked;
   const sends = await consumeBudget(context.env, `otp_enroll_send:${session.user.id}`, OTP_SENDS_PER_HOUR, 60 * 60 * 1000);
   if (!sends) return context.json({ error: "요청을 처리할 수 없어요." }, 503);
   if (!sends.allowed) return context.json({ error: "코드를 너무 많이 요청했어요. 잠시 후 다시 시도하세요." }, 429, { "Retry-After": String(sends.retryAfter) });
@@ -218,6 +215,8 @@ mfaRoutes.post("/mfa/otp/confirm", async (context) => {
   let body: { code?: unknown; password?: unknown };
   try { body = await context.req.json(); } catch { return context.json({ error: "Invalid verification request" }, 400); }
   if (!body || typeof body.code !== "string" || (body.password !== undefined && typeof body.password !== "string")) return context.json({ error: "Invalid verification request" }, 400);
+  const check = await beginCodeCheck(context.env, mfaBucket(session.user.id));
+  if (check instanceof Response) return check;
   // One statement both checks and counts the try, so parallel requests cannot
   // each read the same count and win extra guesses.
   const restart = (status: 400 | 429) => context.json({ error: "새 인증 코드를 받아 다시 시도하세요.", reason: "restart" }, status);
@@ -228,6 +227,7 @@ mfaRoutes.post("/mfa/otp/confirm", async (context) => {
      RETURNING code_digest, attempts`,
   ).bind(session.user.id, now, OTP_MAX_ATTEMPTS).first<{ code_digest: string; attempts: number }>();
   if (!row) {
+    await check.cancel();
     const stale = await context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? AND (expires_at <= ? OR attempts >= ?) RETURNING expires_at")
       .bind(session.user.id, now, OTP_MAX_ATTEMPTS).first<{ expires_at: number }>();
     return restart(stale && stale.expires_at > now ? 429 : 400);
@@ -240,21 +240,38 @@ mfaRoutes.post("/mfa/otp/confirm", async (context) => {
   const password = body.password;
   if (requiresPassword) {
     const valid = password && await auth.api.verifyPassword({ body: { password }, headers: context.req.raw.headers }).catch(() => null);
-    if (!valid || !valid.status) return context.json({ error: "계정 비밀번호를 다시 확인하세요.", reason: "password" }, 400);
+    if (!valid || !valid.status) {
+      await check.cancel();
+      return context.json({ error: "계정 비밀번호를 다시 확인하세요.", reason: "password" }, 400);
+    }
   }
   const remove = () => context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? AND code_digest = ?").bind(session.user.id, row.code_digest).run();
   let method;
   try {
     method = await checkOtpChallenge(context.env, session.user.id, `enroll:${session.session.id}`, row.code_digest, body.code);
-  } catch (error) { return otpUnavailable(error); }
-  if (method === "wrong") return context.json({ error: "Invalid verification code" }, 400);
-  if (method === "expired" || method === "exhausted") {
+  } catch (error) {
+    await check.cancel();
+    await context.env.DB.prepare("UPDATE mfa_enroll_verifications SET attempts = attempts - 1 WHERE user_id = ? AND code_digest = ? AND attempts > 0")
+      .bind(session.user.id, row.code_digest).run();
+    return otpUnavailable(error);
+  }
+  if (method === "wrong" || method === "exhausted") {
+    const locked = await check.wrong();
+    if (method === "exhausted") await remove();
+    return locked ?? (method === "exhausted" ? restart(429) : context.json({ error: "Invalid verification code" }, 400));
+  }
+  if (method === "expired") {
+    await check.cancel();
     await remove();
-    return restart(method === "expired" ? 400 : 429);
+    return restart(400);
   }
   // Claim only the checked challenge. A concurrent resend must not let an
   // older proof authorize enrollment or delete its replacement.
-  if ((await remove()).meta.changes !== 1) return context.json({ error: "새로 받은 코드를 입력하세요." }, 400);
+  if ((await remove()).meta.changes !== 1) {
+    await check.cancel();
+    return context.json({ error: "새로 받은 코드를 입력하세요." }, 400);
+  }
+  await check.success();
   return auditStandaloneOperation(context.env, "mfa.otp.enroll_verified", "/api/mfa/otp/confirm", async () => {
     const response = await auth.api.enableTwoFactor({ body: { method: "otp", password }, headers: context.req.raw.headers, asResponse: true })
       .catch((error: unknown) => { reportRequestFailure(error, "mfa_enrollment_failed"); return null; });

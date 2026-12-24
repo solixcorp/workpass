@@ -68,7 +68,7 @@ export async function enforceMfaPolicy(
   session: { user: { id: string; role?: unknown }; session?: { token?: unknown } | null } | null,
 ): Promise<Response | null> {
   if (request.method !== "POST") return null;
-  const path = new URL(request.url).pathname;
+  const path = new URL(request.url).pathname.replace(/\/+$/, "");
   const policy = mfaPolicy(env);
   const deny = (message: string) => Response.json({ error: message }, { status: 403 });
 
