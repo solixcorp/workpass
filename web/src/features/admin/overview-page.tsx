@@ -11,13 +11,14 @@ import { canViewAdminNavPath, isSuperAdmin } from '@/lib/admin-roles'
 import { eventLabel } from '@/lib/audit-labels'
 import { formatDateTime, formatWhen } from '@/lib/format'
 import { sessionQuery } from '@/lib/queries'
+import { RESOURCE_KIND_LABELS, resourceText, type AuditResource } from '@/features/audit/types'
 import { THREAT_SEARCH, type Threat } from './list-logic'
 
 type Overview = {
   counts: { users: number; activeUsers: number; groups: number; apps: number; enabledApps: number }
   services: Array<{ name: string; state: 'ok' | 'off'; note: string }>
-  tasks: Array<{ id: string; title: string; count: number; to: string; severity: 'high' | 'normal' }>
-  changes: Array<{ id: string; at: string; type: string; outcome: string; actor: string | null }>
+  tasks: Array<{ id: string; title: string; count: number; to: string; search?: Record<string, string>; severity: 'high' | 'normal' }>
+  changes: Array<{ id: string; at: string; type: string; outcome: string; actor: string | null; resource?: AuditResource | null }>
   security: {
     windowDays: number
     protectedUsers: number
@@ -149,7 +150,11 @@ export function AdminOverviewPage() {
           ) : (
             <ul className="-mx-2.5 flex flex-col">
               {todo.map((task) => (
-                <Line key={task.id} link={{ to: task.to }}>
+                <Line
+                  key={task.id}
+                  // Only the full administrator gets a list of accounts, so only they are led to these people.
+                  link={task.id === 'passwords' && !isSuperAdmin(session) ? undefined : { to: task.to, search: ('search' in task ? task.search : undefined) as never }}
+                >
                   <span className="min-w-0 flex-1">{task.title}</span>
                   <Badge variant={task.severity === 'high' ? 'destructive' : 'secondary'} className="tabular-nums">{number(task.count)}</Badge>
                 </Line>
@@ -254,6 +259,11 @@ export function AdminOverviewPage() {
                   <li key={change.id} className="flex items-center justify-between gap-3 py-2 text-sm">
                     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                       <span className="text-ink">{eventLabel(change.type)}</span>
+                      {change.resource ? (
+                        <span className="min-w-0 break-all text-ink" title={`${RESOURCE_KIND_LABELS[change.resource.kind]} ${change.resource.id ?? ''}`.trim()}>
+                          {resourceText(change.resource)}
+                        </span>
+                      ) : null}
                       <span className="text-xs text-ink-3">{change.actor ?? '시스템'}</span>
                       {change.outcome === 'failure' ? <Badge variant="destructive">실패</Badge> : null}
                     </span>

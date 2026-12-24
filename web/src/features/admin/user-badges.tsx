@@ -17,5 +17,5 @@ export function RoleBadges({ role }: { role: string | null | undefined }) {
 /** Only what keeps someone out; an account in use says nothing. */
 export function StateBadge({ active, locked = false }: { active: boolean; locked?: boolean }) {
   if (locked) return <Badge variant="destructive">잠김</Badge>
-  return active ? null : <Badge variant="destructive">비활성</Badge>
+  return active ? null : <Badge variant="secondary">비활성</Badge>
 }

@@ -7,11 +7,15 @@ import {
   filterApps,
   HIDE_READS,
   matchesText,
+  memberCount,
   NO_AUDIT_FILTERS,
   THREAT_SEARCH,
   userSearchFields,
   waitingFirst,
+  withoutPasswordPath,
 } from '../../web/src/features/admin/list-logic'
+import { resourceText } from '../../web/src/features/audit/types'
+import { eventLabel } from '../../web/src/lib/audit-labels'
 
 const types = ['authentication', 'app']
 const options = { page: 1, limit: 25, trace: null, now: Date.parse('2026-12-24T00:00:00Z') }
@@ -94,5 +98,25 @@ describe('the other lists', () => {
     expect(userSearchFields('avery@')).toEqual(['email'])
     expect(userSearchFields('한 유찬')).toEqual(['name'])
     expect(userSearchFields('avery')).toEqual(['email', 'name'])
+  })
+})
+
+describe('what the second round shows', () => {
+  test('a thing is said by name, and by kind and short id once the name is gone', () => {
+    expect(resourceText({ kind: 'group', id: 'f689e01a-a31b-4493-88e5-14b5c6e266d2', name: 'Sales' })).toBe('Sales')
+    expect(resourceText({ kind: 'group', id: 'f689e01a-a31b-4493-88e5-14b5c6e266d2', name: null })).toBe('그룹 f689e01a')
+    // A key that reads is kept whole.
+    expect(resourceText({ kind: 'app', id: 'hub-wiki', name: null })).toBe('앱 hub-wiki')
+    expect(resourceText({ kind: 'policy', id: null, name: null })).toBe('정책')
+  })
+
+  test('the account.* events are told as what happens to an organization', () => {
+    expect(['account.create', 'account.update', 'account.delete'].map(eventLabel)).toEqual(['조직 생성', '조직 수정', '조직 삭제'])
+  })
+
+  test('member counts and the request for people without a password', () => {
+    expect([memberCount({ memberCount: 0 }), memberCount({ memberCount: 1200 }), memberCount({})]).toEqual(['0명', '1,200명', '—'])
+    expect(withoutPasswordPath('', 25, 0)).toBe('/api/admin/users-without-password?limit=25&offset=0')
+    expect(withoutPasswordPath('한 유찬&x', 25, 50)).toBe('/api/admin/users-without-password?limit=25&offset=50&q=%ED%95%9C+%EC%9C%A0%EC%B0%AC%26x')
   })
 })

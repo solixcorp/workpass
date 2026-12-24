@@ -39,7 +39,7 @@ import { accountsQuery, ORGANIZATION_KIND_LABELS, ROLE_LABELS, type Account } fr
 import { OrganizationApplications, OrganizationAppPicker } from './organization-applications'
 import { AttributesDialog, type AttributeTarget } from './attributes-dialog'
 import { formatDateTime } from '@/lib/format'
-import { matchesText } from './list-logic'
+import { matchesText, memberCount } from './list-logic'
 import { findUsers } from './list-data'
 import { Day, OpenRow, RowMenu, SearchField } from './list-parts'
 import { serverText, usePeople, useUrlValue } from './people-data'
@@ -182,6 +182,7 @@ export function AccountsAdminPage() {
                   <PickAllHead ids={ids} label="조직 모두 선택" />
                   <TableHead>이름</TableHead>
                   <TableHead className="max-sm:hidden">설명</TableHead>
+                  <TableHead className="w-px text-right">멤버</TableHead>
                   <TableHead className="max-md:hidden">만든 날짜</TableHead>
                   <TableHead className="w-px">
                     <span className="sr-only">더 보기</span>
@@ -200,6 +201,7 @@ export function AccountsAdminPage() {
                       </div>
                     </TableCell>
                     <TableCell className="w-full max-w-0 truncate text-ink-2 max-sm:hidden">{account.description || '—'}</TableCell>
+                    <TableCell className="w-px text-right text-ink-2 tabular-nums">{memberCount(account)}</TableCell>
                     <TableCell className="text-ink-2 max-md:hidden">
                       <Day value={account.createdAt} />
                     </TableCell>
@@ -378,7 +380,8 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
     placeholderData: keepPreviousData,
   })
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: detailKey })
+  // The list behind the dialog counts members, so it is read again too.
+  const refresh = () => Promise.all([detailKey, listKey].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
   const refreshInvites = () => queryClient.invalidateQueries({ queryKey: invitesKey })
 
   const add = useMutation({

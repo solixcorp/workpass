@@ -37,7 +37,7 @@ export function ReportsPage() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       <PageHeader
-        title="의심스러운 활동 신고"
+        title="의심 활동 신고"
         description="사용자가 내가 한 것이 아니라고 알린 로그인과 활동이에요. 계정 확인이 끝나면 처리 완료로 바꾸세요."
       />
       <div className="flex flex-col gap-4">

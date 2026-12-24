@@ -81,6 +81,18 @@ export function auditParams(
   return params
 }
 
+/** "12명"; a dash when the answer did not count. */
+export const memberCount = ({ memberCount: count }: { memberCount?: number }) => (count === undefined ? '—' : `${count.toLocaleString('ko-KR')}명`)
+
+/** The address value of the people list that shows only those who have not set a password. */
+export const NO_PASSWORD = 'no-password'
+
+/** The request for that list: the server pages and searches it. */
+export function withoutPasswordPath(search: string, limit: number, offset: number): string {
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset), ...(search ? { q: search } : {}) })
+  return `/api/admin/users-without-password?${params}`
+}
+
 /** Requests that wait on someone come first; within each part the newest first. */
 export function waitingFirst<T extends { status: string; createdAt: string }>(requests: readonly T[]): T[] {
   return [...requests].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt))

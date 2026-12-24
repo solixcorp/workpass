@@ -79,7 +79,7 @@ export function MembersBulkBar({ groupId, groupName, members }: { groupId: strin
   const [leaving, setLeaving] = useState<BulkMember[]>([])
   const list = members.filter((member) => picked.has(member.userId))
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'group', groupId] })
+  const refresh = () => Promise.all([['admin', 'group', groupId], ['admin', 'groups']].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
   const bulk = useMutation({
     mutationFn: async (job: () => Promise<unknown>) => job(),
     onSettled: () => void refresh(),

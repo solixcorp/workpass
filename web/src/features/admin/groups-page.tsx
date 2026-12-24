@@ -45,7 +45,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { GroupRulesSection } from './group-rules-section'
 import { directoryGroupsQuery, groupDetailQuery, MEMBER_LIMIT, serverText, usePeople, useUrlValue, type Group } from './people-data'
-import { matchesText } from './list-logic'
+import { matchesText, memberCount } from './list-logic'
 import { findUsers } from './list-data'
 import { Day, OpenRow, RowMenu, SearchField } from './list-parts'
 
@@ -200,6 +200,7 @@ function GroupList({ canEdit, onCreate }: { canEdit: boolean; onCreate: () => vo
                   {canEdit ? <PickAllHead ids={ids} label="그룹 모두 선택" /> : null}
                   <TableHead>이름</TableHead>
                   <TableHead className="max-sm:hidden">설명</TableHead>
+                  <TableHead className="w-px text-right">멤버</TableHead>
                   <TableHead className="max-md:hidden">만든 날짜</TableHead>
                   {canEdit ? (
                     <TableHead className="w-px">
@@ -218,6 +219,7 @@ function GroupList({ canEdit, onCreate }: { canEdit: boolean; onCreate: () => vo
                       {group.description ? <span className="block truncate text-xs text-ink-2 sm:hidden">{group.description}</span> : null}
                     </TableCell>
                     <TableCell className="w-full max-w-0 truncate text-ink-2 max-sm:hidden">{group.description || '—'}</TableCell>
+                    <TableCell className="w-px text-right text-ink-2 tabular-nums">{memberCount(group)}</TableCell>
                     <TableCell className="text-ink-2 max-md:hidden">
                       <Day value={group.createdAt} />
                     </TableCell>
@@ -371,7 +373,8 @@ function MembersDialog({ groupId, canEdit, onClose }: { groupId: string; canEdit
     placeholderData: keepPreviousData,
   })
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'group', groupId] })
+  // The list behind the dialog counts members, so it is read again too.
+  const refresh = () => Promise.all([['admin', 'group', groupId], groupsKey].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
 
   const add = useMutation({
     mutationFn: (userId: string) =>

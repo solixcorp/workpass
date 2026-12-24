@@ -9,6 +9,8 @@ export type Account = {
   kind: 'internal' | 'external'
   createdBy: string
   createdAt: string
+  /** In the administrator's list only. */
+  memberCount?: number
 }
 
 export type Membership = {

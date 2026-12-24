@@ -478,6 +478,22 @@ tbody tr[data-picked='true']:has(+ tr[data-picked='true']) > :is(td, th).sticky:
     }
 }
 
+/* On a narrow screen with a pointer the waiting checkbox would leave an empty column, so the column
+   takes no width until something is picked (⌘/Ctrl or Shift click, a sweep) or the keyboard reaches
+   its checkbox. On touch screens the checkboxes are always shown, and their column stays. */
+@media (hover: hover) and (width < 48rem) {
+    html:not([data-picking]) :is(th, td)[data-pick-cell]:not(:focus-within) {
+        position: relative;
+        width: 0;
+        padding-inline: 0;
+    }
+    html:not([data-picking]) :is(th, td)[data-pick-cell]:not(:focus-within) > * {
+        position: absolute;
+        pointer-events: none;
+        opacity: 0;
+    }
+}
+
 /* The selection bar rises in on the first pick and sinks away after the last (src/components/selection-bar.tsx). */
 .selection-dock {
     animation: dock-in var(--dur) var(--ease-out) both;

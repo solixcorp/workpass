@@ -21,12 +21,9 @@ import { useAdminAccess } from '@/lib/use-admin-access'
 import { AuditDetail } from './audit-detail'
 import { PersonPicker, type PickedPerson } from './person-picker'
 import { QueryBar } from './query-bar'
-import { peopleOf, type AuditEvent, type AuditPage } from './types'
+import { generatedId, peopleOf, RESOURCE_KIND_LABELS, resourceText, type AuditEvent, type AuditPage, type AuditResource } from './types'
 
 const FAMILIES = EVENT_FAMILIES.map((entry) => entry.value)
-/** A UUID or a long random key. */
-const generated = (id: string) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id) || /^[A-Za-z0-9]{24,}$/.test(id)
-
 function Pick({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: React.ReactNode }) {
   return (
     <Select value={value} onValueChange={onChange}>
@@ -63,10 +60,46 @@ function Who({ id, person }: { id: string | null; person: AuditEvent['actor'] })
   if (person) return <>{person.name}</>
   return (
     <span className="text-ink-3" title={id ?? undefined}>
-      {id && !generated(id) ? id : '—'}
+      {id && !generatedId(id) ? id : '—'}
     </span>
   )
 }
+
+/** A group, app, organization, place or policy by name, its kind beside it. */
+function Thing({ resource }: { resource: AuditResource }) {
+  return (
+    <span title={resource.id ?? undefined}>
+      {resource.name ? <span className="text-ink-3">{RESOURCE_KIND_LABELS[resource.kind]} </span> : null}
+      <span className={resource.name ? undefined : 'text-ink-3'}>{resourceText(resource)}</span>
+    </span>
+  )
+}
+
+/**
+ * Who or what an event was about. A person comes first; a group or organization they were put in or taken out
+ * of is said under their name.
+ */
+function About({ event }: { event: AuditEvent }) {
+  if (event.target) {
+    return (
+      <>
+        {event.target_user_id === event.actor_user_id ? <span className="text-ink-3">본인</span> : event.target.name}
+        {event.resource ? (
+          <span className="block text-xs">
+            <Thing resource={event.resource} />
+          </span>
+        ) : null}
+      </>
+    )
+  }
+  if (event.resource) return <Thing resource={event.resource} />
+  if (event.target_user_id !== null && event.target_user_id === event.actor_user_id) return <span className="text-ink-3">본인</span>
+  return <Who id={event.target_user_id} person={null} />
+}
+
+/** Whether there is anything to say after the actor on a phone's one line. */
+const hasObject = (event: AuditEvent) =>
+  Boolean(event.resource) || Boolean(event.target_user_id && event.target_user_id !== event.actor_user_id && (event.target || !generatedId(event.target_user_id)))
 
 /**
  * The audit log: one row of filters, the events by day, and a panel that opens one event in full.
@@ -259,7 +292,6 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
               <TableBody>
                 {events.map((event, index) => {
                   const day = formatDay(event.occurred_at)
-                  const own = event.actor_user_id !== null && event.actor_user_id === event.target_user_id
                   // In one person's log only what someone else did to them needs a name.
                   const byOther = userId && event.target_user_id === userId && event.actor_user_id !== userId
                   return (
@@ -283,16 +315,25 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
                             {event.outcome === 'started' ? <Badge variant="outline">시작</Badge> : null}
                           </span>
                           {userId ? (
-                            byOther ? <span className="block text-xs text-ink-3">{event.actor ? `${event.actor.name}이(가) 함` : '다른 사람이 함'}</span> : null
+                            <>
+                              {/* In one person's log the group or app is still news; the person is not. */}
+                              {event.resource ? (
+                                <span className="block text-xs text-ink-2">
+                                  <Thing resource={event.resource} />
+                                </span>
+                              ) : null}
+                              {byOther ? <span className="block text-xs text-ink-3">{event.actor ? `${event.actor.name}이(가) 함` : '다른 사람이 함'}</span> : null}
+                            </>
                           ) : (
                             <span className="block text-xs text-ink-2 md:hidden">
                               <Who id={event.actor_user_id} person={event.actor} />
-                              {own || !event.target_user_id || (!event.target && generated(event.target_user_id)) ? null : (
+                              {hasObject(event) ? (
                                 <>
                                   {' → '}
-                                  <Who id={event.target_user_id} person={event.target} />
+                                  {event.target && event.target_user_id !== event.actor_user_id ? `${event.target.name}${event.resource ? ' · ' : ''}` : null}
+                                  {event.resource ? <Thing resource={event.resource} /> : event.target ? null : <Who id={event.target_user_id} person={null} />}
                                 </>
-                              )}
+                              ) : null}
                             </span>
                           )}
                         </TableCell>
@@ -302,7 +343,7 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
                               <Who id={event.actor_user_id} person={event.actor} />
                             </TableCell>
                             <TableCell className="align-top text-ink max-md:hidden">
-                              {own ? <span className="text-ink-3">본인</span> : <Who id={event.target_user_id} person={event.target} />}
+                              <About event={event} />
                             </TableCell>
                           </>
                         )}

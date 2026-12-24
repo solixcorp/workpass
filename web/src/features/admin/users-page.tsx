@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AppWindowIcon, LinkIcon, PlusIcon, ShieldIcon, TagsIcon } from 'lucide-react'
+import { AppWindowIcon, LinkIcon, PlusIcon, ShieldIcon, TagsIcon, XIcon } from 'lucide-react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useState, type FormEvent } from 'react'
 import { PageHeader } from '@/components/page'
@@ -35,6 +35,7 @@ import { UserActions } from './user-actions'
 import { UsersBulkBar } from './users-bulk-bar'
 import { PickAllHead, usePrunePicks } from '@/components/pick'
 import { findUsers, useLockedDown } from './list-data'
+import { NO_PASSWORD, withoutPasswordPath } from './list-logic'
 import { Day, OpenRow, SearchField } from './list-parts'
 import { UserAppsDialog, type ActivityUser } from './user-apps-dialog'
 import { UserMfaDialog, type MfaUser } from './user-mfa-dialog'
@@ -102,11 +103,16 @@ function UserDirectory() {
   // In the address, so going back from a person returns to the same search.
   const [urlSearch, setSearch] = useUrlValue('q')
   const search = urlSearch ?? ''
+  const [filter, setFilter] = useUrlValue('filter')
+  const unset = filter === NO_PASSWORD
   const [page, setPage] = useState(0)
 
   const { data, isPending, error } = useQuery({
-    queryKey: ['admin', 'users', search, page],
-    queryFn: () => findUsers<AdminUser>(search, PAGE_SIZE, page * PAGE_SIZE),
+    queryKey: ['admin', 'users', search, page, unset],
+    queryFn: () =>
+      unset
+        ? apiFetch<{ users: AdminUser[]; total: number }>(withoutPasswordPath(search, PAGE_SIZE, page * PAGE_SIZE))
+        : findUsers<AdminUser>(search, PAGE_SIZE, page * PAGE_SIZE),
     placeholderData: keepPreviousData,
   })
 
@@ -147,14 +153,36 @@ function UserDirectory() {
           <TabsTrigger value="admins">관리자</TabsTrigger>
         </TabsList>
         <TabsContent value="users" className="flex flex-col gap-4">
-          <SearchField
-            label="이름이나 이메일로 검색"
-            value={search}
-            onSearch={(text) => {
-              setPage(0)
-              setSearch(text || undefined)
-            }}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchField
+              label="이름이나 이메일로 검색"
+              value={search}
+              onSearch={(text) => {
+                setPage(0)
+                setSearch(text || undefined)
+              }}
+            />
+            {unset ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="max-md:h-10"
+                aria-label="비밀번호 미설정 필터 해제"
+                onClick={() => {
+                  setPage(0)
+                  setFilter(undefined)
+                }}
+              >
+                비밀번호 미설정
+                <XIcon data-icon="inline-end" />
+              </Button>
+            ) : null}
+            {unset && data ? (
+              <span className="text-[13px] text-ink-2 tabular-nums" aria-live="polite">
+                {total.toLocaleString('ko-KR')}명
+              </span>
+            ) : null}
+          </div>
 
           {error ? (
             <Alert variant="destructive">
@@ -169,8 +197,8 @@ function UserDirectory() {
           ) : users.length === 0 ? (
             <Empty>
               <EmptyHeader>
-                <EmptyTitle>{search ? '찾는 사용자가 없어요' : '아직 사용자가 없어요'}</EmptyTitle>
-                <EmptyDescription>{search ? '이름이나 이메일의 일부를 입력해 보세요.' : '사용자를 추가하면 여기에 나와요.'}</EmptyDescription>
+                <EmptyTitle>{search ? '찾는 사용자가 없어요' : unset ? '모두 비밀번호를 설정했어요' : '아직 사용자가 없어요'}</EmptyTitle>
+                <EmptyDescription>{search ? '이름이나 이메일의 일부를 입력해 보세요.' : unset ? '필터를 해제하면 모든 사용자가 보여요.' : '사용자를 추가하면 여기에 나와요.'}</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (

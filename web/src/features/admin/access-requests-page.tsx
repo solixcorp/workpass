@@ -21,7 +21,7 @@ import { clearPicks } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { BindingsSection, RulesSection } from './access-request-rules'
 import { AccessRequestsBulkBar } from './access-requests-bulk-bar'
-import { bindingsKey, rulesKey, useBindings, usePeople, useRules, useSubjectNames } from './governance-data'
+import { bindingsKey, rulesKey, useBindings, useRules, useSubjectNames } from './governance-data'
 import { IgaCampaignsSection, IgaWorkflowsSection } from './iga-governance-section'
 import { waitingFirst } from './list-logic'
 import { Day } from './list-parts'
@@ -31,6 +31,9 @@ export type AdminRequest = {
   id: string
   subject: string
   userId: string
+  /** Null once the account is gone. */
+  userName: string | null
+  userEmail: string | null
   status: keyof typeof STATUS_LABELS
   justification: string
   requestedExpirySeconds: number
@@ -41,6 +44,9 @@ export type AdminRequest = {
 
 /** Only an approval still in force can be taken back. The server may not have closed one that just ran out. */
 const inForce = (request: AdminRequest) => request.status === 'approved' && (!request.grantedExpiresAt || request.grantedExpiresAt > new Date().toISOString())
+
+/** Who asked; the list carries the name, so nothing is looked up. */
+const requesterOf = (request: Pick<AdminRequest, 'userName' | 'userEmail'>) => ({ name: request.userName ?? '삭제된 사용자', email: request.userEmail })
 
 const requestsKey = ['admin', 'access-requests'] as const
 
@@ -150,7 +156,6 @@ function RequestsSection() {
   const waiting = all.filter((request) => request.status === 'pending').length
   const matching = status === 'all' ? all : all.filter((request) => request.status === status)
   const shown = matching.slice((page - 1) * pageSize, page * pageSize)
-  const person = usePeople(shown.map((request) => request.userId))
   const nameOf = useSubjectNames()
   const appName = (request: AdminRequest) => nameOf(request.subject) ?? subjectLabel(request.subject, null)
 
@@ -218,7 +223,7 @@ function RequestsSection() {
           </TableHeader>
           <TableBody>
             {shown.map((request) => {
-              const who = person(request.userId)
+              const who = requesterOf(request)
               const state = (
                 <div className="flex flex-col items-start gap-1">
                   <Badge variant={request.status === 'approved' ? 'success' : request.status === 'pending' ? 'info' : 'secondary'}>{STATUS_LABELS[request.status]}</Badge>
@@ -287,7 +292,7 @@ function RequestsSection() {
                 </PickRow>
               ) : (
                 <TableRow key={request.id}>
-                  {revokes ? <TableCell className="w-10 pr-0" /> : null}
+                  {revokes ? <TableCell data-pick-cell="" className="w-10 pr-0" /> : null}
                   {cells}
                 </TableRow>
               )
@@ -312,7 +317,7 @@ function RequestsSection() {
         <AccessRequestsBulkBar
           requests={shown.filter(revocable)}
           appName={(subject) => nameOf(subject) ?? subjectLabel(subject, null)}
-          personName={(id) => person(id).name}
+          personName={(id) => requesterOf(shown.find((request) => request.userId === id) ?? { userName: null, userEmail: null }).name}
           refresh={{ requests: refresh }}
         />
       ) : null}
