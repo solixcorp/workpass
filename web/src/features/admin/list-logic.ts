@@ -102,3 +102,6 @@ export function filterApps<T extends { name: string; slug: string; binding: stri
       (!wanted || [app.name, app.slug, app.binding ?? ''].some((value) => value.toLowerCase().includes(wanted))),
   )
 }
+
+/** What turning an app off takes away, said the same way in the list and in the bulk bar. */
+export const TURN_OFF_EFFECT = '사용자 포털에서 사라지고 이 앱으로 로그인할 수 없게 돼요. OIDC 앱은 이미 내준 토큰도 폐기돼요. 설정은 남아 있어서 다시 켤 수 있어요.'
