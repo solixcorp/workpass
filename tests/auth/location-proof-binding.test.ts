@@ -6,7 +6,7 @@
  * `bun test tests/auth/location-proof-binding.test.ts`
  */
 
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
@@ -43,7 +43,7 @@ describe("location proof binding", () => {
     if (init.cf) Object.defineProperty(request, "cf", { value: init.cf });
     return await mod.fetch(request, env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
   }
-  const proof = async (ip: string, cf: Record<string, unknown> | undefined, position = INSIDE, cookie?: string) => {
+  const proof = async (ip: string, cf: Record<string, unknown> | undefined, position: typeof INSIDE & { fingerprintEventId?: string } = INSIDE, cookie?: string) => {
     const init = { method: "POST", ip, cf, cookie };
     const challenge = await call("/api/location/challenge", init);
     expect(challenge.status).toBe(200);
@@ -125,6 +125,51 @@ describe("location proof binding", () => {
     }
     await addRisk("10.1.2.3", "datacenter_ip_detected");
     expect(await (await proof("10.1.2.3", undefined)).json()).toEqual({ ok: true });
+  });
+
+  describe("with an event of the device check", () => {
+    const originalFetch = globalThis.fetch;
+    let provider: () => Response | Promise<Response>;
+    let ip = 60;
+    beforeAll(() => {
+      Object.assign(env, { FINGERPRINT_SERVER_API_KEY: "test" });
+      globalThis.fetch = (async () => provider()) as unknown as typeof fetch;
+    });
+    afterAll(() => { delete env.FINGERPRINT_SERVER_API_KEY; globalThis.fetch = originalFetch; });
+    const event = (signals: Record<string, unknown> = {}) => Response.json({ event_id: "event-1", timestamp: Date.now(), url: `${ORIGIN}/login`,
+      identification: { visitor_id: "v", confidence: { score: 0.99 } }, ...signals });
+    const send = async (from = `198.51.100.${ip++}`) => (await proof(from, SUWON, { ...INSIDE, fingerprintEventId: "event-1" })).json();
+
+    test.each([
+      ["cannot be reached", () => { throw new TypeError("network"); }],
+      ["takes too long", () => { throw new DOMException("timeout", "TimeoutError"); }],
+      ["is down", () => new Response(null, { status: 503 })],
+      ["has had too many questions", () => new Response(null, { status: 429 })],
+    ] as Array<[string, () => Response]>)("a service that %s is as if none had been sent", async (_, answer) => {
+      provider = answer;
+      expect(await send()).toEqual({ ok: true });
+      // What was seen at this address shortly before still counts.
+      const seen = `198.51.100.${ip++}`;
+      await db.prepare("INSERT INTO auth_device_observations (id, user_id, visitor_digest, network_digest, occurred_at, risk_action, risk_reasons, signals) VALUES (?, 'risk-user', 'v', ?, ?, 'deny', '[\"vpn_detected\"]', '{}')")
+        .bind(crypto.randomUUID(), await digestVisitorId(env, `network:${seen}`), new Date().toISOString()).run();
+      expect(await send(seen)).toEqual({ ok: false, reason: "not_verified" });
+    });
+    test("a clean one passes", async () => {
+      provider = () => event();
+      expect(await send()).toEqual({ ok: true });
+    });
+    test.each([
+      ["unknown", () => new Response(null, { status: 404 })],
+      ["not an answer", () => new Response("<html>")],
+      ["of another id", () => event({ event_id: "event-2" })],
+      ["too old", () => event({ timestamp: Date.now() - 3_600_000 })],
+      ["replayed", () => event({ replayed: true })],
+      ["showing a VPN", () => event({ vpn: true })],
+      ["showing tampering", () => event({ tampering: true })],
+    ] as Array<[string, () => Response]>)("one that is %s stays refused", async (_, answer) => {
+      provider = answer;
+      expect(await send()).toEqual({ ok: false, reason: "not_verified" });
+    });
   });
 
   test("every attempt counts against the address, valid or not", async () => {

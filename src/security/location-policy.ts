@@ -262,9 +262,10 @@ export async function hasDisqualifyingLocationSignals(
 
   if (fingerprintEventId && fingerprintMode(env) !== "disabled") {
     const verified = await verifyFingerprintEvent({ env, request, eventId: fingerprintEventId });
-    if (!verified.event || verified.error) return true;
     const event = verified.event;
-    if (event.vpn || event.proxy || event.tampering || event.torNode || event.attackSource || event.emailSpam || event.bot === "bad" || (event.datacenterIp && !corporate.matched)) return true;
+    // The service being unreachable says nothing about the person: that is as if no event had been sent.
+    if (!event && verified.error !== "provider_unavailable") return true;
+    if (event && (event.vpn || event.proxy || event.tampering || event.torNode || event.attackSource || event.emailSpam || event.bot === "bad" || (event.datacenterIp && !corporate.matched))) return true;
   }
 
   try {
