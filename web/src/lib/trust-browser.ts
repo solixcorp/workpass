@@ -3,7 +3,7 @@ import type { LoginConfig } from '@/lib/fingerprint'
 import { opaqueConfirmPassword } from '@/lib/opaque'
 
 /** The reasons for a second factor that a trusted browser takes away. Any other one, also an unknown one, is a risk. */
-const ORDINARY = new Set(['mfa_required', 'untrusted_device'])
+const ORDINARY = new Set(['mfa_required', 'mfa_enrolled', 'untrusted_device'])
 
 /** The sign-in waits this long at most. */
 const TRUST_LIMIT = 3_000

@@ -181,11 +181,11 @@ export async function hasAdaptiveMfaExemption(env: Env, sessionToken: string | n
     if (!row) return false;
     if (await exemptionHolds(env, userId, row, request)) return true;
     // The challenge first: were the row gone without it, the session could go on changing the account.
-    const { loginRequiresSecondFactor } = await import("../mfa/policy");
+    const { loginRequiresSecondFactor, owedFactorReason } = await import("../mfa/policy");
     if (await loginRequiresSecondFactor(env, userId)) {
       const { getStepUpChallenge, openStepUpChallenge } = await import("./step-up");
       if (["none", "satisfied"].includes((await getStepUpChallenge(env, sessionToken, true)).state)) {
-        await openStepUpChallenge({ env, sessionToken, userId, reasons: ["mfa_required"], requestPath: request ? new URL(request.url).pathname : "" });
+        await openStepUpChallenge({ env, sessionToken, userId, reasons: [await owedFactorReason(env, userId)], requestPath: request ? new URL(request.url).pathname : "" });
       }
     }
     await env.DB.prepare("DELETE FROM session_adaptive_mfa_exemptions WHERE session_token = ? AND user_id = ?").bind(sessionToken, userId).run();

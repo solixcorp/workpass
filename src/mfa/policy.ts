@@ -162,3 +162,14 @@ export async function loginRequiresSecondFactor(env: Env, userId: string): Promi
   if (usable.length === 0) return false;
   return heldSecondFactors(usable).length > 0 || await workpassMfaRequired(env, row);
 }
+
+/** Why a second factor is owed: an administrator requires it, or the person turned it on. It words the screen and decides nothing. */
+export type OwedFactorReason = "mfa_required" | "mfa_enrolled";
+
+/** An administrator always owes one, whatever the setting says. What cannot be read claims no requirement. */
+export async function owedFactorReason(env: Env, userId: string): Promise<OwedFactorReason> {
+  try {
+    const user = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1').bind(userId).first<{ role: string | null }>();
+    return user && (hasPrivilegedMfaRole(user.role) || await workpassMfaRequired(env, user)) ? "mfa_required" : "mfa_enrolled";
+  } catch { return "mfa_enrolled"; }
+}

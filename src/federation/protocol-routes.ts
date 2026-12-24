@@ -5,7 +5,7 @@ import { createAuth } from '../auth/config';
 import { safePath } from '../auth/workpass-routes';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { locationGate } from '../security/location-gate';
-import { loginRequiresSecondFactor } from '../mfa/policy';
+import { loginRequiresSecondFactor, owedFactorReason } from '../mfa/policy';
 import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
@@ -48,7 +48,7 @@ export async function finishFederatedLogin(
   const mfaContext = { request: c.req.raw, riskReasons: gate.reasons, riskAction: gate.action };
   const exemption = gate.action !== 'step_up' && await loginRequiresSecondFactor(c.env, userId)
     ? await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext }) : null;
-  const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up']) : exemption && !exemption.exempt ? ['mfa_required'] : null;
+  const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up']) : exemption && !exemption.exempt ? [await owedFactorReason(c.env, userId)] : null;
   if (reasons && (await usableSecondFactors(c.env, userId)).length === 0) return denied();
 
   const auth = await createAuth(c.env).$context;

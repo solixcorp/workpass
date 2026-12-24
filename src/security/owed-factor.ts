@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { loginRequiresSecondFactor } from "../mfa/policy";
+import { loginRequiresSecondFactor, owedFactorReason } from "../mfa/policy";
 import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { isBrowserNavigation } from "../pages/sign-in";
 import { deviceCheckRedirect } from "./risk-auth-middleware";
@@ -18,7 +18,7 @@ export async function owedChallenge(env: Env, session: SignedIn, token: string |
   // Required by policy, or a factor the person enrolled themselves.
   if (await sessionSatisfiesBaselineMfa(env, { user: session.user, session: { token } }, request) || !await loginRequiresSecondFactor(env, userId)) return challenge;
   if ((await usableSecondFactors(env, userId, token)).length === 0) return challenge;
-  const opened = await openStepUpChallenge({ env, sessionToken: token, userId, reasons: ["mfa_required"], requestPath: new URL(request.url).pathname }).catch(() => false);
+  const opened = await openStepUpChallenge({ env, sessionToken: token, userId, reasons: [await owedFactorReason(env, userId)], requestPath: new URL(request.url).pathname }).catch(() => false);
   return opened ? getStepUpChallenge(env, token) : challenge;
 }
 

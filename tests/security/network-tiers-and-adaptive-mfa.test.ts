@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:te
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from "@cloudflare/opaque-ts";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
+import { workpassClientId } from "../../src/auth/workpass";
 import { digestVisitorId } from "../../src/security/fingerprint";
 import { hasAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { mayOfferTrust } from "../../web/src/lib/trust-browser";
@@ -247,6 +248,26 @@ describe("network tiers at interactive authentication and issuance", () => {
       expect(ui.description).not.toContain("새로운 기기");
       expect(offered(reasons)).toBe(found.length === 0);
     });
+    test("a factor of one's own is called that, a requirement is called that", async () => {
+      const own = await asked({ ip: isp });
+      expect([own.reasons, own.ui.description]).toEqual([["mfa_enrolled"], "이 계정에는 2차 인증이 켜져 있어요. 인증을 마치면 계속할 수 있어요."]);
+      const required = async (network: Network = { ip: isp }) => {
+        const { reasons, ui } = await asked(network);
+        expect(reasons[0]).toBe("mfa_required");
+        expect(ui.description).toStartWith("관리자가 이 계정에 2차 인증을 필수로 정했어요.");
+      };
+      env.MFA_REQUIRE = "everyone";
+      await required();
+      await required({ ip: isp, signals: { vpn: true } });
+      env.MFA_REQUIRE = "admins";
+      expect((await asked({ ip: isp })).reasons).toEqual(["mfa_enrolled"]);
+      env.MFA_REQUIRE = "off";
+      const subject = `oidc:${await workpassClientId(env)}`;
+      await db.prepare("INSERT INTO app_access_policies (subject, require_mfa, updated_by, updated_at) VALUES (?, 1, 'test', 'x')").bind(subject).run();
+      try { await required(); } finally { await db.prepare("DELETE FROM app_access_policies WHERE subject = ?").bind(subject).run(); }
+      await db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("helpdesk", employeeId).run();
+      try { await required(); } finally { await db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("user", employeeId).run(); }
+    });
     test("with more findings than are kept, the one that words the screen stays", async () => {
       const { reasons, ui } = await asked({ ip: isp, signals: { vpn: true, proxy: true, tampering: true, virtual_machine: true, high_activity_device: true, privacy_settings: true, rare_device: true } });
       expect(reasons).toHaveLength(5);
@@ -279,7 +300,7 @@ describe("network tiers at interactive authentication and issuance", () => {
       expect((await authorize(standard, cookie, network)).status).toBe(403);
       expect(await exempt(token)).toBeNull();
       expect(await (await call("/api/auth/get-session", { cookie, network })).json()).toMatchObject({ user: { id: employeeId } });
-      expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toMatchObject({ required: true, reasons: ["mfa_required"] });
+      expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toMatchObject({ required: true, reasons: ["mfa_enrolled"] });
       const verified = await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(employeeSecret) } });
       expect(verified.status).toBe(200);
       const opened = await authorize(standard, cookieOf(verified) || cookie, network, page);

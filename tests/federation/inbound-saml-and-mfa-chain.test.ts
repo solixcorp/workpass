@@ -205,7 +205,7 @@ describe('inbound SAML federation', () => {
     expect(result.headers.get('location')).toBe(`${ORIGIN}/dashboard`);
     const session = app.sqlite.query<{ token: string }, []>(`SELECT token FROM "session" WHERE userId = 'saml-mfa'`).get();
     expect(session).not.toBeNull();
-    expect(await getStepUpChallenge(app.env, session!.token)).toMatchObject({ state: 'pending', reasons: ['mfa_required'] });
+    expect(await getStepUpChallenge(app.env, session!.token)).toMatchObject({ state: 'pending', reasons: ['mfa_enrolled'] });
   });
 
   test('accepts a response-level signature when the IdP allows it and cleans up expired requests', async () => {
@@ -282,7 +282,7 @@ test('an inbound OIDC session with an enrolled factor cannot authorize until its
   const session = app.sqlite.query<{ token: string }, [string]>('SELECT token FROM "session" WHERE userId = ?').get(member.id);
   expect(session).not.toBeNull();
   const token = session!.token;
-  expect(await getStepUpChallenge(app.env, token)).toMatchObject({ state: 'pending', reasons: ['mfa_required'] });
+  expect(await getStepUpChallenge(app.env, token)).toMatchObject({ state: 'pending', reasons: ['mfa_enrolled'] });
   const status = await app.call('/api/security/step-up/challenge');
   expect(await status.json()).toMatchObject({ required: true, ui: { methods: [{ key: 'email' }] } });
   expect(app.sqlite.query(`SELECT event_type FROM audit_events WHERE target_user_id = ? AND event_type LIKE 'authentication.federation.%' ORDER BY event_type`).all(member.id)).toEqual([
