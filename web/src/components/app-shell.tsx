@@ -23,6 +23,7 @@ import {
   ScaleIcon,
   SendIcon,
   SettingsIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
   SunIcon,
   UsersIcon,
@@ -55,6 +56,7 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from '@/components/ui/sidebar'
 import { canOpenAdminConsole, canViewAdminNavPath } from '@/lib/admin-roles'
 import { ProgressiveProfileBannerOrDialog } from '@/features/me/progressive-profile-dialog'
@@ -78,31 +80,54 @@ type NavCounts = Record<string, { count: number; tone?: 'warn' }>
 const PORTAL_NAV: NavItem[] = [
   { to: '/', label: '내 앱', icon: AppWindowIcon, exact: true },
   { to: '/requests', label: '접근 요청', icon: HandHelpingIcon },
-  { to: '/accounts', label: '조직', icon: BuildingIcon },
+  { to: '/accounts', label: '내 조직', icon: BuildingIcon },
   { to: '/me', label: '내 정보', icon: UserRoundIcon },
   { to: '/activity', label: '최근 활동', icon: HistoryIcon },
   { to: '/security', label: '보안', icon: ShieldCheckIcon },
 ]
 
-const ADMIN_NAV: NavItem[] = [
-  { to: '/admin', label: '개요', icon: LayoutDashboardIcon, exact: true },
-  { to: '/admin/users', label: '사용자', icon: UsersIcon },
-  { to: '/admin/groups', label: '그룹', icon: UsersRoundIcon },
-  { to: '/admin/accounts', label: '조직', icon: Building2Icon },
-  { to: '/admin/applications', label: '앱', icon: BlocksIcon },
-  { to: '/admin/access-requests', label: '접근 요청', icon: InboxIcon },
-  { to: '/admin/audit', label: '감사 로그', icon: ActivityIcon },
-  { to: '/admin/policies', label: '정책', icon: ScaleIcon },
-  { to: '/admin/locations', label: '로그인 위치', icon: MapPinIcon },
-  { to: '/admin/delivery', label: '메시지 발송', icon: SendIcon },
-  { to: '/admin/integrations', label: '연동', icon: PlugZapIcon },
-  { to: '/admin/settings', label: '설정', icon: SettingsIcon },
+/** The console's pages, grouped by what they are about; a group with nothing this role may open is left out. */
+const ADMIN_NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
+  { label: '관리', items: [{ to: '/admin', label: '개요', icon: LayoutDashboardIcon, exact: true }] },
+  {
+    label: '사람',
+    items: [
+      { to: '/admin/users', label: '사용자', icon: UsersIcon },
+      { to: '/admin/groups', label: '그룹', icon: UsersRoundIcon },
+      { to: '/admin/accounts', label: '조직', icon: Building2Icon },
+    ],
+  },
+  {
+    label: '앱과 접근',
+    items: [
+      { to: '/admin/applications', label: '앱', icon: BlocksIcon },
+      { to: '/admin/access-requests', label: '접근 요청 관리', icon: InboxIcon },
+    ],
+  },
+  {
+    label: '보안 관리',
+    items: [
+      { to: '/admin/audit', label: '감사 로그', icon: ActivityIcon },
+      { to: '/admin/reports', label: '의심 활동 신고', icon: ShieldAlertIcon },
+      { to: '/admin/policies', label: '정책', icon: ScaleIcon },
+      { to: '/admin/locations', label: '로그인 위치', icon: MapPinIcon },
+    ],
+  },
+  {
+    label: '시스템',
+    items: [
+      { to: '/admin/delivery', label: '메시지 발송', icon: SendIcon },
+      { to: '/admin/integrations', label: '연동', icon: PlugZapIcon },
+      { to: '/admin/settings', label: '설정', icon: SettingsIcon },
+    ],
+  },
 ]
+const ADMIN_NAV = ADMIN_NAV_GROUPS.flatMap((group) => group.items)
 
 /** The page's own name for the browser tab and for screen readers announcing a route change. */
 function pageTitle(pathname: string): string {
   const adminItem = [...ADMIN_NAV].sort((a, b) => b.to.length - a.to.length).find((item) => (item.exact ? pathname === item.to : pathname.startsWith(item.to)) && pathname.startsWith('/admin'))
-  if (adminItem) return `${adminItem.label} · 관리`
+  if (adminItem) return adminItem.label.endsWith('관리') ? adminItem.label : `${adminItem.label} · 관리`
   const portalItem = [...PORTAL_NAV].sort((a, b) => b.to.length - a.to.length).find((item) => (item.exact ? pathname === item.to : pathname.startsWith(item.to)))
   return portalItem?.label ?? ''
 }
@@ -114,9 +139,11 @@ function initials(name: string | undefined, email: string | undefined): string {
 
 function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; counts?: NavCounts }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  // On a phone the sidebar covers the page, so it gets out of the way once a page is chosen.
+  const { setOpenMobile } = useSidebar()
   return (
-    <SidebarGroup>
-      <SidebarGroupLabel>{label}</SidebarGroupLabel>
+    <SidebarGroup className="py-0.5">
+      <SidebarGroupLabel className="h-6">{label}</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
           {items.map((item) => {
@@ -124,14 +151,14 @@ function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; c
             const waiting = counts?.[item.to]
             return (
               <SidebarMenuItem key={item.to}>
-                <SidebarMenuButton asChild isActive={active} tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
-                  <Link to={item.to}>
+                <SidebarMenuButton asChild isActive={active} className="md:h-[29px]" tooltip={waiting ? `${item.label} ${waiting.count}` : item.label}>
+                  <Link to={item.to} onClick={() => setOpenMobile(false)}>
                     <item.icon />
                     <span>{item.label}</span>
                   </Link>
                 </SidebarMenuButton>
                 {waiting ? (
-                  <SidebarMenuBadge data-tone={waiting.tone} className="text-[13px] data-[tone=warn]:font-medium data-[tone=warn]:text-warn-text" aria-label={`${waiting.count}건 대기`}>
+                  <SidebarMenuBadge data-tone={waiting.tone} className="text-[13px] md:top-1! data-[tone=warn]:font-medium data-[tone=warn]:text-warn-text" aria-label={`${waiting.count}건 대기`}>
                     {waiting.count > 99 ? '99+' : waiting.count}
                   </SidebarMenuBadge>
                 ) : null}
@@ -171,7 +198,10 @@ export function AppShell() {
   const memberships = useQuery({ ...membershipsQuery, enabled: Boolean(session), staleTime: 30_000 })
   const organizations = useQuery({ ...accountsQuery, enabled: canViewAdminNavPath(session, '/admin/accounts') })
   const portalNav = (memberships.data?.accounts.length ?? 0) > 1 ? PORTAL_NAV : PORTAL_NAV.filter((item) => item.to !== '/accounts')
-  const adminNav = ADMIN_NAV.filter((item) => canViewAdminNavPath(session, item.to) && (item.to !== '/admin/accounts' || organizations.data?.accounts.length || organizations.isError))
+  const adminNav = ADMIN_NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => canViewAdminNavPath(session, item.to) && (item.to !== '/admin/accounts' || organizations.data?.accounts.length || organizations.isError)),
+  })).filter((group) => group.items.length)
   // Access reviews and staged approvals wait on the same page.
   const inbox = useQuery({ ...pendingCertificationsQuery, enabled: Boolean(session) })
   const waiting = (reviews.data?.length ?? 0) + (inbox.data ?? 0)
@@ -179,7 +209,7 @@ export function AppShell() {
   const adminCounts: NavCounts = {}
   for (const task of overview.data?.tasks ?? []) {
     // Only what waits on a decision; a count beside 사용자 would read as the number of users.
-    if (!task.count || task.to !== '/admin/access-requests') continue
+    if (!task.count || (task.to !== '/admin/access-requests' && task.to !== '/admin/reports')) continue
     const previous = adminCounts[task.to]
     adminCounts[task.to] = { count: (previous?.count ?? 0) + task.count, tone: task.severity === 'high' || previous?.tone ? 'warn' : undefined }
   }
@@ -228,7 +258,7 @@ export function AppShell() {
         </SidebarHeader>
         <SidebarContent>
           <NavGroup label="포털" items={portalNav} counts={portalCounts} />
-          {admin ? <NavGroup label="관리" items={adminNav} counts={adminCounts} /> : null}
+          {admin ? adminNav.map((group) => <NavGroup key={group.label} label={group.label} items={group.items} counts={adminCounts} />) : null}
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
