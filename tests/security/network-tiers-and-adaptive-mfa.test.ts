@@ -4,6 +4,7 @@ import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { digestVisitorId } from "../../src/security/fingerprint";
 import { hasAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
+import { mayOfferTrust } from "../../web/src/lib/trust-browser";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { generatePKCEPair } from "../oidc/oidc-crypto";
 import { harness, ORIGIN, PASSWORD, totpNow } from "./hardening-harness";
@@ -219,6 +220,44 @@ describe("network tiers at interactive authentication and issuance", () => {
     await trust("device-A");
     await assertBaselineOnly(net, "trusted_device");
     expect((await device("device-A"))!.last_seen_at > priorSeen).toBeTrue();
+  });
+
+  describe("why the second factor is asked for, where the device check only watches", () => {
+    beforeEach(() => { env.FINGERPRINT_BLOCK_SIGN_IN = "false"; });
+    const asked = async (network: Network) => {
+      const signed = await login(employee, network);
+      expect(signed.status).toBe(200);
+      const { stepUpChallenge } = await signed.json() as { stepUpChallenge: { reasons: string[]; ui: { description: string } } };
+      // The same again for the page that is opened later.
+      expect(await (await call("/api/security/step-up/challenge", { cookie: cookieOf(signed), network })).json()).toMatchObject({ reasons: stepUpChallenge.reasons, ui: { description: stepUpChallenge.ui.description } });
+      return stepUpChallenge;
+    };
+    const offered = (reasons: string[]) => mayOfferTrust({ reasons, fingerprint: { endpoint: "https://fp.test" } as never, passwordHeld: true, administrator: false });
+
+    test.each([
+      ["nothing", {}, []],
+      ["a private window and developer tools", { incognito: true, developer_tools: true }, []],
+      ["a VPN", { vpn: true }, ["vpn_detected"]],
+      ["a proxy", { proxy: true }, ["proxy_detected"]],
+    ] as Array<[string, Record<string, unknown>, string[]]>)("with %s", async (_, signals, found) => {
+      const plain = await asked({ ip: isp, visitor: "first" });
+      const { reasons, ui } = await asked({ ip: isp, visitor: "first", signals });
+      expect(reasons).toEqual([plain.reasons[0]!, ...found]);
+      expect(ui.description).toBe(plain.ui.description);
+      expect(ui.description).not.toContain("새로운 기기");
+      expect(offered(reasons)).toBe(found.length === 0);
+    });
+    test("with more findings than are kept, the one that words the screen stays", async () => {
+      const { reasons, ui } = await asked({ ip: isp, signals: { vpn: true, proxy: true, tampering: true, virtual_machine: true, high_activity_device: true, privacy_settings: true, rare_device: true } });
+      expect(reasons).toHaveLength(5);
+      expect(ui.description).not.toContain("새로운 기기");
+      expect(offered(reasons)).toBeFalse();
+    });
+    test("without an event nothing is known of the device, and nothing is offered", async () => {
+      const { reasons } = await asked({ ip: isp, signals: { event_id: "another" } });
+      expect(reasons.slice(1)).toEqual(["invalid_event"]);
+      expect(offered(reasons)).toBeFalse();
+    });
   });
 
   describe("an exemption is looked at again whenever it is used", () => {

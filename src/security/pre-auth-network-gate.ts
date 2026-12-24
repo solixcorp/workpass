@@ -100,11 +100,13 @@ const benignReasons = new Set(["incognito_detected", "developer_tools_detected",
 const beyondBenign = (reasons: readonly string[]): boolean => reasons.some((reason) => !benignReasons.has(reason));
 
 /**
- * Does it speak against trusting the device from now on? Everything beyond the
+ * What speaks against trusting the device from now on. Everything beyond the
  * harmless reasons does, except that the provider could not place the address:
  * that is missing information, not a finding.
  */
-export const showsDeviceRisk = (reasons: readonly string[]): boolean => beyondBenign(reasons.filter((reason) => reason !== "geo_position_unavailable"));
+export const deviceRiskReasons = (reasons: readonly string[]): string[] =>
+  reasons.filter((reason) => !benignReasons.has(reason) && reason !== "geo_position_unavailable");
+export const showsDeviceRisk = (reasons: readonly string[]): boolean => deviceRiskReasons(reasons).length > 0;
 
 export async function evaluateAdaptiveMfaExemption(env: Env, input: AdaptiveMfaContext & { userId: string }): Promise<Exemption> {
   const none = { exempt: false, reason: null, sourceId: null } as const;

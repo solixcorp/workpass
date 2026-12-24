@@ -12,7 +12,7 @@ import { recordSessionFirstFactor, recordSessionMfaProof } from "../mfa/second-f
 import { policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
-import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
+import { deviceRiskReasons, evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
 import { bindSessionNetwork } from "../security/session-geo-binding";
 import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
@@ -69,6 +69,9 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   }
 
   const risky = gate.action === "step_up";
+  // Why the factor is owed comes first, it words the screen. What the device check found stands beside
+  // it also where it blocks nothing: the screen offers to trust the browser only when there is nothing.
+  const askedBecause = (reason: string) => [reason, ...deviceRiskReasons(gate.reasons)].slice(0, 5);
   let owed: { reasons: string[]; methods: string[] } | null = null;
   let exempt: HeldExemption | null = null;
   if (login.method !== "password") {
@@ -78,7 +81,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
       await audit("failure").catch(() => undefined);
       return context.json({ error: "이 계정은 코드만으로 로그인할 수 없어요. 비밀번호로 로그인하세요.", code: "code_not_enough" }, 403);
     }
-    if (second.owed) owed = { reasons: risky ? gate.reasons.slice(0, 5) : ["mfa_required"], methods: second.methods };
+    if (second.owed) owed = { reasons: risky ? gate.reasons.slice(0, 5) : askedBecause("mfa_required"), methods: second.methods };
   } else if (!login.authenticator) {
     // A required second factor the account already has is asked for right here.
     // Only here can the company network or a trusted device stand in for it: a
@@ -95,7 +98,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
       }
     }
     if (risky || required) {
-      owed = { reasons: required ? ["mfa_required"] : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };
+      owed = { reasons: required ? askedBecause("mfa_required") : gate.reasons.slice(0, 5), methods: await usableSecondFactors(env, userId).catch(() => [] as string[]) };
     }
   }
 
