@@ -49,7 +49,7 @@ export function SiemStreamsTab() {
 
   const toggle = useMutation({
     mutationFn: (stream: SiemStream) => apiFetch(`${streamPath(stream.slug)}/${stream.enabled ? 'disable' : 'enable'}`, { method: 'POST' }),
-    onSuccess: (_result, stream) => toast.success(stream.enabled ? `${stream.name}을(를) 껐어요.` : `${stream.name}을(를) 켰어요. 5분마다 새 기록을 보내요.`),
+    onSuccess: (_result, stream) => toast.success(stream.enabled ? '내보내기를 껐어요.' : '내보내기를 켰어요. 5분마다 새 기록을 보내요.'),
     onError: (error) => toast.error(serverText(error, '상태를 바꾸지 못했어요.')),
     onSettled: refresh,
   })
