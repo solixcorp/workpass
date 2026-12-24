@@ -8,6 +8,7 @@ import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { createPasswordPolicyHooks } from "../policies/auth-hooks";
+import { authOtpOptions } from "../mfa/auth-otp";
 import type { OAuthResourceInput } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { verifyPassword, hashPassword } from "./password";
@@ -120,6 +121,7 @@ export function createAuth(env: Env) {
     // successful writes record their metadata and reuse history.
     hooks: createPasswordPolicyHooks(env),
     advanced: {
+      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
       // The schema is owned by src/db/schema.ts and applied by /_internal/migrate.
       // The runtime check re-introspects every table (100+ PRAGMA queries) on
       // each request because createAuth builds a new adapter per request, and
@@ -207,12 +209,8 @@ export function createAuth(env: Env) {
       },
       passkey({ rpID: authBaseUrl.hostname, rpName: "Internal Auth", authenticatorSelection: { userVerification: "required" } }),
       phoneNumber({
-        // sms OTP delivery: the dev/mock webhook records the code; production
-        // gateways are wired through env credentials per deployment decision.
-        sendOTP: async ({ phoneNumber, code }, ctx) => {
-          const { sendSmsCode } = await import("../mfa/otp-senders");
-          await sendSmsCode(env, { to: phoneNumber, code });
-        },
+        // Only the schema is used. /api/me/phone/* requires a signed-in user.
+        sendOTP: async () => { throw new Error("Phone-only sign-in is disabled"); },
         phoneNumberValidator: (phoneNumber) => /^010\d{8}$/.test(phoneNumber.trim()),
       }),
       twoFactor({
@@ -221,15 +219,7 @@ export function createAuth(env: Env) {
         // plugin cannot ask for one. A live session is the re-confirmation; the
         // /api/auth/two-factor/* policy gate (src/mfa/policy.ts) applies on top.
         allowPasswordless: true,
-        otpOptions: {
-          async sendOTP({ user, otp }, ctx) {
-            // Delivery routing: a verified phone number receives the passcode by
-            // SMS (Duo-free alternative is not used for SMS; this is our own
-            // gateway), otherwise the code goes to the account email.
-            const { sendOtpWithFallback } = await import("../mfa/otp-senders");
-            await sendOtpWithFallback(env, { userId: user.id, email: user.email, otp });
-          },
-        },
+        otpOptions: authOtpOptions(env),
       }),
       oauthProvider({
         // /sign-in verifies the signed query, then hands the browser to the SPA

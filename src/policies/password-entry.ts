@@ -6,6 +6,8 @@
  */
 
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
+import { edgeCoordinate } from "../security/geo";
 import { evaluateBoundPolicies, loadUserSnapshot } from "./engine";
 import { getPasswordMeta } from "./password";
 import type { PolicyEvaluationContext } from "./types";
@@ -38,8 +40,12 @@ export function geoFromRequest(request: Request | undefined): NonNullable<Policy
   const geo: Record<string, unknown> = {};
   if (typeof cf.country === "string") geo.country = cf.country;
   if (typeof cf.city === "string") geo.city = cf.city;
-  if (typeof cf.latitude === "number") geo.lat = cf.latitude;
-  if (typeof cf.longitude === "number") geo.long = cf.longitude;
+  const latitude = edgeCoordinate(cf.latitude, 90);
+  const longitude = edgeCoordinate(cf.longitude, 180);
+  if (latitude !== null && longitude !== null) {
+    geo.lat = latitude;
+    geo.long = longitude;
+  }
   if (typeof cf.asn === "number") geo.asn = cf.asn;
   if (typeof cf.asOrganization === "string") geo.asOrg = cf.asOrganization;
   return Object.keys(geo).length > 0 ? (geo as NonNullable<PolicyEvaluationContext["geo"]>) : undefined;
@@ -51,8 +57,7 @@ export function geoFromRequest(request: Request | undefined): NonNullable<Policy
  */
 export function policyClientIp(request: Request | Headers | undefined): string | null {
   const headers = request instanceof Request ? request.headers : request;
-  const value = headers?.get("cf-connecting-ip")?.trim();
-  return value && value.length <= 64 ? value : null;
+  return edgeClientIp(headers);
 }
 
 /** Runtime for the login surface, built from the request that is about to get a session. */

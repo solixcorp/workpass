@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { edgeClientIp } from "./cidr";
 import type { AuthInstance } from "../auth/config";
 import { insertAuditEvent } from "../audit/store";
 import { hashSessionToken } from "../users/login-history";
@@ -105,7 +106,7 @@ interface BindingObservation {
   city: string | null;
 }
 
-/** Edge-derived client data; never client headers other than cf-connecting-ip. */
+/** Edge-derived client data. */
 function observeClient(request: Request | null): BindingObservation {
   if (!request) {
     return { ip: null, asn: null, country: null, city: null };
@@ -126,7 +127,7 @@ function observeClient(request: Request | null): BindingObservation {
       city = cfRecord.city;
     }
   }
-  return { ip: request.headers.get("cf-connecting-ip"), asn, country, city };
+  return { ip: edgeClientIp(request.headers), asn, country, city };
 }
 
 interface BindingRow {

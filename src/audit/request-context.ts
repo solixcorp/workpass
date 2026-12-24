@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { describeDevice } from "../users/device";
+import { edgeClientIp } from "../security/cidr";
 
 export interface AuditGeo { country: string | null; region: string | null; city: string | null; asn: string | null; timezone: string | null }
 export interface AuditRequestState {
@@ -35,7 +36,7 @@ export function auditContextForRequest(request: Request): AuditRequestState {
   const text = (value: unknown) => typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
   const geo = cf ? { country: text(cf.country), region: text(cf.region), city: text(cf.city), asn: text(cf.asn), timezone: text(cf.timezone) } : null;
   return {
-    ip: request.headers.get("cf-connecting-ip") ?? request.headers.get("x-real-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+    ip: edgeClientIp(request.headers),
     geo: geo && Object.values(geo).some(Boolean) ? geo : null,
     device: request.headers.get("user-agent") ? describeDevice(request.headers.get("user-agent")).label : null,
     sessionToken: sessionTokenFromCookie(request.headers.get("cookie")),

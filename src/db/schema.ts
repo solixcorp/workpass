@@ -1296,7 +1296,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     )`,
   ).run();
   // A code sent to a person's own phone number to prove it is theirs: one open
-  // code per user, kept as a keyed hash.
+  // code per user, kept as a keyed hash or a provider verification ID.
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS phone_verifications (
       user_id TEXT PRIMARY KEY NOT NULL,

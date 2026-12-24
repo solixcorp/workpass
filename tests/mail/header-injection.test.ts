@@ -81,7 +81,7 @@ describe("SMTP envelope", () => {
 describe("every provider path", () => {
   const providers: Record<string, Record<string, string>> = {
     resend: { MAIL_PROVIDER: "resend", MAIL_RESEND_API_KEY: "re_key" },
-    cloudflare: { MAIL_PROVIDER: "cloudflare", MAIL_CLOUDFLARE_ACCOUNT_ID: "acc", MAIL_CLOUDFLARE_API_TOKEN: "tok" },
+    cloudflare: { MAIL_PROVIDER: "cloudflare" },
     maileroo: { MAIL_PROVIDER: "maileroo", MAIL_MAILEROO_API_KEY: "mk" },
     ses: { MAIL_PROVIDER: "ses", MAIL_SES_REGION: "us-east-1", MAIL_SES_ACCESS_KEY_ID: "AKID", MAIL_SES_SECRET_ACCESS_KEY: "secret" },
     webhook: {},
@@ -91,6 +91,8 @@ describe("every provider path", () => {
     test(`${name}: an injected recipient or subject is refused before any request`, async () => {
       stubFetch();
       const env = { AUTH_BASE_URL: "https://auth.example.test", ...vars } as unknown as Env;
+      let sent = false;
+      if (name === "cloudflare") env.EMAIL = { async send() { sent = true; return { messageId: "m1" }; } };
       const options = { purpose: "Invitation", ...(name === "webhook" ? { webhookUrl: "https://mail.example.test/record" } : {}) };
       for (const to of INJECTED) {
         await expect(deliverMessage(env, { ...MESSAGE, to }, options)).rejects.toThrow("single plain mail address");
@@ -98,6 +100,8 @@ describe("every provider path", () => {
       await expect(deliverMessage(env, { ...MESSAGE, subject: "Hi\r\nBcc: attacker@evil.test" }, options)).rejects.toThrow("line breaks");
       await expect(deliverMessage(env, { ...MESSAGE, from: "a@example.test, b@evil.test" }, options)).rejects.toThrow("single plain mail address");
       await expect(deliverMessage(env, { ...MESSAGE, fromName: "Auth\nBcc: x@evil.test" }, options)).rejects.toThrow("line breaks");
+      await expect(deliverMessage({ ...env, MAIL_FROM_NAME: "Auth\nBcc: x@evil.test" }, MESSAGE, options)).rejects.toThrow("line breaks");
+      expect(sent).toBeFalse();
       expect(fetched).toEqual([]);
     });
   }

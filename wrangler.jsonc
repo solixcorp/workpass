@@ -60,13 +60,16 @@
     "ENABLE_DYNAMIC_CLIENT_REGISTRATION": "false",
     "AUTH_BASE_URL": "https://auth.solixllc.com",
     "OIDC_EMAIL_DOMAIN": "auth.solixllc.com",
-    "MAIL_PROVIDER": "resend",
+    "MAIL_PROVIDER": "cloudflare",
     "MAIL_FROM": "noreply@auth.solixllc.com",
     "SMS_PROVIDER": "solapi",
+    "SMS_OTP_PROVIDER": "koreaaitel",
     "FINGERPRINT_ALLOWED_ORIGINS": "https://auth.solixllc.com",
     "FINGERPRINT_REGION": "us",
     "FINGERPRINT_ENDPOINT": "https://risksecurity.workpass.solixllc.com"
   },
+  // Local development simulates delivery. The deployed Worker sends via Email Service.
+  "send_email": [{ "name": "EMAIL" }],
   "routes": [
     { "pattern": "auth.solixllc.com", "custom_domain": true }
   ],

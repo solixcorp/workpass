@@ -37,7 +37,7 @@ test("a missing edge location reads as unknown, and a city is optional", () => {
   expect(describeAttempt(attempt({ country: "JP" })).place).toBe("Japan");
 });
 
-test("the owner is told once per hour, by mail and in the app, and never for a soft verdict", async () => {
+for (const provider of ["webhook", "cloudflare"]) test(`the owner gets one ${provider} alert per hour and an app notice, and no soft alerts`, async () => {
   const { db } = createTestD1();
   const sent: Array<{ to: string; subject: string }> = [];
   const hook = "https://mail.test/hook";
@@ -46,9 +46,14 @@ test("the owner is told once per hour, by mail and in the app, and never for a s
     ENABLE_MIGRATIONS: "true", MIGRATION_TOKEN: "migration-token-0123456789abcdef-0123456789",
     INVITATION_EMAIL_WEBHOOK_URL: hook, MAIL_FROM: "noreply@auth.test",
   } as unknown as Env;
+  if (provider === "cloudflare") {
+    env.MAIL_PROVIDER = "cloudflare";
+    env.EMAIL = { async send({ to, subject }) { sent.push({ to, subject }); return { messageId: "alert-id" }; } };
+  }
+  let webhookCalls = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) === hook) { const body = JSON.parse(String(init?.body)); sent.push({ to: body.to, subject: body.subject }); return new Response("ok"); }
+    if (String(input) === hook) { webhookCalls++; const body = JSON.parse(String(init?.body)); sent.push({ to: body.to, subject: body.subject }); return new Response("ok"); }
     return realFetch(input, init);
   }) as typeof fetch;
   try {
@@ -61,6 +66,7 @@ test("the owner is told once per hour, by mail and in the app, and never for a s
 
     await alertRiskyLogin(env, { userId: "u1", request: attempt(), reasons: ["bot_detected", "tampering_detected"] });
     expect(sent).toEqual([{ to: "a@solix.kr", subject: "[Solix] 봇으로 의심되는 로그인 시도를 차단했습니다" }]);
+    expect(webhookCalls).toBe(provider === "cloudflare" ? 0 : 1);
     const notice = await db.prepare("SELECT kind, body FROM user_notifications WHERE user_id = 'u1'").first<{ kind: string; body: string }>();
     expect(notice?.kind).toBe("risky_login_blocked");
     expect(notice?.body).toContain("211.108.12.34");

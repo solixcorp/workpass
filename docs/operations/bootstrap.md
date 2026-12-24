@@ -132,7 +132,7 @@ disabled and does not call it.
   signing. True FIPS validation of the Workers runtime is a Cloudflare inquiry, not a code
   change.
 
-## 6. Other flags (unchanged from earlier phases)
+## 6. Other flags
 
 | Flag/settings | Default | Notes |
 |---|---|---|
@@ -141,8 +141,40 @@ disabled and does not call it.
 | `ENABLE_DYNAMIC_CLIENT_REGISTRATION` | `false` | see flag matrix. |
 | `ENABLE_SCIM_PROVISIONING` / `ENABLE_INBOUND_SCIM` | `false` | SCIM sender/receiver with bearer tokens; `SCIM_DEV_LOOPBACK_TARGET` is dev-only. |
 | `SAML_IDP_*` | unset | signing identity/cert/key (and previous pair during rotation) via `bun run scripts/generate-saml-key.ts`. |
-| `INVITATION_EMAIL_WEBHOOK_URL`, `MFA_OTP_EMAIL_WEBHOOK_URL`, `MFA_SMS_WEBHOOK_URL`, `MAIL_PROVIDER`, `MAIL_FROM*`, per-provider mail credentials (`docs/design/email-providers.md`), `DUO_*` | unset | OTP delivery, mail provider selection (smtp/resend/cloudflare/maileroo/ses), and Duo Push providers. |
+| `MAIL_PROVIDER`, `MAIL_FROM`, `EMAIL` | `cloudflare`, `noreply@auth.solixllc.com`, `send_email` binding | Transactional mail including OTP, activation, invitations and notifications. |
+| `INVITATION_EMAIL_WEBHOOK_URL`, `MFA_OTP_EMAIL_WEBHOOK_URL`, `MFA_SMS_WEBHOOK_URL`, `DUO_*` | unset | Development receivers and Duo Push providers. |
 | `OPAQUE_MASTER_KEY` | unset | enables OPAQUE (RFC 9807) zero-password login; its sessions pass the login gate (banned accounts and device risk) before issuance. Rotation = re-enrollment of every credential. |
+
+### Cloudflare Email Sending
+
+1. [Onboard the sender domain](https://developers.cloudflare.com/email-service/get-started/send-emails/) `auth.solixllc.com` in Cloudflare Email Service and complete its DNS checks. Workers Free plans can send only to verified recipients.
+2. Keep `"send_email": [{ "name": "EMAIL" }]` in the Worker configuration. `env.EMAIL.send()` needs no API token. Confirm any per-purpose overrides and saved Cloudflare senders use an onboarded domain. The deployment takes precedence over saved Resend credentials.
+3. Local Wrangler simulates email with the checked-in configuration. Keep `ENABLE_DEV_MOCKS` off in production. After deployment, confirm a test message from **메시지 발송** reaches an authorized inbox. Check an email code with an account that has no verified phone. See [email providers](../design/email-providers.md).
+
+### SMS verification
+
+`wrangler.jsonc` selects `SMS_OTP_PROVIDER=koreaaitel`. Before deploying this setting, configure the
+Worker secret `KAT_API_KEY` with `bunx wrangler secret put KAT_API_KEY` in the target environment.
+Verify v2 determines the account from this key. Optionally set `KAT_VERIFY_FROM` to a sender owned by
+that account. If omitted, KoreaAI Tel prefers the dedicated verification number. Keep the key out of
+source control, browser settings and command arguments.
+
+- Check the [KoreaAI Tel account](https://platform.koreaaitel.com/docs/getting-started) has an active
+  subscription and an owned number. Confirm the Worker can reach the service from an allowed IP.
+  Overseas SMS requests can return `403 overseas_ip_blocked`. An exception needs an approved fixed IP.
+- `SMS_PROVIDER=solapi` and the console SMS settings continue to control alerts and test messages.
+  Selecting `koreaaitel` without a key disables SMS codes, including MFA for verified phone users.
+  `SMS_OTP_PROVIDER=delivery` explicitly selects WorkPass-generated codes via the general provider.
+  If the selector is unset, a configured `KAT_API_KEY` selects Verify and older installations keep
+  their general provider when the key is absent. Redeploy after changing the selector. Request fresh
+  codes after switching providers.
+- Verify accepts a Korean mobile number and enforces a 60-second wait between sends to that number,
+  five per hour, ten per day and five pending requests. These limits span flows, including the two
+  codes needed when a new MFA enrollment follows a code-based enrollment check. Respect `Retry-After`
+  on HTTP 429. Each verification allows five attempts.
+- Check the Verify status in **메시지 발송**. To confirm live delivery, use an authorized staging
+  account with a Korean test phone, verify the number in the profile, then complete SMS MFA after
+  the cooldown. These steps send real messages. The console test button only tests general SMS.
 
 ## 7. Post-deployment verification
 

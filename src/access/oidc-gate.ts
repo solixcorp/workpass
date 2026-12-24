@@ -1,5 +1,6 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
 import type { AuthInstance } from "../auth/config";
 import { evaluateAppAccess, hasEnabledOidcApplication, loadAppAccessPolicy, type AppAccessPolicy } from "./policies";
 import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
@@ -101,7 +102,7 @@ export async function enforceOidcPolicy(request: Request, env: Env, auth: AuthIn
         return Response.json({ error: "access_denied", reason: "location_denied" }, { status: 403 });
       }
     }
-    return await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip") });
+    return await checkOidcAccess(env, clientId, session, { clientIp: edgeClientIp(request.headers) });
   } catch {
     return Response.json({ error: "Authorization policy unavailable" }, { status: 503 });
   }

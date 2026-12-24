@@ -6,7 +6,7 @@ import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { fingerprintMode } from "../security/fingerprint";
-import { smsAvailable } from "../sms/provider";
+import { smsOtpAvailable, usesKoreaAiTel } from "../sms/verification";
 import { notifyUser } from "./notifications";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
@@ -70,7 +70,7 @@ overviewRoutes.get("/overview", async (context) => {
     services: [
       { name: "인증 서버와 데이터베이스", state: "ok", note: "응답 중" },
       { name: "메일 발송", state: transactionEmailAvailable(env) ? "ok" : "off", note: transactionEmailAvailable(env) ? "설정됨" : "설정하지 않음" },
-      { name: "문자(SMS) 코드", state: smsAvailable(env) ? "ok" : "off", note: smsAvailable(env) ? "설정됨" : "설정하지 않음" },
+      { name: "문자(SMS) 코드", state: smsOtpAvailable(env) ? "ok" : "off", note: smsOtpAvailable(env) ? (usesKoreaAiTel(env) ? "한국AI통신 Verify" : "설정됨") : "설정하지 않음" },
       { name: "기기 위험 판정", state: fingerprint === "disabled" ? "off" : "ok", note: fingerprint === "disabled" ? "꺼짐" : "적용 중" },
     ],
     tasks,

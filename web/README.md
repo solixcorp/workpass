@@ -1,4 +1,14 @@
-# React + TypeScript + Vite
+# WorkPass live preview
+
+Run `bun run dev:live` from the repository root and open [localhost:5175](http://localhost:5175).
+Vite updates the UI on save. After Wrangler reloads the local Worker, open tabs refetch their active queries and route data.
+
+This command uses `.dev.vars`, overrides the auth and fingerprint origins for port 5175, and stores local data in `.wrangler/live`.
+For a fresh database, follow [local operator setup](../docs/api/backend-api-v1.md#local-operator-setup-no-ui) using `bun run dev:live` and `http://localhost:5175` for all steps.
+OPAQUE registrations are tied to the origin. When copying a test database from another port, run the migration and re-enroll the test accounts in the copy.
+Use separate browser profiles when signing in to multiple localhost instances because they share cookies across ports.
+
+## React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 

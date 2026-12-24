@@ -60,11 +60,8 @@ export const EMAIL_PROVIDERS: DeliveryProviderSpec[] = [
   {
     id: "cloudflare",
     label: "Cloudflare Email Sending",
-    description: "Cloudflare 계정의 이메일 발송 API로 보냅니다.",
-    fields: [
-      { key: "accountId", label: "계정 ID", required: true },
-      { key: "apiToken", label: "API 토큰", secret: true, required: true, help: "Email Sending 권한이 있는 토큰이어야 합니다." },
-    ],
+    description: "Worker의 EMAIL 바인딩으로 보냅니다. Cloudflare에서 인증한 발신 도메인을 사용하세요. API 토큰은 필요하지 않습니다.",
+    fields: [],
   },
   {
     id: "maileroo",
@@ -149,7 +146,7 @@ export function envFor(kind: DeliveryKind, provider: string, v: Record<string, s
   };
   switch (provider) {
     case "resend": return { ...base, MAIL_RESEND_API_KEY: get("apiKey") };
-    case "cloudflare": return { ...base, MAIL_CLOUDFLARE_ACCOUNT_ID: get("accountId"), MAIL_CLOUDFLARE_API_TOKEN: get("apiToken") };
+    case "cloudflare": return base;
     case "maileroo": return { ...base, MAIL_MAILEROO_API_KEY: get("apiKey") };
     case "ses":
       return { ...base, MAIL_SES_REGION: get("region"), MAIL_SES_ACCESS_KEY_ID: get("accessKeyId"), MAIL_SES_SECRET_ACCESS_KEY: get("secretAccessKey"), MAIL_SES_ENDPOINT: get("endpoint") };

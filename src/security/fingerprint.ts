@@ -8,7 +8,7 @@
  */
 import { insertAuditEvent } from "../audit/store";
 import type { Env } from "../env";
-import { matchCorporateNetwork, type NetworkTier } from "./cidr";
+import { edgeClientIp, matchCorporateNetwork, type NetworkTier } from "./cidr";
 import { haversineKm, resolveGeoPoint, type GeoPoint } from "./geo";
 import { revokeTrustedDevice } from "./trusted-device-store";
 
@@ -356,7 +356,7 @@ export async function consumeFingerprintLookupBudget(input: {
   request: Request;
   limit?: number;
 }): Promise<boolean> {
-  const clientAddress = input.request.headers.get("cf-connecting-ip") ?? "local";
+  const clientAddress = edgeClientIp(input.request.headers) ?? "local";
   const budgetKey = await digestVisitorId(input.env, `fingerprint-lookup:${clientAddress}`);
   const window = Math.floor(Date.now() / 60_000);
   const result = await input.env.DB.prepare(
@@ -442,7 +442,7 @@ export async function evaluateFingerprintRisk(input: {
   const corporate = input.event.torNode || input.event.countryCode === "T1"
     ? { matched: false, placeId: null, placeName: null, matchedBy: null }
     : await matchCorporateNetwork(input.env, {
-      ip: input.event.networkAddress ?? input.request?.headers.get("cf-connecting-ip")?.trim() ?? null,
+      ip: input.event.networkAddress ?? edgeClientIp(input.request?.headers),
       asns: [input.event.asnV4, input.event.asnV6],
       request: input.request,
     });

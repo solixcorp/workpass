@@ -1,6 +1,7 @@
 import { sealString, unsealString } from "../crypto/sealed";
 import type { Env } from "../env";
-import { envFor, type DeliveryKind } from "./catalog";
+import { usesCloudflareEmail } from "../mail/provider";
+import { COMMON_FIELDS, envFor, type DeliveryKind } from "./catalog";
 
 const CACHE_TTL_MS = 30_000;
 
@@ -33,6 +34,15 @@ async function readAll(env: Env): Promise<Map<DeliveryKind, StoredDelivery>> {
       .all<{ kind: DeliveryKind; provider: string; config: string; secrets: string; updatedBy: string; updatedAt: string }>();
     for (const row of result.results) {
       try {
+        if (row.kind === "email" && row.provider === "cloudflare") {
+          // Legacy REST rows may contain an account ID and a sealed API token.
+          // Only sender fields are meaningful for the Worker binding.
+          const config = JSON.parse(row.config);
+          const values: Record<string, string> = {};
+          for (const { key } of COMMON_FIELDS.email) if (typeof config[key] === "string") values[key] = config[key];
+          rows.set(row.kind, { kind: row.kind, provider: row.provider, values, secrets: {}, updatedBy: row.updatedBy, updatedAt: row.updatedAt });
+          continue;
+        }
         const secrets = row.secrets ? (JSON.parse(await unsealString(env, row.secrets, aad(row.kind))) as Record<string, string>) : {};
         rows.set(row.kind, { kind: row.kind, provider: row.provider, values: JSON.parse(row.config) as Record<string, string>, secrets, updatedBy: row.updatedBy, updatedAt: row.updatedAt });
       } catch {
@@ -46,15 +56,21 @@ async function readAll(env: Env): Promise<Map<DeliveryKind, StoredDelivery>> {
   return rows;
 }
 
+function applies(env: Env, stored: StoredDelivery): boolean {
+  return stored.kind !== "email" || stored.provider === "cloudflare" || !usesCloudflareEmail(env);
+}
+
 export async function loadDelivery(env: Env, kind: DeliveryKind, fresh = false): Promise<StoredDelivery | null> {
   if (fresh) invalidateDelivery(env);
-  return (await readAll(env)).get(kind) ?? null;
+  const stored = (await readAll(env)).get(kind);
+  return stored && applies(env, stored) ? stored : null;
 }
 
 /** The environment variables the stored configurations stand in for. */
 export async function deliveryOverrides(env: Env): Promise<Record<string, string>> {
   const overrides: Record<string, string> = {};
   for (const stored of (await readAll(env)).values()) {
+    if (!applies(env, stored)) continue;
     Object.assign(overrides, envFor(stored.kind, stored.provider, { ...stored.values, ...stored.secrets }));
   }
   return overrides;

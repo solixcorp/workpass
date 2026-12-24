@@ -14,7 +14,7 @@ import { sealString } from "../crypto/sealed";
 import { generateHotpSecret, hotpEnrollVerify, hotpVerify, userHasHotpToken } from "./hotp";
 import { mayEnrollFactor, recordSessionMfaProof } from "./second-factor";
 import { mfaPolicy } from "./policy";
-import { sendOtpWithFallback } from "./otp-senders";
+import { checkOtpChallenge, otpUnavailable, sendOtpWithFallback } from "./otp-senders";
 import { consumeBudget, resetBudget } from "../security/rate-budget";
 import { notifySecurity } from "../users/notifications";
 
@@ -176,12 +176,6 @@ mfaRoutes.post("/mfa/hotp/verify", async (context) => {
   }, { method: "hotp" });
 });
 
-async function enrollmentDigest(secret: string, userId: string, code: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const bytes = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`mfa-otp-enrollment:${userId}:${code}`));
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 mfaRoutes.post("/mfa/otp/start", async (context) => {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) return context.json({ error: "Invalid origin" }, 403);
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
@@ -196,28 +190,23 @@ mfaRoutes.post("/mfa/otp/start", async (context) => {
   if (!sends) return context.json({ error: "요청을 처리할 수 없어요." }, 503);
   if (!sends.allowed) return context.json({ error: "코드를 너무 많이 요청했어요. 잠시 후 다시 시도하세요." }, 429, { "Retry-After": String(sends.retryAfter) });
   return auditStandaloneOperation(context.env, "mfa.otp.enroll_start", "/api/mfa/otp/start", async () => {
-    // Rejection sampling avoids modulo bias.
-    const random = new Uint32Array(1);
-    do { crypto.getRandomValues(random); } while (random[0]! >= 4294000000);
-    const otp = String(random[0]! % 1000000).padStart(6, "0");
-    const digest = await enrollmentDigest(context.env.AUTH_SECRET, session.user.id, otp);
+    let challenge;
+    try {
+      challenge = await sendOtpWithFallback(context.env, { userId: session.user.id, binding: `enroll:${session.session.id}`, ttlSeconds: 600 });
+    } catch (error) {
+      return { response: otpUnavailable(error), actorUserId: session.user.id };
+    }
     const now = Date.now();
     await context.env.DB.prepare("INSERT OR REPLACE INTO mfa_enroll_verifications (user_id, code_digest, attempts, created_at, expires_at) VALUES (?, ?, 0, ?, ?)")
-      .bind(session.user.id, digest, now, now + 600000).run();
-    try {
-      await sendOtpWithFallback(context.env, { userId: session.user.id, email: user.email, otp });
-    } catch {
-      await context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? AND code_digest = ?").bind(session.user.id, digest).run();
-      return { response: context.json({ error: "The verification code could not be sent" }, 503), actorUserId: session.user.id };
-    }
-    const method = await (await import("./otp-channel")).otpChannel(context.env, session.user.id, otp) ?? "otp";
-    return { response: context.json({ sent: true, expires_in: 600 }), actorUserId: session.user.id, eventContext: { method } };
+      .bind(session.user.id, challenge.digest, now, challenge.expiresAt).run();
+    return { response: context.json({ sent: true, expires_in: Math.ceil((challenge.expiresAt - now) / 1000) }), actorUserId: session.user.id, eventContext: { method: challenge.method } };
   }, { method: "otp" });
 });
 
 mfaRoutes.post("/mfa/otp/confirm", async (context) => {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) return context.json({ error: "Invalid origin" }, 403);
-  const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
+  const auth = createAuth(context.env);
+  const session = await auth.api.getSession({ headers: context.req.raw.headers });
   if (!session) return context.json({ error: "Unauthorized" }, 401);
   if (!mfaPolicy(context.env).allow.otp) return context.json({ error: "One-time codes are not allowed" }, 403);
   if (!await mayEnrollFactor(context.env, session)) return context.json({ error: "Additional verification is required" }, 403);
@@ -226,6 +215,7 @@ mfaRoutes.post("/mfa/otp/confirm", async (context) => {
   if (!body || typeof body.code !== "string" || (body.password !== undefined && typeof body.password !== "string")) return context.json({ error: "Invalid verification request" }, 400);
   // One statement both checks and counts the try, so parallel requests cannot
   // each read the same count and win extra guesses.
+  const restart = (status: 400 | 429) => context.json({ error: "새 인증 코드를 받아 다시 시도하세요.", reason: "restart" }, status);
   const now = Date.now();
   const row = await context.env.DB.prepare(
     `UPDATE mfa_enroll_verifications SET attempts = attempts + 1
@@ -233,27 +223,36 @@ mfaRoutes.post("/mfa/otp/confirm", async (context) => {
      RETURNING code_digest, attempts`,
   ).bind(session.user.id, now, OTP_MAX_ATTEMPTS).first<{ code_digest: string; attempts: number }>();
   if (!row) {
-    const stale = await context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? RETURNING expires_at")
-      .bind(session.user.id).first<{ expires_at: number }>();
-    if (!stale) return context.json({ error: "Start enrollment first" }, 400);
-    return stale.expires_at <= now
-      ? context.json({ error: "Verification code expired" }, 400)
-      : context.json({ error: "Too many attempts" }, 429);
+    const stale = await context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? AND (expires_at <= ? OR attempts >= ?) RETURNING expires_at")
+      .bind(session.user.id, now, OTP_MAX_ATTEMPTS).first<{ expires_at: number }>();
+    return restart(stale && stale.expires_at > now ? 429 : 400);
+  }
+  // Verify consumes a matching SMS code immediately. Check any required
+  // password first so a typo can be corrected without another paid send.
+  const requiresPassword = await context.env.DB.prepare(
+    "SELECT 1 FROM account WHERE userId = ? AND providerId = 'credential' AND password IS NOT NULL AND password != '' LIMIT 1",
+  ).bind(session.user.id).first();
+  const password = body.password;
+  if (requiresPassword) {
+    const valid = password && await auth.api.verifyPassword({ body: { password }, headers: context.req.raw.headers }).catch(() => null);
+    if (!valid || !valid.status) return context.json({ error: "계정 비밀번호를 다시 확인하세요.", reason: "password" }, 400);
   }
   const remove = () => context.env.DB.prepare("DELETE FROM mfa_enroll_verifications WHERE user_id = ? AND code_digest = ?").bind(session.user.id, row.code_digest).run();
-  const digest = await enrollmentDigest(context.env.AUTH_SECRET, session.user.id, body.code);
-  if (digest !== row.code_digest) return context.json({ error: "Invalid verification code" }, 400);
-  const method = await (await import("./otp-channel")).otpChannel(context.env, session.user.id, body.code) ?? "otp";
-  return auditStandaloneOperation(context.env, "mfa.otp.enroll_verified", "/api/mfa/otp/confirm", async () => {
-    let response: Response;
-    try {
-      response = await createAuth(context.env).api.enableTwoFactor({ body: { method: "otp", ...(body.password ? { password: body.password as string } : {}) }, headers: context.req.raw.headers, asResponse: true });
-    } catch {
-      return { response: context.json({ error: "The enrollment could not be completed" }, 400), actorUserId: session.user.id };
-    }
-    if (!response.ok) return { response: context.json({ error: "The enrollment could not be completed" }, 400), actorUserId: session.user.id };
+  let method;
+  try {
+    method = await checkOtpChallenge(context.env, session.user.id, `enroll:${session.session.id}`, row.code_digest, body.code);
+  } catch (error) { return otpUnavailable(error); }
+  if (method === "wrong") return context.json({ error: "Invalid verification code" }, 400);
+  if (method === "expired" || method === "exhausted") {
     await remove();
-    return { response, actorUserId: session.user.id };
+    return restart(method === "expired" ? 400 : 429);
+  }
+  // Claim only the checked challenge. A concurrent resend must not let an
+  // older proof authorize enrollment or delete its replacement.
+  if ((await remove()).meta.changes !== 1) return context.json({ error: "새로 받은 코드를 입력하세요." }, 400);
+  return auditStandaloneOperation(context.env, "mfa.otp.enroll_verified", "/api/mfa/otp/confirm", async () => {
+    const response = await auth.api.enableTwoFactor({ body: { method: "otp", password }, headers: context.req.raw.headers, asResponse: true }).catch(() => null);
+    return { response: response?.ok ? response : restart(400), actorUserId: session.user.id };
   }, { method });
 });
 

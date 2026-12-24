@@ -23,7 +23,7 @@ describe("phone number verification", () => {
   let adminId = "";
   let clientId = "";
 
-  async function call(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string> }) {
+  async function call(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string> }, runtimeEnv = env) {
     const headers: Record<string, string> = { ...(init?.headers ?? {}) };
     if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
     if (init?.method && init.method !== "GET") headers.Origin = ORIGIN;
@@ -31,7 +31,7 @@ describe("phone number verification", () => {
     const response = await mod.fetch(new Request(`${ORIGIN}${path}`, {
       method: init?.method ?? "GET", headers, redirect: "manual",
       body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-    }), env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
+    }), runtimeEnv, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
     for (const cookie of response.headers.getSetCookie()) {
       const pair = cookie.split(";")[0]!; const i = pair.indexOf("=");
       if (i <= 0) continue;
@@ -50,13 +50,19 @@ describe("phone number verification", () => {
   const realFetch = globalThis.fetch;
   const texts: Array<{ to: string; code: string }> = [];
   let smsFails = false;
+  const katUrl = "https://api.koreaaitel.com/v2/verifications";
+  let katFetch: ((url: string, body: Record<string, unknown>) => Promise<Response>) | undefined;
   const stub = async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) === "https://sms.test/send") {
+    const url = input instanceof Request ? input.url : String(input);
+    if (katFetch && (url === katUrl || url.startsWith(`${katUrl}/`))) {
+      return katFetch(url, JSON.parse(String(init?.body)));
+    }
+    if (url === "https://sms.test/send") {
       if (smsFails) return new Response("no", { status: 500 });
       texts.push(JSON.parse(String(init?.body)));
       return new Response("{}", { status: 200 });
     }
-    return realFetch(input, init);
+    throw new Error("Unexpected outbound request in phone verification test");
   };
 
   beforeAll(async () => {
@@ -73,6 +79,38 @@ describe("phone number verification", () => {
   const send = () => call("/api/me/phone/send-code", { method: "POST", body: {} });
   const verify = (code: string) => call("/api/me/phone/verify", { method: "POST", body: { code } });
   const age = (column: string, ms: number) => db.prepare(`UPDATE phone_verifications SET ${column} = ? WHERE user_id = ?`).bind(new Date(Date.now() + ms).toISOString(), adminId).run();
+
+  async function katFixture() {
+    const phone = "01011112222";
+    const code = "019482";
+    const katEnv = { ...env, KAT_API_KEY: "test-kat-key" };
+    await db.prepare("DELETE FROM phone_verifications WHERE user_id = ?").bind(adminId).run();
+    await db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 0 WHERE id = ?').bind(phone, adminId).run();
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let sequence = 0;
+    const overrides: {
+      create?: () => Response;
+      check?: (verificationId: string) => Promise<Response>;
+    } = {};
+    katFetch = async (url, body) => {
+      requests.push({ url, body });
+      if (url === katUrl) {
+        return overrides.create?.() ?? Response.json({
+          verificationId: `VE${++sequence}`, status: "pending", to: body.to, channel: "sms", codeLength: 6,
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        }, { status: 201 });
+      }
+      const verificationId = url.slice(katUrl.length + 1, -"/check".length);
+      const valid = body.code === code;
+      return overrides.check?.(verificationId) ?? Response.json({ verificationId, status: valid ? "verified" : "pending", valid });
+    };
+    return {
+      code, phone, requests, overrides,
+      send: (body = {}) => call("/api/me/phone/send-code", { method: "POST", body }, katEnv),
+      verify: (body: { code: string; verificationId?: string; userId?: string }) => call("/api/me/phone/verify", { method: "POST", body }, katEnv),
+      verified: () => db.prepare('SELECT "phoneNumberVerified" AS verified FROM "user" WHERE id = ?').bind(adminId).first<number>("verified"),
+    };
+  }
 
   test("a code needs a saved number, and the person is told what is missing", async () => {
     expect((await send()).status).toBe(409);
@@ -167,6 +205,108 @@ describe("phone number verification", () => {
     const capped = await send();
     expect(capped.status).toBe(429);
     expect((await json(capped)).reason).toBe("too_many");
+  });
+
+  test("KoreaAI Tel checks the signed-in account's current challenge and exposes only the outcome", async () => {
+    const kat = await katFixture();
+    expect(await json(await kat.send({ userId: "other", phone: "01088889999" }))).toEqual({ sent: true, expiresInSeconds: 600 });
+    expect(kat.requests[0]?.body).toMatchObject({ to: kat.phone, ttlSeconds: 600, channel: "sms" });
+    expect(JSON.stringify(kat.requests)).not.toContain(adminId);
+    const stored = await db.prepare("SELECT code_hash FROM phone_verifications WHERE user_id = ?").bind(adminId).first<string>("code_hash");
+    expect(stored).toBe("kat:VE1");
+    expect((await kat.send()).status).toBe(429);
+    expect(kat.requests).toHaveLength(1);
+
+    const wrong = await json(await kat.verify({ code: "000000", verificationId: "VEother", userId: "other" }));
+    expect(wrong).toMatchObject({ reason: "wrong", attemptsLeft: 4 });
+    expect(kat.requests.at(-1)).toEqual({ url: `${katUrl}/VE1/check`, body: { code: "000000" } });
+    expect(await kat.verified()).toBe(0);
+    expect(await json(await kat.verify({ code: kat.code }))).toEqual({ verified: true });
+    expect(await kat.verified()).toBe(1);
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect(kat.requests).toHaveLength(3);
+  });
+
+  test("a provider cooldown preserves the previous challenge and provider errors fail closed", async () => {
+    const kat = await katFixture();
+    const previousTexts = texts.length;
+    expect((await kat.send()).status).toBe(200);
+    await age("sent_at", -61_000);
+    kat.overrides.create = () => new Response(null, { status: 429, headers: { "Retry-After": "38" } });
+    const limited = await kat.send();
+    expect(limited.status).toBe(429);
+    expect(await json(limited)).toMatchObject({ reason: "too_soon", retryAfterSeconds: 38 });
+    kat.overrides.create = () => new Response(null, { status: 429 });
+    const withoutDelay = await kat.send();
+    expect(withoutDelay.status).toBe(429);
+    expect(withoutDelay.headers.has("Retry-After")).toBeFalse();
+    kat.overrides.check = async () => new Response(null, { status: 429, headers: { "Retry-After": "4" } });
+    const throttled = await kat.verify({ code: kat.code });
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("Retry-After")).toBe("4");
+    kat.overrides.check = async () => new Response(null, { status: 503 });
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("unavailable");
+    expect(await kat.verified()).toBe(0);
+    delete kat.overrides.check;
+    expect(await json(await kat.verify({ code: kat.code }))).toEqual({ verified: true });
+    expect(texts).toHaveLength(previousTexts);
+  });
+
+  test("concurrent sends create one provider challenge", async () => {
+    const kat = await katFixture();
+    const responses = await Promise.all([kat.send(), kat.send()]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 429]);
+    expect(kat.requests).toHaveLength(1);
+    expect(await json(await kat.verify({ code: kat.code }))).toEqual({ verified: true });
+  });
+
+  test("a number change during a provider check cannot verify the replacement number", async () => {
+    const kat = await katFixture();
+    expect((await kat.send()).status).toBe(200);
+    kat.overrides.check = async (verificationId) => {
+      await db.prepare('UPDATE "user" SET "phoneNumber" = ? WHERE id = ?').bind("01011223344", adminId).run();
+      return Response.json({ verificationId, status: "verified", valid: true });
+    };
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect(await kat.verified()).toBe(0);
+    expect(kat.requests).toHaveLength(2);
+  });
+
+  test("an expired or exhausted provider challenge cannot be checked again or reset send limits", async () => {
+    const kat = await katFixture();
+    expect((await kat.send()).status).toBe(200);
+    for (let left = 4; left > 0; left--) {
+      expect(await json(await kat.verify({ code: "000000" }))).toMatchObject({ reason: "wrong", attemptsLeft: left });
+    }
+    expect((await json(await kat.verify({ code: "000000" }))).reason).toBe("too_many_attempts");
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect((await kat.send()).status).toBe(429);
+    expect(kat.requests).toHaveLength(6);
+
+    await age("sent_at", -61_000);
+    expect((await kat.send()).status).toBe(200);
+    await age("expires_at", -1_000);
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("expired");
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect((await kat.send()).status).toBe(429);
+    expect(kat.requests).toHaveLength(7);
+    expect(await kat.verified()).toBe(0);
+  });
+
+  test("a resend during a provider check supersedes the old proof", async () => {
+    const kat = await katFixture();
+    expect((await kat.send()).status).toBe(200);
+    await age("sent_at", -61_000);
+    kat.overrides.check = async (verificationId) => {
+      expect((await kat.send()).status).toBe(200);
+      return Response.json({ verificationId, status: "verified", valid: true });
+    };
+    expect((await json(await kat.verify({ code: kat.code }))).reason).toBe("no_code");
+    expect(await kat.verified()).toBe(0);
+    delete kat.overrides.check;
+    expect(await json(await kat.verify({ code: kat.code }))).toEqual({ verified: true });
+    expect(kat.requests.map((r) => r.url)).toEqual([katUrl, `${katUrl}/VE1/check`, katUrl, `${katUrl}/VE2/check`]);
   });
 
   test("a text message is never a way to sign in", async () => {

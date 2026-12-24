@@ -8,6 +8,7 @@
  */
 
 import type { Env } from "../env";
+import { requestClientIp } from "../security/rate-budget";
 
 export interface Budget {
   allowed: boolean;
@@ -53,5 +54,5 @@ export function firstRefusal(budget: Budget, limit: number): boolean {
 }
 
 export function clientAddress(request: Request): string {
-  return request.headers.get("cf-connecting-ip") ?? "unknown";
+  return requestClientIp(request);
 }

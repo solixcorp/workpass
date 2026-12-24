@@ -1,5 +1,6 @@
 import { sealString, unsealString } from "../crypto/sealed";
 import type { Env } from "../env";
+import { edgeClientIp } from "./cidr";
 
 export const LOCATION_CHALLENGE_TTL_MS = 60_000;
 export const LOCATION_ENVELOPE_WIRE_VERSION = 0x01;
@@ -59,7 +60,7 @@ interface SealLocationProofInput {
 
 /** The edge address a proof is bound to. Local runs share a single value. */
 export function proofClientIp(request: Request): string {
-  return (request.headers.get("cf-connecting-ip") ?? "local").slice(0, 64);
+  return edgeClientIp(request.headers) ?? "local";
 }
 
 function base64url(bytes: Uint8Array): string {

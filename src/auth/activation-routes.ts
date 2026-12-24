@@ -19,7 +19,9 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { notifySecurityEvent } from "../users/security-notices";
 import { opaqueConfig, opaqueIdentityFor, opaqueServer, base64Decode, base64Encode } from "./opaque";
-import { clientIp, rateBucket, storeCredentialRecord, wireToBase64 } from "./opaque-routes";
+import { rateBucket, storeCredentialRecord, wireToBase64 } from "./opaque-routes";
+import { requestClientIp } from "../security/rate-budget";
+import { edgeClientIp } from "../security/cidr";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation, insertAuditEvent } from "../audit/store";
 import {
@@ -95,7 +97,7 @@ async function readBody(context: Context<{ Bindings: Env }>): Promise<Record<str
 }
 
 async function limited(context: Context<{ Bindings: Env }>): Promise<Response | null> {
-  if (await rateBucket(context.env, `activation:${clientIp(context)}`)) return null;
+  if (await rateBucket(context.env, `activation:${requestClientIp(context.req.raw)}`)) return null;
   return context.json({ error: "시도가 너무 많습니다. 잠시 후 다시 시도하세요." }, 429);
 }
 
@@ -171,7 +173,7 @@ activationRoutes.post("/api/activation/register/finish", async (context) => {
     event_type: "identity.user.activation.completed",
     outcome: "success",
     request_path: "/api/activation/register/finish",
-    client_ip: clientIp(context),
+    client_ip: edgeClientIp(context.req.raw.headers),
   }).catch(() => console.error("Activation audit event could not be recorded"));
   await notifySecurityEvent(context.env, "identity.user.password_change.success_or_failure", link.userId);
   return context.json({ activated: true });

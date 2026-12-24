@@ -5,6 +5,7 @@
     "": {
       "name": "internal-auth",
       "dependencies": {
+        "@better-auth/core": "1.7.18",
         "@better-auth/oauth-provider": "1.7.18",
         "@better-auth/passkey": "1.7.18",
         "@cloudflare/opaque-ts": "0.7.5",

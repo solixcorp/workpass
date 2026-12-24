@@ -12,7 +12,7 @@ import type { Env } from "../env";
 import { describeDevice } from "./device";
 import { categoryOfKind, notifyAdmins, notifyUser } from "./notifications";
 import { sendPhoneCode, verifyPhoneCode } from "./phone-verification";
-import { smsAvailable } from "../sms/provider";
+import { smsOtpAvailable } from "../sms/verification";
 import { readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
 import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { LOCKED_FIELD_MESSAGES, lockedChange, locksFromEnv, selfEditLocks, type ProfileLocks } from "./profile-lock";
@@ -196,7 +196,7 @@ meRoutes.get("/api/me/profile", async (context) => {
   try { fields = profile ? (JSON.parse(profile.data) as Record<string, string>) : {}; } catch { /* unreadable: show none */ }
   return context.json({
     name: user.name, email: user.email, login: user.username ?? user.email,
-    phoneNumber: user.phoneNumber, phoneVerified: user.phoneVerified === 1, smsAvailable: smsAvailable(context.env), twoFactorEnabled: user.twoFactor === 1,
+    phoneNumber: user.phoneNumber, phoneVerified: user.phoneVerified === 1, smsAvailable: smsOtpAvailable(context.env), twoFactorEnabled: user.twoFactor === 1,
     telegramUsername: await readTelegramUsername(context.env, me.userId),
     picture: recognizedPicture(context.env, user.image),
     // From the cached settings, so it can trail a change by up to their cache time; the save itself reads the lock fresh.
@@ -304,12 +304,13 @@ meRoutes.post("/api/me/phone/send-code", async (context) => {
       no_number: "먼저 휴대전화 번호를 저장하세요.",
       already_verified: "이미 확인된 번호입니다.",
       unavailable: "문자 발송이 설정되어 있지 않습니다. 관리자에게 문의하세요.",
-      too_soon: `잠시 후 다시 요청하세요. (${(outcome as { retryAfterSeconds?: number }).retryAfterSeconds ?? 60}초 뒤)`,
+      too_soon: outcome.retryAfterSeconds === undefined ? "잠시 후 다시 요청하세요." : `${outcome.retryAfterSeconds}초 뒤에 다시 요청하세요.`,
       too_many: "코드를 너무 많이 요청했습니다. 한 시간 뒤에 다시 시도하세요.",
       delivery_failed: "문자를 보내지 못했습니다. 번호를 확인하거나 잠시 후 다시 시도하세요.",
     }[outcome.reason];
     const status = outcome.reason === "too_soon" || outcome.reason === "too_many" ? 429 : outcome.reason === "delivery_failed" ? 502 : 409;
-    return { response: Response.json({ error: message, reason: outcome.reason, ...(outcome.reason === "too_soon" ? { retryAfterSeconds: outcome.retryAfterSeconds } : {}) }, { status }), ...audit };
+    const headers = outcome.retryAfterSeconds !== undefined ? { "Retry-After": String(outcome.retryAfterSeconds) } : undefined;
+    return { response: Response.json({ error: message, reason: outcome.reason, ...(outcome.reason === "too_soon" ? { retryAfterSeconds: outcome.retryAfterSeconds } : {}) }, { status, headers }), ...audit };
   });
 });
 
@@ -332,9 +333,13 @@ meRoutes.post("/api/me/phone/verify", async (context) => {
       no_code: "인증 코드를 먼저 요청하세요.",
       expired: "코드가 만료되었습니다. 새 코드를 요청하세요.",
       wrong: "코드가 맞지 않습니다.",
+      unavailable: "지금은 코드를 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+      rate_limited: "요청이 많습니다. 잠시 후 다시 시도하세요.",
       too_many_attempts: "시도 횟수를 넘었습니다. 새 코드를 요청하세요.",
     }[outcome.reason];
-    return { response: Response.json({ error: message, reason: outcome.reason, ...(outcome.reason === "wrong" ? { attemptsLeft: outcome.attemptsLeft } : {}) }, { status: outcome.reason === "too_many_attempts" ? 429 : 400 }), ...audit };
+    const status = outcome.reason === "too_many_attempts" || outcome.reason === "rate_limited" ? 429 : outcome.reason === "unavailable" ? 503 : 400;
+    const headers = outcome.reason === "rate_limited" && outcome.retryAfterSeconds !== undefined ? { "Retry-After": String(outcome.retryAfterSeconds) } : undefined;
+    return { response: Response.json({ error: message, reason: outcome.reason, ...(outcome.reason === "wrong" ? { attemptsLeft: outcome.attemptsLeft } : {}) }, { status, headers }), ...audit };
   });
 });
 

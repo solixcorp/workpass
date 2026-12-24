@@ -29,6 +29,8 @@ import { evaluatePreAuthNetworkGate } from "../security/pre-auth-network-gate";
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
+import { requestClientIp } from "../security/rate-budget";
 import { sealString, unsealString } from "../crypto/sealed";
 import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
@@ -116,12 +118,6 @@ async function hmac(env: Env, label: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(label)));
 }
 
-function clientIp(context: Context<{ Bindings: Env }>): string {
-  return context.req.header("cf-connecting-ip")
-    ?? context.req.header("x-forwarded-for")?.split(",")[0]?.trim()
-    ?? "127.0.0.1";
-}
-
 async function withinRateLimit(context: Context<{ Bindings: Env }>): Promise<boolean> {
   const nowMinute = Math.floor(Date.now() / 60_000);
   const row = await context.env.DB.prepare(
@@ -132,7 +128,7 @@ async function withinRateLimit(context: Context<{ Bindings: Env }>): Promise<boo
                             THEN fingerprint_lookup_limits.request_count + 1 ELSE 1 END,
        window_start = excluded.window_start
      RETURNING request_count`,
-  ).bind(`idx:${clientIp(context)}`, nowMinute).first<{ request_count: number }>().catch(() => null);
+  ).bind(`idx:${requestClientIp(context.req.raw)}`, nowMinute).first<{ request_count: number }>().catch(() => null);
   return (row?.request_count ?? Number.POSITIVE_INFINITY) <= 60;
 }
 
@@ -679,7 +675,7 @@ idxRoutes.post("/idp/idx/request-link", async (context) => {
     await insertAuditEvent(context.env, {
       id: crypto.randomUUID(), actor_user_id: null, target_user_id: account?.id ?? null,
       event_type: "identity.user.link_requested", outcome: "success",
-      request_path: "/idp/idx/request-link", client_ip: clientIp(context),
+      request_path: "/idp/idx/request-link", client_ip: edgeClientIp(context.req.raw.headers),
     }).catch(() => undefined);
   };
   const execution = (context as unknown as { executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } }).executionCtx;

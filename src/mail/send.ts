@@ -9,17 +9,34 @@
  */
 
 import type { Env } from "../env";
-import { assertHeaderText, assertMailAddress } from "./address";
+import { assertHeaderText, assertMailAddress, isMailAddress } from "./address";
 import {
   isMailProviderEnabled,
+  mailSender,
   resolveMailProvider,
   type MailMessage,
   providerNotConfiguredError,
+  usesCloudflareEmail,
 } from "./provider";
+
+function useWebhook(env: Env, url?: string): url is string {
+  return Boolean(url) && (!usesCloudflareEmail(env) || env.ENABLE_DEV_MOCKS === "true");
+}
+
+function transactionSender(env: Env) {
+  return env.INVITATION_EMAIL_FROM || env.MAIL_FROM || env.MFA_OTP_EMAIL_FROM || "";
+}
 
 /** Is transactional email deliverable in this deployment (webhook or provider)? */
 export function transactionEmailAvailable(env: Env): boolean {
-  return Boolean(env.INVITATION_EMAIL_WEBHOOK_URL) || Boolean(resolveMailProvider(env) && isMailProviderEnabled(env));
+  if (useWebhook(env, env.INVITATION_EMAIL_WEBHOOK_URL)) return true;
+  return isMailProviderEnabled(env) && (!usesCloudflareEmail(env) || isMailAddress(transactionSender(env)));
+}
+
+/** OTP delivery has its own development receiver and sender override. */
+export function otpEmailAvailable(env: Env): boolean {
+  if (useWebhook(env, env.MFA_OTP_EMAIL_WEBHOOK_URL)) return true;
+  return isMailProviderEnabled(env) && isMailAddress(mailSender(env, env.MFA_OTP_EMAIL_FROM).address);
 }
 
 /**
@@ -42,8 +59,9 @@ export async function deliverMessage(
   if (message.from) assertMailAddress(message.from, "The sender");
   if (message.replyTo) assertMailAddress(message.replyTo, "The reply-to address");
   assertHeaderText(message.subject, "The subject");
-  if (message.fromName) assertHeaderText(message.fromName, "The sender name");
-  if (options.webhookUrl) {
+  const fromName = message.fromName || env.MAIL_FROM_NAME;
+  if (fromName) assertHeaderText(fromName, "The sender name");
+  if (useWebhook(env, options.webhookUrl)) {
     const response = await fetch(options.webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -82,7 +100,7 @@ export interface TransactionEmail {
 }
 
 export async function sendTransactionEmail(env: Env, email: TransactionEmail): Promise<void> {
-  const from = env.INVITATION_EMAIL_FROM ?? env.MAIL_FROM ?? env.MFA_OTP_EMAIL_FROM ?? "";
+  const from = transactionSender(env);
   await deliverMessage(env, { ...email, from }, {
     purpose: "Invitation",
     webhookUrl: env.INVITATION_EMAIL_WEBHOOK_URL,

@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { edgeClientIp } from "./cidr";
 
 /**
  * Fixed-window counters shared across isolates, kept in the same
@@ -58,5 +59,5 @@ export async function resetBudget(env: Env, key: string): Promise<void> {
 
 /** The caller's address as Cloudflare reports it; tests and local runs share one bucket. */
 export function requestClientIp(request: Request): string {
-  return request.headers.get("cf-connecting-ip")?.trim().slice(0, 64) || "unknown";
+  return edgeClientIp(request.headers) ?? "unknown";
 }

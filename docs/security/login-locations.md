@@ -24,6 +24,16 @@ authoritative check is the one at the end.
 
 ## Signals and how far to trust them
 
+WorkPass expects requests directly from Cloudflare. `CF-Connecting-IP` supplies the address used for
+CIDR checks, location proofs, rate limits and audit records. In [Pseudo IPv4 overwrite mode](https://developers.cloudflare.com/network/pseudo-ipv4/),
+the Worker uses `CF-Connecting-IPv6` only when the primary address belongs to `240.0.0.0/4`.
+Missing or malformed addresses cannot match a CIDR. The Worker ignores `X-Forwarded-For` and
+`X-Real-IP`. If another Worker proxies traffic, check [subrequest behavior](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip-in-worker-subrequests).
+
+The administrator view reports `edge.ip`, `edge.loopback` and `edge.asn`. Local Wrangler can report
+`127.0.0.1` or `::1` alongside simulated `request.cf` location and ASN data. Verify the visitor address
+on the deployed custom domain before enabling a network allowlist.
+
 - **Network** — the position Cloudflare derives from the client address (`request.cf`). The visitor cannot
   set it. It is coarse (a city, often tens of kilometres) and a VPN or mobile carrier gateway moves it, so
   a margin (`networkMarginKm`, default 30) is added to a place's radius. When the platform gives no

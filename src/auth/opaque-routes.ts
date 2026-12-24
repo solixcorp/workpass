@@ -38,7 +38,7 @@ import { bindSessionNetwork } from "../security/session-geo-binding";
 import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import { recordReputationOutcome } from "../policies/reputation";
 import { policyClientIp } from "../policies/password-entry";
-import { consumeBudget, resetBudget } from "../security/rate-budget";
+import { consumeBudget, requestClientIp, resetBudget } from "../security/rate-budget";
 import { hashSessionToken } from "../users/login-history";
 import { notifySecurity } from "../users/notifications";
 
@@ -194,12 +194,6 @@ export async function rateBucket(env: Env, ip: string): Promise<boolean> {
      RETURNING request_count`,
   ).bind(`opaque_login:${ip}`, nowMinute).first<{ request_count: number }>();
   return (result?.request_count ?? Number.POSITIVE_INFINITY) <= 30;
-}
-
-export function clientIp(context: Context<{ Bindings: Env }>): string {
-  return context.req.header("cf-connecting-ip")
-    ?? context.req.header("x-forwarded-for")?.split(",")[0]?.trim()
-    ?? "127.0.0.1";
 }
 
 // ---------------------------------------------------------------------------
@@ -416,7 +410,7 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   if (!username || username.length > 256) {
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
   }
-  if (!(await rateBucket(context.env, clientIp(context)))) {
+  if (!(await rateBucket(context.env, requestClientIp(context.req.raw)))) {
     return context.json({ error: "Too many authentication attempts; retry later" }, 429);
   }
 
@@ -480,7 +474,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   const transcriptId = typeof value.transcriptId === "string" && value.transcriptId.length <= 64 ? value.transcriptId : "";
   let ke3Bytes: Uint8Array;
   try { ke3Bytes = base64Decode(wireToBase64(value.ke3)); } catch { return opaqueBadRequest(context, "The OPAQUE authentication could not be processed"); }
-  if (!(await rateBucket(context.env, clientIp(context)))) {
+  if (!(await rateBucket(context.env, requestClientIp(context.req.raw)))) {
     return context.json({ error: "Too many authentication attempts; retry later" }, 429);
   }
 
@@ -560,7 +554,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   const auth = await authContext(context.env);
   const userAgent = context.req.header("user-agent");
   const session = await auth.createSession(transcriptRow.user_id, {
-    ipAddress: clientIp(context),
+    ipAddress: policyIp ?? undefined,
     ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
   });
   if (!session) return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
@@ -588,7 +582,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
         event_type: "authentication.opaque.login",
         outcome: "failure",
         request_path: "/api/opaque/auth/finish",
-        client_ip: clientIp(context),
+        client_ip: policyIp,
       }).catch(() => {});
       return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503);
     }
@@ -609,7 +603,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     event_type: "authentication.opaque.login",
     outcome: "success",
     request_path: "/api/opaque/auth/finish",
-    client_ip: clientIp(context),
+    client_ip: policyIp,
   });
   await recordLogin(context.env, context.req.raw, transcriptRow.user_id, "password", session.token, gate.visitorDigest);
   await recordReputationOutcome(context.env, policyIp, transcriptRow.user_id, true).catch(() => undefined);

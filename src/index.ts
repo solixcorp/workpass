@@ -93,6 +93,7 @@ import { cleanupPamState } from "./pam/schema";
 import { cleanupHooksWorkflowsLogs } from "./hooks/schema";
 import { flushSiemStreams } from "./siem/streaming";
 import { reconcileGroupRules } from "./groups/rules-engine";
+import { edgeClientIp } from "./security/cidr";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -303,7 +304,23 @@ async function scheduled(
   }
 }
 
+// Make the same validated address available to all routes and Better Auth,
+// which accepts a header name but cannot resolve Pseudo IPv4 on its own.
+function normalizeEdgeRequest(request: Request): Request {
+  const ip = edgeClientIp(request.headers);
+  if (ip === request.headers.get("cf-connecting-ip")) return request;
+  const headers = new Headers(request.headers);
+  if (ip) headers.set("cf-connecting-ip", ip);
+  else headers.delete("cf-connecting-ip");
+  const normalized = new Request(request, { headers });
+  // workerd preserves cf on copy. Other Fetch implementations may omit it.
+  if (request.cf && !normalized.cf) Object.defineProperty(normalized, "cf", { value: request.cf });
+  return normalized;
+}
+
 export default {
-  fetch: app.fetch,
+  fetch(request: Request, env: Env, context?: ExecutionContext) {
+    return app.fetch(normalizeEdgeRequest(request), env, context);
+  },
   scheduled,
 } satisfies ExportedHandler<Env>;

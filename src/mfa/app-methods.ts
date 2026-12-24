@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { mfaPolicy, passkeyAllowed } from "./policy";
-import { transactionEmailAvailable } from "../mail/send";
-import { smsAvailable } from "../sms/provider";
+import { otpEmailAvailable } from "../mail/send";
+import { smsOtpAvailable } from "../sms/verification";
 
 export const APP_MFA_METHODS = ["totp", "hotp", "duo", "passkey", "email", "sms"] as const;
 export type AppMfaMethod = typeof APP_MFA_METHODS[number];
@@ -17,7 +17,7 @@ export async function availableAppMfaMethods(env: Env) {
     { id: "hotp", label: "보안 토큰(HOTP)", enabledGlobally: allow.hotp },
     { id: "duo", label: "Duo", enabledGlobally: allow.duo },
     { id: "passkey", label: "패스키", enabledGlobally: passkeyEnabled },
-    { id: "email", label: "이메일 코드", enabledGlobally: allow.otp && transactionEmailAvailable(env) },
-    { id: "sms", label: "문자(SMS) 코드", enabledGlobally: allow.otp && smsAvailable(env) },
+    { id: "email", label: "이메일 코드", enabledGlobally: allow.otp && otpEmailAvailable(env) },
+    { id: "sms", label: "문자(SMS) 코드", enabledGlobally: allow.otp && smsOtpAvailable(env) },
   ];
 }

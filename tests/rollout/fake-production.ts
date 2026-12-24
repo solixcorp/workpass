@@ -77,9 +77,10 @@ export class FakeProduction implements Backend {
     FINGERPRINT_ENDPOINT: "https://risksecurity.workpass.solixllc.com",
     FINGERPRINT_REGION: "us",
     MAIL_FROM: "noreply@auth.solixllc.com",
-    MAIL_PROVIDER: "resend",
+    MAIL_PROVIDER: "cloudflare",
     OIDC_EMAIL_DOMAIN: "auth.solixllc.com",
     SMS_PROVIDER: "solapi",
+    SMS_OTP_PROVIDER: "koreaaitel",
   };
   schema: SchemaShape;
   migrated: SchemaShape;
@@ -374,6 +375,7 @@ export class FakeProduction implements Backend {
         script: { handlers: ["fetch", "scheduled"], placement_mode: "targeted", placement: { mode: "targeted", target: [{ region: "aws:ap-northeast-2", type: "region" }] }, etag: "x" },
         script_runtime: { compatibility_date: "2026-11-09", compatibility_flags: ["nodejs_als"], assets: { not_found_handling: "single-page-application" }, usage_model: "standard" },
         bindings: [
+          { name: "EMAIL", type: "send_email" },
           ...[...this.secrets].sort().map((name) => ({ name, type: "secret_text" })),
           { name: "DB", type: "d1", database_id: this.d1Uuid, id: this.d1Uuid },
           { name: "AUDIT_BACKUP", type: "r2_bucket", bucket_name: "internal-auth-audit-backup" },

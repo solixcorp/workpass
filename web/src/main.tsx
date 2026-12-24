@@ -8,6 +8,13 @@ import { queryClient, router } from './router'
 import { initTheme } from '@/lib/theme'
 import './index.css'
 
+if (import.meta.hot) {
+  import.meta.hot.on('workpass:worker-reloaded', async () => {
+    await queryClient.invalidateQueries()
+    await router.invalidate()
+  })
+}
+
 initTheme()
 
 createRoot(document.getElementById('root')!).render(

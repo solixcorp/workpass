@@ -133,6 +133,17 @@ describe("session binding enforcement", () => {
     expect((await rejection?.text())?.includes("terminated")).toBe(true);
   });
 
+  test("a Pseudo IPv4 session stays bound to the original IPv6", async () => {
+    const env = envWith(await setup());
+    const binding = { env, sessionToken: "tok-v6", userId: "u1" };
+    const request = requestWith({ ip: "244.1.2.3", cf: OFFICE_CF });
+    request.headers.set("cf-connecting-ipv6", "2001:db8::9");
+    expect(await bindSessionNetwork({ ...binding, request })).toBeTrue();
+    const check = (ip: string) => enforceSessionNetworkBinding({ ...binding, request: requestWith({ ip, cf: OFFICE_CF }), path: "/api/auth/get-session" });
+    expect(await check("2001:db8::9")).toBeNull();
+    expect((await check("2001:db8::a"))?.status).toBe(401);
+  });
+
   test("same ASN but a different IP network terminates at asn_and_ip level", async () => {
     const db = await setup();
     const env = envWith(db, { SESSION_BINDING_NETWORK: "asn_and_ip", SESSION_BINDING_GEOIP: "off" });
