@@ -32,6 +32,10 @@ function message(error: { message?: string } | null | undefined, fallback: strin
   return error?.message && /[가-힣]/.test(error.message) ? error.message : fallback
 }
 
+/** Closes a dialog on its last step. A plain button: closing puts the first step's submit button in its place, and
+    the same click would send that step again (new backup codes, just after the old ones were saved). */
+const DoneButton = (props: { onClick: () => void; children: string }) => <Button type="button" {...props} />
+
 /** The enrollment dialogs on their own, for screens that open one method at a time (the sign-in card). */
 export function EnrollmentDialogs({
   view,
@@ -42,14 +46,21 @@ export function EnrollmentDialogs({
   kind: 'totp' | 'otp' | 'hotp' | null
   onClose: () => void
 }) {
-  if (view.verification.required) {
+  // Confirming a first factor starts a new session, for which the server asks for the check again. What is
+  // set up by then only has its backup codes left to show, and the check must not take their place.
+  const [confirmed, setConfirmed] = useState(false)
+  function close() {
+    setConfirmed(false)
+    onClose()
+  }
+  if (view.verification.required && !confirmed) {
     return <VerificationDialog view={view} open={kind !== null} onClose={onClose} />
   }
   return (
     <>
-      <TotpDialog view={view} open={kind === 'totp'} onClose={onClose} />
-      <OtpDialog view={view} open={kind === 'otp'} onClose={onClose} />
-      <HotpDialog view={view} open={kind === 'hotp'} onClose={onClose} />
+      <TotpDialog view={view} open={kind === 'totp'} onConfirmed={() => setConfirmed(true)} onClose={close} />
+      <OtpDialog view={view} open={kind === 'otp'} onClose={close} />
+      <HotpDialog view={view} open={kind === 'hotp'} onConfirmed={() => setConfirmed(true)} onClose={close} />
     </>
   )
 }
@@ -387,7 +398,7 @@ function useRefresh() {
   }
 }
 
-function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
+function TotpDialog({ view, open, onConfirmed, onClose }: { view: EnrollmentView; open: boolean; onConfirmed: () => void; onClose: () => void }) {
   const refresh = useRefresh()
   const [password, setPassword] = useState('')
   const [setup, setSetup] = useState<{ uri: string; secret: string; codes: string[] } | null>(null)
@@ -435,6 +446,7 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
       return
     }
     setFinished(true)
+    onConfirmed()
     await refresh()
   }
 
@@ -481,7 +493,7 @@ function TotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
 
         <DialogFooter>
           {finished ? (
-            <Button onClick={close}>{view.labels.done}</Button>
+            <DoneButton onClick={close}>{view.labels.done}</DoneButton>
           ) : setup ? (
             <Button type="submit" form="mfa-totp-confirm" disabled={pending || code.length !== 6}>
               {pending ? <Spinner data-icon="inline-start" /> : null}
@@ -590,7 +602,7 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
   )
 }
 
-function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
+function HotpDialog({ view, open, onConfirmed, onClose }: { view: EnrollmentView; open: boolean; onConfirmed: () => void; onClose: () => void }) {
   const refresh = useRefresh()
   const [label, setLabel] = useState('')
   const [token, setToken] = useState<{ secret: string; tokenId: string } | null>(null)
@@ -634,6 +646,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
     try {
       await apiFetch('/api/mfa/hotp/verify', { method: 'POST', body: JSON.stringify({ code, tokenId: token!.tokenId }) })
       setDone(true)
+      onConfirmed()
       await refresh()
     } catch (cause) {
       setError(message(cause instanceof ApiError ? cause : null, '코드가 올바르지 않아요. 토큰의 새 코드를 입력하세요.'))
@@ -685,7 +698,7 @@ function HotpDialog({ view, open, onClose }: { view: EnrollmentView; open: boole
 
         <DialogFooter>
           {done ? (
-            <Button onClick={close}>{view.labels.done}</Button>
+            <DoneButton onClick={close}>{view.labels.done}</DoneButton>
           ) : token ? (
             <Button type="submit" form="mfa-hotp-confirm" disabled={pending || code.length !== 6}>
               {pending ? <Spinner data-icon="inline-start" /> : null}
@@ -750,7 +763,7 @@ export function BackupDialog({ view, open, onClose }: { view: EnrollmentView; op
         )}
         <DialogFooter>
           {codes ? (
-            <Button onClick={close}>{view.labels.done}</Button>
+            <DoneButton onClick={close}>{view.labels.done}</DoneButton>
           ) : (
             <Button type="submit" form="mfa-backup" disabled={pending || (view.passwordRequired && !password)}>
               {pending ? <Spinner data-icon="inline-start" /> : null}

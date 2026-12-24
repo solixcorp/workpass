@@ -431,14 +431,15 @@ export function LoginPage() {
     return attempt.next(finish)
   }
 
-  // Setting a method up completes the requirement: carry on with the sign-in.
+  // Setting a method up completes the requirement: carry on with the sign-in, once its dialog is closed. It may
+  // still show backup codes, which are never shown again.
   useEffect(() => {
-    if (enrolling && enrollment.data && !enrollment.data.mustEnroll) {
+    if (enrolling && !enrollKind && enrollment.data && !enrollment.data.mustEnroll) {
       show(() => setIdx(null))
       attempts.start('load', finish)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enrolling, enrollment.data])
+  }, [enrolling, enrollKind, enrollment.data])
 
   // ── The steps ────────────────────────────────────────────────────────────────────────────────────
 
