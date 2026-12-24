@@ -15,7 +15,8 @@ import type { Env } from "../env";
 import { createAuth } from "../auth/config";
 import { auditStandaloneOperation } from "../audit/store";
 import { duoConfig } from "./duo";
-import { isSmsOtpAvailable } from "./otp-senders";
+import { otpEmailAvailable } from "../mail/send";
+import { smsOtpAvailable } from "../sms/verification";
 import { mfaPolicy, userMustUseMfa, workpassMfaRequired } from "./policy";
 import { getStepUpChallenge, usableSecondFactors } from "../security/step-up";
 import { enrollGateState, mayEnrollFactor, type EnrollGateState, type MfaCheckedSession } from "./second-factor";
@@ -80,7 +81,7 @@ export async function buildEnrollmentView(
   ).bind(user.id).all<{ id: string; label: string; createdAt: string; verified: number | boolean }>().catch(() => ({ results: [] }));
   const phone = await env.DB.prepare('SELECT "phoneNumber" FROM "user" WHERE id = ? AND "phoneNumberVerified" = 1 AND "phoneNumber" IS NOT NULL LIMIT 1')
     .bind(user.id).first().catch(() => null);
-  const smsDelivery = Boolean(phone) && isSmsOtpAvailable(env);
+  const otpReady = phone ? smsOtpAvailable(env) : otpEmailAvailable(env);
 
   const pick = (allowed: boolean, enrolled: boolean, ready = true): MethodState =>
     !allowed ? "blocked" : enrolled ? "enrolled" : ready ? "available" : "unconfigured";
@@ -98,14 +99,14 @@ export async function buildEnrollmentView(
     {
       key: "otp",
       label: "일회용 코드",
-      description: (smsDelivery
-        ? "등록된 휴대폰 번호로 문자 메시지를 보냅니다."
+      description: (!otpReady ? `${phone ? "문자" : "이메일"} 인증 설정이 필요합니다. 관리자에게 문의하세요.`
+        : phone ? "등록된 휴대폰 번호로 문자 메시지를 보냅니다."
         : "계정 이메일로 일회용 코드를 보냅니다.") +
         (hasTotp ? " 인증 앱을 등록하면 함께 켜집니다." : ""),
-      state: pick(policy.allow.otp, twoFactorEnabled),
+      state: pick(policy.allow.otp, twoFactorEnabled, otpReady),
       stateLabel: "",
-      actions: policy.allow.otp && !twoFactorEnabled ? ["enroll"] : [],
-      signIn: smsDelivery
+      actions: policy.allow.otp && !twoFactorEnabled && otpReady ? ["enroll"] : [],
+      signIn: phone
         ? { icon: "sms", label: "휴대폰으로 코드 받기", description: "등록된 번호로 문자를 보내요.", proceed: "문자 코드 설정하기" }
         : { icon: "email", label: "이메일로 코드 받기", description: "이 계정의 이메일로 코드를 보내요.", proceed: "이메일 코드 설정하기" },
     },
@@ -139,7 +140,7 @@ export async function buildEnrollmentView(
   const locked = userMustUseMfa(env, user);
   const mayEnroll = await mayEnrollFactor(env, session);
   const steps = await enrollGateState(env, session).catch((): EnrollGateState => ({ passwordOk: false, secondOk: false, secondMode: "existing" }));
-  // Only the existing-factor path lists methods; the email path has none to pick.
+  // Only the existing-factor path lists methods. The code destination is automatic.
   const verificationMethods = !mayEnroll && steps.secondMode === "existing" && !steps.secondOk ? [...factors] : [];
   let blockedReason: string | null = null;
   if (!mayEnroll) {
@@ -206,6 +207,7 @@ export async function buildEnrollmentView(
       hotpName: "토큰 이름",
       hotpSecret: "토큰 키 (Base32)",
       hotpVerify: "토큰을 눌러 나온 6자리 코드",
+      otpDestination: phone ? "인증된 휴대전화" : "계정 이메일",
       otpEnabled: "일회용 코드를 켰습니다.",
     },
   };

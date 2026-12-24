@@ -37,7 +37,7 @@ import { ENROLL_GATE_TTL_MS, getSessionMfaProof, mayEnrollFactor } from "../mfa/
 import { recordReputationOutcome } from "../policies/reputation";
 import { sentByAnotherSite } from "../security/request-origin";
 import { policyClientIp } from "../policies/password-entry";
-import { consumeBudget, resetBudget } from "../security/rate-budget";
+import { consumeBudget, requestClientIp, resetBudget } from "../security/rate-budget";
 import { hashSessionToken } from "../users/login-history";
 import { notifySecurity } from "../users/notifications";
 
@@ -139,12 +139,6 @@ export async function rateBucket(env: Env, ip: string): Promise<boolean> {
      RETURNING request_count`,
   ).bind(`opaque_login:${ip}`, nowMinute).first<{ request_count: number }>();
   return (result?.request_count ?? Number.POSITIVE_INFINITY) <= 30;
-}
-
-export function clientIp(context: Context<{ Bindings: Env }>): string {
-  return context.req.header("cf-connecting-ip")
-    ?? context.req.header("x-forwarded-for")?.split(",")[0]?.trim()
-    ?? "127.0.0.1";
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +351,7 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
   if (!username || username.length > 256) {
     return opaqueBadRequest(context, "The OPAQUE authentication could not be processed");
   }
-  if (!(await rateBucket(context.env, clientIp(context)))) {
+  if (!(await rateBucket(context.env, requestClientIp(context.req.raw)))) {
     return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": secondsToNextMinute() });
   }
 
@@ -458,7 +452,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
   const transcriptId = typeof value.transcriptId === "string" && value.transcriptId.length <= 64 ? value.transcriptId : "";
   let ke3Bytes: Uint8Array;
   try { ke3Bytes = base64Decode(wireToBase64(value.ke3)); } catch { return opaqueBadRequest(context, "The OPAQUE authentication could not be processed"); }
-  if (!(await rateBucket(context.env, clientIp(context)))) {
+  if (!(await rateBucket(context.env, requestClientIp(context.req.raw)))) {
     return context.json({ error: "Too many authentication attempts; retry later" }, 429, { "Retry-After": secondsToNextMinute() });
   }
 

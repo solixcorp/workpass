@@ -1,8 +1,13 @@
 # E-mail and SMS provider settings
 
-An administrator chooses how e-mail and SMS leave the system in the console ("메시지 발송"). What is saved
-there takes the place of the matching deployment variables for every request (cached 30 seconds per
-isolate, like the other admin settings); removing it goes back to the deployment's own variables.
+Administrators edit sender settings and general SMS in the console ("메시지 발송"). Saved values are
+cached for 30 seconds per isolate. Removing a setting restores the deployment defaults.
+
+When the deployment selects Cloudflare Email Sending, the console offers only Cloudflare and allows
+edits to `from`, `fromName` and `replyTo`. A different selection returns `409`. Old settings for
+other providers stay dormant until replaced or removed. Legacy Cloudflare account IDs and API tokens
+are ignored. Saving the sender again replaces that row without credentials. Availability checks the
+`EMAIL` binding and sender address. Domain onboarding and recipient acceptance require a live test.
 
 ## Storage
 
@@ -26,12 +31,35 @@ generic webhook (`{ to, code, text, sentAt }`, optional bearer token). `SMS_PROV
 `MFA_SMS_WEBHOOK_URL` keeps working as a webhook. Other gateways (for example NHN Cloud or Naver Cloud SENS)
 are added as one function in `sendSms` and one entry in `src/delivery/catalog.ts`.
 
+## Verification messages
+
+The deployment selects `SMS_OTP_PROVIDER=koreaaitel` for phone ownership, MFA enrollment checks,
+sign-in and step-up. The console shows this selection read-only. Changing the general SMS provider or
+sending a test message leaves Verify untouched. See [deployment settings](../operations/bootstrap.md#sms-verification).
+
+WorkPass requests a six-digit SMS from [KoreaAI Tel Verify v2](https://platform.koreaaitel.com/docs/api/verifications/createVerification).
+It sends the saved mobile number and the organization name as `서비스명`. The provider generates the
+code. WorkPass stores the verification ID and expiry server-side and submits the user's entry to
+[check](https://platform.koreaaitel.com/docs/api/verifications/checkVerification). An HTTP 200 response
+can indicate a wrong code. Success requires the same ID, `valid: true` and `status: "verified"`.
+
+Phone verification applies only to the signed-in user's saved number. MFA uses the verified phone
+when present and the account email otherwise. A missing key or provider failure stops SMS verification.
+MFA challenges bind the account, destination and purpose to the session or pending sign-in. A successful
+resend replaces the active challenge for that flow. A rejected send leaves the previous one in place.
+Codes last up to three minutes for sign-in and step-up, ten minutes for phone verification and enrollment.
+Better Auth consumes its challenge before checking it, so a provider outage during that check can require
+a new code. The existing verification tables hold these references without a schema change.
+
 ## API (administrator)
 
+- `GET /api/admin/delivery` also returns `smsOtp` with `provider` (`koreaaitel`, `delivery`, or `null`
+  for an invalid selection) and `available`. This records configuration only. It never returns Verify
+  credentials or contacts the provider.
 - `GET /api/admin/delivery`: for each kind the source (`console`, `deployment`, `none`), provider, values,
   `secretsSet`, whether it can send; the provider catalog with field definitions; `canStoreSecrets`.
 - `PUT /api/admin/delivery/:kind` `{ provider, values, secrets }`; `DELETE /api/admin/delivery/:kind`.
-- `POST /api/admin/delivery/:kind/test` `{ to }` sends one real message with what is saved and returns
+- `POST /api/admin/delivery/:kind/test` `{ to }` sends one message with what is saved (simulated for local Cloudflare mail) and returns
   `{ ok }` or `{ ok: false, error }`. The error is a fixed sentence with at most the provider's status
   (HTTP or SMTP reply) code; the provider's own text only goes to the Worker log, with stored secrets
   masked.

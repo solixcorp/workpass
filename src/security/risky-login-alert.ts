@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { edgeClientIp } from "./cidr";
 import { sendTransactionEmail } from "../mail/send";
 import { sendSms, smsAvailable } from "../sms/provider";
 import { describeDevice } from "../users/device";
@@ -41,7 +42,7 @@ export interface AlertContext {
 /** `Seoul, Korea` / `MacOS, Chrome`: the short forms shown in the message. */
 export function describeAttempt(request: Request, now = new Date()): AlertContext {
   const cf = ((request as Request & { cf?: Record<string, unknown> }).cf ?? {}) as { city?: string; country?: string };
-  const ip = (request.headers.get("cf-connecting-ip") ?? "").slice(0, 64) || "알 수 없음";
+  const ip = edgeClientIp(request.headers) ?? "알 수 없음";
   const place = [cf.city, countryName(cf.country ?? null)].filter(Boolean).join(", ") || "알 수 없음";
   const { os, browser } = describeDevice(request.headers.get("user-agent"));
   const device = [os === "Mac OS X" ? "MacOS" : os, browser].filter(Boolean).join(", ");

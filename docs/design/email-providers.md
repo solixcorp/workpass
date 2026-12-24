@@ -1,6 +1,6 @@
 # Email provider abstraction
 
-Transactional email (account invitations, two-factor OTP) is delivered through
+Transactional email (account invitations, activation links, two-factor OTP and notifications) is delivered through
 one of five providers, selected per deployment by environment configuration.
 There is no SMTP library dependency: the SMTP transport is an in-repo client
 adapted from the MIT-licensed [worker-mailer](https://github.com/zou-yu/worker-mailer)
@@ -14,17 +14,16 @@ TLS and deliberately selected plaintext transports are unchanged.
 
 ## Selection
 
-`MAIL_PROVIDER` names the provider; an unknown value fails loudly. When it is
-unset, a deployment with only `RESEND_API_KEY` keeps using Resend (the
-pre-selection default). With neither — or with a selected provider missing
-credentials — delivery throws and callers surface the error; no path silently
-drops a message.
+`wrangler.jsonc` selects `MAIL_PROVIDER=cloudflare`. If `MAIL_PROVIDER` is unset,
+the Worker uses the `EMAIL` binding first, then a legacy Resend key. An unknown
+provider, missing binding or failed send raises an error. A Cloudflare deployment
+ignores other providers saved in the console, including scheduled jobs.
 
 | `MAIL_PROVIDER` | Delivery | Required configuration |
 | --- | --- | --- |
 | `smtp` | Generic authenticated SMTP relay (Cloudflare `smtp.mx.cloudflare.net:465`, Maileroo relay, corporate smarthost …) | `MAIL_SMTP_HOST`; optionally `MAIL_SMTP_PORT` (465 → implicit TLS, 587 → STARTTLS by default), `MAIL_SMTP_SECURE` (`true` forces implicit TLS, `false` + no STARTTLS is a deliberate plaintext opt-in), `MAIL_SMTP_STARTTLS`, `MAIL_SMTP_USERNAME`/`MAIL_SMTP_PASSWORD` |
 | `resend` | Resend HTTP API, `https://api.resend.com/emails` | `MAIL_RESEND_API_KEY` (legacy `RESEND_API_KEY` still works) |
-| `cloudflare` | Email Sending REST API, `POST /accounts/{account_id}/email/sending/send` | `MAIL_CLOUDFLARE_ACCOUNT_ID`, `MAIL_CLOUDFLARE_API_TOKEN` (API token with **Email Sending: Edit**) |
+| `cloudflare` | [Email Sending Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) via `env.EMAIL.send()` | `send_email` binding named `EMAIL` and an onboarded sender domain. No API token or account ID is needed. |
 | `maileroo` | Maileroo basic email API, `POST https://smtp.maileroo.com/api/v2/emails` (template endpoints unused) | `MAIL_MAILEROO_API_KEY` (domain sending key) |
 | `ses` | Amazon SES v2, `POST /v2/email/outbound-emails`, SigV4 signed with Web Crypto (no SDK) | `MAIL_SES_REGION`, `MAIL_SES_ACCESS_KEY_ID`, `MAIL_SES_SECRET_ACCESS_KEY` (standard `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` fall back); `MAIL_SES_ENDPOINT` overrides the endpoint |
 
@@ -33,9 +32,18 @@ generic defaults. Purpose-specific variables win above them:
 `INVITATION_EMAIL_FROM` for invitations, `MFA_OTP_EMAIL_FROM` for OTP. A
 missing sender address fails closed even with provider credentials.
 
+The binding receives `from` as an address or `{ email, name }`, plus `to`, `subject`,
+`text`, optional `html` and `replyTo`. A nonempty `messageId` confirms acceptance.
+Check the recipient inbox separately to confirm delivery. Binding exceptions are
+reported without provider text to protect recipient data.
+
 ## Dev and testing overrides
 
-The per-purpose dev/webhook channels keep their precedence above providers:
+Local Wrangler [simulates the binding](https://developers.cloudflare.com/email-service/observability/local-development/sending/)
+by default. Setting `remote: true` sends real mail during development. Treat
+local mail files and logs as sensitive. With Cloudflare selected, per-purpose
+webhooks require `ENABLE_DEV_MOCKS=true`. Other providers retain the original
+webhook precedence.
 
 - `INVITATION_EMAIL_WEBHOOK_URL` — records the invitation message as JSON
   (`{to, subject, text, from, sentAt}`) at any receiver URL.

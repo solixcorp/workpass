@@ -3,11 +3,14 @@
 import { Hono } from "hono";
 import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
-import { selectedMailProviderId, isMailProviderEnabled } from "../mail/provider";
-import { sendTransactionEmail } from "../mail/send";
+import { isMailAddress } from "../mail/address";
+import { selectedMailProviderId, usesCloudflareEmail } from "../mail/provider";
+import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { requireAdministrator } from "../security/authorization";
 import { organizationName } from "../settings/registry";
+import { deploymentEnv } from "../settings/store";
 import { selectedSmsProvider, sendSms, smsAvailable } from "../sms/provider";
+import { smsOtpAvailable, smsOtpProvider } from "../sms/verification";
 import { allFields, CATALOG, COMMON_FIELDS, providerSpec, type DeliveryKind } from "./catalog";
 import { OutboundDestinationError, outboundHttpsUrlProblem, SMTP_PORTS, smtpDestinationProblem } from "./outbound";
 import { deliveryOverrides, loadDelivery, removeDelivery, saveDelivery } from "./store";
@@ -27,7 +30,7 @@ function deploymentProvider(env: Env, kind: DeliveryKind): { provider: string | 
   try {
     if (kind === "email") {
       const id = selectedMailProviderId(env);
-      return { provider: id, available: Boolean(env.INVITATION_EMAIL_WEBHOOK_URL) || isMailProviderEnabled(env) };
+      return { provider: id, available: transactionEmailAvailable(env) };
     }
   } catch {
     return { provider: null, available: false };
@@ -50,16 +53,22 @@ async function view(env: Env, kind: DeliveryKind) {
     };
   }
   const deployment = deploymentProvider(env, kind);
-  return { source: deployment.provider ? ("deployment" as const) : ("none" as const), provider: deployment.provider, values: {}, secretsSet: {}, available: deployment.available, updatedAt: null };
+  const values = kind === "email" && deployment.provider === "cloudflare"
+    ? { from: env.INVITATION_EMAIL_FROM || env.MAIL_FROM || env.MFA_OTP_EMAIL_FROM || "", fromName: env.MAIL_FROM_NAME || "", replyTo: env.MAIL_REPLY_TO || "" }
+    : {};
+  return { source: deployment.provider ? ("deployment" as const) : ("none" as const), provider: deployment.provider, values, secretsSet: {}, available: deployment.available, updatedAt: null };
 }
 
 deliveryRoutes.get("/delivery", async (context) => {
   const admin = await requireAdministrator(context);
   if (admin instanceof Response) return admin;
+  const deployment = deploymentEnv(context.env);
+  const email = usesCloudflareEmail(deployment) ? CATALOG.email.filter((p) => p.id === "cloudflare") : CATALOG.email;
   return context.json({
-    email: await view(context.env, "email"),
-    sms: await view(context.env, "sms"),
-    catalog: { email: CATALOG.email, sms: CATALOG.sms, common: COMMON_FIELDS },
+    email: await view(deployment, "email"),
+    sms: await view(deployment, "sms"),
+    smsOtp: { provider: smsOtpProvider(context.env), available: smsOtpAvailable(context.env) },
+    catalog: { email, sms: CATALOG.sms, common: COMMON_FIELDS },
     canStoreSecrets: Boolean(context.env.AEAD_SEALING_KEY),
   });
 });
@@ -73,6 +82,12 @@ deliveryRoutes.put("/delivery/:kind", async (context) => {
   const provider = typeof body?.provider === "string" ? body.provider : "";
   const spec = providerSpec(kind, provider);
   if (!spec) return context.json({ error: "지원하지 않는 공급자입니다." }, 400);
+  if (kind === "email" && usesCloudflareEmail(deploymentEnv(context.env)) && provider !== "cloudflare") {
+    return context.json({ error: "이 배포에서는 Cloudflare Email Sending만 사용할 수 있어요." }, 409);
+  }
+  if (provider === "cloudflare" && typeof context.env.EMAIL?.send !== "function") {
+    return context.json({ error: "Worker에 EMAIL 바인딩을 설정하세요." }, 409);
+  }
   const fields = allFields(kind, provider);
   const input = (body?.values && typeof body.values === "object" ? body.values : {}) as Record<string, unknown>;
   const secretInput = (body?.secrets && typeof body.secrets === "object" ? body.secrets : {}) as Record<string, unknown>;
@@ -99,9 +114,8 @@ deliveryRoutes.put("/delivery/:kind", async (context) => {
     }
   }
   if (kind === "email") {
-    const mailbox = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-    if (!mailbox.test(values.from ?? "")) return context.json({ error: "보내는 주소 형식이 올바르지 않습니다." }, 400);
-    if (values.replyTo && !mailbox.test(values.replyTo)) return context.json({ error: "회신 주소 형식이 올바르지 않습니다." }, 400);
+    if (!isMailAddress(values.from)) return context.json({ error: "보내는 주소 형식이 올바르지 않습니다." }, 400);
+    if (values.replyTo && !isMailAddress(values.replyTo)) return context.json({ error: "회신 주소 형식이 올바르지 않습니다." }, 400);
     if (values.port && !(Number.isInteger(Number(values.port)) && Number(values.port) >= 1 && Number(values.port) <= 65535)) return context.json({ error: "포트는 1에서 65535 사이여야 합니다." }, 400);
     if (provider === "smtp") {
       // The relay is dialed from the IdP's own network: only public hosts on
@@ -166,17 +180,18 @@ deliveryRoutes.post("/delivery/:kind/test", async (context) => {
   if (!kind) return context.json({ error: "알 수 없는 종류입니다." }, 404);
   const body = (await context.req.json().catch(() => null)) as { to?: unknown } | null;
   const to = typeof body?.to === "string" ? body.to.trim() : "";
-  if (kind === "email" && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) return context.json({ error: "받을 이메일 주소를 확인하세요." }, 400);
+  if (kind === "email" && !isMailAddress(to)) return context.json({ error: "받을 이메일 주소를 확인하세요." }, 400);
   if (kind === "sms" && !/^010\d{8}$/.test(to)) return context.json({ error: "받을 번호는 01012345678처럼 010으로 시작하는 숫자 11자리로 넣으세요." }, 400);
 
-  const stored = await loadDelivery(context.env, kind, true);
-  const effective = { ...context.env, ...(await deliveryOverrides(context.env)) } as Env;
+  const deployment = deploymentEnv(context.env);
+  const stored = await loadDelivery(deployment, kind, true);
+  const effective = { ...deployment, ...(await deliveryOverrides(deployment)) } as Env;
   let outcome: { ok: true } | { ok: false; error: string };
   try {
     if (kind === "email") {
-      await sendTransactionEmail(effective, { to, subject: `[${organizationName(effective)}] 테스트 메일`, text: "관리자가 보낸 테스트 메일입니다. 이 메일이 보인다면 메일 발송 설정이 올바른 것입니다." });
+      await sendTransactionEmail(effective, { to, subject: `[${organizationName(context.env)}] 테스트 메일`, text: "관리자가 보낸 테스트 메일입니다. 이 메일이 보인다면 메일 발송 설정이 올바른 것입니다." });
     } else {
-      await sendSms(effective, { to, text: `[${organizationName(effective)}] 테스트 문자입니다. 이 문자가 보인다면 SMS 설정이 올바른 것입니다.` });
+      await sendSms(effective, { to, text: `[${organizationName(context.env)}] 테스트 문자입니다. 이 문자가 보인다면 SMS 설정이 올바른 것입니다.` });
     }
     outcome = { ok: true };
   } catch (error) {

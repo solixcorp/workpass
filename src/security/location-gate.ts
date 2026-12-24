@@ -1,5 +1,6 @@
 import { insertAuditEvent } from "../audit/store";
 import type { Env } from "../env";
+import { edgeClientIp } from "./cidr";
 import { evaluateLocation, loadLocationPolicy, type LocationVerdict, type LocationPolicy } from "./location-policy";
 import { notifySecurity } from "../users/notifications";
 import { revokeBoundSession } from "./session-geo-binding";
@@ -32,7 +33,7 @@ export async function locationGate(
       event_type: verdict.mode === "enforce" ? "authentication.location.denied" : "authentication.location.observe",
       outcome: verdict.mode === "enforce" ? "failure" : "success",
       request_path: input.path,
-      client_ip: input.request.headers.get("cf-connecting-ip"),
+      client_ip: edgeClientIp(input.request.headers),
       event_context: { reason: verdict.reason, nearestPlace: verdict.placeName, distanceM: verdict.distanceM, ...(input.subject ? { subject: input.subject } : {}) },
     });
   } catch {

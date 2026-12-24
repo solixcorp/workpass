@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
 import { describeDevice } from "./device";
 import { notifySecurity } from "./notifications";
 
@@ -36,7 +37,7 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       id, userId, new Date().toISOString(),
-      (request.headers.get("cf-connecting-ip") ?? "").slice(0, 64) || null,
+      edgeClientIp(request.headers),
       (request.headers.get("user-agent") ?? "").slice(0, 512) || null,
       cf.country ?? null, cf.region ?? null, cf.city ?? null, method, sessionToken ? await hashSessionToken(sessionToken) : null, visitorDigest,
     ).run();

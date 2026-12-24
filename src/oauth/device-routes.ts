@@ -10,6 +10,7 @@
 
 import { Hono, type Context } from "hono";
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
 import { insertAuditEvent } from "../audit/store";
 import { reportRequestFailure } from "../audit/request-context";
 import { createAuth } from "../auth/config";
@@ -216,7 +217,7 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
     try {
       const grant = await loadDeviceGrantByUserCode(env, userCode);
       if (!grant || grant.status !== "pending") return context.json({ error: "invalid_request" }, 409);
-      const denied = await checkOidcAccess(env, grant.clientId, session, { clientIp: request.headers.get("cf-connecting-ip"), request });
+      const denied = await checkOidcAccess(env, grant.clientId, session, { clientIp: edgeClientIp(request.headers), request });
       if (denied) return denied;
       const location = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${grant.clientId}` });
       if (!location.allowed) return context.json({ error: "access_denied", reason: "location_denied" }, 403, FORM_HEADERS);

@@ -119,6 +119,11 @@ export interface Env extends Partial<WorkerBindings> {
   SAML_IDP_PREVIOUS_SIGNING_PRIVATE_KEY?: string;
   MFA_OTP_EMAIL_WEBHOOK_URL?: string;
   MFA_SMS_WEBHOOK_URL?: string;
+  /** SMS verification is separate from general messages such as security alerts. */
+  SMS_OTP_PROVIDER?: string;
+  /** KoreaAI Tel Verify v2 uses the API key's account and an optional owned sender. */
+  KAT_API_KEY?: string;
+  KAT_VERIFY_FROM?: string;
   /** SMS provider (twilio|solapi|webhook); with none selected, a legacy MFA_SMS_WEBHOOK_URL keeps working. */
   SMS_PROVIDER?: string;
   /** Sender number (or, for Twilio, a Messaging Service SID starting with MG). */
@@ -150,8 +155,8 @@ export interface Env extends Partial<WorkerBindings> {
   /**
    * Mail provider configuration (docs/design/email-providers.md). The active
    * provider is selected by MAIL_PROVIDER (smtp|resend|cloudflare|maileroo|
-   * ses); when unset, a legacy deployment with RESEND_API_KEY keeps using
-   * Resend. Sender identity: MAIL_FROM/MAIL_FROM_NAME are the generic
+   * ses). When unset, EMAIL takes precedence over a legacy RESEND_API_KEY.
+   * MAIL_FROM/MAIL_FROM_NAME are the generic
    * defaults, below the per-purpose overrides (INVITATION_EMAIL_FROM,
    * MFA_OTP_EMAIL_FROM).
    */
@@ -161,9 +166,6 @@ export interface Env extends Partial<WorkerBindings> {
   MAIL_REPLY_TO?: string;
   /** Resend: MAIL_RESEND_API_KEY supersedes the legacy RESEND_API_KEY spelling. */
   MAIL_RESEND_API_KEY?: string;
-  /** Cloudflare Email Sending (REST API): account ID and an API token with Email Sending permission. */
-  MAIL_CLOUDFLARE_ACCOUNT_ID?: string;
-  MAIL_CLOUDFLARE_API_TOKEN?: string;
   /** Maileroo basic email API: a domain sending key. */
   MAIL_MAILEROO_API_KEY?: string;
   /** Standard AWS credential fallbacks for SES signing. */

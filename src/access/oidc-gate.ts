@@ -1,6 +1,7 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { reportRequestFailure } from "../audit/request-context";
+import { edgeClientIp } from "../security/cidr";
 import type { AuthInstance } from "../auth/config";
 import { evaluateAppAccess, hasEnabledOidcApplication, loadAppAccessPolicy, type AppAccessPolicy } from "./policies";
 import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
@@ -104,7 +105,7 @@ export async function enforceOidcPolicy(request: Request, env: Env, auth: AuthIn
         return Response.json({ error: "access_denied", reason: "location_denied" }, { status: 403 });
       }
     }
-    const refused = await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip"), request });
+    const refused = await checkOidcAccess(env, clientId, session, { clientIp: edgeClientIp(request.headers), request });
     if (refused?.status !== 403 || request.method !== "GET") return refused;
     const { reason } = await refused.clone().json<{ reason?: unknown }>();
     return (reason === "mfa_required" || reason === "step_up_required") && await askForOwedFactor(env, request, session) || refused;
@@ -202,7 +203,7 @@ export async function enforceAppAuthorization(
 ): Promise<Response | null> {
   try {
     return await enforceAuthenticatedSessionGeoBinding(env, request, session)
-      ?? await checkOidcAccess(env, clientId, session, { clientIp: request.headers.get("cf-connecting-ip"), request })
+      ?? await checkOidcAccess(env, clientId, session, { clientIp: edgeClientIp(request.headers), request })
       ?? await enforcePlaceAndDevice(request, env, auth);
   } catch (error) {
     reportRequestFailure(error, "oauth_policy_unavailable");

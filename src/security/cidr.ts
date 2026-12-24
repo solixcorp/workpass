@@ -93,6 +93,25 @@ export function parseIp(raw: string | null | undefined): ParsedIp | null {
   return null;
 }
 
+/** Trust only the address set at Cloudflare ingress. With Pseudo IPv4 in
+ * Overwrite Headers mode, the Class E address stands in for the actual IPv6. */
+export function edgeClientIp(headers: Pick<Headers, "get"> | undefined): string | null {
+  const raw = headers?.get("cf-connecting-ip")?.trim();
+  if (!raw || /[%\s]/.test(raw)) return null;
+  const ip = parseIp(raw);
+  if (!ip) return null;
+  if (ip.version === 4 && ip.value >= 0xf0000000n) {
+    const original = headers?.get("cf-connecting-ipv6")?.trim();
+    return original && !/[%\s]/.test(original) && parseIp(original)?.version === 6 ? original : null;
+  }
+  return raw;
+}
+
+export function isLoopbackIp(address: string | null): boolean {
+  const ip = parseIp(address);
+  return ip !== null && (ip.version === 4 ? ip.value >> 24n === 127n : ip.value === 1n);
+}
+
 function maskBits(bits: number, prefix: number): bigint {
   if (prefix <= 0) return 0n;
   if (prefix >= bits) return (1n << BigInt(bits)) - 1n;
@@ -242,7 +261,7 @@ export async function matchCorporateNetwork(
   env: Env,
   input: { ip?: string | null; asns?: ReadonlyArray<number | string | null | undefined>; request?: Request | null; /** Throw when the places cannot be read. */ strict?: boolean },
 ): Promise<CorporateNetworkMatch> {
-  const ip = input.ip ?? input.request?.headers.get("cf-connecting-ip")?.trim() ?? null;
+  const ip = input.ip ?? edgeClientIp(input.request?.headers);
   const cfAsn = (input.request as unknown as { cf?: { asn?: unknown } } | null | undefined)?.cf?.asn;
   const asns = [...(input.asns ?? []), ...(cfAsn !== undefined ? [cfAsn as number | string] : [])];
   if (!ip && asns.length === 0) {

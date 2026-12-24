@@ -7,9 +7,8 @@
  * dev/webhook override paths live in `send.ts` above this layer.
  *
  * Selection (fail-closed): `MAIL_PROVIDER` names the provider explicitly.
- * When it is unset, a deployment with a Resend key keeps working through the
- * legacy Resend path (the only provider before selection existed). An unknown
- * value throws instead of silently sending through nothing.
+ * With no explicit selection, prefer the EMAIL binding, then legacy Resend.
+ * Unknown values fail closed.
  */
 
 import type { Env } from "../env";
@@ -55,14 +54,16 @@ const PROVIDERS: Record<MailProviderId, MailProvider> = {
   ses: sesProvider,
 };
 
-/**
- * Which provider is this deployment targeting? Returns null when nothing is
- * selected (no MAIL_PROVIDER and no legacy Resend key). Throws on an unknown
- * MAIL_PROVIDER value — a misnamed selection must not fall back quietly.
- */
+/** A binding deployment must not be redirected by old console credentials. */
+export function usesCloudflareEmail(env: Env): boolean {
+  const selected = env.MAIL_PROVIDER?.trim();
+  return selected ? selected === "cloudflare" : Boolean(env.EMAIL);
+}
+
 export function selectedMailProviderId(env: Env): MailProviderId | null {
   const selected = env.MAIL_PROVIDER?.trim();
   if (selected === undefined || selected === "") {
+    if (env.EMAIL) return "cloudflare";
     // Legacy deployments configured only RESEND_API_KEY keep working.
     return PROVIDERS.resend.isEnabled(env) ? "resend" : null;
   }
@@ -109,7 +110,7 @@ export function isMailProviderConfigured(env: Env): boolean {
  */
 export function mailSender(env: Env, purposeFrom?: string): { address: string; name?: string } {
   return {
-    address: purposeFrom ?? env.MAIL_FROM ?? "",
+    address: purposeFrom || env.MAIL_FROM || "",
     name: env.MAIL_FROM_NAME || undefined,
   };
 }

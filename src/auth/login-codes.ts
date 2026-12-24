@@ -11,12 +11,15 @@
  */
 
 import type { Env } from "../env";
+import { mailSender } from "../mail/provider";
 import { deliverMessage } from "../mail/send";
 import { deliverable, type OtpChannel } from "../mfa/otp-destination";
 import { sendSmsCode } from "../mfa/otp-senders";
 import { consumeBudget, type BudgetResult } from "../security/rate-budget";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { organizationName } from "../settings/registry";
+import { checkKoreaAiTelVerification, createKoreaAiTelVerification } from "../sms/koreaaitel";
+import { usesKoreaAiTel } from "../sms/verification";
 
 export const LOGIN_CODE_TTL_MS = 3 * 60 * 1000;
 export const LOGIN_CODE_TRIES = 5;
@@ -25,6 +28,10 @@ export const LOGIN_CODES_PER_DAY = 20;
 /** Per address of the caller: an office behind one address must still get in, a script must not mail everybody. */
 const SENDS_PER_IP_HOUR = 100;
 const HOUR_MS = 60 * 60 * 1000;
+/** Marks a code the text-message service made and checks itself; its id and the number it went to follow. */
+const KAT_PREFIX = "kat:";
+/** A refusal of such a code takes at least this long, so that asking the service does not show in the time. */
+export const KAT_REFUSAL_MS = 1500;
 
 /** The channels a sign-in code may use here now. The same for every account. */
 export function loginCodeChannels(env: Env): OtpChannel[] {
@@ -76,7 +83,7 @@ async function sendMail(env: Env, account: Account, code: string): Promise<void>
       "로그인 화면에 3분 안에 입력하세요. 한 번만 쓸 수 있어요.", "",
       "요청하지 않으셨다면 이 메일을 무시하고, 코드를 누구에게도 알려 주지 마세요.",
     ].join("\n"),
-    from: env.MFA_OTP_EMAIL_FROM ?? env.MAIL_FROM ?? "",
+    from: mailSender(env, env.MFA_OTP_EMAIL_FROM).address,
   }, { purpose: "Sign-in code", webhookUrl: env.MFA_OTP_EMAIL_WEBHOOK_URL, webhookPayload: { to: account.email, userId: account.id, otp: code } });
 }
 
@@ -104,23 +111,58 @@ export async function deliverLoginCode(env: Env, input: { id: string; identifier
   if (input.channel === "sms" && !constantTimeTokenMatches(input.last4 ?? "", account.phone!.replace(/\D/g, "").slice(-4))) {
     return { userId: account.id, sent: false };
   }
+  const deadline = Date.now() + LOGIN_CODE_TTL_MS;
+  const keep = (hash: string, expiresAt: number) =>
+    env.DB.prepare("INSERT INTO login_codes (id, user_id, channel, code_hash, attempts, expires_at) VALUES (?, ?, ?, ?, 0, ?)")
+      .bind(input.id, account.id, input.channel, hash, new Date(expiresAt).toISOString()).run();
+  if (input.channel === "sms" && usesKoreaAiTel(env)) {
+    const sent = await createKoreaAiTelVerification(env, account.phone!, LOGIN_CODE_TTL_MS / 1000);
+    await keep(`${KAT_PREFIX}${sent.verificationId}:${await keyed(env, `login-code-phone:${input.id}:${account.phone}`)}`, Math.min(sent.expiresAt, deadline));
+    return { userId: account.id, sent: true };
+  }
   const code = sixDigits();
-  await env.DB.prepare("INSERT INTO login_codes (id, user_id, channel, code_hash, attempts, expires_at) VALUES (?, ?, ?, ?, 0, ?)")
-    .bind(input.id, account.id, input.channel, await keyed(env, `login-code:${input.id}:${code}`), new Date(Date.now() + LOGIN_CODE_TTL_MS).toISOString()).run();
+  await keep(await keyed(env, `login-code:${input.id}:${code}`), deadline);
   if (input.channel === "sms") await sendSmsCode(env, { to: account.phone!, code });
   else await sendMail(env, account, code);
   return { userId: account.id, sent: true };
 }
 
+type Redeemed = { ok: boolean; userId: string | null };
+
 /** Uses a code up. `userId` is the account it opened, or the one a wrong try was aimed at. */
-export async function redeemLoginCode(env: Env, input: { id: string; identifier: string; channel: OtpChannel; code: string }): Promise<{ ok: boolean; userId: string | null }> {
+export async function redeemLoginCode(env: Env, input: { id: string; identifier: string; channel: OtpChannel; code: string }): Promise<Redeemed> {
+  const started = Date.now();
+  const result = await redeem(env, input);
+  if (!result.ok && input.channel === "sms" && usesKoreaAiTel(env)) {
+    await new Promise((resolve) => setTimeout(resolve, KAT_REFUSAL_MS - (Date.now() - started)));
+  }
+  return result;
+}
+
+/** Whether the service accepts the code. Its number must still be the account's: `phone` is read now. */
+async function acceptedByService(env: Env, id: string, stored: string, phone: string | null | undefined, code: string): Promise<boolean> {
+  const [verificationId = "", number = ""] = stored.slice(KAT_PREFIX.length).split(":");
+  if (!phone || !usesKoreaAiTel(env) || !constantTimeTokenMatches(await keyed(env, `login-code-phone:${id}:${phone}`), number)) return false;
+  try {
+    return await checkKoreaAiTelVerification(env, verificationId, code) === "verified";
+  } catch (error) {
+    // Only the log may know: any difference in the answer would say the account exists.
+    console.error("Sign-in code was not checked", error instanceof Error ? error.message : "unknown error");
+    return false;
+  }
+}
+
+async function redeem(env: Env, input: { id: string; identifier: string; channel: OtpChannel; code: string }): Promise<Redeemed> {
   // Counted before comparing, so that tries sent at the same time all count.
   const row = await env.DB.prepare(
     "UPDATE login_codes SET attempts = attempts + 1 WHERE id = ? AND channel = ? AND attempts < ? AND expires_at > ? RETURNING user_id, code_hash",
   ).bind(input.id, input.channel, LOGIN_CODE_TRIES, new Date().toISOString()).first<{ user_id: string; code_hash: string }>();
   const expected = await keyed(env, `login-code:${input.id}:${input.code}`);
   if (!row) return { ok: false, userId: null };
-  if (!constantTimeTokenMatches(expected, row.code_hash)) return { ok: false, userId: row.user_id };
+  const right = row.code_hash.startsWith(KAT_PREFIX)
+    ? await acceptedByService(env, input.id, row.code_hash, (await eligible(env, input.identifier, input.channel))?.phone, input.code)
+    : constantTimeTokenMatches(expected, row.code_hash);
+  if (!right) return { ok: false, userId: row.user_id };
   const used = await env.DB.prepare("DELETE FROM login_codes WHERE id = ?").bind(input.id).run();
   // The account may have been locked, or its address changed, since the code went out.
   const account = await eligible(env, input.identifier, input.channel);

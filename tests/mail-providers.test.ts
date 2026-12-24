@@ -7,7 +7,7 @@ import {
   resolveMailProvider,
   selectedMailProviderId,
 } from "../src/mail/provider";
-import { deliverMessage, sendTransactionEmail, transactionEmailAvailable } from "../src/mail/send";
+import { deliverMessage, otpEmailAvailable, sendTransactionEmail, transactionEmailAvailable } from "../src/mail/send";
 import { cloudflareProvider } from "../src/mail/providers/cloudflare";
 import { mailerooProvider } from "../src/mail/providers/maileroo";
 import { resendProvider } from "../src/mail/providers/resend";
@@ -17,7 +17,7 @@ import { resolveSmtpTransport, smtpPort } from "../src/mail/providers/smtp";
 import { parseAuthMethods } from "../src/mail/providers/smtp/client";
 import { sendOtpEmail } from "../src/mfa/otp-senders";
 
-function env(overrides: Record<string, string>): Env {
+function env(overrides: Record<string, unknown>): Env {
   return { AUTH_BASE_URL: "https://auth.example.test", ...overrides } as unknown as Env;
 }
 
@@ -70,7 +70,7 @@ describe("mail provider selection", () => {
     const sample = env({ MAIL_PROVIDER: "cloudflare" });
     expect(resolveMailProvider(sample)?.id).toBe("cloudflare");
     expect(isMailProviderEnabled(sample)).toBe(false);
-    await expect(deliverMessage(sample, MESSAGE, { purpose: "Invitation" })).rejects.toThrow(/MAIL_CLOUDFLARE_ACCOUNT_ID/);
+    await expect(deliverMessage(sample, MESSAGE, { purpose: "Invitation" })).rejects.toThrow(/required: EMAIL/);
   });
 });
 
@@ -102,29 +102,56 @@ describe("resend provider", () => {
 });
 
 describe("cloudflare email sending provider", () => {
-  test("posts to the account REST endpoint with the named-address from object", async () => {
-    const sample = env({ MAIL_CLOUDFLARE_ACCOUNT_ID: "acct-1", MAIL_CLOUDFLARE_API_TOKEN: "tok" });
-    const { calls } = stubFetch(() => new Response(JSON.stringify({ success: true, result: { delivered: [MESSAGE.to] } }), { status: 200 }));
+  test("the binding receives OTP and transactional messages with no HTTP or token dependency", async () => {
+    const messages: unknown[] = [];
+    const sample = env({
+      EMAIL: { async send(message: unknown) { messages.push(message); return { messageId: "m1" }; } },
+      MAIL_FROM: MESSAGE.from, MAIL_FROM_NAME: "Auth", MAIL_REPLY_TO: "help@example.test",
+      RESEND_API_KEY: "legacy", INVITATION_EMAIL_WEBHOOK_URL: "https://legacy.test", MFA_OTP_EMAIL_WEBHOOK_URL: "https://legacy.test",
+    });
+    expect(selectedMailProviderId(sample)).toBe("cloudflare");
+    expect(transactionEmailAvailable(sample)).toBeTrue();
+    expect(transactionEmailAvailable({ ...sample, MAIL_FROM: "" })).toBeFalse();
+    expect(otpEmailAvailable(sample)).toBeTrue();
+    expect(otpEmailAvailable({ ...sample, MAIL_FROM: "", INVITATION_EMAIL_FROM: MESSAGE.from })).toBeFalse();
+    expect(otpEmailAvailable({ ...sample, MAIL_FROM: "", MFA_OTP_EMAIL_FROM: MESSAGE.from })).toBeTrue();
+    const { calls } = stubFetch(() => new Response("unexpected", { status: 500 }));
     try {
-      await cloudflareProvider.send(sample, { ...MESSAGE, fromName: "Auth" });
+      await sendOtpEmail(sample, { to: MESSAGE.to, userId: "u1", otp: "246810" });
+      await sendTransactionEmail(sample, { to: MESSAGE.to, subject: "Invitation", text: "Welcome" });
+      await cloudflareProvider.send(env({ EMAIL: sample.EMAIL }), { ...MESSAGE, html: "<p>Hello</p>" });
     } finally {
       restoreFetch();
     }
-    expect(calls[0]!.url).toBe("https://api.cloudflare.com/client/v4/accounts/acct-1/email/sending/send");
-    expect((calls[0]!.init!.headers as Record<string, string>).Authorization).toBe("Bearer tok");
-    const body = calls[0]!.body as Record<string, unknown>;
-    expect(body.from).toEqual({ address: "noreply@example.test", name: "Auth" });
-    expect(body.subject).toBe("Welcome");
+    expect(calls).toHaveLength(0);
+    const common = { to: MESSAGE.to, from: { email: MESSAGE.from, name: "Auth" }, replyTo: "help@example.test" };
+    expect(messages).toEqual([
+      { ...common, subject: "Your sign-in code", text: expect.stringContaining("246810") },
+      { ...common, subject: "Invitation", text: "Welcome" },
+      { ...MESSAGE, html: "<p>Hello</p>" },
+    ]);
   });
 
-  test("a delivered-but-not-success envelope is a failed delivery", async () => {
-    stubFetch(() => new Response(JSON.stringify({ success: false, errors: [{ code: 10203, message: "sending_disabled" }] }), { status: 200 }));
+  test("a binding failure or missing message ID fails closed and keeps private details out of errors", async () => {
+    const { calls } = stubFetch(() => new Response("unexpected", { status: 500 }));
     try {
-      await expect(cloudflareProvider.send(env({ MAIL_CLOUDFLARE_ACCOUNT_ID: "a", MAIL_CLOUDFLARE_API_TOKEN: "t" }), MESSAGE))
-        .rejects.toThrow(/10203/);
+      for (const send of [async () => ({}), async () => ({ messageId: " " }), async () => { throw new Error("private recipient"); }]) {
+        const sample = env({ MAIL_PROVIDER: "cloudflare", EMAIL: { send }, RESEND_API_KEY: "legacy" });
+        await expect(deliverMessage(sample, MESSAGE, { purpose: "Invitation" })).rejects.toThrow(/^Cloudflare email delivery failed$/);
+      }
+      expect(calls).toHaveLength(0);
     } finally {
       restoreFetch();
     }
+  });
+
+  test("explicit development mocks may still capture OTP mail", async () => {
+    const { calls } = stubFetch(() => new Response(null, { status: 204 }));
+    try {
+      const sample = env({ MAIL_PROVIDER: "cloudflare", ENABLE_DEV_MOCKS: "true", MFA_OTP_EMAIL_WEBHOOK_URL: "https://mail.test/mock" });
+      await sendOtpEmail(sample, { to: MESSAGE.to, userId: "u1", otp: "123456" });
+      expect(calls[0]?.body).toMatchObject({ otp: "123456" });
+    } finally { restoreFetch(); }
   });
 });
 

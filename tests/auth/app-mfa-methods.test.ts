@@ -11,7 +11,7 @@ import mod from "../../src/index";
 
 describe("application MFA methods", () => {
   const { db } = createTestD1();
-  const env = { DB: db, AUTH_SECRET: "test-secret-for-app-mfa-0123456789", MFA_SMS_WEBHOOK_URL: "https://sms.test", INVITATION_EMAIL_WEBHOOK_URL: "https://mail.test" } as Env;
+  const env = { DB: db, AUTH_SECRET: "test-secret-for-app-mfa-0123456789", MFA_SMS_WEBHOOK_URL: "https://sms.test", MFA_OTP_EMAIL_WEBHOOK_URL: "https://mail.test" } as Env;
   const base = { subject: "app:test", allowedMethods: "password,passkey", sessionTtlSeconds: null, bypassWindowSeconds: 0, enforcementMode: "enforce" as const, requireMfa: true, groups: [], requiredAccount: null };
   const session = { user: { id: "user1" }, session: { token: "token1" } };
   beforeAll(async () => {
@@ -53,11 +53,11 @@ describe("application MFA methods", () => {
     const original = globalThis.fetch;
     globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
     try {
-      const deliveryEnv = { ...env, MFA_OTP_EMAIL_WEBHOOK_URL: "https://mail.test", AUTH_BASE_URL: "http://localhost" };
-      await sendOtpWithFallback(deliveryEnv, { userId: "user1", email: "u@example.test", otp: "111111" });
+      const deliveryEnv = { ...env, AUTH_BASE_URL: "http://localhost" };
+      await sendOtpWithFallback(deliveryEnv, { userId: "user1", binding: "test", ttlSeconds: 180, otp: "111111" });
       expect(await otpChannel(env, "user1", "111111")).toBe("email");
       await db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 1 WHERE id = ?').bind("01012345678", "user1").run();
-      await sendOtpWithFallback(deliveryEnv, { userId: "user1", email: "u@example.test", otp: "222222" });
+      await sendOtpWithFallback(deliveryEnv, { userId: "user1", binding: "test", ttlSeconds: 180, otp: "222222" });
       expect(await otpChannel(env, "user1", "222222")).toBe("sms");
     } finally {
       globalThis.fetch = original;

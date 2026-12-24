@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "dev:local": "wrangler dev --local",
+    "dev:live": "node web/dev-live.mjs",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests/",
     "saml:keygen": "bun run scripts/generate-saml-key.ts",
@@ -27,6 +28,7 @@
     "deploy": "bun run web:build && wrangler deploy"
   },
   "dependencies": {
+    "@better-auth/core": "1.7.18",
     "@better-auth/oauth-provider": "1.7.18",
     "@better-auth/passkey": "1.7.18",
     "@cloudflare/opaque-ts": "0.7.5",

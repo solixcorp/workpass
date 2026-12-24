@@ -24,7 +24,7 @@ export type LocationView = {
   policy: Policy
   places: Place[]
   groups: Array<{ id: string; name: string }>
-  edge: { available: boolean; country: string | null; city: string | null; ip?: string | null; asn?: number | null }
+  edge: { available: boolean; country: string | null; city: string | null; ip?: string | null; loopback?: boolean; asn?: number | null }
   self: Verdict
   /** A group's own set of places; its members are checked against these instead of the organization's. */
   groupRules?: Array<{ groupId: string; groupName: string; placeIds: string[] }>

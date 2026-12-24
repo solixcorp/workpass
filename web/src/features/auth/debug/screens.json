@@ -641,6 +641,7 @@
       "hotpName": "토큰 이름",
       "hotpSecret": "토큰 키 (Base32)",
       "hotpVerify": "토큰을 눌러 나온 6자리 코드",
+      "otpDestination": "인증된 휴대전화",
       "otpEnabled": "일회용 코드를 켰습니다."
     }
   }

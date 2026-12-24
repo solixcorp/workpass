@@ -22,14 +22,13 @@
  * What remains: within that radius the coordinates are still self-asserted.
  * Someone whose network already places them in the right region can claim to
  * be inside a place without being there; the policy narrows the lie to the
- * region the edge sees, it does not remove it. Requests that never crossed
- * the Cloudflare edge (local runs, tests) carry no `cf` object and are not
- * held to the corroboration rule.
+ * region the edge sees, it does not remove it. Local Wrangler can simulate
+ * `cf` data. A missing `cf` object is tolerated on a loopback auth origin.
  */
 
 import type { Env } from "../env";
-import { haversineKm } from "./geo";
-import { isLoopbackAuthOrigin, matchCorporateNetwork, matchCorporatePlaces, parseAsnNumber, parseIp } from "./cidr";
+import { edgeCoordinate, haversineKm } from "./geo";
+import { edgeClientIp, isLoopbackAuthOrigin, matchCorporateNetwork, matchCorporatePlaces, parseAsnNumber } from "./cidr";
 import { digestVisitorId, fingerprintMode, verifyFingerprintEvent } from "./fingerprint";
 import { proofClientIp } from "./location-envelope";
 
@@ -159,9 +158,9 @@ function parseJsonArray(raw: unknown, kind: "string" | "number"): Array<string |
 /** The position the edge derived for this request, when it provides one. */
 export function networkPoint(request: Request): { latitude: number; longitude: number; country: string | null; city: string | null } | null {
   const cf = (request as unknown as { cf?: { latitude?: unknown; longitude?: unknown; country?: unknown; city?: unknown } }).cf;
-  const latitude = Number(cf?.latitude);
-  const longitude = Number(cf?.longitude);
-  if (!cf || cf.latitude === undefined || cf.longitude === undefined || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  const latitude = edgeCoordinate(cf?.latitude, 90);
+  const longitude = edgeCoordinate(cf?.longitude, 180);
+  if (!cf || latitude === null || longitude === null) return null;
   return { latitude, longitude, country: typeof cf.country === "string" ? cf.country : null, city: typeof cf.city === "string" ? cf.city : null };
 }
 
@@ -269,7 +268,7 @@ export async function hasDisqualifyingLocationSignals(
   }
 
   try {
-    const rawIp = request.headers.get("cf-connecting-ip")?.trim() ?? null;
+    const rawIp = edgeClientIp(request.headers);
     const networkDigest = rawIp ? await digestVisitorId(env, `network:${rawIp}`) : null;
     if (userId || networkDigest) {
       const conditions: string[] = [];
@@ -332,8 +331,7 @@ export async function evaluateLocation(
   if (places.length === 0) return result(scopedIds === null, { reason: "no_places" });
 
   const cfCountry = (input.request as unknown as { cf?: { country?: unknown } }).cf?.country;
-  const ipHeader = input.request.headers.get("cf-connecting-ip")?.trim() ?? null;
-  const ip = ipHeader !== null || parseIp(proofClientIp(input.request)) ? proofClientIp(input.request) : null;
+  const ip = edgeClientIp(input.request.headers);
   const cfAsn = parseAsnNumber((input.request as unknown as { cf?: { asn?: unknown } }).cf?.asn);
   if (cfCountry !== "T1") {
     const match = matchCorporatePlaces(places, { ip, asns: [cfAsn] });

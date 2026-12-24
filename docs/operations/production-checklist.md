@@ -346,11 +346,11 @@ design). No external-interop testing has been performed.
 - `ENABLE_DEV_MOCKS`: MUST be `false` in production. It exposes
   `/dev/mocks/invitation-email`, whose recorded bodies contain invitation
   tokens. It exists only for headless local testing.
-- Invitation email delivery: the selected mail provider (`MAIL_PROVIDER` —
-  smtp/resend/cloudflare/maileroo/ses per `docs/design/email-providers.md`)+
-  `INVITATION_EMAIL_FROM`/`MAIL_FROM` (or `INVITATION_EMAIL_WEBHOOK_URL` /
-  the mock mailbox locally);
-  `account.invitation.email` audit events record every delivery attempt.
+- Confirm [Cloudflare Email Sending](bootstrap.md#cloudflare-email-sending) is enabled for the sender domain,
+  `MAIL_PROVIDER=cloudflare` and the Worker has the `EMAIL` binding. Verify a test email, an invitation,
+  a sign-in code and a notification in an authorized inbox. Check `account.invitation.email` audit events.
+- Check **로그인 위치** through the deployed custom domain. Compare the reported IP with the expected
+  network exit address. Local Wrangler can supply a loopback IP even when it provides a city and ASN.
 
 ## Console-managed features: what to check at first deploy (2026-11)
 
@@ -365,7 +365,7 @@ These were added after the sections above; each has a design note under `docs/de
 **After the first deploy** (extends 2a)
 1. Audit log: create a group from the console, then open the audit log; the new event must show an IP and a place (city, country). Older events have none.
 2. Sign-in places: leave the policy in `observe` first and read `authentication.location.observe` events before enforcing. Put the administrators' group in the exempt groups before enforcing. Browser location needs HTTPS (a secure context), which production has and plain local HTTP may not, and `Permissions-Policy: geolocation=(self)` in `web/public/_headers`; with `geolocation=()` the browser refuses every request without asking.
-3. E-mail and SMS: in "메시지 발송", save a provider and use "테스트 보내기" for each. Phone number verification and second-factor codes by text work only once SMS is configured.
+3. In "메시지 발송", use "테스트 보내기" for email and general SMS. For phone verification and MFA, provision `KAT_API_KEY` before rollout and follow the separate [Verify v2 checks](bootstrap.md#sms-verification).
 4. Back-channel logout: an OIDC app's logout address must first be approved in "연동 → 로그아웃 주소 승인". Delivery is best effort. The hostname check does not stop DNS rebinding; keep outbound egress controls in place.
 5. SCIM: review [provisioning endpoint security](scim-provisioning-security.md) and establish operator-owned egress controls before sending authenticated traffic. After saving an app's target, use "연결 테스트" before "지금 동기화"; test success does not rule out DNS rebinding. An operation left unfinished for 10 minutes becomes "결과 불명" and stays blocking until an administrator checks the other system and presses "확인했음".
 6. Notifications: security notices cannot be switched off by the person; check one (for example change a password) reaches the notification page.

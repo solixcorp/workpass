@@ -175,7 +175,7 @@ export function EnrollmentDialogs({
   )
 }
 
-/** Adding a factor needs the password again and a second check: an existing method, or an emailed code when there is none. */
+/** Adding a factor needs the password again and an existing method or a code sent to the account. */
 export function VerificationDialog({ view, open, onClose }: { view: EnrollmentView; open: boolean; onClose: () => void }) {
   const refresh = useRefresh()
   const [password, setPassword] = useState('')
@@ -221,6 +221,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
     setPending(true)
     try {
       await apiFetch('/api/mfa/gate/code/start', { method: 'POST' })
+      setCode('')
       setSent(true)
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : '코드를 보내지 못했어요.')
@@ -254,7 +255,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
             {step === 'password'
               ? '1/2 계정 비밀번호를 다시 입력하세요.'
               : steps.secondMode === 'email'
-                ? '2/2 계정 이메일로 보낸 코드를 입력하세요.'
+                ? sent ? `2/2 ${view.labels.otpDestination}로 보낸 코드를 입력하세요.` : '2/2 확인 코드를 받아 본인임을 확인하세요.'
                 : '2/2 이미 등록한 인증 수단 중 하나로 확인하세요.'}
           </DialogDescription>
         </DialogHeader>
@@ -308,7 +309,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
             </form>
           ) : (
             <div className="flex flex-col gap-4">
-              <p className="text-sm text-ink-2">등록된 인증 수단이 아직 없어서, 계정 이메일로 확인 코드를 보내요.</p>
+              <p className="text-sm text-ink-2">등록된 인증 수단이 없어 {view.labels.otpDestination}로 확인 코드를 보내요.</p>
               {error ? <FieldError>{error}</FieldError> : null}
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={close}>취소</Button>
@@ -623,6 +624,7 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
     setPending(true)
     try {
       await apiFetch('/api/mfa/otp/start', { method: 'POST' })
+      setCode('')
       setStep(2)
     } catch (cause) {
       setError(message(cause instanceof ApiError ? cause : null, '인증 코드를 보내지 못했어요.'))
@@ -644,11 +646,12 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
       await refresh()
       onClose()
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 429) setError('시도 횟수를 넘었어요. 처음부터 다시 시작하세요.')
-      else if (cause instanceof ApiError && cause.status === 400) {
-        setError('코드가 올바르지 않아요. 최신 코드를 입력하세요.')
-        setCode('')
-      } else setError(message(cause instanceof ApiError ? cause : null, '일회용 코드를 켜지 못했어요.'))
+      const error = cause instanceof ApiError ? cause : null
+      const reason = (error?.body as { reason?: string } | null)?.reason
+      if (reason === 'restart') setStep(1)
+      if (reason === 'password') setPassword('')
+      else if (error?.status === 400 || reason === 'restart') setCode('')
+      setError(message(error, error?.status === 400 ? '최신 인증 코드를 확인하세요.' : '일회용 코드를 켜지 못했어요.'))
     } finally {
       setPending(false)
     }
@@ -678,18 +681,19 @@ function OtpDialog({ view, open, onClose }: { view: EnrollmentView; open: boolea
         </DialogHeader>
         <form id="mfa-otp" onSubmit={step === 1 ? start : confirm} noValidate>
           <FieldGroup>
-            {step === 1 ? <PasswordField view={view} value={password} onChange={setPassword} /> : <>
-              <p className="text-sm text-ink-2">등록된 휴대폰(또는 계정 이메일)으로 코드를 보냈어요. 10분 안에 입력하세요.</p>
+            <PasswordField view={view} value={password} onChange={setPassword} />
+            {step === 2 ? <>
+              <p className="text-sm text-ink-2">{view.labels.otpDestination}로 코드를 보냈어요. 10분 안에 입력하세요.</p>
               <Field data-invalid={error ? true : undefined}>
                 <FieldLabel htmlFor="mfa-otp-code">인증 코드</FieldLabel>
                 <CodeInput id="mfa-otp-code" value={code} onChange={setCode} />
               </Field>
-            </>}
+            </> : null}
             {error ? <FieldError>{error}</FieldError> : null}
           </FieldGroup>
         </form>
         <DialogFooter>
-          <Button type="submit" form="mfa-otp" disabled={pending || (step === 1 ? view.passwordRequired && !password : code.length !== 6)}>
+          <Button type="submit" form="mfa-otp" disabled={pending || (view.passwordRequired && !password) || (step === 2 && code.length !== 6)}>
             {pending ? <Spinner data-icon="inline-start" /> : null}
             {step === 1 ? '인증 코드 받기' : '확인'}
           </Button>

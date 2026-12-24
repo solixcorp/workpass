@@ -38,18 +38,19 @@ type KindView = {
 type DeliveryView = {
   email: KindView
   sms: KindView
+  smsOtp: { provider: 'koreaaitel' | 'delivery' | null; available: boolean }
   catalog: { email: ProviderSpec[]; sms: ProviderSpec[]; common: Record<Kind, FieldSpec[]> }
   canStoreSecrets: boolean
 }
 
 const COPY: Record<Kind, { title: string; description: string; testLabel: string; testPlaceholder: string }> = {
-  email: { title: '이메일', description: '비밀번호 설정 링크, 인증 코드 메일을 보내는 방법이에요.', testLabel: '받을 이메일', testPlaceholder: 'me@example.com' },
-  sms: { title: '문자(SMS)', description: '휴대전화로 보내는 인증 코드를 보내는 방법이에요.', testLabel: '받을 번호', testPlaceholder: '01012345678' },
+  email: { title: '이메일', description: '인증 코드, 계정 초대, 비밀번호 설정 링크와 보안 알림을 보내요.', testLabel: '받을 이메일', testPlaceholder: 'me@example.com' },
+  sms: { title: '문자(SMS)', description: '알림과 테스트 문자를 보낼 서비스를 선택하세요.', testLabel: '받을 번호', testPlaceholder: '01012345678' },
 }
 
 const SOURCES = {
   console: { label: '콘솔 설정', variant: 'secondary' },
-  deployment: { label: '서버 환경변수', variant: 'secondary' },
+  deployment: { label: '배포 설정', variant: 'secondary' },
   none: { label: '설정 안 됨', variant: 'outline' },
 } as const
 
@@ -77,7 +78,7 @@ export function DeliveryPage() {
   const view = query.data
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
-      <PageHeader title="메시지 발송" description="이메일과 문자를 어느 서비스로 보낼지 정해요. 여기서 저장하면 서버 환경변수보다 우선해요." />
+      <PageHeader title="메시지 발송" description="이메일과 문자 발송 설정을 확인하고 테스트 메시지를 보낼 수 있어요." />
       {!view.canStoreSecrets ? (
         <Alert variant="destructive">
           <AlertDescription>서버에 AEAD_SEALING_KEY가 설정되어 있지 않아 API 키 같은 비밀값은 저장할 수 없어요. 배포 설정에 키를 넣은 뒤 이용하세요.</AlertDescription>
@@ -94,6 +95,7 @@ function KindCard({ kind, view }: { kind: Kind; view: DeliveryView }) {
   const queryClient = useQueryClient()
   const current = view[kind]
   const providers = view.catalog[kind]
+  const bindingOnly = kind === 'email' && providers.length === 1 && providers[0]?.id === 'cloudflare'
   const [provider, setProvider] = useState(current.provider && providers.some((p) => p.id === current.provider) ? current.provider : providers[0]!.id)
   const [values, setValues] = useState<Record<string, string>>(current.provider === provider ? current.values : {})
   const [secrets, setSecrets] = useState<Record<string, string>>({})
@@ -131,7 +133,7 @@ function KindCard({ kind, view }: { kind: Kind; view: DeliveryView }) {
   })
   const test = useMutation({
     mutationFn: () => apiFetch<{ ok: boolean; error?: string }>(`/api/admin/delivery/${kind}/test`, { method: 'POST', body: JSON.stringify({ to: testTo.trim() }) }),
-    onSuccess: (result) => setTestResult(result.ok ? { ok: true, text: '보냈어요. 받은편지함이나 휴대전화를 확인하세요.' } : { ok: false, text: result.error ?? '보내지 못했어요.' }),
+    onSuccess: (result) => setTestResult(result.ok ? { ok: true, text: current.provider === 'cloudflare' ? 'Cloudflare가 발송 요청을 접수했어요. 로컬 개발 환경에서는 메일이 시뮬레이션될 수 있어요.' : '보냈어요. 받은편지함이나 휴대전화를 확인하세요.' } : { ok: false, text: result.error ?? '보내지 못했어요.' }),
     onError: (error) => setTestResult({ ok: false, text: error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '보내지 못했어요.' }),
   })
 
@@ -153,16 +155,36 @@ function KindCard({ kind, view }: { kind: Kind; view: DeliveryView }) {
         </div>
         <div className="flex items-center gap-2">
           <Badge variant={source.variant}>{source.label}</Badge>
-          {current.source !== 'none' ? <Badge variant={current.available ? 'success' : 'destructive'}>{current.available ? '보낼 수 있음' : '키가 부족함'}</Badge> : null}
+          {current.source !== 'none' ? <Badge variant={current.available ? 'success' : 'destructive'}>{current.available ? '설정됨' : '설정 확인 필요'}</Badge> : null}
         </div>
       </div>
-      {current.source === 'deployment' ? (
+      {kind === 'sms' ? (
+        <Alert variant={view.smsOtp.provider === 'delivery' || view.smsOtp.available ? 'default' : 'destructive'}>
+          <AlertDescription>
+            {view.smsOtp.provider === 'koreaaitel'
+              ? view.smsOtp.available
+                ? '인증 문자는 한국AI통신 Verify로 보내요. 아래 설정과 테스트 발송은 일반 문자에만 적용돼요.'
+                : '한국AI통신 Verify로 인증 문자를 보내려면 서버에 KAT_API_KEY를 설정하세요. 아래 설정은 일반 문자에만 적용돼요.'
+              : view.smsOtp.provider === 'delivery'
+                ? '인증 문자도 아래에서 선택한 서비스로 보내요.'
+                : '인증 문자 공급자를 확인할 수 없어요. 서버의 SMS_OTP_PROVIDER 설정을 확인하세요.'}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {bindingOnly ? (
+        <Alert variant={current.available ? 'default' : 'destructive'}>
+          <AlertDescription>
+            이 배포에서는 Cloudflare Email Sending을 사용해요. Worker의 EMAIL 바인딩으로 보내므로 API 토큰은 필요 없어요.
+            {current.available ? ' 아래 발신자 설정은 인증과 알림 메일에 모두 적용돼요.' : ' EMAIL 바인딩과 보내는 주소를 확인하세요.'}
+          </AlertDescription>
+        </Alert>
+      ) : current.source === 'deployment' ? (
         <Alert>
           <AlertDescription>지금은 서버 환경변수로 {current.provider} 공급자를 쓰고 있어요. 아래에서 저장하면 콘솔 설정이 우선해요.</AlertDescription>
         </Alert>
       ) : null}
 
-      <div className="flex flex-col gap-3">
+      {!bindingOnly && <div className="flex flex-col gap-3">
         <h3 className="text-[13px] font-medium text-ink-2">공급자</h3>
         <RadioGroup value={provider} onValueChange={change}>
           {providers.map((entry) => (
@@ -175,7 +197,7 @@ function KindCard({ kind, view }: { kind: Kind; view: DeliveryView }) {
             </Field>
           ))}
         </RadioGroup>
-      </div>
+      </div>}
 
       <div className="grid gap-4 md:grid-cols-2">
         {fields.map((field) => {
@@ -249,7 +271,7 @@ function KindCard({ kind, view }: { kind: Kind; view: DeliveryView }) {
       <div className="flex flex-col gap-3 border-t pt-5">
         <div className="flex flex-col gap-1">
           <h3 className="text-[13px] font-medium text-ink-2">테스트 발송</h3>
-          <p className="text-xs text-ink-3">지금 저장된 설정으로 실제 메시지를 한 통 보내요. 입력만 하고 저장하지 않은 값은 쓰이지 않아요.</p>
+          <p className="text-xs text-ink-3">지금 저장된 설정으로 메시지를 한 통 보내요. 입력만 하고 저장하지 않은 값은 쓰이지 않아요.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Input aria-label={copy.testLabel} className="w-64" placeholder={copy.testPlaceholder} value={testTo} onChange={(event) => setTestTo(event.target.value)} />

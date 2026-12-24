@@ -11,7 +11,7 @@ import {
 } from "./location-policy";
 import { consumeBudget } from "./rate-budget";
 import { createAuth } from "../auth/config";
-import { normalizeCidr, parseAsnNumber } from "./cidr";
+import { edgeClientIp, isLoopbackIp, normalizeCidr, parseAsnNumber } from "./cidr";
 import { issueLocationProofChallenge, openLocationProofEnvelope } from "./location-envelope";
 
 export const locationAdminRoutes = new Hono<{ Bindings: Env }>();
@@ -39,6 +39,8 @@ locationAdminRoutes.get("/location", async (context) => {
     evaluateLocation(context.env, { request: context.req.raw, userId: admin.userId }),
   ]);
   const edge = networkPoint(context.req.raw);
+  const ip = edgeClientIp(context.req.raw.headers);
+  const cf = context.req.raw.cf;
   const groups = await context.env.DB.prepare("SELECT id, name FROM directory_groups ORDER BY name ASC LIMIT 200")
     .all<{ id: string; name: string }>().then((r) => r.results).catch(() => []);
   const [applications, groupRows, appRows] = await Promise.all([
@@ -50,7 +52,10 @@ locationAdminRoutes.get("/location", async (context) => {
   const appRules = appRows.results.map((row) => { const app = applications.find((a) => a.subject === row.subject); return { subject: row.subject, applicationName: app?.name ?? null, applicationSlug: app?.slug ?? null, placeIds: parsePlaceIds(row.place_ids), mode: row.mode }; });
   return context.json({
     policy, places, groups, groupRules, appRules, applications,
-    edge: { available: edge !== null, country: edge?.country ?? null, city: edge?.city ?? null, ip: context.req.header("cf-connecting-ip")?.trim() ?? null, asn: parseAsnNumber((context.req.raw as unknown as { cf?: { asn?: unknown } }).cf?.asn) },
+    edge: {
+      available: edge !== null, country: edge?.country ?? null, city: edge?.city ?? null,
+      ip, loopback: isLoopbackIp(ip), asn: parseAsnNumber(cf?.asn),
+    },
     // How this administrator's own connection fares against the policy right now.
     self,
   });

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
+import { applySettings } from "../../src/settings/store";
+import { sendOtpEmail } from "../../src/mfa/otp-senders";
 import { createTestD1 } from "../test-d1";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
@@ -73,6 +75,7 @@ describe("e-mail and SMS providers", () => {
     const view = await json(await call("/api/admin/delivery"));
     expect(view.email.source).toBe("none");
     expect(view.sms.source).toBe("none");
+    expect(view.smsOtp).toEqual({ provider: "delivery", available: false });
     expect(view.catalog.email.map((p: any) => p.id)).toEqual(["resend", "smtp", "cloudflare", "maileroo", "ses"]);
     expect(view.catalog.sms.map((p: any) => p.id)).toEqual(["solapi", "twilio", "webhook"]);
     expect(view.canStoreSecrets).toBe(true);
@@ -142,6 +145,28 @@ describe("e-mail and SMS providers", () => {
     expect((await put("sms", { provider: "twilio", values: { accountSid: "AC123", from: "+12025550123" }, secrets: {} })).status).toBe(400);
   });
 
+  test("Verify configuration stays private and independent of console SMS tests", async () => {
+    expect((await put("sms", { provider: "solapi", values: { apiKey: "NCSKEY", from: "0212345678" }, secrets: { apiSecret: "solapi_secret" } })).status).toBe(200);
+    expect((await json(await call("/api/admin/delivery"))).smsOtp).toEqual({ provider: "delivery", available: true });
+    env.SMS_OTP_PROVIDER = "koreaaitel";
+    try {
+      expect((await json(await call("/api/admin/delivery"))).smsOtp).toEqual({ provider: "koreaaitel", available: false });
+      env.KAT_API_KEY = "verify-test-private-key";
+      env.KAT_VERIFY_FROM = "07011112222";
+      const text = await (await call("/api/admin/delivery")).text();
+      expect(text).not.toContain(env.KAT_API_KEY);
+      expect(text).not.toContain(env.KAT_VERIFY_FROM);
+      expect(JSON.parse(text)).toMatchObject({ smsOtp: { provider: "koreaaitel", available: true }, sms: { provider: "solapi" } });
+      sent = [];
+      expect(await json(await sendTest("sms", "01012345678"))).toEqual({ ok: true });
+      expect(sent.map(({ url }) => url)).toEqual(["https://api.solapi.com/messages/v4/send-many/detail"]);
+    } finally {
+      delete env.SMS_OTP_PROVIDER;
+      delete env.KAT_API_KEY;
+      delete env.KAT_VERIFY_FROM;
+    }
+  });
+
   test("secrets cannot be stored without a sealing key, and reset goes back to the deployment", async () => {
     const key = env.AEAD_SEALING_KEY;
     delete (env as any).AEAD_SEALING_KEY;
@@ -152,6 +177,40 @@ describe("e-mail and SMS providers", () => {
     expect((await call("/api/admin/delivery/email", { method: "DELETE" })).status).toBe(404);
     expect((await json(await call("/api/admin/delivery"))).email.source).toBe("none");
     expect((await json(await sendTest("email", "someone@example.com"))).ok).toBe(false);
+  });
+
+  test("a binding deployment ignores stale Resend settings and allows sender edits without secrets", async () => {
+    const resend = { provider: "resend", values: { from: "old@delivery.test" }, secrets: { apiKey: "re_old_key" } };
+    expect((await put("email", resend)).status).toBe(200);
+    const messages: unknown[] = [];
+    sent = [];
+    env.MAIL_PROVIDER = "cloudflare";
+    env.MAIL_FROM = "noreply@delivery.test";
+    try {
+      expect((await json(await call("/api/admin/delivery"))).email).toMatchObject({ provider: "cloudflare", available: false });
+      expect((await json(await sendTest("email", "user@delivery.test"))).ok).toBeFalse();
+      expect((await put("email", { provider: "cloudflare", values: { from: env.MAIL_FROM } })).status).toBe(409);
+      env.EMAIL = { async send(message) { messages.push(message); return { messageId: "mock-id" }; } };
+      const view = await json(await call("/api/admin/delivery"));
+      expect(view.catalog.email).toMatchObject([{ id: "cloudflare", fields: [] }]);
+      expect(view.email).toMatchObject({ provider: "cloudflare", source: "deployment", available: true, values: { from: env.MAIL_FROM }, secretsSet: {} });
+      expect((await put("email", resend)).status).toBe(409);
+      await sendOtpEmail(await applySettings(env), { to: "user@delivery.test", otp: "123456", userId: "u1" });
+      expect(messages[0]).toMatchObject({ from: env.MAIL_FROM, text: expect.stringContaining("123456") });
+      const values = { from: "auth@delivery.test", fromName: "Auth", replyTo: "support@delivery.test" };
+      expect((await put("email", { provider: "cloudflare", values })).status).toBe(200);
+      expect((await json(await call("/api/admin/delivery"))).email).toMatchObject({ source: "console", values, available: true });
+      expect(await json(await sendTest("email", "someone@example.com"))).toEqual({ ok: true });
+      expect(messages[1]).toMatchObject({ from: { email: values.from, name: values.fromName }, replyTo: values.replyTo });
+      expect(sent).toHaveLength(0);
+      expect(await db.prepare("SELECT secrets FROM delivery_settings WHERE kind = 'email'").first("secrets")).toBe("");
+      expect((await call("/api/admin/delivery/email", { method: "DELETE" })).status).toBe(200);
+      expect((await json(await call("/api/admin/delivery"))).email.values.from).toBe(env.MAIL_FROM);
+    } finally {
+      delete env.MAIL_PROVIDER;
+      delete env.MAIL_FROM;
+      delete env.EMAIL;
+    }
   });
 
   test("it is for administrators only", async () => {

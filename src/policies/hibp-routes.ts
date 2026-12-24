@@ -15,6 +15,7 @@
 
 import { Hono } from "hono";
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
 import { createAuth } from "../auth/config";
 import { findOpenActivation } from "../security/account-activation";
 import { digestVisitorId } from "../security/fingerprint";
@@ -26,7 +27,7 @@ const REQUESTS_PER_MINUTE = 20;
 export const HIBP_RANGE_URL = "https://api.pwnedpasswords.com/range/";
 
 async function withinBudget(env: Env, request: Request): Promise<boolean> {
-  const address = request.headers.get("cf-connecting-ip") ?? "local";
+  const address = edgeClientIp(request.headers) ?? "local";
   const budgetKey = await digestVisitorId(env, `hibp-range:${address}`);
   const result = await env.DB.prepare(
     `INSERT INTO fingerprint_lookup_limits (budget_key, window_start, request_count)

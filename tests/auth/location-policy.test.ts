@@ -1,11 +1,12 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
+import { auditContextForRequest } from "../../src/audit/request-context";
+import { loginRuntimeFromRequest } from "../../src/policies/password-entry";
 import { sealLocationProofEnvelope } from "../../src/security/location-envelope";
-import { PROOF_ATTEMPT_LIMIT } from "../../src/security/location-policy";
+import { networkPoint, proofClientIp, PROOF_ATTEMPT_LIMIT } from "../../src/security/location-policy";
+import { requestClientIp } from "../../src/security/rate-budget";
 import { createTestD1 } from "../test-d1";
-
-/** An administrator reads what a user allowed, when, and the device verdict at that moment. */
 
 const ORIGIN = "http://127.0.0.1:8787";
 const PASSWORD = "Activity-7d9Kpw9zL2";
@@ -64,10 +65,53 @@ describe("sign-in places", () => {
       method: "POST", headers: { Authorization: `Bearer ${env.ADMIN_BOOTSTRAP_TOKEN}` },
       body: { email: "admin@location.test", name: "Admin", username: "locadmin", password: PASSWORD },
     }))).user.id;
-    expect((await call("/api/auth/sign-in/username", { method: "POST", body: { username: "locadmin", password: PASSWORD } })).status).toBe(200);
+    expect((await call("/api/auth/sign-in/username", {
+      method: "POST", body: { username: "locadmin", password: PASSWORD },
+      headers: { "CF-Connecting-IP": "203.0.113.17", "X-Forwarded-For": "10.20.3.8" },
+    })).status).toBe(200);
     clientId = (await json(await call("/api/admin/oidc-clients", { method: "POST", body: { name: "Wiki", applicationType: "web", redirectUris: [CALLBACK] } }))).client.clientId;
     await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, 'oidc', ?, 1, 'test', '2026-01-01', '2026-01-01')").bind(`app-${clientId}`, `app-${clientId}`, "Wiki", clientId).run();
     await db.prepare('UPDATE "oauthClient" SET disabled = 0 WHERE clientId = ?').bind(clientId).run();
+  });
+
+  test("location proofs, login policies, budget keys and audits share the original IPv6 address", () => {
+    const ip = "2001:db8:5::77";
+    const request = new Request(ORIGIN, { headers: {
+      "CF-Connecting-IP": "240.1.1.7", "CF-Connecting-IPv6": ip,
+      "X-Forwarded-For": "10.20.3.8", "X-Real-IP": "10.20.3.8",
+    } });
+    const cf = { ...SEOUL, asn: 4766 };
+    Object.defineProperty(request, "cf", { value: cf });
+    const runtime = () => loginRuntimeFromRequest(request, "/sign-in", "password");
+    expect(runtime()).toMatchObject({ clientIp: ip, geo: { lat: 37.57, long: 126.98, asn: 4766 } });
+    expect(proofClientIp(request)).toBe(ip);
+    expect(auditContextForRequest(request).ip).toBe(ip);
+    expect(requestClientIp(request)).toBe(ip);
+    request.headers.delete("cf-connecting-ip");
+    expect(runtime().clientIp).toBeNull();
+    expect(auditContextForRequest(request).ip).toBeNull();
+    expect(requestClientIp(request)).toBe("unknown");
+    for (const latitude of ["", "91", "invalid"]) {
+      cf.latitude = latitude;
+      expect(networkPoint(request)).toBeNull();
+      expect(runtime().geo).not.toHaveProperty("lat");
+    }
+  });
+
+  test("the session and location view use the Cloudflare address independently of request.cf", async () => {
+    const session = await db.prepare('SELECT ipAddress FROM session WHERE userId = ?').bind(adminId).first();
+    expect(session).toMatchObject({ ipAddress: "203.0.113.17" });
+    const cf = { ...SEOUL, city: "Goyang-si", asn: 4766 };
+    const read = async (headers: Record<string, string>) => (await json(await call("/api/admin/location", { cf, headers }))).edge;
+    for (const ip of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+      expect(await read({ "CF-Connecting-IP": ip })).toMatchObject({ ip, loopback: true, city: "Goyang-si", country: "KR", asn: 4766 });
+    }
+    for (const ip of ["203.0.113.17", "2001:db8::111"]) {
+      expect(await read({ "CF-Connecting-IP": ip, "CF-Connecting-IPv6": "2001:db8:1::2", "X-Forwarded-For": "10.20.3.8" }))
+        .toMatchObject({ ip, loopback: false, asn: 4766 });
+    }
+    const noGeo = await json(await call("/api/admin/location", { headers: { "cf-connecting-ip": "203.0.113.17" } }));
+    expect(noGeo.edge).toMatchObject({ available: false, ip: "203.0.113.17", asn: null });
   });
 
   test("places are checked and kept", async () => {
@@ -79,10 +123,10 @@ describe("sign-in places", () => {
     expect(hq.allowedCidrs).toEqual(["10.20.3.0/24"]);
     expect(hq.allowedAsns).toEqual([64512]);
     expect(hq.id).toBeTruthy();
-    const edited = await call(`/api/admin/location/places/${hq.id}`, { method: "PUT", body: { name: "서울 본사", latitude: 37.5665, longitude: 126.978, radiusM: 800, allowedCidrs: ["10.20.3.0/24"], allowedAsns: [64512] } });
+    const edited = await call(`/api/admin/location/places/${hq.id}`, { method: "PUT", body: { name: "서울 본사", latitude: 37.5665, longitude: 126.978, radiusM: 800, allowedCidrs: ["10.20.3.0/24", "2001:db8:5::/48"], allowedAsns: [64512] } });
     expect(edited.status).toBe(200);
     const view = await json(await call("/api/admin/location"));
-    expect(view.places).toMatchObject([{ name: "서울 본사", radiusM: 800, enabled: true, allowedCidrs: ["10.20.3.0/24"], allowedAsns: [64512] }]);
+    expect(view.places).toMatchObject([{ name: "서울 본사", radiusM: 800, enabled: true, allowedCidrs: ["10.20.3.0/24", "2001:db8:5:0:0:0:0:0/48"], allowedAsns: [64512] }]);
     expect(view.policy.mode).toBe("off");
     expect((await call("/api/admin/location/places/missing", { method: "DELETE" })).status).toBe(404);
   });
@@ -104,6 +148,18 @@ describe("sign-in places", () => {
     expect((await put(policy({ corroborationKm: 41 }), SEOUL)).status).toBe(200);
     const corporateByCidr = await json(await call("/api/admin/location", { cf: { country: "US" }, headers: { "cf-connecting-ip": "10.20.3.10" } }));
     expect(corporateByCidr.self).toMatchObject({ pass: true, method: "corporate", placeName: "서울 본사" });
+    const pseudo = await json(await call("/api/admin/location", {
+      cf: { ...BUSAN, asn: 4766 }, headers: { "CF-Connecting-IP": "241.2.3.4", "CF-Connecting-IPv6": "2001:db8:5::7" },
+    }));
+    expect(pseudo.edge).toMatchObject({ ip: "2001:db8:5::7", loopback: false, city: "Busan", asn: 4766 });
+    expect(pseudo.self).toMatchObject({ pass: true, method: "corporate" });
+    for (const ip of [undefined, "10.20.3.8, 192.0.2.5", "241.2.3.4", "2001:db8:5::7%eth0"]) {
+      const untrusted = await json(await call("/api/admin/location", {
+        cf: BUSAN, headers: { ...(ip ? { "CF-Connecting-IP": ip } : {}), "X-Forwarded-For": "10.20.3.8", "X-Real-IP": "10.20.3.8", "CF-Connecting-IPv6": ip ? "invalid" : "2001:db8:5::7" },
+      }));
+      expect(untrusted.edge).toMatchObject({ ip: null, loopback: false, city: "Busan" });
+      expect(untrusted.self.pass).toBe(false);
+    }
     const corporateByAsn = await json(await call("/api/admin/location", { cf: { country: "US", asn: "AS64512" } }));
     expect(corporateByAsn.self).toMatchObject({ pass: true, method: "corporate" });
     await put(policy({ signal: "network" }), SEOUL);

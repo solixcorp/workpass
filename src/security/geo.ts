@@ -27,6 +27,12 @@ export interface TravelObservation {
   occurredAt: number;
 }
 
+/** Workers sends decimal strings in request.cf. Empty values are not zero. */
+export function edgeCoordinate(raw: unknown, limit: 90 | 180): number | null {
+  const value = typeof raw === "string" && /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : raw;
+  return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+}
+
 /** Haversine distance in kilometers between two lat/lon points. */
 export function haversineKm(a: GeoPoint, b: GeoPoint): number {
   const toRad = Math.PI / 180;

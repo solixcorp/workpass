@@ -140,9 +140,13 @@ export function LocationsPage() {
             ? `서버가 파악한 이 접속의 위치: ${[view.edge.city, view.edge.country].filter(Boolean).join(', ') || '알 수 없음'}`
             : '서버가 이 접속의 위치를 알려 주지 않아요. 개발 환경이거나 위치 정보가 꺼진 경우이며, 이때 네트워크 위치만으로는 확인할 수 없어요.'}
         </p>
-        {view.edge.ip || view.edge.asn != null ? (
-          <p className="text-[13px] text-ink-2">{[view.edge.ip ? `IP ${view.edge.ip}` : null, view.edge.asn != null ? `AS${view.edge.asn}` : null].filter(Boolean).join(' · ')}</p>
-        ) : null}
+        <p className="break-words text-[13px] text-ink-2">
+          {view.edge.ip ? `${view.edge.loopback ? '로컬 IP' : 'IP'} ${view.edge.ip}` : '접속 IP를 확인할 수 없어요.'}
+          {view.edge.asn != null && ` · AS${view.edge.asn}`}
+        </p>
+        {view.edge.loopback && (
+          <p className="text-[13px] text-ink-2">서버에 로컬 주소가 전달돼 공인 IP를 확인할 수 없어요. 개발 환경에서는 위치와 통신사 정보가 실제 접속과 다를 수 있어요.</p>
+        )}
         <div>
           <Button variant="outline" size="sm" disabled={check.isPending || view.policy.mode === 'off'} onClick={() => check.mutate()}>
             {check.isPending ? <Spinner data-icon="inline-start" /> : null}

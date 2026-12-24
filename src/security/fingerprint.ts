@@ -8,7 +8,7 @@
  */
 import { insertAuditEvent } from "../audit/store";
 import type { Env } from "../env";
-import { matchCorporateNetwork, type NetworkTier } from "./cidr";
+import { edgeClientIp, matchCorporateNetwork, type NetworkTier } from "./cidr";
 import { haversineKm, resolveGeoPoint, type GeoPoint } from "./geo";
 import { revokeTrustedDevice } from "./trusted-device-store";
 
@@ -356,7 +356,7 @@ export async function consumeFingerprintLookupBudget(input: {
   request: Request;
   limit?: number;
 }): Promise<boolean> {
-  const clientAddress = input.request.headers.get("cf-connecting-ip") ?? "local";
+  const clientAddress = edgeClientIp(input.request.headers) ?? "local";
   const budgetKey = await digestVisitorId(input.env, `fingerprint-lookup:${clientAddress}`);
   const window = Math.floor(Date.now() / 60_000);
   const result = await input.env.DB.prepare(
@@ -434,7 +434,7 @@ export const INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(["incognito_de
  * names no other address.
  */
 async function cameFromCompanyNetwork({ env, event, request }: { env: Env; event: FingerprintEvent; request?: Request | null }): Promise<boolean> {
-  const own = request?.headers.get("cf-connecting-ip")?.trim() ?? null;
+  const own = edgeClientIp(request?.headers);
   const elsewhere = event.networkAddress != null && event.networkAddress !== own;
   const seen = await matchCorporateNetwork(env, {
     ip: event.networkAddress ?? own, asns: [event.asnV4, event.asnV6], request: elsewhere ? null : request,

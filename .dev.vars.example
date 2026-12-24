@@ -35,18 +35,17 @@ ENABLE_SCIM_PROVISIONING=false
 # as the urn:solixcorp:scim:1.0:CustomAttributes extension. Deliberate
 # operator decision per target (privacy review); fail-closed when unset.
 ENABLE_SCIM_ATTRIBUTE_RELEASE=false
-# Invitation emails: production delivery through the selected mail provider
+# Transactional email: production delivery through the selected mail provider
 # (MAIL_PROVIDER: smtp | resend | cloudflare | maileroo | ses — see
 # docs/design/email-providers.md) or a dev/mock webhook that records the
 # message locally at any receiver URL you run (headless testing).
 # Legacy deployments that only set RESEND_API_KEY keep using Resend.
-MAIL_PROVIDER=
-MAIL_FROM=
+# Wrangler provides the EMAIL binding. Local sends are simulated by default.
+MAIL_PROVIDER=cloudflare
+MAIL_FROM=noreply@auth.solixllc.com
 MAIL_FROM_NAME=
 MAIL_REPLY_TO=
 MAIL_RESEND_API_KEY=
-MAIL_CLOUDFLARE_ACCOUNT_ID=
-MAIL_CLOUDFLARE_API_TOKEN=
 MAIL_MAILEROO_API_KEY=
 MAIL_SES_REGION=
 MAIL_SES_ACCESS_KEY_ID=
@@ -57,8 +56,13 @@ MAIL_SMTP_SECURE=
 MAIL_SMTP_STARTTLS=
 MAIL_SMTP_USERNAME=
 MAIL_SMTP_PASSWORD=
-INVITATION_EMAIL_FROM=
+# INVITATION_EMAIL_FROM=invites@example.com
+# MFA_OTP_EMAIL_FROM=noreply@example.com
 # INVITATION_EMAIL_WEBHOOK_URL=http://127.0.0.1:9999/invitations
+# SMS verification uses a separate provider from SMS alerts. A real key sends real texts.
+SMS_OTP_PROVIDER=koreaaitel
+KAT_API_KEY=
+# KAT_VERIFY_FROM=07012345678
 # Dev-only: permits an http://127.0.0.1|localhost SCIM target for local transport
 # verification. Never enable in production; production targets stay https-only.
 # Sealed storage: sensitive material at rest (e.g. hardware OTP token

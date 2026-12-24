@@ -33,6 +33,8 @@ import { evaluatePreAuthNetworkGate } from "../security/pre-auth-network-gate";
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Env } from "../env";
+import { edgeClientIp } from "../security/cidr";
+import { requestClientIp } from "../security/rate-budget";
 import { sealString, unsealString } from "../crypto/sealed";
 import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
@@ -142,12 +144,6 @@ async function hmac(env: Env, label: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(label)));
 }
 
-function clientIp(context: Context<{ Bindings: Env }>): string {
-  return context.req.header("cf-connecting-ip")
-    ?? context.req.header("x-forwarded-for")?.split(",")[0]?.trim()
-    ?? "127.0.0.1";
-}
-
 async function withinRateLimit(context: Context<{ Bindings: Env }>): Promise<boolean> {
   const nowMinute = Math.floor(Date.now() / 60_000);
   const row = await context.env.DB.prepare(
@@ -158,7 +154,7 @@ async function withinRateLimit(context: Context<{ Bindings: Env }>): Promise<boo
                             THEN fingerprint_lookup_limits.request_count + 1 ELSE 1 END,
        window_start = excluded.window_start
      RETURNING request_count`,
-  ).bind(`idx:${clientIp(context)}`, nowMinute).first<{ request_count: number }>().catch(() => null);
+  ).bind(`idx:${requestClientIp(context.req.raw)}`, nowMinute).first<{ request_count: number }>().catch(() => null);
   const allowed = (row?.request_count ?? Number.POSITIVE_INFINITY) <= 60;
   if (!allowed) context.header("Retry-After", secondsToNextMinute());
   return allowed;
@@ -781,7 +777,7 @@ idxRoutes.post("/idp/idx/code/send", enforceProofNetwork, async (context) => {
     return refuse("사용할 수 없는 로그인 방법입니다.", 400);
   }
   if (channel === "sms" && (typeof last4 !== "string" || !/^\d{4}$/.test(last4))) return refuse("휴대폰 번호 뒷자리 4자리를 입력하세요.", 400);
-  const budget = await loginCodeBudget(env, identifier, clientIp(context));
+  const budget = await loginCodeBudget(env, identifier, requestClientIp(context.req.raw));
   if (!budget) return context.json({ error: OUTCOME_MESSAGES.unavailable }, 503);
   if (!budget.allowed) {
     context.header("Retry-After", String(budget.retryAfter));
@@ -797,7 +793,7 @@ idxRoutes.post("/idp/idx/code/send", enforceProofNetwork, async (context) => {
     })
     .then(({ userId, sent }) => insertAuditEvent(env, {
       id: crypto.randomUUID(), actor_user_id: null, target_user_id: userId, event_type: "authentication.code.requested",
-      outcome: sent ? "success" : "failure", request_path: "/idp/idx/code/send", client_ip: clientIp(context), event_context: { method: channel },
+      outcome: sent ? "success" : "failure", request_path: "/idp/idx/code/send", client_ip: edgeClientIp(context.req.raw.headers), event_context: { method: channel },
     })).catch(() => undefined));
   return context.json(await codeResponse(env, identifier, code));
 });
@@ -838,7 +834,7 @@ idxRoutes.post("/idp/idx/code/verify", enforceProofNetwork, async (context) => {
   if (!gate.allowed) {
     await insertAuditEvent(env, {
       id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId, event_type: eventType,
-      outcome: "failure", request_path: requestPath, client_ip: clientIp(context), event_context: { method: channel },
+      outcome: "failure", request_path: requestPath, client_ip: edgeClientIp(context.req.raw.headers), event_context: { method: channel },
     }).catch(() => undefined);
     return context.json({ error: OUTCOME_MESSAGES.denied, code: "denied" }, 403);
   }
@@ -900,7 +896,7 @@ idxRoutes.post("/idp/idx/request-link", enforceProofNetwork, async (context) => 
     await insertAuditEvent(context.env, {
       id: crypto.randomUUID(), actor_user_id: null, target_user_id: account?.id ?? null,
       event_type: "identity.user.link_requested", outcome: "success",
-      request_path: "/idp/idx/request-link", client_ip: clientIp(context),
+      request_path: "/idp/idx/request-link", client_ip: edgeClientIp(context.req.raw.headers),
     }).catch(() => undefined);
   };
   const execution = (context as unknown as { executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } }).executionCtx;

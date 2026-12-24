@@ -8,6 +8,7 @@
 
 import { Hono } from "hono";
 import type { Env } from "../env";
+import { edgeClientIp } from "./cidr";
 import { requireAdministrator } from "./authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import {
@@ -123,7 +124,7 @@ recoveryRoutes.post("/account-recovery/redeem", async (context) => {
 
 /** Per-IP redemption budget; brute force is infeasible, this only caps noise. */
 async function recoveryRedemptionBudget(env: Env, context: { req: { raw: Request } }): Promise<boolean> {
-  const ip = context.req.raw.headers.get("cf-connecting-ip") ?? "local";
+  const ip = edgeClientIp(context.req.raw.headers) ?? "local";
   const nowMinute = Math.floor(Date.now() / 60_000);
   const result = await env.DB.prepare(
     `INSERT INTO fingerprint_lookup_limits (budget_key, window_start, request_count)
