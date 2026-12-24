@@ -270,11 +270,11 @@ describe("self-service profile lock", () => {
 
   test("17. the settings page lists the three keys in a profile group, with on as the default", async () => {
     const page = await json(await h.admin("/api/admin/settings"));
-    expect(page.groups.find((group: { id: string }) => group.id === "profile")).toMatchObject({ label: "프로필 직접 수정" });
+    expect(page.groups.find((group: { id: string }) => group.id === "profile")).toMatchObject({ label: "사용자가 직접 바꿀 수 있는 정보" });
     for (const field of FIELDS) {
       const entry = page.settings.find((item: { key: string }) => item.key === KEYS[field]);
       expect(entry).toMatchObject({ group: "profile", type: "enum", default: "on", value: "on", source: "default" });
-      expect(entry.options).toEqual([{ value: "on", label: "사용자가 수정" }, { value: "off", label: "관리자만" }]);
+      expect(entry.options).toEqual([{ value: "on", label: "사용자가 바꿈" }, { value: "off", label: "관리자만" }]);
     }
     expect((await setting(KEYS.name, "maybe")).status).toBe(400);
     expect(await json(await setting(KEYS.name, "off"))).toEqual({ key: KEYS.name, value: "off" });

@@ -22,7 +22,7 @@ test("the server ending a session over a new network or place is noticed on any 
 });
 
 test("requests that do not use apiFetch notice it too", async () => {
-  for (const file of ["lib/auth-client.ts", "features/admin/settings-page.tsx", "components/profile-picture-editor.tsx"]) {
+  for (const file of ["lib/auth-client.ts", "features/admin/settings/general-section.tsx", "components/profile-picture-editor.tsx"]) {
     expect(await Bun.file(new URL(`../../web/src/${file}`, import.meta.url)).text()).toMatch(/noticeRefusal\((error\.|response\.)?status, /);
   }
 });
