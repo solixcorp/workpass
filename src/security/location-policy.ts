@@ -268,7 +268,7 @@ export async function hasDisqualifyingLocationSignals(
 ): Promise<boolean> {
   if ((request as unknown as { cf?: { country?: unknown } }).cf?.country === "T1") return true;
   const corporate = candidates
-    ? matchCorporatePlaces(candidates, { ip: request.headers.get("cf-connecting-ip")?.trim(), asns: [parseAsnNumber((request as unknown as { cf?: { asn?: unknown } }).cf?.asn)] })
+    ? matchCorporatePlaces(candidates, { ip: edgeClientIp(request.headers), asns: [parseAsnNumber((request as unknown as { cf?: { asn?: unknown } }).cf?.asn)] })
     : await matchCorporateNetwork(env, { request });
   const isDisqualifyingReason = (reason: string) => DISQUALIFYING_LOCATION_REASONS.has(reason) &&
     (reason !== "datacenter_ip_detected" || !corporate.matched);

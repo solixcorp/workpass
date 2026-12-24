@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { OTP_CHANNEL_HEADER } from "../../src/mfa/otp-destination";
 import type { Env } from "../../src/env";
-import { deliverable } from "../../src/mfa/otp-destination";
+import { deliverable, OTP_CHANNEL_HEADER } from "../../src/mfa/otp-destination";
 import { harness } from "./hardening-harness";
 
 /** A code goes out only after the person has named where: the last four digits of the phone, or the account's email. */
