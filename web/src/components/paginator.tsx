@@ -38,7 +38,8 @@ export function Paginator({
       <span className="text-[13px] text-ink-2 tabular-nums">
         총 {total.toLocaleString('ko-KR')}건{total > 0 ? ` 중 ${first.toLocaleString('ko-KR')}–${last.toLocaleString('ko-KR')}` : ''}
       </span>
-      <div className="flex items-center gap-1">
+      {/* One page needs no way between pages. */}
+      <div className={pages > 1 ? 'flex items-center gap-1' : 'hidden'}>
         <Button variant="ghost" size="icon-sm" aria-label="첫 페이지" disabled={page <= 1} onClick={() => onPage(1)}>
           <ChevronsLeftIcon />
         </Button>
@@ -63,7 +64,7 @@ export function Paginator({
           <ChevronsRightIcon />
         </Button>
       </div>
-      {onPageSize ? (
+      {onPageSize && total > sizes[0]! ? (
         <Select value={String(pageSize)} onValueChange={(value) => onPageSize(Number(value))}>
           <SelectTrigger size="sm" aria-label="페이지당 개수" className="w-32">
             <SelectValue />

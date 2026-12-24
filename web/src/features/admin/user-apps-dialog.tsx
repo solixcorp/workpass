@@ -28,7 +28,7 @@ import {
   SCOPE_LABELS,
   type Risk,
 } from '@/lib/app-activity'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatDay, formatWhen } from '@/lib/format'
 import { PROTOCOL_LABELS } from '@/lib/integrations'
 
 export type ActivityUser = { id: string; name: string; email: string }
@@ -141,13 +141,13 @@ function Body({ userId }: { userId: string }) {
                   {app.consent ? (
                     <div className="flex flex-col gap-1">
                       <Scopes scopes={app.consent.scopes} />
-                      <span className="text-xs text-ink-3 tabular-nums">{formatDateTime(app.consent.grantedAt)} 허용</span>
+                      <span className="text-xs text-ink-3 tabular-nums" title={formatDateTime(app.consent.grantedAt)}>{formatDay(app.consent.grantedAt)} 허용</span>
                     </div>
                   ) : (
                     <span className="text-xs text-ink-3">따로 허용하는 단계가 없는 앱</span>
                   )}
                 </TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(app.lastAt)}</TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(app.lastAt)}>{formatWhen(app.lastAt)}</TableCell>
                 <TableCell>
                   <RiskCell risk={app.lastRisk} />
                 </TableCell>
@@ -171,7 +171,7 @@ function Body({ userId }: { userId: string }) {
           <TableBody>
             {data.events.map((event) => (
               <TableRow key={event.id}>
-                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(event.at)}</TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(event.at)}>{formatWhen(event.at)}</TableCell>
                 <TableCell className="font-medium">{event.app.name}</TableCell>
                 <TableCell className="whitespace-nowrap">
                   {KIND_LABELS[event.kind]}

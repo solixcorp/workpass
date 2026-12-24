@@ -47,7 +47,7 @@ export function RolesTab({ user, canEdit }: { user: RoleUser; canEdit: boolean }
 
 export function LogsTab({ id }: { id: string }) {
   return (
-    <Panel title="시스템 로그" description="이 사용자가 한 일과 이 사용자에게 일어난 일이에요. 줄을 누르면 자세한 내용이 열려요.">
+    <Panel title="로그" description="이 사용자가 한 일과 이 사용자에게 일어난 일이에요.">
       <AuditView userId={id} keyPrefix="admin-user-logs" />
     </Panel>
   )

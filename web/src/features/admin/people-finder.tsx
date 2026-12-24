@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { InfoIcon, SearchIcon } from 'lucide-react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { SearchIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Paginator } from '@/components/paginator'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -10,8 +10,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { formatDateTime } from '@/lib/format'
 import { picturePath } from '@/lib/picture'
+import { Day, OpenRow } from './list-parts'
 import { directoryGroupsQuery, groupDetailQuery, MEMBER_LIMIT, usePeople, useUrlValue } from './people-data'
 import { RoleBadges, StateBadge } from './user-badges'
 
@@ -23,6 +23,7 @@ const PAGE_SIZE = 25
  */
 export function PeopleFinder() {
   const [groupId, setGroupId] = useUrlValue('group')
+  const navigate = useNavigate()
   const [term, setTerm] = useState('')
   const [page, setPage] = useState(1)
   const groups = useQuery(directoryGroupsQuery)
@@ -44,12 +45,7 @@ export function PeopleFinder() {
 
   return (
     <div className="flex flex-col gap-4">
-      <Alert role="note">
-        <InfoIcon />
-        <AlertDescription>
-          이 역할로는 전체 사용자 목록을 볼 수 없어요. 그룹을 고른 다음 그 안에서 사용자를 찾으세요. 어느 그룹에도 없는 사용자는 여기에 나오지 않으니 최고 관리자에게 요청하세요.
-        </AlertDescription>
-      </Alert>
+      <p className="text-[13px] text-ink-2">그룹을 고르고 그 안에서 찾아요. 어느 그룹에도 없는 사용자는 최고 관리자에게 요청하세요.</p>
 
       {groups.error ? (
         <Alert variant="destructive">
@@ -129,17 +125,15 @@ export function PeopleFinder() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>사용자</TableHead>
-                    <TableHead>역할</TableHead>
-                    <TableHead>상태</TableHead>
-                    <TableHead>마지막 로그인</TableHead>
+                    <TableHead className="max-sm:hidden">마지막 로그인</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {shown.map((id) => {
                     const person = people.get(id)
                     return (
-                      <TableRow key={id}>
-                        <TableCell>
+                      <OpenRow key={id} pickable={false} id={id} label={person?.name ?? id} onOpen={() => void navigate({ to: '/admin/users/$id', params: { id }, search: { group: groupId } as never })}>
+                        <TableCell className="w-full max-w-0">
                           <div className="flex items-center gap-3">
                             <Avatar size="sm">
                               <AvatarImage src={picturePath(person?.picture) ?? undefined} alt="" />
@@ -147,9 +141,13 @@ export function PeopleFinder() {
                             </Avatar>
                             {person ? (
                               <div className="flex min-w-0 flex-col">
-                                <Link to="/admin/users/$id" params={{ id }} search={{ group: groupId } as never} className="truncate font-medium text-ink underline-offset-4 hover:underline">
-                                  {person.name}
-                                </Link>
+                                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <Link to="/admin/users/$id" params={{ id }} search={{ group: groupId } as never} className="truncate font-medium text-ink underline-offset-4 hover:underline">
+                                    {person.name}
+                                  </Link>
+                                  <RoleBadges role={person.roles.join(',')} />
+                                  <StateBadge active={person.active} locked={person.lockedDown} />
+                                </span>
                                 <span className="truncate text-xs text-ink-3">{person.email}</span>
                               </div>
                             ) : pending > 0 ? (
@@ -159,12 +157,10 @@ export function PeopleFinder() {
                             )}
                           </div>
                         </TableCell>
-                        <TableCell>{person ? <RoleBadges role={person.roles.join(',')} /> : null}</TableCell>
-                        <TableCell>{person ? <StateBadge active={person.active} locked={person.lockedDown} /> : null}</TableCell>
-                        <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">
-                          {person ? (person.lastLoginAt ? formatDateTime(person.lastLoginAt) : '기록 없음') : null}
+                        <TableCell className="text-ink-2 max-sm:hidden">
+                          {person ? person.lastLoginAt ? <Day value={person.lastLoginAt} /> : '기록 없음' : null}
                         </TableCell>
-                      </TableRow>
+                      </OpenRow>
                     )
                   })}
                 </TableBody>

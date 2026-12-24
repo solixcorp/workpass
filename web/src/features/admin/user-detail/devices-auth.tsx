@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { apiFetch } from '@/lib/api'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatDay, formatWhen } from '@/lib/format'
 import { clearPicks, usePicked, useSelectAll } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { serverText } from '../people-data'
@@ -211,6 +211,19 @@ function DeviceFingerprintsDialog({
   )
 }
 
+/** Long histories show their newest few; the rest come on request. */
+const SHOWN = 5
+const MORE = 20
+
+function More({ total, shown, onMore }: { total: number; shown: number; onMore: () => void }) {
+  if (total <= shown) return null
+  return (
+    <Button variant="outline" size="sm" className="self-start" onClick={onMore}>
+      {Math.min(MORE, total - shown)}개 더 보기 (모두 {total}개)
+    </Button>
+  )
+}
+
 export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
   const queryClient = useQueryClient()
   const { superAdmin } = useAdminAccess()
@@ -232,8 +245,12 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
   const picks = usePicked()
   const [bulkOpen, setBulkOpen] = useState(false)
   const loaded = query.data?.sessions
+  const [sessionLimit, setSessionLimit] = useState(SHOWN)
+  const [loginLimit, setLoginLimit] = useState(SHOWN)
+  const [printLimit, setPrintLimit] = useState(SHOWN)
   const endable = (loaded ?? []).filter((session) => !session.current)
-  const ids = endable.map((session) => session.id)
+  // Only what is on screen is picked; "모든 세션 종료" in the ⋯ menu takes them all.
+  const ids = (loaded ?? []).slice(0, sessionLimit).filter((session) => !session.current).map((session) => session.id)
   useSelectAll(() => (canEnd ? ids : []))
   usePrunePicks(loaded ? ids : undefined)
   useEffect(() => clearPicks, [])
@@ -259,86 +276,7 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
   const now = Date.now()
   return (
     <div className="flex flex-col gap-8">
-      <Panel title="기기" description="최근 로그인 기록으로 묶은 기기예요. 기기를 누르면 그 기기의 지문 기록이 열려요. 로그인 기록은 180일 동안 보관돼요.">
-        {devices.length === 0 ? (
-          <Nothing>로그인 기록이 없어요.</Nothing>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>기기</TableHead>
-                <TableHead>마지막 로그인</TableHead>
-                <TableHead>위치</TableHead>
-                <TableHead>로그인 횟수</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {devices.map((device) => (
-                <TableRow
-                  key={device.label}
-                  className="cursor-pointer"
-                  tabIndex={0}
-                  onClick={() => setOpenDevice(device)}
-                  onKeyDown={(event) => event.key === 'Enter' && setOpenDevice(device)}
-                >
-                  <TableCell className="font-medium">{device.label}</TableCell>
-                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(device.lastAt)}</TableCell>
-                  <TableCell className="text-ink-2">{device.location ?? device.ip ?? '알 수 없음'}</TableCell>
-                  <TableCell className="tabular-nums">{device.count}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </Panel>
-
-      <Panel title="기기 지문 기록" description="로그인할 때 기록한 기기 판정과 지문 신호 전체예요. 기기는 원본 ID가 아니라 키로 만든 해시로만 식별하고, 30일 동안 보관돼요.">
-        {fingerprints.length === 0 ? (
-          <Nothing>기록된 기기 지문이 없어요.</Nothing>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>시각</TableHead>
-                <TableHead>판정</TableHead>
-                <TableHead>기기 해시</TableHead>
-                <TableHead>네트워크 해시</TableHead>
-                <TableHead>국가</TableHead>
-                <TableHead>상세</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {fingerprints.map((entry) => (
-                <TableRow key={entry.id}>
-                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(entry.at)}</TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    <Badge variant={entry.level === 'risky' ? 'destructive' : 'secondary'}>{TRUST_LABEL[entry.level]}</Badge>
-                    {entry.level !== 'unknown' ? <span className="ml-2 text-ink-2 tabular-nums">{entry.score}/100</span> : null}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{entry.visitorDigest.slice(0, 12)}</TableCell>
-                  <TableCell className="font-mono text-xs">{entry.networkDigest?.slice(0, 12) ?? '-'}</TableCell>
-                  <TableCell>{entry.countryCode ?? '-'}</TableCell>
-                  <TableCell className="min-w-64 text-xs">
-                    <button
-                      type="button"
-                      className="text-left text-ink-2 underline-offset-4 transition-colors hover:text-ink hover:underline"
-                      onClick={() => setOpenEntry(entry)}
-                    >
-                      {entry.action ?? '판정 기록 없음'}
-                      {entry.reasons.length > 0 ? ` · ${entry.reasons.map((reason) => REASON_TEXT[reason] ?? reason).join(', ')}` : ''}
-                    </button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </Panel>
-
-      <DeviceFingerprintsDialog device={openDevice} fingerprints={fingerprints} onClose={() => setOpenDevice(null)} onOpen={setOpenEntry} />
-      <FingerprintDialog entry={openEntry} onClose={() => setOpenEntry(null)} />
-
-      <Panel title="열려 있는 세션" description={canEnd ? '하나씩 끝낼 수 있어요. 끝낸 기기는 다시 로그인해야 해요.' : '지금 로그인해 둔 기기예요.'}>
+      <Panel title="열려 있는 세션" description={canEnd ? '종료한 기기는 다시 로그인해야 해요.' : '지금 로그인해 둔 기기예요.'}>
         {sessions.length === 0 ? (
           <Nothing>열려 있는 세션이 없어요.</Nothing>
         ) : (
@@ -354,7 +292,7 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sessions.map((session) => {
+              {sessions.slice(0, sessionLimit).map((session) => {
                 const cells = (
                   <>
                     <TableCell className="font-medium">
@@ -362,8 +300,8 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
                       {session.current ? <Badge variant="outline" className="ml-2">지금 쓰는 세션</Badge> : null}
                     </TableCell>
                     <TableCell className="text-ink-2">{session.ip ?? '알 수 없음'}</TableCell>
-                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.createdAt)}</TableCell>
-                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(session.expiresAt)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(session.createdAt)}>{formatWhen(session.createdAt)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(session.expiresAt)}>{formatDay(session.expiresAt)}</TableCell>
                     {canEnd ? (
                       <TableCell className="text-right">
                         <ConfirmAction
@@ -395,9 +333,43 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
             </TableBody>
           </Table>
         )}
+        <More total={sessions.length} shown={sessionLimit} onMore={() => setSessionLimit(sessionLimit + MORE)} />
       </Panel>
 
-      <Panel title="신뢰한 기기" description="2차 인증을 건너뛰도록 사용자가 표시해 둔 기기예요.">
+      <Panel title="기기" description="기기를 누르면 그때의 위험 판정이 열려요.">
+        {devices.length === 0 ? (
+          <Nothing>로그인 기록이 없어요.</Nothing>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>기기</TableHead>
+                <TableHead>마지막 로그인</TableHead>
+                <TableHead>위치</TableHead>
+                <TableHead>로그인 횟수</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {devices.map((device) => (
+                <TableRow
+                  key={device.label}
+                  className="cursor-pointer"
+                  tabIndex={0}
+                  onClick={() => setOpenDevice(device)}
+                  onKeyDown={(event) => event.key === 'Enter' && setOpenDevice(device)}
+                >
+                  <TableCell className="font-medium">{device.label}</TableCell>
+                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(device.lastAt)}>{formatWhen(device.lastAt)}</TableCell>
+                  <TableCell className="text-ink-2">{device.location ?? device.ip ?? '알 수 없음'}</TableCell>
+                  <TableCell className="tabular-nums">{device.count}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
+
+      <Panel title="신뢰한 기기" description="여기서는 2차 인증을 다시 묻지 않아요.">
         {trusted.length === 0 ? (
           <Nothing>신뢰한 기기가 없어요.</Nothing>
         ) : (
@@ -416,8 +388,8 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
                 return (
                   <TableRow key={device.id}>
                     <TableCell className="font-medium">{device.label}</TableCell>
-                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(device.lastSeenAt)}</TableCell>
-                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(device.expiresAt)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(device.lastSeenAt)}>{formatWhen(device.lastSeenAt)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(device.expiresAt)}>{formatDay(device.expiresAt)}</TableCell>
                     <TableCell>{active ? <Badge variant="secondary">사용 중</Badge> : <Badge variant="outline">{device.revokedAt ? '해제됨' : '만료됨'}</Badge>}</TableCell>
                   </TableRow>
                 )
@@ -429,7 +401,7 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
 
       <Panel
         title="로그인 기록"
-        description={reports.length ? `사용자가 의심스럽다고 신고한 로그인이 ${reports.length}건 있어요.` : '최근 100건까지 보여요.'}
+        description={reports.length ? `사용자가 의심스럽다고 신고한 로그인이 ${reports.length}건 있어요.` : '최근 100건까지, 180일 동안 보관해요.'}
       >
         {logins.length === 0 ? (
           <Nothing>로그인 기록이 없어요.</Nothing>
@@ -446,9 +418,9 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {logins.map((login) => (
+              {logins.slice(0, loginLimit).map((login) => (
                 <TableRow key={login.id}>
-                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums">{formatDateTime(login.at)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(login.at)}>{formatWhen(login.at)}</TableCell>
                   <TableCell className="font-medium">{login.device}</TableCell>
                   <TableCell>{METHODS[login.method ?? ''] ?? login.method ?? '—'}</TableCell>
                   <TableCell className="text-ink-2">{login.location ?? '알 수 없음'}</TableCell>
@@ -459,7 +431,60 @@ export function DevicesTab({ id, canEnd }: { id: string; canEnd: boolean }) {
             </TableBody>
           </Table>
         )}
+        <More total={logins.length} shown={loginLimit} onMore={() => setLoginLimit(loginLimit + MORE)} />
       </Panel>
+
+      <details className="group">
+        <summary className="flex min-h-10 cursor-pointer items-center text-sm text-ink-2 transition-colors hover:text-ink">고급: 기기 판정 기록 {fingerprints.length}건</summary>
+        <div className="pt-3">
+          <Panel title="기기 판정 기록" description="로그인할 때의 신호와 판정이에요. 30일 동안 보관해요.">
+            {fingerprints.length === 0 ? (
+              <Nothing>기록된 기기 지문이 없어요.</Nothing>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>시각</TableHead>
+                    <TableHead>판정</TableHead>
+                    <TableHead>기기 해시</TableHead>
+                    <TableHead>네트워크 해시</TableHead>
+                    <TableHead>국가</TableHead>
+                    <TableHead>상세</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {fingerprints.slice(0, printLimit).map((entry) => (
+                    <TableRow key={entry.id}>
+                      <TableCell className="whitespace-nowrap text-ink-2 tabular-nums" title={formatDateTime(entry.at)}>{formatWhen(entry.at)}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <Badge variant={entry.level === 'risky' ? 'destructive' : 'secondary'}>{TRUST_LABEL[entry.level]}</Badge>
+                        {entry.level !== 'unknown' ? <span className="ml-2 text-ink-2 tabular-nums">{entry.score}/100</span> : null}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{entry.visitorDigest.slice(0, 12)}</TableCell>
+                      <TableCell className="font-mono text-xs">{entry.networkDigest?.slice(0, 12) ?? '-'}</TableCell>
+                      <TableCell>{entry.countryCode ?? '-'}</TableCell>
+                      <TableCell className="min-w-64 text-xs">
+                        <button
+                          type="button"
+                          className="text-left text-ink-2 underline-offset-4 transition-colors hover:text-ink hover:underline"
+                          onClick={() => setOpenEntry(entry)}
+                        >
+                          {entry.action ?? '판정 기록 없음'}
+                          {entry.reasons.length > 0 ? ` · ${entry.reasons.map((reason) => REASON_TEXT[reason] ?? reason).join(', ')}` : ''}
+                        </button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+            <More total={fingerprints.length} shown={printLimit} onMore={() => setPrintLimit(printLimit + MORE)} />
+          </Panel>
+        </div>
+      </details>
+
+      <DeviceFingerprintsDialog device={openDevice} fingerprints={fingerprints} onClose={() => setOpenDevice(null)} onOpen={setOpenEntry} />
+      <FingerprintDialog entry={openEntry} onClose={() => setOpenEntry(null)} />
 
       <ConfirmDialog
         open={bulkOpen}
@@ -537,16 +562,16 @@ export function AuthenticatorsTab({ id, name, email, canManage }: { id: string; 
         action={canManage ? <Button variant="outline" size="sm" onClick={() => setManage(true)}>2차 인증 관리</Button> : undefined}
       >
         <div className="grid gap-3 md:grid-cols-2">
-          <Row title="비밀번호" on={password.set} detail={password.set ? (password.changedAt ? `${formatDateTime(password.changedAt)}에 설정` : '설정됨') : '아직 설정하지 않았어요.'} />
+          <Row title="비밀번호" on={password.set} detail={password.set ? (password.changedAt ? `${formatDay(password.changedAt)}에 설정` : '설정됨') : '아직 설정하지 않았어요.'} />
           <Row
             title="패스키"
             on={passkeys.length > 0}
             detail={passkeys.length ? passkeys.map((key) => key.name || '이름 없는 패스키').join(', ') : '등록된 패스키가 없어요.'}
           />
-          <Row title="인증 앱(TOTP)" on={totp} detail={totp ? '등록됨' : '등록하지 않았어요.'} />
+          <Row title="인증 앱" on={totp} detail={totp ? '등록됨' : '등록하지 않았어요.'} />
           <Row title="이메일·문자 코드" on={otp} detail={otp ? '사용 중' : '사용하지 않아요.'} />
           <Row
-            title="보안 토큰(HOTP)"
+            title="보안 토큰"
             on={hardwareTokens.length > 0}
             detail={hardwareTokens.length ? hardwareTokens.map((token) => token.label).join(', ') : '연결된 토큰이 없어요.'}
           />

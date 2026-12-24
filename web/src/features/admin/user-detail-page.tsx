@@ -1,15 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
-import { ChevronLeftIcon, LinkIcon, ScrollTextIcon, TagsIcon } from 'lucide-react'
+import { ChevronLeftIcon, LinkIcon, ShieldIcon, TagsIcon } from 'lucide-react'
 import { useState } from 'react'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatDateTime } from '@/lib/format'
 import { clearPicks } from '@/lib/selection'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
@@ -19,6 +19,8 @@ import { RoleBadges, StateBadge } from './user-badges'
 import { AttributesDialog } from './attributes-dialog'
 import { ActivationLinkDialog } from './activation-link-dialog'
 import { UserActions } from './user-actions'
+import { UserMfaDialog } from './user-mfa-dialog'
+import { Day } from './list-parts'
 import { AppSessions } from './user-detail/app-sessions'
 import { ApplicationsTab, GroupsTab } from './user-detail/apps-groups'
 import { AuthenticatorsTab, DevicesTab } from './user-detail/devices-auth'
@@ -29,10 +31,10 @@ import { useUserData } from './user-detail/shared'
 const TABS = [
   { value: 'apps', label: '앱' },
   { value: 'groups', label: '그룹' },
-  { value: 'profile', label: '프로필' },
-  { value: 'devices', label: '기기' },
-  { value: 'roles', label: '관리자 역할' },
   { value: 'authenticators', label: '인증 수단' },
+  { value: 'devices', label: '기기' },
+  { value: 'profile', label: '프로필' },
+  { value: 'roles', label: '관리자 역할' },
   { value: 'logs', label: '로그' },
 ] as const
 
@@ -47,6 +49,7 @@ export function UserDetailPage() {
   const [fromGroup] = useUrlValue('group')
   const [attributes, setAttributes] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
+  const [mfaOpen, setMfaOpen] = useState(false)
 
   const back = (
     <Button asChild variant="ghost" size="sm" className="-ml-2.5 w-fit text-ink-2">
@@ -87,6 +90,7 @@ export function UserDetailPage() {
   const changeable = canChange({ role })
   const canReadLogs = can('GET', '/api/admin/audit-events')
   const canSendLink = changeable && can('POST', `/api/admin/users/${id}/activation-link`)
+  const canResetMfa = changeable && can('POST', `/api/admin/users/${id}/mfa/reset`)
   const tabs = TABS.filter((entry) => entry.value !== 'logs' || canReadLogs)
   const tab = tabs.find((entry) => entry.value === urlTab)?.value ?? 'apps'
   // A role that helps users says why this one is out of its hands; a read-only role has nothing to explain.
@@ -108,45 +112,43 @@ export function UserDetailPage() {
             </span>
           }
           description={user.email}
-          actions={
-            <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
-              {canReadLogs ? (
-                <Button variant="outline" onClick={() => setTab('logs')}>
-                  <ScrollTextIcon data-icon="inline-start" />
-                  로그 보기
-                </Button>
-              ) : null}
-              {can('GET', `/api/admin/attributes/user/${id}`) ? (
-                <Button variant="outline" onClick={() => setAttributes(true)}>
-                  <TagsIcon data-icon="inline-start" />
-                  속성
-                </Button>
-              ) : null}
-              {canSendLink ? (
-                <Button variant="outline" onClick={() => setLinkOpen(true)}>
-                  <LinkIcon data-icon="inline-start" />
-                  비밀번호 설정 링크
-                </Button>
-              ) : null}
-              <UserActions
-                user={{ id: user.id, name: user.name, email: user.email, role, banned: !user.active }}
-                currentUserId={session.data?.user.id}
-                onUnlocked={() => setLinkOpen(true)}
-                triggerSize="icon"
-              />
-            </div>
-          }
         >
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="flex flex-wrap items-center gap-1.5">
+            <span className="flex flex-wrap items-center gap-1.5 empty:hidden">
               <RoleBadges role={role} />
               <StateBadge active={user.active} locked={user.lockedDown} />
               {user.openReports > 0 ? <Badge variant="destructive">신고 {user.openReports}건</Badge> : null}
             </span>
-            <span className="text-xs text-ink-3 tabular-nums">
-              마지막 로그인 {user.lastLoginAt ? formatDateTime(user.lastLoginAt) : '기록 없음'} · 가입 {formatDateTime(user.createdAt)}
+            <span className="text-xs text-ink-3">
+              마지막 로그인 {user.lastLoginAt ? <Day value={user.lastLoginAt} /> : '기록 없음'} · 가입 <Day value={user.createdAt} />
               {user.twoFactorEnabled ? ' · 2차 인증 사용' : ''}
             </span>
+          </div>
+          {/* Under the name, not beside it: on a phone a header action would split the name from the address. */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 empty:hidden">
+            {canSendLink ? (
+              <Button variant="outline" onClick={() => setLinkOpen(true)}>
+                <LinkIcon data-icon="inline-start" />
+                비밀번호 설정 링크
+              </Button>
+            ) : null}
+            {canResetMfa ? (
+              <Button variant="outline" onClick={() => setMfaOpen(true)}>
+                <ShieldIcon data-icon="inline-start" />
+                2차 인증 관리
+              </Button>
+            ) : null}
+            <UserActions
+              user={{ id: user.id, name: user.name, email: user.email, role, banned: !user.active }}
+              currentUserId={session.data?.user.id}
+              onUnlocked={() => setLinkOpen(true)}
+              surface="page"
+            >
+              <DropdownMenuItem onSelect={() => setAttributes(true)}>
+                <TagsIcon />
+                속성
+              </DropdownMenuItem>
+            </UserActions>
           </div>
         </PageHeader>
         {helps && !changeable ? (
@@ -168,13 +170,15 @@ export function UserDetailPage() {
         }}
         className="gap-6"
       >
-        <TabsList>
-          {tabs.map((entry) => (
-            <TabsTrigger key={entry.value} value={entry.value}>
-              {entry.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <div className="overflow-x-auto">
+          <TabsList className="max-w-none whitespace-nowrap">
+            {tabs.map((entry) => (
+              <TabsTrigger key={entry.value} value={entry.value}>
+                {entry.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
         <TabsContent value="apps">
           <div className="flex flex-col gap-8">
             <ApplicationsTab id={id} name={user.name} email={user.email} />
@@ -185,12 +189,13 @@ export function UserDetailPage() {
         <TabsContent value="profile"><ProfileTab id={id} canEdit={can('PUT', `/api/admin/users/${id}/profile`)} /></TabsContent>
         <TabsContent value="devices"><DevicesTab id={id} canEnd={changeable && can('DELETE', `/api/admin/users/${id}/sessions/id`)} /></TabsContent>
         <TabsContent value="roles"><RolesTab user={{ id: user.id, name: user.name, email: user.email, role }} canEdit={superAdmin} /></TabsContent>
-        <TabsContent value="authenticators"><AuthenticatorsTab id={id} name={user.name} email={user.email} canManage={changeable && can('POST', `/api/admin/users/${id}/mfa/reset`)} /></TabsContent>
+        <TabsContent value="authenticators"><AuthenticatorsTab id={id} name={user.name} email={user.email} canManage={canResetMfa} /></TabsContent>
         {canReadLogs ? <TabsContent value="logs"><LogsTab id={id} /></TabsContent> : null}
       </Tabs>
 
       <AttributesDialog target={attributes ? { type: 'user', id: user.id, label: user.email } : null} onClose={() => setAttributes(false)} />
       {linkOpen ? <ActivationLinkDialog key={user.id} user={user} onClose={() => setLinkOpen(false)} /> : null}
+      <UserMfaDialog user={mfaOpen ? { id: user.id, name: user.name, email: user.email } : null} onClose={() => setMfaOpen(false)} />
     </div>
   )
 }
