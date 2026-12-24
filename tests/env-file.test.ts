@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { needed, planEnv, workerNames } from "../scripts/env";
+import { planEnv, workerNames } from "../scripts/env";
+import { needed } from "../scripts/rollout/secrets";
 
 const known = workerNames(readFileSync("src/env.ts", "utf8"));
 const vars = { SMS_OTP_PROVIDER: "koreaaitel", SMS_PROVIDER: "solapi", MAIL_PROVIDER: "cloudflare" };
@@ -19,6 +20,7 @@ describe("the file of production secrets", () => {
     const { send, problems } = plan("MAIL_PROVIDER=resend\nMIGRATION_TOKEN=x\nKAT_APIKEY=x");
     expect(send).toEqual({});
     expect(problems).toHaveLength(3);
+    expect(plan("SSF_MANAGEMENT_TOKEN=short").problems).toHaveLength(1);
     expect(problems.join()).not.toContain("resend");
   });
 
@@ -26,6 +28,8 @@ describe("the file of production secrets", () => {
     expect(plan("", needed(vars).filter((name) => name !== "KAT_API_KEY")).missing).toEqual(["KAT_API_KEY"]);
     expect(needed({ ...vars, SMS_OTP_PROVIDER: "delivery" })).not.toContain("KAT_API_KEY");
     expect(needed({ ...vars, MAIL_PROVIDER: "resend" })).toContain("MAIL_RESEND_API_KEY");
+    expect(needed({ ...vars, ENABLE_SSF_SENDER: "true", ENABLE_SSF_RECEIVER: "true" }).filter((name) => name === "SSF_MANAGEMENT_TOKEN")).toHaveLength(1);
+    expect(needed({ ...vars, ENABLE_OAUTH1: "false" })).not.toContain("OAUTH1_MANAGEMENT_TOKEN");
   });
 
   test("the example names only what the Worker reads, without values", () => {

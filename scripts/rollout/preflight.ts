@@ -12,6 +12,7 @@ import type { Context } from "./context";
 import { flagAnswer } from "./flag";
 import { MARK_PATTERN, resolveLineage, type Lineage, type VersionFacts } from "./lineage";
 import { buildSourceIndex, describeUnknown, findUnknownLiveData, parseAcknowledged, type UnknownLiveData } from "./live-data";
+import { needed } from "./secrets";
 import { hasGaps, schemaGaps, type SchemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
@@ -62,6 +63,8 @@ export interface AssessOptions {
   save: boolean;
   /** --accept-live-version: the exact id of a code version with no lineage mark that may be replaced */
   acceptLiveVersion: string | null;
+  /** variables whose live value this deployment is meant to change */
+  changeVars: readonly string[];
 }
 
 export async function assess(ctx: Context, options: AssessOptions): Promise<Assessment> {
@@ -111,8 +114,10 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
   for (const name of Object.keys(snapshot.active.plainTextVars).sort()) {
     const live = snapshot.active.plainTextVars[name]!;
     if (!(name in config.vars)) reasons.push(`live variable ${name} is not in wrangler.jsonc; a deploy would delete it`);
-    else if (config.vars[name] !== live) reasons.push(`live variable ${name} differs from wrangler.jsonc; a deploy would change it`);
+    else if (config.vars[name] !== live && !options.changeVars.includes(name)) reasons.push(`live variable ${name} differs from wrangler.jsonc; a deploy would change it (meant: --change-vars ${name})`);
   }
+  const liveSecrets = new Set(snapshot.secrets);
+  for (const name of needed(config.vars)) if (!liveSecrets.has(name)) reasons.push(`secret ${name} is missing in production and wrangler.jsonc needs it (bun run env:push)`);
   if (snapshot.active.versions.length !== 1 || snapshot.active.versions[0]!.percentage !== 100) {
     reasons.push("the active deployment is split between versions (gradual rollout in progress)");
   }

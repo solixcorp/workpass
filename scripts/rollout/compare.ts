@@ -20,6 +20,8 @@ export interface Comparison {
 export interface CompareOptions {
   /** Accept a changed SAML signing certificate. The entityID may never change. */
   allowCertificateChange?: boolean;
+  /** Variables the deployment was meant to change (`--change-vars`). */
+  changedVars?: readonly string[];
 }
 
 export function compareSnapshots(before: Snapshot, after: Snapshot, options: CompareOptions = {}): Comparison {
@@ -41,6 +43,7 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, options: Com
   for (const [name, value] of Object.entries(before.active.plainTextVars)) {
     const now = after.active.plainTextVars[name];
     if (now === undefined) fail("var-gone", name, `was ${show(name, value)}`);
+    else if (now !== value && options.changedVars?.includes(name)) note("var-changed", name, `${show(name, value)} -> ${show(name, now)} (meant)`);
     else if (now !== value) fail("var-changed", name, `${show(name, value)} -> ${show(name, now)}`);
   }
   for (const name of Object.keys(after.active.plainTextVars)) {

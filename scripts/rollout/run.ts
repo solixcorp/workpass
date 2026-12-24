@@ -27,6 +27,7 @@ export interface RunOptions {
   forceMigrate: boolean;
   /** --accept-live-version: the exact id of a code version without a lineage mark that this run may replace. */
   acceptLiveVersion: string | null;
+  changeVars: readonly string[];
 }
 
 export class StepFailed extends Error {
@@ -40,7 +41,7 @@ const BUCKET_STEP = ["bun", "run", "scripts/ensure-audit-backup-bucket.ts", "--r
 const WEB_BUILD = ["bun", "run", "web:build"];
 
 export async function plan(ctx: Context, options: RunOptions): Promise<number> {
-  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: false, acceptLiveVersion: options.acceptLiveVersion });
+  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: false, acceptLiveVersion: options.acceptLiveVersion, changeVars: options.changeVars });
   if (assessment.reasons.length > 0) {
     for (const reason of assessment.reasons) ctx.out(`plan: WOULD REFUSE: ${reason}`);
     return 1;
@@ -90,7 +91,7 @@ interface RunState {
 export async function run(ctx: Context, options: RunOptions, hasWindowMarker: boolean): Promise<number> {
   const startedAt = ctx.now();
   mkdirSync(rolloutDirectory(ctx.cwd), { recursive: true, mode: 0o700 });
-  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: true, acceptLiveVersion: options.acceptLiveVersion });
+  const assessment = await assess(ctx, { forceMigrate: options.forceMigrate, save: true, acceptLiveVersion: options.acceptLiveVersion, changeVars: options.changeVars });
   if (assessment.reasons.length > 0) {
     for (const reason of assessment.reasons) ctx.out(`refused: ${reason}`);
     ctx.out("run: nothing was changed");
@@ -193,7 +194,7 @@ export async function run(ctx: Context, options: RunOptions, hasWindowMarker: bo
       offConfirmed = servesOnly(after.active.versions, offVersionId) && after.active.plainTextVars.ENABLE_MIGRATIONS === "false";
       const afterPath = join(rolloutDirectory(ctx.cwd), snapshotFileName("after", after.commit, ctx.now()));
       writeSnapshot(afterPath, after);
-      comparison = compareSnapshots(before, after);
+      comparison = compareSnapshots(before, after, { changedVars: options.changeVars });
       const problems: string[] = [];
       if (!offConfirmed) problems.push(`after snapshot did not confirm flag-off version ${offVersionId} as the sole version serving 100%`);
       const gaps = schemaGaps(await ctx.expectedSchema(), after.schema);

@@ -216,3 +216,11 @@ function listTypeScript(directory: string): string[] {
   }
   return files;
 }
+
+test("a variable the deployment was meant to change is a note, any other a failure", () => {
+  const before = baseSnapshot();
+  const after = structuredClone(before);
+  after.active.plainTextVars.AUTH_BASE_URL = "https://other.example.test";
+  expect(compareSnapshots(before, after, { changedVars: ["AUTH_BASE_URL"] }).failures).toEqual([]);
+  expect(compareSnapshots(before, after, { changedVars: ["MAIL_PROVIDER"] }).failures.map((finding) => finding.kind)).toEqual(["var-changed"]);
+});

@@ -487,6 +487,16 @@ describe("compare after the final deploy", () => {
   });
 });
 
+test("--change-vars lets the named variable change and no other", async () => {
+  const s = await needing();
+  s.fake.vars.MAIL_PROVIDER = "resend";
+  expect(await s.run(["plan", "--change-vars", "MAIL_PROVIDER"])).toBe(0);
+  s.fake.vars.SMS_PROVIDER = "twilio";
+  expect(await s.run(["plan", "--change-vars", "MAIL_PROVIDER"])).toBe(1);
+  expect(s.out.join("\n")).toContain("SMS_PROVIDER differs");
+  expect(await s.run(["plan", "--change-vars", "MAIL_PROVIDER,x"])).toBe(2);
+});
+
 describe("preflight refuses before anything changes", () => {
   const refusals: Array<[string, (s: Setup) => void, string]> = [
     ["a dirty tree", (s) => { s.fake.dirty = true; }, "working tree is not clean"],
@@ -496,6 +506,7 @@ describe("preflight refuses before anything changes", () => {
     ["two accounts", (s) => { s.fake.accounts.push({ id: "1".repeat(32), name: "Other" }); }, "2 accounts"],
     ["a live variable that is not in wrangler.jsonc", (s) => { s.fake.vars.EXTRA_FLAG = "1"; }, "EXTRA_FLAG is not in wrangler.jsonc"],
     ["a live variable with another value", (s) => { s.fake.vars.MAIL_PROVIDER = "ses"; }, "MAIL_PROVIDER differs"],
+    ["a secret that an enabled feature needs", (s) => { s.fake.secrets.delete("OAUTH1_MANAGEMENT_TOKEN"); }, "secret OAUTH1_MANAGEMENT_TOKEN is missing"],
     ["a probe that fails", (s) => { s.fake.probeStatus["/"] = 500; }, "production already fails GET /"],
     ["a flag that is already on", (s) => { s.fake.servedFlag = true; }, "flag is already on"],
     ["R2 that the login cannot read", (s) => { s.fake.r2Readable = false; }, "cannot read R2 buckets"],

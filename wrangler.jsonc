@@ -58,7 +58,20 @@
   "vars": {
     "ENABLE_ADMIN_BOOTSTRAP": "false",
     "ENABLE_MIGRATIONS": "false",
-    "ENABLE_DYNAMIC_CLIENT_REGISTRATION": "false",
+    // Protocols and integrations. The ones that need a token of their own refuse to start without it:
+    // `bun run env:check` and the rollout tool say which is missing (docs/operations/bootstrap.md).
+    "ENABLE_DYNAMIC_CLIENT_REGISTRATION": "true",
+    "ENABLE_DEVICE_FLOW": "true",
+    "ENABLE_CIBA": "true",
+    "ENABLE_TOKEN_EXCHANGE": "true",
+    "ENABLE_OAUTH1": "true",
+    "ENABLE_ACCOUNT_CLAIMS": "true",
+    "ENABLE_ATTRIBUTE_CLAIMS": "true",
+    "ENABLE_INBOUND_SCIM": "true",
+    "ENABLE_SCIM_PROVISIONING": "true",
+    "ENABLE_SCIM_ATTRIBUTE_RELEASE": "true",
+    "ENABLE_SSF_SENDER": "true",
+    "ENABLE_SSF_RECEIVER": "true",
     "AUTH_BASE_URL": "https://auth.solixllc.com",
     "OIDC_EMAIL_DOMAIN": "auth.solixllc.com",
     "MAIL_PROVIDER": "cloudflare",
@@ -69,6 +82,12 @@
     "SESSION_BINDING_MODE": "observe",
     "SESSION_BINDING_NETWORK": "asn",
     "SESSION_BINDING_GEOIP": "country",
+    "DBSC_REQUIRED": "false",
+    // A risky device is refused or asked for a code. Without an answer from Fingerprint (an outage, a blocked
+    // script) only a password with an authenticator app gets in. FINGERPRINT_BREAK_GLASS=true turns it all off.
+    "FINGERPRINT_BLOCK_SIGN_IN": "true",
+    "GEOIP_CHECK_IMPOSSIBLE_TRAVEL": "true",
+    "GEOIP_CHECK_HISTORY_DISTANCE": "true",
     "FINGERPRINT_ALLOWED_ORIGINS": "https://auth.solixllc.com",
     "FINGERPRINT_REGION": "us",
     "FINGERPRINT_ENDPOINT": "https://risksecurity.workpass.solixllc.com"

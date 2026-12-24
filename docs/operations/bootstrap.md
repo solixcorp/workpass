@@ -30,6 +30,10 @@ degrading.
 
 ## 3. Feature flag matrix (all default OFF)
 
+Production (`wrangler.jsonc`) turns on every protocol and integration below, and `FINGERPRINT_BLOCK_SIGN_IN`. Off stay
+the two one-time flags and `DBSC_REQUIRED`. `ALLOW_PLAINTEXT_PASSWORD_LOGIN`, `LOCATION_PROOF_ALLOW_LEGACY_JSON`,
+`ENABLE_DEV_MOCKS` and `SCIM_DEV_LOOPBACK_TARGET` are for development and never belong there.
+
 | Flag | What it enables | Extra settings required when ON |
 |---|---|---|
 | `ENABLE_MIGRATIONS` | one-time/schema-upgrade migrate endpoint | `MIGRATION_TOKEN` (≥ 32 bytes) |
@@ -155,6 +159,9 @@ lines change nothing, values are never printed, and a live `AUTH_SECRET`, `AUDIT
 
 IP addresses, places and networks (AS) need no key. Cloudflare puts them on every request (`CF-Connecting-IP`,
 `request.cf`). Device risk comes from Fingerprint (`FINGERPRINT_*`).
+
+The rollout tool refuses while a secret that `wrangler.jsonc` calls for is missing. It also refuses when a deployment
+would change a live variable; name the ones that are meant: `bun run rollout run --change-vars MAIL_PROVIDER`.
 
 ### Cloudflare Email Sending
 

@@ -1,7 +1,9 @@
 import type { Backend, ExecResult, HttpInit, HttpResult } from "../../scripts/rollout/gate";
 import { COLUMNS_SQL, OBJECTS_SQL, type SchemaShape } from "../../scripts/rollout/schema";
+import { parseRolloutConfig } from "../../scripts/rollout/config";
+import { needed } from "../../scripts/rollout/secrets";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const ORIGIN = "https://auth.solixllc.com";
@@ -67,11 +69,11 @@ export class FakeProduction implements Backend {
   knownCommits = new Set([HEAD, PARENT, OTHER_BRANCH]);
   /** commits that are ancestors of HEAD (HEAD itself always is) */
   ancestors = new Set([PARENT]);
-  secrets = new Set(["ADMIN_BOOTSTRAP_TOKEN", "AEAD_SEALING_KEY", "AUTH_SECRET", "MIGRATION_TOKEN", "OPAQUE_MASTER_KEY", "SAML_IDP_SIGNING_CERTIFICATE"]);
+  secrets = new Set(["ADMIN_BOOTSTRAP_TOKEN", "MIGRATION_TOKEN", ...needed(parseRolloutConfig(readFileSync("wrangler.jsonc", "utf8")).vars)]);
   vars: Record<string, string> = {
     AUTH_BASE_URL: ORIGIN,
     ENABLE_ADMIN_BOOTSTRAP: "false",
-    ENABLE_DYNAMIC_CLIENT_REGISTRATION: "false",
+    ENABLE_DYNAMIC_CLIENT_REGISTRATION: "true",
     ENABLE_MIGRATIONS: "false",
     FINGERPRINT_ALLOWED_ORIGINS: ORIGIN,
     FINGERPRINT_ENDPOINT: "https://risksecurity.workpass.solixllc.com",

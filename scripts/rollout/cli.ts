@@ -43,8 +43,8 @@ const USAGE = [
   "usage: bun run rollout <command>",
   "  snapshot [--out file]                          record production (read-only)",
   "  compare <before> <after> [--allow-certificate-change]   fail if anything was lost (read-only)",
-  "  plan [--migrate] [--accept-live-version <id>]  what run would do (read-only)",
-  "  run [--migrate] [--accept-live-version <id>]   deploy, migrate if needed, verify",
+  "  plan [--migrate] [--accept-live-version <id>] [--change-vars A,B]  what run would do (read-only)",
+  "  run [--migrate] [--accept-live-version <id>] [--change-vars A,B]   deploy, migrate if needed, verify",
 ];
 
 export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Promise<number> {
@@ -59,6 +59,8 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
   if (!args) return usage();
   const accept = args.values.get("--accept-live-version") ?? null;
   if (accept !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(accept)) return usage();
+  const changeVars = args.values.get("--change-vars")?.split(",") ?? [];
+  if (changeVars.some((name) => !/^[A-Z][A-Z0-9_]*$/.test(name))) return usage();
   let gate: Gate | undefined;
   let ctx: Context | undefined;
   const markerPath = join(rolloutDirectory(deps.cwd), WINDOW_MARKER);
@@ -110,7 +112,7 @@ export async function main(argv: string[], overrides: Partial<CliDeps> = {}): Pr
       for (const bucket of snapshot.buckets) if (bucket.exists !== true) ctx.out(`warning: bucket ${bucket.name} ${bucket.exists === null ? `unknown (${bucket.error})` : "does not exist"}`);
       return 0;
     }
-    const options = { forceMigrate: args.values.has("--migrate"), acceptLiveVersion: accept };
+    const options = { forceMigrate: args.values.has("--migrate"), acceptLiveVersion: accept, changeVars };
     return command === "plan" ? await plan(ctx, options) : await run(ctx, options, hasWindowMarker);
   } catch (error) {
     const detail = `error: ${error instanceof Error ? error.message : String(error)}`;
@@ -136,7 +138,7 @@ function readSourceFiles(directory: string): SourceFile[] {
 
 function parseArguments(command: "compare" | "snapshot" | "plan" | "run", words: string[]) {
   const allowed = command === "compare" ? ["--allow-certificate-change"]
-    : command === "snapshot" ? ["--out"] : ["--migrate", "--accept-live-version"];
+    : command === "snapshot" ? ["--out"] : ["--migrate", "--accept-live-version", "--change-vars"];
   const positional: string[] = [];
   const values = new Map<string, string>();
   for (let index = 0; index < words.length; index += 1) {
@@ -147,7 +149,7 @@ function parseArguments(command: "compare" | "snapshot" | "plan" | "run", words:
       continue;
     }
     if (!allowed.includes(word) || values.has(word)) return null;
-    if (word === "--out" || word === "--accept-live-version") {
+    if (word === "--out" || word === "--accept-live-version" || word === "--change-vars") {
       const value = words[++index];
       if (!value || value.startsWith("-")) return null;
       values.set(word, value);
