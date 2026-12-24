@@ -12,10 +12,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, apiFetch } from '@/lib/api'
+import { Row, ROW_BUTTON, Rows } from './row'
 
 /** Emergency self-lockdown: ends every session and blocks sign-in until an administrator unlocks the account. */
 export function LockdownSection() {
@@ -45,24 +45,22 @@ export function LockdownSection() {
   }
 
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">비상 조치</h2>
-      <Item variant="outline">
-        <ItemMedia variant="icon">
-          <LockKeyholeIcon />
-        </ItemMedia>
-        <ItemContent>
-          <ItemTitle>내 계정 잠그기</ItemTitle>
-          <ItemDescription>
-            계정이 도용된 것 같을 때 쓰세요. 모든 기기에서 로그아웃되고, 관리자가 풀어 줄 때까지 로그인할 수 없어요.
-          </ItemDescription>
-        </ItemContent>
-        <ItemActions>
-          <Button variant="destructive-ghost" size="sm" onClick={() => setOpen(true)}>
-            잠그기
-          </Button>
-        </ItemActions>
-      </Item>
+    <section aria-labelledby="security-emergency" className="flex flex-col gap-3">
+      <h2 id="security-emergency" className="text-md font-semibold tracking-[-0.01em] text-ink">
+        계정이 도용된 것 같나요?
+      </h2>
+      <Rows>
+        <Row
+          icon={LockKeyholeIcon}
+          title="내 계정 잠그기"
+          hint="모든 기기에서 로그아웃되고, 관리자가 풀 때까지 로그인할 수 없어요."
+          actions={
+            <Button variant="destructive-ghost" size="sm" className={ROW_BUTTON} onClick={() => setOpen(true)}>
+              잠그기
+            </Button>
+          }
+        />
+      </Rows>
 
       <Dialog open={open} onOpenChange={(next) => !lock.isPending && setOpen(next)}>
         <DialogContent className="sm:max-w-md">

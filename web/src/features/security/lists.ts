@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
-import { apiFetch } from '@/lib/api'
+import { ApiError, apiFetch } from '@/lib/api'
 
 /** The security page's two pickable lists: where you are signed in, and the browsers you trust. */
 
@@ -26,6 +26,15 @@ export type DeviceSession = {
 /** End one of your own sessions by its id. */
 export function endSession(id: string) {
   return apiFetch(`/api/security/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** A session that is gone already is what was asked for. (The server also answers 404 for one it has just removed.) */
+export async function endIfThere(entry: { id: string }) {
+  try {
+    await endSession(entry.id)
+  } catch (cause) {
+    if (!(cause instanceof ApiError && cause.status === 404)) throw cause
+  }
 }
 
 export const sessionsQuery = queryOptions({

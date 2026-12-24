@@ -2,12 +2,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DownloadIcon, ServerIcon } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
@@ -21,6 +19,7 @@ import { fileBase, issueError, issueRequest, needsSecondFactor, sshCommand, ttlM
 import { clockText } from '@/lib/push-challenge'
 import type { StepUpUi } from '@/lib/step-up'
 import { jwkToOpenSshEcdsaPublicKey } from '../../../../src/pam/openssh-cert'
+import { Row, ROW_BUTTON, Rows } from './row'
 
 type Credential =
   | { protocol: 'ssh'; content: string; expiresAt: number; privateKeyPem?: string; serial: number }
@@ -43,30 +42,30 @@ export function PamAccessSection() {
           <AlertDescription>접속할 수 있는 서버를 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : (
-        <ItemGroup className="gap-2">
+        <Rows>
           {data?.targets.map((target) => (
-            <Item key={target.id} variant="outline">
-              <ItemMedia variant="icon">
-                <ServerIcon />
-              </ItemMedia>
-              <ItemContent>
-                <ItemTitle>
-                  {target.name}
-                  <Badge variant="outline">{target.protocol.toUpperCase()}</Badge>
-                </ItemTitle>
-                <ItemDescription className="wrap-anywhere">
+            <Row
+              key={target.id}
+              icon={ServerIcon}
+              title={
+                <>
+                  {target.name} <span className="font-normal text-ink-3">{target.protocol.toUpperCase()}</span>
+                </>
+              }
+              hint={
+                <span className="wrap-anywhere">
                   {target.hostname}:{target.port}
                   {target.requireMfa ? ' · 2차 인증 필요' : ''}
-                </ItemDescription>
-              </ItemContent>
-              <ItemActions>
-                <Button size="sm" variant="outline" aria-label={`${target.name} 접속 권한 받기`} onClick={() => setSelected(target)}>
+                </span>
+              }
+              actions={
+                <Button size="sm" variant="outline" className={ROW_BUTTON} aria-label={`${target.name} 접속 권한 받기`} onClick={() => setSelected(target)}>
                   접속 권한 받기
                 </Button>
-              </ItemActions>
-            </Item>
+              }
+            />
           ))}
-        </ItemGroup>
+        </Rows>
       )}
       {selected ? <AccessDialog target={selected} onClose={() => setSelected(null)} /> : null}
     </section>

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LaptopIcon, Trash2Icon } from 'lucide-react'
+import { ChevronDownIcon, LaptopIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -12,18 +12,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { runBulk } from '@/components/selection-bar'
-import { PickItem } from '@/components/pick'
+import { PickCheckbox, usePickRow } from '@/components/pick'
 import { ApiError, apiFetch } from '@/lib/api'
 import { opaqueConfirmPassword } from '@/lib/opaque'
-import { formatDateTime } from '@/lib/format'
-import { devicePick, isActiveDevice, trustedDevicesQuery, TRUST_NOTE } from './lists'
+import { formatDateTime, formatDay } from '@/lib/format'
+import { devicePick, isActiveDevice, trustedDevicesQuery, TRUST_NOTE, type TrustedDevice } from './lists'
+import { ROW_BUTTON, Rows } from './row'
+import { deviceName } from './sessions'
 
 /** Browsers the user chose to trust, with revocation (the server asks for the account password). */
 export function TrustedDevicesSection() {
@@ -33,58 +33,67 @@ export function TrustedDevicesSection() {
   const active = (data?.devices ?? []).filter(isActiveDevice)
 
   return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">신뢰한 기기</h2>
+    <section aria-labelledby="security-trusted" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h2 id="security-trusted" className="text-md font-semibold tracking-[-0.01em] text-ink">
+          신뢰한 기기
+        </h2>
         {active.length > 1 ? (
-          <Button variant="destructive-ghost" size="sm" onClick={() => setTarget({ ids: null, label: '모든 기기' })}>
+          <Button variant="destructive-ghost" size="sm" className={ROW_BUTTON} onClick={() => setTarget({ ids: null, label: '모든 기기' })}>
             모두 해제
           </Button>
         ) : null}
       </div>
-      <p className="text-[13px] text-ink-2">{TRUST_NOTE}</p>
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>신뢰한 기기를 불러오지 못했어요.</AlertDescription>
         </Alert>
       ) : isPending ? (
-        <Skeleton className="h-16 rounded-lg" />
+        <Skeleton className="h-12 rounded-lg" />
       ) : active.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>신뢰한 기기가 없어요</EmptyTitle>
-            <EmptyDescription>로그인할 때 이 브라우저를 신뢰하거나, 위의 로그인된 기기에서 ‘신뢰하기’를 누르면 여기에 나와요.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <p className="rounded-lg border px-4 py-3 text-[13px] break-keep text-ink-2">
+          아직 없어요. 로그인할 때 이 브라우저를 신뢰하면 30일 동안 추가 인증을 건너뛰어요.
+        </p>
       ) : (
-        <ItemGroup data-pick-scope="trusted-devices" className="gap-2">
-          {active.map((device) => (
-            <PickItem key={device.id} id={devicePick(device.id)} label={device.label || '이름 없는 기기'} variant="outline">
-              <ItemMedia variant="icon">
-                <LaptopIcon />
-              </ItemMedia>
-              <ItemContent>
-                <ItemTitle>{device.label || '이름 없는 기기'}</ItemTitle>
-                <ItemDescription>
-                  마지막 사용 {formatDateTime(device.last_seen_at)} · {formatDateTime(device.expires_at)}까지
-                </ItemDescription>
-              </ItemContent>
-              <ItemActions>
-                <Button
-                  variant="destructive-ghost"
-                  size="icon-sm"
-                  aria-label={`${device.label || '기기'} 신뢰 해제`}
-                  onClick={() => setTarget({ ids: [device.id], label: device.label || '이 기기' })}
-                >
-                  <Trash2Icon />
-                </Button>
-              </ItemActions>
-            </PickItem>
-          ))}
-        </ItemGroup>
+        <>
+          <Rows data-pick-scope="trusted-devices">
+            {active.map((device) => (
+              <TrustedRow key={device.id} device={device} onRevoke={() => setTarget({ ids: [device.id], label: device.label || '이 기기' })} />
+            ))}
+          </Rows>
+          <details className="group">
+            <summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-1.5 text-[13px] text-ink-3 max-md:min-h-10 [&::-webkit-details-marker]:hidden">
+              <ChevronDownIcon aria-hidden="true" className="size-3.5 -rotate-90 group-open:rotate-0" />
+              신뢰하면 무엇이 달라지나요?
+            </summary>
+            <p className="pt-1 pl-5 text-[13px] break-keep text-ink-2">{TRUST_NOTE}</p>
+          </details>
+        </>
       )}
       <RevokeDialog target={target} onClose={() => setTarget(null)} />
     </section>
+  )
+}
+
+function TrustedRow({ device, onRevoke }: { device: TrustedDevice; onRevoke: () => void }) {
+  const name = deviceName(device.label || '이름 없는 기기')
+  const pick = usePickRow(devicePick(device.id))
+  return (
+    <li {...pick} className="flex items-center gap-3 px-4 py-2.5">
+      <span data-pick-cell="" className="flex w-[18px] shrink-0 justify-center">
+        <PickCheckbox id={devicePick(device.id)} label={name} />
+      </span>
+      <LaptopIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2 max-sm:hidden" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="text-sm font-medium wrap-anywhere text-ink">{name}</span>
+        <span className="text-[13px] break-keep text-ink-2" title={`마지막 사용 ${formatDateTime(device.last_seen_at)}, ${formatDateTime(device.expires_at)}까지`}>
+          {formatDay(device.last_seen_at)} 마지막 사용 · {formatDay(device.expires_at)}까지
+        </span>
+      </div>
+      <Button variant="ghost" size="sm" className={ROW_BUTTON} aria-label={`${name} 신뢰 해제`} onClick={onRevoke}>
+        해제
+      </Button>
+    </li>
   )
 }
 

@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FingerprintIcon } from 'lucide-react'
+import { ChevronDownIcon, FingerprintIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { Row, ROW_BUTTON, RowMenu, Rows } from './row'
 
 type Status = { bound: false } | { bound: true; keyThumbprint: string; proofExpiresAt: string }
 
@@ -98,45 +98,53 @@ export function DbscSection() {
   const busy = bind.isPending || unbind.isPending
 
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">이 브라우저에 로그인 연결 (DBSC)</h2>
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>연결 상태를 불러오지 못했어요.</AlertDescription>
-        </Alert>
-      ) : isPending ? (
-        <Skeleton className="h-16 rounded-lg" />
-      ) : (
-        <Item variant="outline">
-          <ItemMedia variant="icon">
-            <FingerprintIcon />
-          </ItemMedia>
-          <ItemContent className="min-w-56">
-            <ItemTitle>
-              지금 로그인
-              <Badge variant={data.bound ? 'success' : 'outline'}>{data.bound ? '연결됨' : '연결 안 됨'}</Badge>
-            </ItemTitle>
-            <ItemDescription className="line-clamp-none break-keep">
-              {data.bound
-                ? data.current
-                  ? `${formatDateTime(data.proofExpiresAt)}까지 이 브라우저로 확인된 상태예요.`
-                  : `${formatDateTime(data.proofExpiresAt)}에 확인이 끝났어요. 로그인은 그대로 쓸 수 있어요.`
-                : '이 브라우저만 가진 키로 지금 로그인이 여기서 쓰이고 있는지 확인해요. 지금은 확인 기록만 남기고, 확인이 없어도 접속을 막지는 않아요.'}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => bind.mutate(data.bound ? 'refresh' : 'register')}>
-              {bind.isPending ? <Spinner data-icon="inline-start" /> : null}
-              {data.bound ? '다시 확인' : '연결하기'}
-            </Button>
-            {data.bound ? (
-              <Button variant="destructive-ghost" size="sm" disabled={busy} onClick={() => unbind.mutate()}>
-                연결 해제
-              </Button>
-            ) : null}
-          </ItemActions>
-        </Item>
-      )}
-    </section>
+    <details className="group">
+      <summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-1.5 text-[13px] text-ink-2 max-md:min-h-10 [&::-webkit-details-marker]:hidden">
+        <ChevronDownIcon aria-hidden="true" className="size-3.5 -rotate-90 group-open:rotate-0" />
+        고급 설정
+      </summary>
+      <div className="pt-2">
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>연결 상태를 불러오지 못했어요.</AlertDescription>
+          </Alert>
+        ) : isPending ? (
+          <Skeleton className="h-16 rounded-lg" />
+        ) : (
+          <Rows>
+            <Row
+              icon={FingerprintIcon}
+              title={
+                <>
+                  이 브라우저에 로그인 연결 <span className="font-normal text-ink-3">DBSC</span>
+                </>
+              }
+              hint={
+                data.bound
+                  ? data.current
+                    ? `${formatDateTime(data.proofExpiresAt)}까지 이 브라우저로 확인됐어요.`
+                    : `${formatDateTime(data.proofExpiresAt)}에 확인이 끝났어요. 로그인은 그대로예요.`
+                  : '지금 로그인이 이 브라우저에서 쓰이는지 기록만 해요. 접속을 막지는 않아요.'
+              }
+              actions={
+                <>
+                  <Button variant="outline" size="sm" className={ROW_BUTTON} disabled={busy} onClick={() => bind.mutate(data.bound ? 'refresh' : 'register')}>
+                    {bind.isPending ? <Spinner data-icon="inline-start" /> : null}
+                    {data.bound ? '다시 확인' : '연결하기'}
+                  </Button>
+                  {data.bound ? (
+                    <RowMenu label="로그인 연결" disabled={busy}>
+                      <DropdownMenuItem variant="destructive" onSelect={() => unbind.mutate()}>
+                        연결 해제
+                      </DropdownMenuItem>
+                    </RowMenu>
+                  ) : null}
+                </>
+              }
+            />
+          </Rows>
+        )}
+      </div>
+    </details>
   )
 }

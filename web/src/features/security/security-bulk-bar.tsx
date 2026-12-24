@@ -5,9 +5,10 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { usePrunePicks } from '@/components/pick'
 import { BarButton, DELETE_KEY, runBulk, SelectionBar, SelectionDock } from '@/components/selection-bar'
 import { formatDateTime } from '@/lib/format'
-import { clearPicks, getPicked, unpick, usePicked, useSelectAll } from '@/lib/selection'
+import { clearPicks, getPicked, unpick, usePicked, useSelectAll, visibleRowIds } from '@/lib/selection'
 import { RevokeDialog, type RevokeTarget } from './devices-section'
-import { devicePick, endSession, isActiveDevice, placeOf, sessionPick, sessionsQuery, trustedDevicesQuery, type DeviceSession } from './lists'
+import { devicePick, endIfThere, isActiveDevice, sessionPick, sessionsQuery, trustedDevicesQuery, type DeviceSession } from './lists'
+import { activeAt, groupSessions, type SessionGroup } from './sessions'
 
 /**
  * The bar for both of the security page's lists: sign the picked devices out, take back trust from
@@ -23,41 +24,39 @@ export function SecurityBulkBar() {
   const [signingOut, setSigningOut] = useState(false)
   const [untrust, setUntrust] = useState<RevokeTarget | null>(null)
 
-  const others = (sessions.data ?? []).filter((entry) => !entry.current)
+  const others = groupSessions(sessions.data ?? []).filter((group) => !group.current)
   const active = (devices.data?.devices ?? []).filter(isActiveDevice)
-  const sessionIds = others.map((entry) => sessionPick(entry.id))
+  const sessionIds = others.map((group) => sessionPick(group.key))
   const deviceIds = active.map((device) => devicePick(device.id))
   const ids = [...sessionIds, ...deviceIds]
   // ⌘A widens the list being picked in; with nothing picked yet, both.
   useSelectAll(() => {
+    // Only what is on screen: rows under "더 보기" are not picked unseen.
+    const seen = new Set(visibleRowIds())
     const now = getPicked()
     const inSessions = sessionIds.some((id) => now.has(id))
     const inDevices = deviceIds.some((id) => now.has(id))
-    if (inSessions && !inDevices) return sessionIds
-    if (inDevices && !inSessions) return deviceIds
-    return ids
+    if (inSessions && !inDevices) return sessionIds.filter((id) => seen.has(id))
+    if (inDevices && !inSessions) return deviceIds.filter((id) => seen.has(id))
+    return ids.filter((id) => seen.has(id))
   })
   usePrunePicks(sessions.isPending || devices.isPending ? undefined : ids)
 
-  const pickedSessions = others.filter((entry) => picks.has(sessionPick(entry.id)))
+  const pickedGroups = others.filter((group) => picks.has(sessionPick(group.key)))
+  const pickedSessions = pickedGroups.flatMap((group) => group.sessions)
   const pickedDevices = active.filter((device) => picks.has(devicePick(device.id)))
-  const count = pickedSessions.length + pickedDevices.length
+  const count = pickedGroups.length + pickedDevices.length
 
   const signOut = useMutation({
     mutationFn: (targets: DeviceSession[]) =>
-      runBulk(
-        targets,
-        async (entry) => {
-          await endSession(entry.id)
-        },
-        {
-          done: (n) => `기기 ${n}개의 로그인을 종료했어요.`,
-          partial: (done, failed) => `기기 ${done}개는 로그인을 종료했지만 ${failed}개는 종료하지 못했어요.`,
-          failed: '세션을 종료하지 못했어요.',
-        },
-      ),
+      runBulk(targets, endIfThere, {
+        done: (n) => `로그인 ${n}개를 종료했어요.`,
+        partial: (done, failed) => `로그인 ${done}개는 종료했지만 ${failed}개는 종료하지 못했어요.`,
+        failed: '로그인을 종료하지 못했어요.',
+      }),
     onSuccess: (run) => {
-      unpick(run.done.map((entry) => sessionPick(entry.id)))
+      // A place whose sign-ins all ended lets its pick go; one with a failure keeps it.
+      if (!run.failed.length) unpick(pickedGroups.map((group) => sessionPick(group.key)))
       setSigningOut(false)
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: sessionsQuery.queryKey }),
@@ -82,7 +81,7 @@ export function SecurityBulkBar() {
               icon={LogOutIcon}
               label="로그아웃"
               name="고른 기기에서 로그아웃"
-              note={pickedDevices.length ? `로그인된 기기 ${pickedSessions.length}개만` : null}
+              note={pickedDevices.length ? `로그인된 기기 ${pickedGroups.length}개만` : null}
               hotkey={DELETE_KEY}
               danger
               disabled={signOut.isPending}
@@ -94,7 +93,7 @@ export function SecurityBulkBar() {
               icon={ShieldOffIcon}
               label="신뢰 해제"
               name="고른 기기 신뢰 해제"
-              note={pickedSessions.length ? `신뢰한 기기 ${pickedDevices.length}개만` : null}
+              note={pickedGroups.length ? `신뢰한 기기 ${pickedDevices.length}개만` : null}
               hotkey={pickedSessions.length ? undefined : DELETE_KEY}
               danger
               onClick={startUntrust}
@@ -104,9 +103,9 @@ export function SecurityBulkBar() {
       </SelectionDock>
       <ConfirmDialog
         open={signingOut}
-        title={`기기 ${pickedSessions.length}개의 로그인을 종료할까요?`}
-        description="고른 기기는 바로 로그아웃되고 다시 로그인해야 해요. 지금 쓰고 있는 이 기기는 고를 수 없어서 그대로예요. 그 기기들에서 앱에 이미 연결해 둔 로그인 상태는 남을 수 있으니, 의심스러우면 ‘내 정보’에서 모든 세션을 종료하거나 앱 연결을 해제하세요."
-        details={[{ label: '기기', value: <SessionList sessions={pickedSessions} /> }]}
+        title={`로그인 ${pickedSessions.length}개를 종료할까요?`}
+        description="바로 로그아웃되고 다시 로그인해야 해요. 지금 쓰는 이 기기는 고를 수 없어서 그대로예요. 앱에 이미 연결해 둔 로그인은 남을 수 있으니, 의심스러우면 ‘내 정보’에서 모든 세션을 종료하거나 앱 연결을 해제하세요."
+        details={[{ label: '기기', value: <GroupList groups={pickedGroups} /> }]}
         confirmLabel="종료"
         pending={signOut.isPending}
         onConfirm={() => signOut.mutate(pickedSessions)}
@@ -121,19 +120,19 @@ export function SecurityBulkBar() {
   )
 }
 
-function SessionList({ sessions }: { sessions: readonly DeviceSession[] }) {
-  const shown = sessions.slice(0, 5)
+function GroupList({ groups }: { groups: readonly SessionGroup[] }) {
+  const shown = groups.slice(0, 5)
   return (
     <span className="flex flex-col gap-0.5">
-      {shown.map((entry) => (
-        <span key={entry.id} className="truncate">
-          {entry.label}{' '}
+      {shown.map((group) => (
+        <span key={group.key} className="truncate">
+          {group.name}{' '}
           <span className="text-ink-3">
-            {placeOf(entry.location) || entry.ipAddress || '위치 알 수 없음'} · {formatDateTime(entry.updatedAt ?? entry.createdAt)}
+            {group.place || '위치 알 수 없음'} · {group.sessions.length > 1 ? `로그인 ${group.sessions.length}개` : formatDateTime(activeAt(group.sessions[0]!))}
           </span>
         </span>
       ))}
-      {sessions.length > shown.length ? <span className="text-ink-3">외 {sessions.length - shown.length}개</span> : null}
+      {groups.length > shown.length ? <span className="text-ink-3">외 {groups.length - shown.length}개</span> : null}
     </span>
   )
 }
