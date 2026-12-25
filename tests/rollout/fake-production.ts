@@ -83,6 +83,7 @@ export class FakeProduction implements Backend {
     MAIL_PROVIDER: "cloudflare",
     OIDC_EMAIL_DOMAIN: "auth.solixllc.com",
     SMS_PROVIDER: "koreaaitel",
+    SMS_CONSOLE_SINCE: "2026-12-25T00:00:00.000Z",
     SMS_OTP_PROVIDER: "koreaaitel",
   };
   schema: SchemaShape;

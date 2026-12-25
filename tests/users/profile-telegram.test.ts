@@ -162,6 +162,9 @@ describe("telegram username and profile writes", () => {
     await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 0 WHERE id = ?').bind(anaId).run();
     expect((await adminPut(anaId, { name: "Ana L", phoneNumber: "01044445555" })).status).toBe(200);
     expect((await stored(anaId))!.verified).toBe(0);
+    // A confirmation from a stale screen cannot replace the current number.
+    expect((await adminPut(anaId, { phoneNumber: "01022223333", phoneVerified: true })).status).toBe(409);
+    expect(await stored(anaId)).toMatchObject({ phoneNumber: "01044445555", verified: 0 });
     expect((await adminPut(anaId, { phoneNumber: "01044445555", phoneVerified: true })).status).toBe(200);
     expect((await stored(anaId))!.verified).toBe(1);
     // Their own number an administrator proves with a code, like everyone.

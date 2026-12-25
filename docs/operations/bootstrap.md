@@ -181,7 +181,9 @@ source control, browser settings and command arguments.
   subscription and an owned number. Confirm the Worker can reach the service from an allowed IP.
   Overseas SMS requests can return `403 overseas_ip_blocked`. An exception needs an approved fixed IP.
 - `SMS_PROVIDER=koreaaitel` sends alerts and test messages through the same account (`KAT_ACCOUNT_ID`, `SMS_FROM`).
-  SMS settings saved in the console win over it until they are reset to the server settings there.
+  `SMS_CONSOLE_SINCE` is the UTC cutover time. Older console SMS settings and sealed credentials stay
+  in the database but no longer override the server. Removing the cutoff reactivates the saved row.
+  A new console save replaces that row and takes precedence as usual.
   Selecting `koreaaitel` without a key disables SMS codes, including MFA for verified phone users.
   `SMS_OTP_PROVIDER=delivery` explicitly selects WorkPass-generated codes via the general provider.
   If the selector is unset, a configured `KAT_API_KEY` selects Verify and older installations keep

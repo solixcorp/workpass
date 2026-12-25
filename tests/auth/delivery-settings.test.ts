@@ -146,6 +146,37 @@ describe("e-mail and SMS providers", () => {
     expect((await put("sms", { provider: "twilio", values: { accountSid: "AC123", from: "+12025550123" }, secrets: {} })).status).toBe(400);
   });
 
+  test("a server SMS cutover preserves the old provider and honors later console changes", async () => {
+    const sms = { provider: "solapi", values: { apiKey: "NCSKEY", from: "0212345678" }, secrets: { apiSecret: "solapi_secret" } };
+    expect((await put("sms", sms)).status).toBe(200);
+    await db.prepare("UPDATE delivery_settings SET updated_at = '2020-01-01T00:00:00.000Z' WHERE kind = 'sms'").run();
+    invalidateDelivery(env);
+    const stored = () => db.prepare("SELECT * FROM delivery_settings WHERE kind = 'sms'").first();
+    const before = await stored();
+    Object.assign(env, { SMS_PROVIDER: "koreaaitel", SMS_CONSOLE_SINCE: "2021-01-01T00:00:00.000Z",
+      KAT_API_KEY: "server-key", KAT_ACCOUNT_ID: "ACtest", SMS_FROM: "07012345678" });
+    try {
+      expect((await json(await call("/api/admin/delivery"))).sms).toMatchObject({ source: "deployment", provider: "koreaaitel", available: true });
+      expect((await applySettings(env)).SMS_PROVIDER).toBe("koreaaitel");
+      answer = () => Response.json({ messageId: "MG1", status: "queued" }, { status: 201 });
+      sent = [];
+      expect(await json(await sendTest("sms", "01012345678"))).toEqual({ ok: true });
+      expect(sent.map(({ url }) => url)).toEqual(["https://api.koreaaitel.com/v1/accounts/ACtest/messages"]);
+      expect(JSON.parse(sent[0]!.body).From).toBe(env.SMS_FROM);
+      expect(await stored()).toEqual(before);
+      expect((await loadDelivery({ ...env, SMS_CONSOLE_SINCE: undefined }, "sms"))?.provider).toBe("solapi");
+      expect((await put("sms", sms)).status).toBe(200);
+      expect((await applySettings(env)).SMS_PROVIDER).toBe("solapi");
+    } finally {
+      answer = () => new Response("{}", { status: 200 });
+      delete env.SMS_PROVIDER;
+      delete env.SMS_CONSOLE_SINCE;
+      delete env.KAT_API_KEY;
+      delete env.KAT_ACCOUNT_ID;
+      delete env.SMS_FROM;
+    }
+  });
+
   test("KoreaAI Tel is chosen in the console: messages go out with its key, and codes use Verify with it", async () => {
     const values = { accountId: "AC1a2b3c4d", from: "070-1234-5678" };
     expect((await put("sms", { provider: "koreaaitel", values, secrets: {} })).status).toBe(400);

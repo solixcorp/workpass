@@ -77,6 +77,7 @@
     "MAIL_PROVIDER": "cloudflare",
     "MAIL_FROM": "noreply@auth.solixllc.com",
     "SMS_PROVIDER": "koreaaitel",
+    "SMS_CONSOLE_SINCE": "2026-12-25T00:00:00.000Z",
     "SMS_OTP_PROVIDER": "koreaaitel",
     // Watches for a session that moves to another network or country. "enforce" would end it.
     "SESSION_BINDING_MODE": "observe",

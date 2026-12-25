@@ -246,7 +246,7 @@ function ProfileForm({ id, profile, canSetIdentity, onDirty }: { id: string; pro
           ...(emailChanged ? { email: email.trim() } : {}),
           ...(loginChanged ? { username: login.trim() } : {}),
           name: name.trim(),
-          phoneNumber: phone.trim(),
+          ...(phone.trim() !== (profile.phoneNumber ?? '') ? { phoneNumber: phone.trim() } : {}),
           ...(telegram.trim() !== (profile.telegramUsername ?? '') ? { telegramUsername: telegram.trim() } : {}),
           fields,
         }),

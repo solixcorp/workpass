@@ -57,7 +57,10 @@ async function readAll(env: Env): Promise<Map<DeliveryKind, StoredDelivery>> {
 }
 
 function applies(env: Env, stored: StoredDelivery): boolean {
-  return stored.kind !== "email" || stored.provider === "cloudflare" || !usesCloudflareEmail(env);
+  if (stored.kind === "email") return stored.provider === "cloudflare" || !usesCloudflareEmail(env);
+  // A provider change can retire earlier console settings without deleting their sealed credentials.
+  // Apply this on read, outside the cache, so the console and actual sends agree across deployments.
+  return !env.SMS_CONSOLE_SINCE || Date.parse(stored.updatedAt) >= Date.parse(env.SMS_CONSOLE_SINCE);
 }
 
 export async function loadDelivery(env: Env, kind: DeliveryKind, fresh = false): Promise<StoredDelivery | null> {

@@ -138,6 +138,8 @@ export interface Env extends Partial<WorkerBindings> {
   KAT_ACCOUNT_ID?: string;
   /** SMS provider (koreaaitel|twilio|solapi|webhook); with none selected, a legacy MFA_SMS_WEBHOOK_URL keeps working. */
   SMS_PROVIDER?: string;
+  /** Ignore console SMS settings saved before this deployment cutover (ISO 8601 UTC). */
+  SMS_CONSOLE_SINCE?: string;
   /** Sender number (or, for Twilio, a Messaging Service SID starting with MG). */
   SMS_FROM?: string;
   SMS_TWILIO_ACCOUNT_SID?: string;

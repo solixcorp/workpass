@@ -13,7 +13,7 @@ import { requireAdministrator, requireSuperAdministrator } from "../security/aut
 import { auditStandaloneOperation } from "../audit/store";
 import { describeDevice } from "./device";
 import { deviceLabel } from "./device-model";
-import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, vouchedPhone, vouchForPhone, writeUserColumns } from "./profile";
+import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, vouchForPhone, writeUserColumns } from "./profile";
 import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { effectiveEntitlements } from "../entitlements/store";
 import { identityConflict, normalizeProfileEmail, normalizeProfileUsername, writeProfileIdentity } from "./profile-identity";
@@ -286,6 +286,17 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
   return auditStandaloneOperation(context.env, "identity.user.profile_update", context.req.path, async () => {
     const db = context.env.DB;
     const audit = { actorUserId: admin.userId, targetUserId: id };
+    // Confirm only the number still on the account. A stale confirmation must never assign an old number again.
+    if (body?.phoneVerified === true && admin.userId !== id) {
+      if (Object.keys(body).some(key => key !== "phoneNumber" && key !== "phoneVerified")) {
+        return { response: Response.json({ error: "휴대폰 번호 확인은 다른 변경과 따로 해 주세요." }, { status: 400 }), ...audit };
+      }
+      if (!checked.phoneNumber || checked.phoneNumber !== user.phoneNumber ||
+          (!user.phoneVerified && !await vouchForPhone(context.env, id, checked.phoneNumber))) {
+        return { response: Response.json({ error: "휴대폰 정보가 바뀌었어요. 새로고침 후 다시 확인해 주세요.", reason: "stale" }, { status: 409 }), ...audit };
+      }
+      return { response: Response.json({ saved: true }), ...audit };
+    }
     if (emailChanged || usernameChanged) {
       const result = await writeProfileIdentity(context.env, user, { email: emailChanged ? email : undefined, username }, {
         admin: true, userId: admin.userId, profile: checked, previousPhone: user.phoneNumber, wasVerified: user.phoneVerified === 1,
@@ -295,10 +306,6 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
     }
     if (await writeUserColumns(context.env, id, checked, admin.userId) === "phone_conflict") {
       return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), actorUserId: admin.userId, targetUserId: id };
-    }
-    // The number the person already has, which the administrator says is theirs.
-    if (body?.phoneVerified === true && user.phoneNumber && checked.phoneNumber === user.phoneNumber && vouchedPhone(admin.userId, id, user.phoneNumber)) {
-      await vouchForPhone(context.env, id, user.phoneNumber);
     }
     if (checked.fields) {
       const merged = { ...(await readProfile(context.env, id)), ...checked.fields };
