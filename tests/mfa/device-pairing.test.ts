@@ -102,6 +102,21 @@ beforeEach(() => {
 });
 
 describe("multi-device approval device registration", () => {
+  // Chromium names its platform on every computer; Safari and Firefox send no such header.
+  test.each([
+    ["Chrome on a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36", '"macOS"'],
+    ["Safari on a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15", null],
+    ["Firefox on a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0", null],
+    ["Edge on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0", '"Windows"'],
+    ["Chrome on Linux", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36", '"Linux"'],
+  ])("%s starts a registration", async (_name, agent, platform) => {
+    const response = await worker.fetch(new Request(`${ORIGIN}/api${PAIRINGS}`, {
+      method: "POST", body: JSON.stringify({ touchPoints: 0 }),
+      headers: { Cookie: sessions.pc.cookie, Origin: ORIGIN, "Content-Type": "application/json", "User-Agent": agent, ...(platform ? { "Sec-CH-UA-Platform": platform } : {}) },
+    }), env, ctx);
+    expect(response.status).toBe(201);
+  });
+
   test("requires a computer with a fresh enrollment grant and rejects phone-only and direct registration", async () => {
     await refused(call("tab", PAIRINGS, {}), 403, "computer_only");
     await refused(call("sibling", PAIRINGS, {}, PC_UA), 403, "mfa_required");

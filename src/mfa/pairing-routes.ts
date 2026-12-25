@@ -81,7 +81,8 @@ pushPairingRoutes.post(path, async (c) => {
   const auth = await gate(c); if (auth instanceof Response) return auth;
   const input = await pushBody(c);
   const details = deviceDetails(c.req.header("user-agent"), { touchPoints: touchPoints(input?.touchPoints) });
-  if (details.kind !== "computer" || !details.os || pretending(c.req.raw.headers)) return pairingError("computer_only", 403);
+  // `pretending` is for the phone's side: here it would refuse Chrome on a Mac, which is a computer and says so.
+  if (details.kind !== "computer" || !details.os) return pairingError("computer_only", 403);
   const limited = await budget(c, "start", auth.userId, 8, 90, 15 * 60_000); if (limited) return limited;
   if (!await mayEnrollFactor(c.env, auth.session)) return pairingError("mfa_required", 403);
   const now = Date.now(), id = crypto.randomUUID(), key = base64url(crypto.getRandomValues(new Uint8Array(32)));
