@@ -8,10 +8,11 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { loginConfigQuery } from '@/lib/fingerprint'
-import type { PairingStatus } from '@/lib/pairing/api'
+import { PAIRING_ATTEMPTS, type PairingStatus } from '@/lib/pairing/api'
 import { iphoneFrameKey } from '@/lib/pairing/iphone-frames'
 import { pairingLink } from '@/lib/pairing/link'
-import { outlineFor, readOutlineScale, saveOutlineScale, type PairingOutline } from '@/lib/pairing/outline'
+import { useDisplay } from '@/lib/pairing/display'
+import { outlineFor, type PairingOutline } from '@/lib/pairing/outline'
 import type { PcPhase } from '@/lib/pairing/state'
 import { IPHONE_NAMES } from '../../../../../src/users/device-model'
 import { ENDED, RETRY, minutesLeft, pcFailure } from './messages'
@@ -159,19 +160,23 @@ function useMinutesLeft(status: PairingStatus | null): number | null {
 
 // ── The stage ───────────────────────────────────────────────────────────────────────────────────
 
-export function Stage({ status, phase, ended, settled, field, sent, busy, onCancel, onAgain, onClose }: {
+export function Stage({ status, phase, ended, settled, field, sent, busy, onRetry, onCancel, onAgain, onClose }: {
   status: StagedStatus; phase: PcPhase; ended: Ended | null; settled: boolean
   field: { colour: string; fadeMs: number }; sent: number | null; busy: 'starting' | 'cancelling' | null
-  onCancel(): void; onAgain(): void; onClose(): void
+  onRetry(): void; onCancel(): void; onAgain(): void; onClose(): void
 }) {
   const phone = status.phone
   const ios = phone.os === 'ios'
-  const [scale, setScale] = useState(() => readOutlineScale())
+  const display = useDisplay()
   const [chosen, setChosen] = useState(() => readChosen())
   const framed = ios && FRAMED_IPHONES.includes(phone.model)
   const model = ios ? (chosen && (chosen === UNLISTED || FRAMED_IPHONES.includes(chosen)) ? chosen : framed ? phone.model : undefined) : undefined
-  const outline = outlineFor(phone, scale, model)
   const frozen = phase === 'start_round' || phase === 'playing' || phase === 'waiting_for_read'
+    || (status.state === 'position' && field.colour !== ALIGNMENT) || (ended !== null && !settled)
+  const [held, setHeld] = useState(display.pxPerMm)
+  if (!frozen && held !== display.pxPerMm) setHeld(display.pxPerMm)
+  const scale = frozen ? held : display.pxPerMm
+  const outline = outlineFor(phone, scale)
   const showField = !ended || !settled
   // Placing ends once the phone is aligned. Back in `position` after a missed round, it starts again only when the
   // alignment colour is back, after the last played colour has been held: one change to the field, not two.
@@ -262,7 +267,10 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onCanc
             <Button variant="outline" disabled={busy !== null} onClick={onCancel}>
               {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}취소
             </Button>
-            <SizeControl scale={scale} frozen={frozen} onChange={(value) => setScale(saveOutlineScale(value))} />
+            {status.state === 'ready' || status.state === 'reading' ? (
+              <Button variant="outline" disabled={busy !== null} onClick={onRetry}>다시 맞추기</Button>
+            ) : null}
+            <SizeControl scale={scale} frozen={frozen} onChange={display.measure} />
             {ios ? (
               <ModelControl
                 value={model} frozen={frozen}
@@ -363,7 +371,7 @@ function Progress({ status, phase, sent }: { status: PairingStatus; phase: PcPha
           </li>
         ))}
       </ol>
-      <p className="text-[12px] text-white/50">{`세 번 중 ${status.attempt}번째 시도`}</p>
+      <p className="text-[12px] text-white/50">{`${PAIRING_ATTEMPTS}번 중 ${status.attempt}번째 시도`}</p>
     </div>
   )
 }
@@ -374,15 +382,15 @@ function SizeControl({ scale, frozen, onChange }: { scale: number; frozen: boole
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <label htmlFor="pairing-size" className="text-[13px] text-white/75">틀 크기</label>
       <div className="flex items-center gap-1.5">
-        <Button variant="ghost" size="icon-sm" aria-label="틀 작게" disabled={frozen || scale <= 0.5} onClick={() => step(-0.02)}><MinusIcon /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="틀 작게" disabled={frozen || scale <= 0.3} onClick={() => step(-0.02)}><MinusIcon /></Button>
         <input
-          id="pairing-size" type="range" min={0.5} max={2.5} step={0.01} value={scale} disabled={frozen}
+          id="pairing-size" type="range" min={0.3} max={12} step={0.01} value={scale} disabled={frozen}
           aria-describedby="pairing-size-hint"
-          aria-valuetext={`${Math.round(scale * 100)}%`}
+          aria-valuetext={`${scale.toFixed(2)} px/mm`}
           className="pairing-range w-44 disabled:opacity-40"
           onChange={(event) => onChange(Number(event.target.value))}
         />
-        <Button variant="ghost" size="icon-sm" aria-label="틀 크게" disabled={frozen || scale >= 2.5} onClick={() => step(0.02)}><PlusIcon /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="틀 크게" disabled={frozen || scale >= 12} onClick={() => step(0.02)}><PlusIcon /></Button>
       </div>
       <span id="pairing-size-hint" className="text-[12px] text-white/50">
         {frozen ? '색상을 보내는 동안에는 그대로 둬요' : '휴대폰을 대 보고 같은 크기로 맞추세요'}

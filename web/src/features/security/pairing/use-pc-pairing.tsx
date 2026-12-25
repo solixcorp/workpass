@@ -129,6 +129,31 @@ export function usePcPairing() {
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [status?.id, active]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const retrying = useRef(false)
+  const retry = useCallback(async () => {
+    const current = latest.current
+    if (retrying.current || !current || (current.state !== 'ready' && current.state !== 'reading')) return
+    retrying.current = true
+    try {
+      dispatch({ type: 'status', value: await pairingApi.retry(current.id, current, 'moved') })
+    } catch (error) {
+      // A read or play may have won the race. Reconcile before allowing another action.
+      const value = await pairingApi.status(current.id).catch(() => null)
+      if (value) dispatch({ type: 'status', value })
+      else setProblem({ reason: pairingFailure(error) })
+    } finally {
+      retrying.current = false
+    }
+  }, [])
+
+  const attempt = status?.attempt
+  // A poll can skip position if the phone has already aligned again.
+  useEffect(() => {
+    if (!attempt || attempt === 1 || ended) return
+    stop.current.abort()
+    stop.current = new AbortController()
+  }, [attempt, ended])
+
   // Each issued round is played once: after any earlier one has settled, with the single reply the server gives.
   useEffect(() => {
     if (!status || status.state !== 'ready' || pairing.playing || ended) return
@@ -199,6 +224,7 @@ export function usePcPairing() {
         {onStage && status?.phone ? (
           <Stage
             status={status as StagedStatus} phase={phase} ended={ended} settled={cleared === `${status.id}:${ended}`} field={field}
+            onRetry={() => void retry()}
             sent={sent?.key === `${status.id}:${status.attempt}:${status.round}` ? sent.frames : null}
             busy={busy} onCancel={() => void cancel()} onAgain={() => void reverify.ask(() => void begin())} onClose={close}
           />
@@ -213,5 +239,5 @@ export function usePcPairing() {
     </>
   )
 
-  return { start, dialog, resumable: active && !open }
+  return { start, retry, dialog, resumable: active && !open }
 }

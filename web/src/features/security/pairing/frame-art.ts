@@ -12,7 +12,7 @@ import type { IphoneFrameKey } from '@/lib/pairing/iphone-frames'
  */
 export type FrameArt = 'art' | 'cover' | 'mask'
 
-const ART: ReadonlySet<IphoneFrameKey> = new Set(['iphone15promax', 'iphone17promax'])
+const ART: ReadonlySet<IphoneFrameKey> = new Set(['iphone17promax'])
 const MASK: ReadonlySet<IphoneFrameKey> = new Set(['iphone8', 'iphone8plus', 'iphonese2'])
 
 export const frameArt = (key: IphoneFrameKey): FrameArt => ART.has(key) ? 'art' : MASK.has(key) ? 'mask' : 'cover'

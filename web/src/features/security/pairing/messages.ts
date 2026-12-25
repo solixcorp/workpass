@@ -14,8 +14,8 @@ export const ENDED: Record<'cancelled' | 'failed' | 'expired', { pc: Said; phone
     phone: { title: '등록을 취소했어요', text: `휴대폰은 등록되지 않았어요. 다시 하려면 ${AGAIN}` },
   },
   failed: {
-    pc: { title: '색상을 세 번 모두 맞추지 못했어요', text: '휴대폰은 등록되지 않았어요. 화면 밝기를 높이고 카메라를 틀에 바짝 붙여서 새로 시작하세요.' },
-    phone: { title: '색상을 세 번 모두 맞추지 못했어요', text: `휴대폰은 등록되지 않았어요. 화면 밝기를 높이고 ${AGAIN}` },
+    pc: { title: '시도 횟수를 모두 썼어요', text: '휴대폰은 등록되지 않았어요. 화면 밝기를 높이고 카메라를 틀에 바짝 붙여서 새로 시작하세요.' },
+    phone: { title: '시도 횟수를 모두 썼어요', text: `휴대폰은 등록되지 않았어요. 화면 밝기를 높이고 ${AGAIN}` },
   },
   expired: {
     pc: { title: '등록 시간이 지났어요', text: '15분 안에 마치지 못해서 등록되지 않았어요. 새로 시작하세요.' },
@@ -25,6 +25,7 @@ export const ENDED: Record<'cancelled' | 'failed' | 'expired', { pc: Said; phone
 
 /** Why the attempt starts over: shown above the step while the phone is placed again. */
 export const RETRY: Record<NonNullable<PairingStatus['reason']>, string> = {
+  moved: '다시 위치를 맞춰 주세요',
   wrong_colours: '색상을 다르게 읽었어요. 휴대폰을 움직이지 말고 다시 대세요.',
   round_expired: '시간 안에 다 읽지 못했어요. 다시 대세요.',
   unreadable: '색상이 잘 보이지 않았어요. 카메라를 틀에 바짝 붙이세요.',

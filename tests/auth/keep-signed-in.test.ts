@@ -1,5 +1,8 @@
 import { beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, ScryptMemHardFn } from "@cloudflare/opaque-ts";
+import { PAIRINGS, PC_UA } from "../mfa/pairing-helper";
+import { capturePairingLink, dropPairingLink, heldPairingLink, pairingLink, PAIRING_PATH } from "../../web/src/lib/pairing/link";
+import type { PairingStart } from "../../src/mfa/pairing-contract";
 import { createAuth } from "../../src/auth/config";
 import { opaqueServer } from "../../src/auth/opaque";
 import { storeCredentialRecord } from "../../src/auth/opaque-routes";
@@ -10,6 +13,7 @@ import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow } from "../security
 const TOKEN_COOKIE = "better-auth.session_token";
 const MARKER_COOKIE = "better-auth.dont_remember";
 const CHALLENGE_COOKIE = "better-auth.better-auth-passkey";
+const MOBILE = { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Version/18.2 Mobile/15E148 Safari/604.1" };
 const DAY_MS = 86_400_000;
 const EMAIL = "keep-session@harden.test";
 const SETTING = "login.allow_keep_signed_in";
@@ -60,7 +64,7 @@ describe("keep me signed in", () => {
       .bind("keep-session-passkey", cose.toString("base64"), userId, credentialId, "singleDevice").run();
   });
 
-  async function opaqueLogin(browser: Browser, rememberMe: unknown) {
+  async function opaqueLogin(browser: Browser, rememberMe: unknown, headers?: Record<string, string>) {
     const client = new OpaqueClient(config, ScryptMemHardFn);
     const ke1 = await client.authInit(PASSWORD);
     if (ke1 instanceof Error) throw ke1;
@@ -69,10 +73,10 @@ describe("keep me signed in", () => {
     const { ke2, transcriptId, serverIdentity, credentialIdentifier } = await response.json() as Record<string, string>;
     const done = await client.authFinish(KE2.deserialize(config, [...Buffer.from(ke2!, "base64url")]), serverIdentity!, credentialIdentifier!);
     if (done instanceof Error) throw done;
-    return browser.call(OPAQUE_FINISH, post({ username: EMAIL, transcriptId, ke3: Buffer.from(done.ke3.serialize()).toString("base64url"), rememberMe }));
+    return browser.call(OPAQUE_FINISH, { headers, ...post({ username: EMAIL, transcriptId, ke3: Buffer.from(done.ke3.serialize()).toString("base64url"), rememberMe }) });
   }
 
-  async function passkeyLogin(browser: Browser, rememberMe: unknown) {
+  async function passkeyLogin(browser: Browser, rememberMe: unknown, headers?: Record<string, string>) {
     const options = await browser.call("/api/auth/passkey/generate-authenticate-options");
     expect(options.status).toBe(200);
     const { challenge } = await options.json() as { challenge: string };
@@ -86,10 +90,10 @@ describe("keep me signed in", () => {
     const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, signed));
     const integers = Buffer.concat([derInteger(raw.slice(0, 32)), derInteger(raw.slice(32))]);
     const signature = Buffer.concat([Buffer.from([0x30, integers.length]), integers]);
-    return browser.call(PASSKEY_FINISH, post({ rememberMe, response: {
+    return browser.call(PASSKEY_FINISH, { headers, ...post({ rememberMe, response: {
       id: credentialId, rawId: credentialId, type: "public-key", clientExtensionResults: {},
       response: { clientDataJSON: client.toString("base64url"), authenticatorData: authenticator.toString("base64url"), signature: signature.toString("base64url") },
-    } }));
+    } }) });
   }
 
   const session = (token: string) => h.db.prepare('SELECT "createdAt", "updatedAt", "expiresAt", "impersonatedBy" FROM "session" WHERE token = ?')
@@ -122,6 +126,71 @@ describe("keep me signed in", () => {
     expect(JSON.parse(event!.event_context)).toMatchObject({ rememberMe: remembered });
     return stored;
   }
+
+  function mobileAge(response: Response) {
+    const lines = response.headers.getSetCookie();
+    const age = (name: string) => {
+      const issued = lines.filter(line => line.startsWith(`${name}=`));
+      expect(issued).toHaveLength(1);
+      expect(issued[0]).toMatch(/; HttpOnly/i);
+      return Number(/; Max-Age=(\d+)/i.exec(issued[0]!)?.[1]);
+    };
+    const seconds = age(TOKEN_COOKIE);
+    expect(age(MARKER_COOKIE)).toBe(seconds);
+    return seconds;
+  }
+
+  test("a short phone session survives a five-minute browser restart and joins the QR directly", async () => {
+    const phone = h.browser();
+    const issued = await opaqueLogin(phone, false, MOBILE);
+    const before = (await session(phone.token()))!;
+    expect(mobileAge(issued)).toBeGreaterThan(86_390);
+    expect(expiry(before) - new Date(before.createdAt).getTime()).toBe(DAY_MS);
+    const pc = h.browser();
+    expect((await passkeyLogin(pc, true)).status).toBe(200);
+    await h.passwordProof(pc.token(), userId);
+    const opened = await pc.call(`/api${PAIRINGS}`, { ...post({}), headers: { "User-Agent": PC_UA } });
+    expect(opened.status).toBe(201);
+    const { status, key } = await opened.json() as PairingStart;
+    const address = pairingLink({ id: status.id, key }, ORIGIN);
+    const tab = new Map<string, string>();
+    const storage = { setItem: (k: string, v: string) => tab.set(k, v), getItem: (k: string) => tab.get(k) ?? null, removeItem: (k: string) => tab.delete(k) };
+    try {
+      setSystemTime(new Date(Date.now() + 300_000));
+      const reopened = h.browser();
+      for (const line of issued.headers.getSetCookie()) {
+        const name = line.split("=", 1)[0]!;
+        if (/; Max-Age=[1-9]/i.test(line) && phone.jar.has(name)) reopened.jar.set(name, phone.jar.get(name)!);
+      }
+      const replaced: string[] = [];
+      expect(capturePairingLink(address, { state: null, replaceState: (_, __, url) => { replaced.push(String(url)); } }, storage)).toBe(true);
+      expect(replaced).toEqual([PAIRING_PATH]);
+      const link = heldPairingLink()!;
+      const join = (browser: Browser) => browser.call(`/api${PAIRINGS}/${link.id}/join`, { headers: MOBILE, ...post({ key: link.key, touchPoints: 5 }) });
+      const other = await join(h.admin);
+      expect(other.status).toBe(403);
+      expect(await other.json()).toMatchObject({ reason: "wrong_account" });
+      expect(heldPairingLink()).toEqual(link);
+      const active = await reopened.call("/api/auth/get-session", { headers: MOBILE });
+      expect(await active.json()).toMatchObject({ user: { id: userId } });
+      expect(active.headers.getSetCookie()).toEqual([]);
+      expect(await (await join(reopened)).json()).toMatchObject({ state: "install", id: status.id });
+      expect(await session(reopened.token())).toEqual(before);
+    } finally {
+      dropPairingLink();
+      setSystemTime();
+    }
+  });
+
+  test("a short tablet passkey session keeps the signed marker and the same expiry", async () => {
+    const tablet = h.browser();
+    const response = await passkeyLogin(tablet, false, { "User-Agent": "Mozilla/5.0 (iPad; CPU OS 17_1 like Mac OS X) Mobile/15E148" });
+    expect(response.status).toBe(200);
+    const age = mobileAge(response);
+    expect(age).toBeGreaterThan(86_390);
+    expect(age).toBeLessThanOrEqual(86_400);
+    expect(tablet.jar.get(MARKER_COOKIE)).toMatch(/^true\./);
+  });
 
   for (const [path, login] of [[OPAQUE_FINISH, opaqueLogin], [PASSKEY_FINISH, passkeyLogin]] as const) {
     test(`${path} applies both choices and clears the previous choice and cookies`, async () => {
@@ -245,6 +314,29 @@ describe("keep me signed in", () => {
     expect(await session(administrator)).toEqual(before);
   });
 
+  test("password rotation gives the mobile cookie pair only the remaining lifetime", async () => {
+    const browser = h.browser();
+    const email = "mobile-rotation@harden.test";
+    await createAuth(h.env).api.createUser({ body: { email, name: "Test", role: "user", password: PASSWORD } });
+    const signedIn = await browser.call("/api/auth/sign-in/email", {
+      headers: MOBILE, ...post({ email, password: PASSWORD, rememberMe: false }),
+    });
+    expect(signedIn.status).toBe(200);
+    expect(mobileAge(signedIn)).toBeGreaterThan(86_390);
+    const initial = (await session(browser.token()))!;
+    try {
+      setSystemTime(new Date(expiry(initial) - 3_600_000));
+      const response = await browser.call("/api/auth/change-password", {
+        headers: MOBILE, ...post({ currentPassword: PASSWORD, newPassword: "Change-Account-Password-Only-12", revokeOtherSessions: true }),
+      });
+      expect(response.status).toBe(200);
+      expect(mobileAge(response)).toBe(3_600);
+      expect(expiry((await session(browser.token()))!)).toBe(expiry(initial));
+    } finally {
+      setSystemTime();
+    }
+  });
+
   test("development password login preserves the short session through MFA rotation and trusted-device continuation", async () => {
     const emailPath = "/api/auth/sign-in/email";
     const browser = h.browser();
@@ -257,7 +349,14 @@ describe("keep me signed in", () => {
     const { totpURI } = await enable.json() as { totpURI: string };
     const secret = new URL(totpURI).searchParams.get("secret")!;
     const verifyPath = "/api/auth/two-factor/verify-totp";
-    const verified = await browser.call(verifyPath, post({ code: await totpNow(secret) }));
+    let verified: Response;
+    try {
+      setSystemTime(new Date(new Date(original.createdAt).getTime() + 120_000));
+      verified = await browser.call(verifyPath, { headers: MOBILE, ...post({ code: await totpNow(secret) }) });
+      expect(mobileAge(verified)).toBe(86_280);
+    } finally {
+      setSystemTime();
+    }
     expect(verified.status).toBe(200);
     expect(browser.token()).not.toBe(token);
     expect(await session(browser.token())).toMatchObject({ createdAt: original.createdAt, expiresAt: original.expiresAt });

@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import { requireSameOrigin } from "../security/authorization";
 import { consumeBudgets, requestClientIp } from "../security/rate-budget";
 import { deviceDetails } from "../users/device";
-import { deviceModel, parseHint } from "../users/device-model";
+import { deviceModel, hintOf, parseHint } from "../users/device-model";
 import { hashSessionToken } from "../users/login-history";
 import { pretending, usable } from "./device-kind";
 import {
@@ -158,6 +158,7 @@ pushPairingRoutes.post(`${path}/:id/claim`, async (c) => {
   const phoneInfo: PairingPhone = {
     ...screen, kind: phone.kind as PairingPhone["kind"], os: phone.os!,
     model: deviceModel(c.req.header("user-agent"), {
+      picked: phone.os === "ios" ? hintOf(c.req.raw.headers).picked : undefined,
       model: typeof input.model === "string" ? parseHint(encodeURIComponent(JSON.stringify({ model: input.model.slice(0, 40) }))).model : undefined,
       touch: touchPoints(input.touchPoints), screen: [screen.width, screen.height, screen.pixelRatio],
     }),
@@ -176,16 +177,18 @@ pushPairingRoutes.get(`${path}/:id`, async (c) => {
   return c.json(statusOf(row));
 });
 
-async function roundGate(c: PushContext, side: "pc" | "app") {
+async function roundGate(c: PushContext, side: "pc" | "app" | "retry") {
   const auth = await gate(c); if (auth instanceof Response) return auth;
   const row = await read(c, auth.userId); if (row instanceof Response) return row;
-  if ((side === "pc" ? row.pc_hash : row.app_hash) !== auth.hash) return pairingError("wrong_session", 403);
+  const pc = row.pc_hash === auth.hash;
+  const app = row.app_hash === auth.hash;
+  if (!(side === "retry" ? pc || app : side === "pc" ? pc : app)) return pairingError("wrong_session", 403);
   const terminal = terminalError(row); if (terminal) return terminal;
   const input = await pushBody(c);
   const round = roundOf(input);
   if (!round) return pairingError("invalid_request", 400);
   if (!sameRound(row, round)) return pairingError("out_of_order", 409);
-  return { row, round, input: input! };
+  return { row, round, input: input!, pc };
 }
 
 pushPairingRoutes.post(`${path}/:id/ready`, async (c) => {
@@ -203,8 +206,8 @@ pushPairingRoutes.post(`${path}/:id/play`, async (c) => {
   if (row.state !== "ready") return pairingError("out_of_order", 409);
   const now = Date.now(), roundExpiresAt = Math.min(now + PAIRING_ROUND_MS, row.expires_at);
   const bytes = crypto.getRandomValues(new Uint8Array(PAIRING_CODE_BYTES));
-  const tag = (round.attempt - 1) * 2 + round.round - 1;
-  // Distinct code on each round and retry, with 21 independently random bits per round.
+  // The three-bit tag wraps after four attempts. The signature binds the full attempt and round.
+  const tag = ((round.attempt - 1) % 4) * 2 + round.round - 1;
   bytes[0] = (bytes[0]! & 0x1f) | (tag << 5);
   const code = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   const changed = await changePairing(c.env, row, now, "state = 'reading', code = ?, round_expires_at = ?", [code, roundExpiresAt]).run();
@@ -216,7 +219,7 @@ async function failedRound(c: PushContext, row: PairingRow, reason: PairingRetry
   const exhausted = row.attempt >= PAIRING_ATTEMPTS;
   const [changed] = await audit(c, row.user_id, reason, [changePairing(c.env, row, now,
     "state = ?, attempt = ?, round = 1, round_expires_at = NULL, code = NULL, reason = ?",
-    [exhausted ? "failed" : "position", exhausted ? row.attempt : row.attempt + 1, reason])], "failure");
+    [exhausted ? "failed" : "position", exhausted ? row.attempt : row.attempt + 1, reason], reason === "moved")], "failure");
   return updated(c, row, changed!.meta.changes);
 }
 
@@ -243,12 +246,18 @@ pushPairingRoutes.post(`${path}/:id/read`, async (c) => {
 });
 
 pushPairingRoutes.post(`${path}/:id/retry`, async (c) => {
-  const gated = await roundGate(c, "app"); if (gated instanceof Response) return gated;
-  const { row, input } = gated;
+  const gated = await roundGate(c, "retry"); if (gated instanceof Response) return gated;
+  const { row, input, pc } = gated;
+  if ((input.reason !== undefined && input.reason !== "moved" && input.reason !== "unreadable")
+    || (input.unreadable !== undefined && typeof input.unreadable !== "boolean")
+    || (input.reason !== undefined && input.unreadable === true)) return pairingError("invalid_request", 400);
+  const reason = input.reason ?? (input.unreadable ? "unreadable" : undefined);
+  if (pc && reason !== "moved") return pairingError("wrong_session", 403);
+  if (row.state !== "ready" && row.state !== "reading") return pairingError("out_of_order", 409);
   const now = Date.now();
   const timedOut = row.state === "reading" && row.round_expires_at !== null && now >= row.round_expires_at;
-  if (!timedOut && !((row.state === "ready" || row.state === "reading") && input.unreadable === true)) return pairingError("out_of_order", 409);
-  return failedRound(c, row, timedOut ? "round_expired" : "unreadable", now);
+  if (!timedOut && !reason) return pairingError("out_of_order", 409);
+  return failedRound(c, row, timedOut ? "round_expired" : reason === "moved" ? "moved" : "unreadable", now);
 });
 
 pushPairingRoutes.post(`${path}/:id/cancel`, async (c) => {

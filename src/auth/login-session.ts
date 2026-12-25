@@ -2,6 +2,7 @@ import { createAuthMiddleware } from "better-auth/api";
 import { expireCookie, setSessionCookie, splitSetCookieHeader } from "better-auth/cookies";
 import type { AuthContext, BetterAuthOptions } from "better-auth";
 import type { Env } from "../env";
+import { deviceDetails } from "../users/device";
 
 export const PASSKEY_LOGIN_PATH = "/passkey/verify-authentication";
 export const PASSKEY_CHALLENGE_COOKIE = "better-auth-passkey";
@@ -62,7 +63,20 @@ async function writeLoginSessionCookies(ctx: CookieContext, dontRememberMe: bool
     }
   }
 
-  await setSessionCookie(ctx, ctx.context.newSession, dontRememberMe);
+  const issued = ctx.context.newSession;
+  const agent = ctx.headers?.get("user-agent") ?? ctx.request?.headers.get("user-agent");
+  if (dontRememberMe && isShortSession(issued.session) && deviceDetails(agent).kind !== "computer") {
+    // iOS can discard session cookies when it evicts Safari. Rotation keeps the original deadline.
+    const maxAge = Math.max(0, Math.floor((issued.session.expiresAt.getTime() - Date.now()) / 1_000));
+    const { authCookies } = ctx.context;
+    const marker = authCookies.dontRememberToken;
+    const mobile = { ...ctx, context: { ...ctx.context, authCookies: {
+      ...authCookies, dontRememberToken: { ...marker, attributes: { ...marker.attributes, maxAge } },
+    } } };
+    await setSessionCookie(mobile, issued, true, { maxAge });
+    return;
+  }
+  await setSessionCookie(ctx, issued, dontRememberMe);
 }
 
 export function loginSessionPlugin(env: Env, passkeyRememberMe: boolean) {
@@ -80,7 +94,7 @@ export function loginSessionPlugin(env: Env, passkeyRememberMe: boolean) {
         matcher: (ctx: { path?: string }) => ctx.path === PASSKEY_LOGIN_PATH,
         handler: createAuthMiddleware((ctx) => writeLoginSessionCookies(ctx, !passkeyRememberMe)),
       }, {
-        matcher: (ctx: { path?: string }) => isSessionRotation(ctx.path),
+        matcher: (ctx: { path?: string }) => isSessionRotation(ctx.path) || isPlaintextLogin(ctx.path),
         handler: createAuthMiddleware(async (ctx) => {
           const issued = ctx.context.newSession?.session;
           // Better Auth removes dont_remember when a user trusts a device

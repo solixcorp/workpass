@@ -149,15 +149,15 @@ describe("optical pairing", () => {
     expect(cameraFailure({ name: "NotReadableError" })).toBe("busy");
   });
 
-  test("the outline uses measured asset bounds, and leaves an ambiguous iPhone neutral until model choice", () => {
+  test("the outline uses measured asset bounds, and automatically picks a common body for a shared screen", () => {
     const phone: PairingPhone = { kind: "phone", os: "ios", width: 393, height: 852, pixelRatio: 3, model: "iPhone 14 Pro/15/16 중 하나" };
-    expect(outlineFor(phone)).toMatchObject({ shape: "neutral", frameKey: null, screenBox: null, lens: { x: 0.88 } });
-    const picked = outlineFor(phone, 1.25, "iPhone 14");
-    expect(picked).toMatchObject({ shape: "iphone", frameKey: "iphone14", aspectRatio: 869 / 1765,
+    expect(outlineFor(phone)).toMatchObject({ shape: "iphone", assumed: true, frameKey: "iphone15", lens: { x: 0.88 } });
+    const picked = outlineFor({ ...phone, model: "iPhone 14" }, 1.25);
+    expect(picked).toMatchObject({ shape: "iphone", frameKey: "iphone14", aspectRatio: 71.5 / 146.7,
       reportedScreenAspectRatio: 393 / 852, imageBox: { left: -1 / 869, top: -1 / 1765 },
       screenBox: { left: 45 / 869, top: 39 / 1765, width: 780 / 869, height: 1688 / 1765 } });
     expect(picked.screenAspectRatio).toBeCloseTo(780 / 1688, 12);
-    expect(picked.widthPx / outlineFor(phone, 1, "iPhone 14").widthPx).toBeCloseTo(1.25, 12);
+    expect(picked.widthPx / outlineFor({ ...phone, model: "iPhone 14" }, 1).widthPx).toBeCloseTo(1.25, 12);
   });
 
   test("the two state machines tolerate a stale poll and require a second live read", () => {

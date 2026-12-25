@@ -82,8 +82,10 @@ export function sameSecret(left: string, right: string): boolean {
 }
 
 /** Every transition compares the old state and round inside the write. */
-export function changePairing(env: Env, row: PairingRow, now: number, assignments: string, values: (number | string | null)[]): D1PreparedStatement {
+export function changePairing(env: Env, row: PairingRow, now: number, assignments: string, values: (number | string | null)[], allowPlay = false): D1PreparedStatement {
+  // A concurrent play can issue this round while either side requests realignment.
+  const states = allowPlay && row.state === "ready" ? ["ready", "reading"] : [row.state];
   return env.DB.prepare(`UPDATE mfa_push_pairings SET ${assignments}
-    WHERE id = ? AND state = ? AND attempt = ? AND round = ? AND expires_at > ? AND (finish_expires_at IS NULL OR finish_expires_at > ?)`)
-    .bind(...values, row.id, row.state, row.attempt, row.round, now, now);
+    WHERE id = ? AND state IN (${states.map(() => "?").join(",")}) AND attempt = ? AND round = ? AND expires_at > ? AND (finish_expires_at IS NULL OR finish_expires_at > ?)`)
+    .bind(...values, row.id, ...states, row.attempt, row.round, now, now);
 }

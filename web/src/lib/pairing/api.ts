@@ -2,9 +2,11 @@ import { ApiError, NetworkError, apiFetch } from '@/lib/api'
 import { isStandalone } from '@/lib/approval-place'
 import { readDevice } from '@/lib/device-hint'
 import { preparePairingKey, signPairingRead } from '@/lib/push-device'
-import type { PairingClaim, PairingFailure, PairingPlayback, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
+import type { PairingClaim, PairingFailure, PairingPlayback, PairingRetry, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
 import type { PairingLink } from './link'
 import { screenSize } from './outline'
+
+export { PAIRING_ATTEMPTS } from '../../../../src/mfa/pairing-contract'
 
 export type { PairingClaim, PairingFailure, PairingPhone, PairingPlayback, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
 
@@ -37,8 +39,8 @@ export const pairingApi = {
     const signature = await signPairingRead(id, round, code)
     return post<PairingStatus>(`${idPath(id)}/read`, { ...roundValues(round), code, signature }, signal)
   },
-  retry: (id: string, round: Round, unreadable = false, signal?: AbortSignal) =>
-    post<PairingStatus>(`${idPath(id)}/retry`, { ...roundValues(round), unreadable }, signal),
+  retry: (id: string, round: Round, reason?: PairingRetry['reason'], signal?: AbortSignal) =>
+    post<PairingStatus>(`${idPath(id)}/retry`, { ...roundValues(round), reason }, signal),
   cancel: (id: string, signal?: AbortSignal) => post<PairingStatus>(`${idPath(id)}/cancel`, {}, signal),
 }
 

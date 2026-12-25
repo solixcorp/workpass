@@ -194,21 +194,49 @@ describe("multi-device approval device registration", () => {
     expect(JSON.stringify(audit)).not.toContain(sessions.app.token);
   });
 
+  test("only the initiating PC or claimed app can reset a live round for movement", async () => {
+    const { id, path } = await positioned();
+    const moved = { ...ONE, reason: "moved" };
+    await refused(call("pc", `${path}/retry`, moved), 409, "out_of_order");
+    await answer(call("app", `${path}/ready`, ONE));
+    await refused(call("tab", `${path}/retry`, moved), 403, "wrong_session");
+    await refused(call("sibling", `${path}/retry`, moved), 403, "wrong_session");
+    await refused(call("pc", `${path}/retry`, ONE), 403, "wrong_session");
+    await refused(call("app", `${path}/retry`, { ...ONE, reason: "wrong_colours" }), 400, "invalid_request");
+    await refused(call("app", `${path}/retry`, { ...moved, unreadable: true }), 400, "invalid_request");
+    await refused(call("app", `${path}/retry`, { ...moved, attempt: 9 }), 400, "invalid_request");
+    expect(await answer(call("pc", `${path}/retry`, moved))).toMatchObject({ state: "position", reason: "moved", attempt: 2, round: 1 });
+    await refused(call("pc", `${path}/retry`, moved), 409, "out_of_order");
+    const next = { attempt: 2, round: 1 } as const;
+    await answer(call("app", `${path}/ready`, next));
+    const first = await play(path, next);
+    await answer(submit(path, id, next, first.code));
+    const second = { attempt: 2, round: 2 } as const;
+    await play(path, second);
+    const competitors = await Promise.all((["app", "pc"] as const).map(role => call(role, `${path}/retry`, { ...second, reason: "moved" })));
+    expect(competitors.map(res => res.status).sort()).toEqual([200, 409]);
+    for (const role of ["app", "pc"] as const) {
+      expect(await answer(call(role, path))).toMatchObject({ state: "position", reason: "moved", attempt: 3, round: 1, roundExpiresAt: null });
+    }
+    expect(sqlite.query("SELECT code FROM mfa_push_pairings WHERE id = ?").get(id)).toEqual({ code: null });
+    expect(sqlite.query("SELECT count(*) AS n FROM audit_events WHERE event_type = 'mfa.push.pairing.moved'").get()).toEqual({ n: 2 });
+  });
+
   test("wrong colours spend an attempt, clear the code, and reset both rounds", async () => {
     const { id, path } = await positioned();
-    const codes = new Set<string>();
-    for (const attempt of [1, 2, 3]) {
+    const tags: number[] = [];
+    for (let attempt = 1; attempt <= 8; attempt++) {
       const round = { attempt, round: 1 } as const;
       await answer(call("app", `${path}/ready`, round));
       const frame = await play(path, round);
-      codes.add(frame.code);
+      tags.push(Number.parseInt(frame.code.slice(0, 2), 16) >> 5);
       const wrong = `${frame.code[0] === "0" ? "1" : "0"}${frame.code.slice(1)}`;
       const result = await answer<PairingStatus>(submit(path, id, round, wrong));
-      expect(result).toMatchObject({ state: attempt === 3 ? "failed" : "position", round: 1, reason: "wrong_colours" });
+      expect(result).toMatchObject({ state: attempt === 8 ? "failed" : "position", round: 1, reason: "wrong_colours" });
       expect(sqlite.query("SELECT code FROM mfa_push_pairings WHERE id = ?").get(id)).toEqual({ code: null });
     }
-    expect(codes.size).toBe(3);
-    await refused(call("app", `${path}/ready`, { attempt: 3, round: 1 }), 409, "attempts_exhausted");
+    expect(tags).toEqual([0, 2, 4, 6, 0, 2, 4, 6]);
+    await refused(call("app", `${path}/ready`, { attempt: 8, round: 1 }), 409, "attempts_exhausted");
     await refused(call("app", DEVICES, deviceBody(id)), 409, "attempts_exhausted");
   });
 

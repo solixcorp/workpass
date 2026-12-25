@@ -31,7 +31,7 @@ export interface DeviceHint {
 type Phone = readonly [name: string, firstIos: number, lastIos?: number];
 
 /** iPhones by screen (points, short side first, and pixel ratio), with the first and last iOS that runs on them. */
-const IPHONES: Readonly<Record<string, readonly Phone[]>> = {
+export const IPHONES: Readonly<Record<string, readonly Phone[]>> = {
   "320x568@2": [["iPhone SE (1세대)", 9, 15]],
   "375x667@2": [["iPhone 7", 10, 15], ["iPhone 8", 11, 16], ["iPhone SE (2세대)", 13], ["iPhone SE (3세대)", 15]],
   "414x736@3": [["iPhone 7 Plus", 10, 15], ["iPhone 8 Plus", 11, 16]],
@@ -82,7 +82,7 @@ const GALAXY: Readonly<Record<string, string>> = {
 };
 
 /** The built-in screens of Macs at every size macOS offers for them. A Mac on another monitor matches none. */
-const MACS: ReadonlyArray<readonly [name: string, screens: readonly string[], fits: RegExp]> = [
+export const MACS: ReadonlyArray<readonly [name: string, screens: readonly string[], fits: RegExp]> = [
   ["MacBook Air 13", ["956x1470", "832x1280", "1112x1710"], /^M\d+$/],
   ["MacBook Air 15", ["932x1440", "1107x1710", "1243x1920"], /^M\d+$/],
   ["MacBook Pro 14", ["982x1512", "1169x1800", "878x1352", "745x1147"], /^M\d+(?: Pro| Max)?$/],
@@ -174,7 +174,7 @@ export function iphoneCandidates(userAgent: string, hint: DeviceHint): string[] 
     .map(([name]) => name);
 }
 
-function oneOf(names: string[]): string {
+export function oneOf(names: string[]): string {
   if (names.length === 1) return names[0]!;
   const short = names.map((name) => name.replace("iPhone ", ""));
   return `iPhone ${short.length > 4 ? `${short[0]}~${short.at(-1)}` : short.join("/")} 중 하나`;

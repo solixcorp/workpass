@@ -9,11 +9,13 @@ import { isStandalone, thisBrowser } from '@/lib/approval-place'
 import { pickIphone } from '@/lib/device-hint'
 import { installOffered, installSteps, justInstalled, promptInstall, subscribeInstall } from '@/lib/install'
 import { openLink } from '@/lib/open-in-browser'
-import { PAIRING_POLL_MS, pairingApi, pairingFailure, type PairingStatus, type Round } from '@/lib/pairing/api'
+import { PAIRING_ATTEMPTS, PAIRING_POLL_MS, pairingApi, pairingFailure, type PairingStatus, type Round } from '@/lib/pairing/api'
 import { createAlignmentDetector, startCamera, type CameraFacing, type CameraFailure, type CameraSample } from '@/lib/pairing/camera'
 import { createColourDecoder, type DecodeProgress } from '@/lib/pairing/colours'
-import { dropPairingLink, heldPairingLink } from '@/lib/pairing/link'
+import { dropPairingLink, heldPairingLink, PAIRING_PATH } from '@/lib/pairing/link'
+import { signOutEverywhere, signOutSteps } from '@/lib/sign-out'
 import { outlineFor } from '@/lib/pairing/outline'
+import { createSlipDetector } from '@/lib/pairing/slip'
 import { initialPhonePairing, isTerminal, phonePhase, reducePhonePairing, type PhonePhase } from '@/lib/pairing/state'
 import { enrollThisBrowser } from '@/lib/push-device'
 import { platformOf, subscribe, UNBLOCK } from '@/lib/push-notify'
@@ -92,6 +94,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
       take(value)
     }, async (error: unknown) => {
       const reason = pairingFailure(error)
+      if (reason === 'wrong_account') { setProblem(reason); return }
       if (reason === 'offline' || reason === 'limit' || reason === 'unavailable' || reason === 'unknown') {
         joining.current = false
         setProblem(reason)
@@ -167,6 +170,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   const run = useRef<{ id: number; abort: AbortController } | null>(null)
   const runs = useRef(0)
   const detector = useRef(createAlignmentDetector())
+  const slip = useRef(createSlipDetector())
   const decoder = useRef(createColourDecoder())
   const reading = useRef('')
   const decoded = useRef<{ key: string; code: string } | null>(null)
@@ -192,9 +196,10 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   }, [take, lost])
 
   /** Spends this attempt early: the reading stopped, so it starts over with placing the phone. */
-  const giveUp = useCallback((current: PairingStatus | null) => {
+  const giveUp = useCallback((current: PairingStatus | null, reason: 'moved' | 'unreadable') => {
     if (!current || (current.state !== 'ready' && current.state !== 'reading')) return
-    if (once(`retry:${current.id}:${roundKey(current)}`)) send(pairingApi.retry(current.id, current, true))
+    decoded.current = null
+    if (once(`retry:${current.id}:${roundKey(current)}`)) send(pairingApi.retry(current.id, current, reason))
   }, [send, once])
 
   const submit = useCallback(() => {
@@ -203,6 +208,10 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
     if (!current || !result || current.state !== 'reading' || result.key !== roundKey(current)) return
     if (once(`read:${current.id}:${result.key}`)) send(pairingApi.read(current.id, current, result.code))
   }, [send, once])
+
+  useEffect(() => {
+    if (state.camera === 'hidden' || state.camera === 'interrupted' || state.camera === 'changed') giveUp(status, 'moved')
+  }, [state.camera, status, giveUp])
 
   const sample = useCallback((value: CameraSample) => {
     const current = statusRef.current
@@ -213,6 +222,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
       reading.current = key
       decoder.current.reset()
       detector.current.reset()
+      slip.current.reset()
       decoded.current = null
       lastProgress.current = ''
     }
@@ -222,6 +232,8 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
       if (detector.current.sample(value) && current.round === 1 && once(`ready:${current.id}:${key}`)) send(pairingApi.ready(current.id, current))
       return
     }
+    if (sentOnce.current.has(`retry:${current.id}:${key}`) || decoded.current) return
+    if (slip.current.sample(value)) { giveUp(current, 'moved'); return }
     const progress: DecodeProgress = decoder.current.sample({ at: value.at, rgb: value.rgb })
     const said = progress.phase === 'reading' || progress.phase === 'calibrated' ? `${progress.phase}:${progress.symbols}` : progress.phase
     if (said !== lastProgress.current) {
@@ -231,7 +243,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
     if (progress.phase === 'decoded') {
       decoded.current = { key, code: progress.code }
       submit()
-    } else if (progress.phase === 'unreadable') giveUp(current)
+    } else if (progress.phase === 'unreadable' && !slip.current.pending) giveUp(current, 'unreadable')
   }, [send, submit, giveUp, once])
 
   // A result decoded while the poll still said `ready` goes once the server says `reading`.
@@ -257,7 +269,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
         if (run.current?.id !== id) return
         run.current = null
         dispatch({ type: 'camera', value: reason })
-        giveUp(statusRef.current)
+        giveUp(statusRef.current, 'moved')
       },
     })
     setOpening(false)
@@ -303,7 +315,16 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
     onError: lost,
   })
 
+  const switchAccount = useMutation({
+    mutationFn: () => signOutEverywhere(signOutSteps(queryClient)),
+    onSuccess: () => {
+      queryClient.clear()
+      window.location.replace(`/login?redirect=${encodeURIComponent(PAIRING_PATH)}`)
+    },
+  })
+
   const close = () => {
+    if (problem === 'wrong_account') dropPairingLink()
     if (status) dismissed.add(status.id)
     stopCamera()
     onClose()
@@ -328,8 +349,12 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
     body = (
       <Step title={said.title} text={said.text}>
         <div className="flex flex-wrap gap-2">
+          {problem === 'wrong_account' ? (
+            <Button size="lg" disabled={switchAccount.isPending} onClick={() => switchAccount.mutate()}>로그아웃하고 계정 바꾸기</Button>
+          ) : null}
+          {switchAccount.isError ? <FieldError>로그아웃하지 못했어요. 다시 시도하세요.</FieldError> : null}
           {again && phase === 'join' ? <Button size="lg" onClick={join}>다시 시도</Button> : null}
-          <Button size="lg" variant={again && phase === 'join' ? 'outline' : 'default'} onClick={close}>확인</Button>
+          <Button size="lg" disabled={switchAccount.isPending} variant={again && phase === 'join' ? 'outline' : 'default'} onClick={close}>확인</Button>
         </div>
       </Step>
     )
@@ -508,7 +533,7 @@ function Rounds({ status, phase, decode }: { status: PairingStatus; phase: Phone
           </div>
         </div>
       ))}
-      <p className="text-[12px] text-ink-3">{`세 번 중 ${status.attempt}번째 시도`}</p>
+      <p className="text-[12px] text-ink-3">{`${PAIRING_ATTEMPTS}번 중 ${status.attempt}번째 시도`}</p>
     </div>
   )
 }

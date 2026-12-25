@@ -126,6 +126,22 @@ describe("signing in with a code", () => {
     expect(sent).toEqual([]);
   });
 
+  test("a code login on Android persists both short cookies until the fixed deadline", async () => {
+    const phone = h.browser();
+    const asked = await askCode(phone, PLAIN);
+    const result = await phone.call("/idp/idx/code/verify", {
+      method: "POST", headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 15) Chrome/134.0.0.0 Mobile Safari/537.36" },
+      body: { stateHandle: asked.body.stateHandle, code: sent[0]!.otp, rememberMe: false },
+    });
+    expect(result.status).toBe(200);
+    const ages = result.headers.getSetCookie().filter(line => /^better-auth\.(session_token|dont_remember)=/.test(line))
+      .map(line => Number(/; Max-Age=(\d+)/i.exec(line)?.[1]));
+    expect(ages).toHaveLength(2);
+    expect(ages[0]).toBe(ages[1]);
+    expect(ages[0]).toBeGreaterThan(86_390);
+    expect(ages[0]).toBeLessThanOrEqual(86_400);
+  });
+
   test("choosing a method sends nothing; asking does, and the code signs in once", async () => {
     const b = h.browser();
     const list = await identify(b, PLAIN);
