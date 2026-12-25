@@ -6,7 +6,9 @@ import { IconButton } from "noon-ui"
 import { XIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DIALOG_FOOT, DIALOG_HEAD, DIALOG_SURFACE, OVERLAY } from "@/components/ui/surfaces"
+import { SheetHandle } from "@/components/ui/sheet-handle"
 import { useRestoreFocus } from "@/lib/restore-focus"
+import { useSheetDrag } from "@/lib/sheet-drag"
 
 function Dialog({
   ...props
@@ -53,16 +55,19 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  ref,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
   const restoreFocus = useRestoreFocus()
+  const sheetRef = useSheetDrag(ref)
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        ref={sheetRef}
         className={cn(
           DIALOG_SURFACE,
           className
@@ -73,6 +78,7 @@ function DialogContent({
           if (!event.defaultPrevented) restoreFocus(event)
         }}
       >
+        <SheetHandle scrolls />
         {children}
         {showCloseButton && (
           // First in place and last in the tab order. It takes no room, and stays while the rest scrolls.

@@ -4,7 +4,9 @@ import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
 import { DIALOG_FOOT, DIALOG_SURFACE, OVERLAY } from "@/components/ui/surfaces"
+import { SheetHandle } from "@/components/ui/sheet-handle"
 import { useRestoreFocus } from "@/lib/restore-focus"
+import { useSheetDrag } from "@/lib/sheet-drag"
 
 function AlertDialog({
   ...props
@@ -47,17 +49,21 @@ function AlertDialogOverlay({
 function AlertDialogContent({
   className,
   size = "default",
+  ref,
+  children,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
   size?: "default" | "sm"
 }) {
   const restoreFocus = useRestoreFocus()
+  const sheetRef = useSheetDrag(ref)
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay />
       <AlertDialogPrimitive.Content
         data-slot="alert-dialog-content"
         data-size={size}
+        ref={sheetRef}
         className={cn(
           // Noon's ConfirmModal: the dialog surface at 420px (360px with size="sm")
           "group/alert-dialog-content",
@@ -70,7 +76,10 @@ function AlertDialogContent({
           props.onCloseAutoFocus?.(event)
           if (!event.defaultPrevented) restoreFocus(event)
         }}
-      />
+      >
+        <SheetHandle scrolls />
+        {children}
+      </AlertDialogPrimitive.Content>
     </AlertDialogPortal>
   )
 }

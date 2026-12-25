@@ -6,7 +6,9 @@ import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { IconButton } from "noon-ui"
 import { XIcon } from "lucide-react"
+import { SheetHandle } from "@/components/ui/sheet-handle"
 import { OVERLAY } from "@/components/ui/surfaces"
+import { useSheetDrag } from "@/lib/sheet-drag"
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />
@@ -51,17 +53,20 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  ref,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
 }) {
+  const sheetRef = useSheetDrag(ref, side === "bottom")
   return (
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Content
         data-slot="sheet-content"
         data-side={side}
+        ref={sheetRef}
         className={cn(
           // Noon's floating panel: the page colour, the deepest float shadow, 460px wide at most
           "fixed z-50 flex flex-col gap-4 bg-popover text-sm text-popover-foreground shadow-(--shadow-xl) outline-none data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:max-h-[90vh] data-[side=bottom]:rounded-t-xl data-[side=bottom]:pb-[env(safe-area-inset-bottom)] data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:rounded-b-xl data-open:animate-in data-open:fade-in-0 data-open:duration-(--dur-mid) data-open:ease-noon-out data-[side=bottom]:data-open:slide-in-from-bottom-6 data-[side=left]:data-open:slide-in-from-left-6 data-[side=right]:data-open:slide-in-from-right-6 data-[side=top]:data-open:slide-in-from-top-6 data-closed:animate-out data-closed:fade-out-0 data-closed:duration-(--dur-fast)",
@@ -71,6 +76,7 @@ function SheetContent({
         )}
         {...props}
       >
+        {side === "bottom" ? <SheetHandle /> : null}
         {children}
         {showCloseButton && (
           <SheetPrimitive.Close data-slot="sheet-close" asChild>

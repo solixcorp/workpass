@@ -68,6 +68,7 @@ import { sessionQuery } from '@/lib/queries'
 import { signOutEverywhere, signOutSteps } from '@/lib/sign-out'
 import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
+import { TopBarTitle } from '@/components/top-bar-title'
 import { ListGestures } from '@/components/list-gestures'
 import { SelectionKeys } from '@/components/selection-bar'
 import { WaitingRequest } from '@/features/approvals/waiting-request'
@@ -275,6 +276,8 @@ export function AppShell() {
   const inConsole = admin && /^\/admin(\/|$)/.test(pathname)
   const waitsElsewhere = Object.keys(inConsole ? portalCounts : adminCounts).length > 0
 
+  const topBar = useRef<HTMLElement>(null)
+  const pageContent = useRef<HTMLDivElement>(null)
   const leaving = useRef(false)
   async function signOut() {
     if (leaving.current) return
@@ -384,13 +387,14 @@ export function AppShell() {
       </Sidebar>
       <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 outline-none">
         {/* Obelisk's top bar: 52px on the pure base, quiet icon buttons; a hairline fades in once the page scrolls under it. */}
-        <header className="app-topbar sticky top-0 z-20 flex h-[52px] shrink-0 items-center gap-2 bg-background pr-3 pl-2">
+        <header ref={topBar} className="app-topbar sticky top-0 z-20 flex h-[52px] shrink-0 items-center gap-2 bg-background pr-3 pl-2">
           <SidebarTrigger />
+          <TopBarTitle content={pageContent} bar={topBar} />
           <div className="ml-auto flex items-center gap-1">
             <NotificationBell />
           </div>
         </header>
-        <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
+        <div ref={pageContent} className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
           <WaitingRequest />
           <ProgressiveProfileBannerOrDialog />

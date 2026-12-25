@@ -1,4 +1,4 @@
-import { createContext, use, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { Children, createContext, use, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useRouterState } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { ChevronDownIcon, XIcon, type LucideIcon } from 'lucide-react'
@@ -12,8 +12,8 @@ import { clearPicks, enterScope, getPicked, selectAllIds, setPicked, visibleRowI
 /**
  * Noon's SelectionBar for WorkPass: how many are picked, what can be done to them, and 선택 해제
  * (Esc). It floats as a solid pill at the bottom of the main column, rises in when the first row is
- * picked and sinks away when the last one goes. In a narrow column the actions drop to icons; the
- * tooltips still name each one with its key.
+ * picked and sinks away when the last one goes. In a narrow column three or more actions drop to icons;
+ * the tooltips still name each one with its key.
  */
 
 /**
@@ -26,6 +26,8 @@ const NARROW = {
   panel: { hide: '@max-[380px]:hidden', show: '@max-[380px]:block', icon: '@max-[380px]:w-[30px] @max-[380px]:px-0', clear: '@max-[380px]:w-[30px] @max-[380px]:justify-center @max-[380px]:px-0', bar: '@max-[380px]:gap-1.5 @max-[380px]:pl-3.5' },
   full: { hide: '@max-[860px]:hidden', show: '@max-[860px]:block', icon: '@max-[860px]:w-[30px] @max-[860px]:px-0', clear: '@max-[860px]:w-[30px] @max-[860px]:justify-center @max-[860px]:px-0', bar: '@max-[860px]:gap-1.5 @max-[860px]:pl-3.5' },
 }
+/** One or two actions have room for their words even on a phone: only the narrowest screens drop them. */
+const FEW = { hide: '@max-[300px]:hidden', show: '@max-[300px]:block', icon: '@max-[300px]:w-[30px] @max-[300px]:px-0' }
 const BarWidth = createContext(NARROW.short)
 const InPanel = createContext(false)
 
@@ -60,8 +62,9 @@ export function SelectionBar({
   children: ReactNode
 }) {
   const narrow = use(InPanel) ? NARROW.panel : full ? NARROW.full : NARROW.short
+  const actions = !full && Children.toArray(children).length <= 2 ? { ...narrow, ...FEW } : narrow
   return (
-    <BarWidth value={narrow}>
+    <BarWidth value={actions}>
       <div
         role="toolbar"
         aria-label={label}
@@ -112,7 +115,7 @@ export type BarButtonProps = {
   onClick?: () => void
 }
 
-/** One action of the bar. Its tooltip teaches the key; on a phone it is the icon alone. */
+/** One action of the bar. Its tooltip teaches the key; where the words do not fit it is the icon alone. */
 export function BarButton({ icon: Icon, label, name, hotkey, note, danger = false, disabled = false, menu, onClick }: BarButtonProps) {
   const narrow = use(BarWidth)
   const button = useRef<HTMLButtonElement | null>(null)

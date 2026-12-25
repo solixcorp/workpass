@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { KeyRoundIcon, LaptopMinimalIcon, LogOutIcon, MoreHorizontalIcon, ShieldCheckIcon, UserCheckIcon, UserXIcon } from 'lucide-react'
+import { KeyRoundIcon, LaptopMinimalIcon, LogOutIcon, MoreHorizontalIcon, ShieldCheckIcon, Trash2Icon, UserCheckIcon, UserXIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
@@ -27,6 +27,7 @@ import { sessionQuery } from '@/lib/queries'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { endAllSessions, serverText } from './people-data'
 import { useLockedDown } from './list-data'
+import { UserRemovalDialog } from './user-removal-dialog'
 
 export type ManagedUser = {
   id: string
@@ -41,7 +42,7 @@ type Action = 'ban' | 'unban' | 'grant-admin' | 'revoke-admin' | 'sessions' | 'u
 const COPY: Record<Action, { title: (u: ManagedUser) => string; body: string; confirm: string; done: string; destructive?: boolean }> = {
   ban: {
     title: (u) => `${u.email}을(를) 비활성화할까요?`,
-    body: '더는 로그인할 수 없고, 열려 있는 세션과 신뢰한 기기가 모두 끝나요. 데이터는 그대로라서 언제든 다시 활성화할 수 있어요. 연동한 앱의 계정 때문에 사용자 삭제는 지원하지 않아요.',
+    body: '더는 로그인할 수 없고, 열려 있는 세션과 신뢰한 기기가 모두 끝나요. 데이터는 그대로라서 언제든 다시 활성화할 수 있어요.',
     confirm: '비활성화',
     done: '사용자를 비활성화했어요.',
     destructive: true,
@@ -110,6 +111,7 @@ export function UserActions({
   const queryClient = useQueryClient()
   const { superAdmin, can, canChange } = useAdminAccess()
   const [action, setAction] = useState<Action | null>(null)
+  const [removing, setRemoving] = useState(false)
   const locked = useLockedDown(user.id, superAdmin && Boolean(user.banned))
   const isAdmin = Boolean(user.role?.split(',').includes('admin'))
   const isSelf = user.id === currentUserId
@@ -212,10 +214,21 @@ export function UserActions({
                   </DropdownMenuItem>
                 </>
               ) : null}
+              {!isSelf ? (
+                <>
+                  {surface === 'row' ? null : <DropdownMenuSeparator />}
+                  <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(true)}>
+                    <Trash2Icon />
+                    유저 삭제
+                  </DropdownMenuItem>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         </>
       )}
+
+      {superAdmin && !isSelf ? <UserRemovalDialog key={user.id} user={user} open={removing} onClose={() => setRemoving(false)} /> : null}
 
       <AlertDialog open={action !== null} onOpenChange={(open) => !open && !run.isPending && setAction(null)}>
         <AlertDialogContent>
