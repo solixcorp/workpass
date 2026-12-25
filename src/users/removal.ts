@@ -22,7 +22,7 @@ export const OWNED: ReadonlyArray<readonly [table: string, column: string]> = [
   ["opaque_password_confirmations", "user_id"], ["opaque_registration_identities", "user_id"],
   ["password_history", "user_id"], ["password_meta", "user_id"],
   ["mfa_enroll_gates", "user_id"], ["mfa_enroll_verifications", "user_id"], ["mfa_gate_transcripts", "user_id"],
-  ["mfa_hotp_tokens", "user_id"], ["mfa_otp_channels", "user_id"], ["mfa_push_challenges", "user_id"], ["mfa_push_devices", "user_id"],
+  ["mfa_hotp_tokens", "user_id"], ["mfa_otp_channels", "user_id"], ["mfa_push_challenges", "user_id"], ["mfa_push_devices", "user_id"], ["mfa_push_pairings", "user_id"],
   ["login_codes", "user_id"], ["phone_verifications", "user_id"], ["profile_email_changes", "user_id"],
   ["unconfirmed_email_changes", "user_id"], ["account_activation_tokens", "user_id"], ["account_recovery_tokens", "user_id"],
   ["sign_out_links", "user_id"], ["step_up_passkey_challenges", "user_id"],

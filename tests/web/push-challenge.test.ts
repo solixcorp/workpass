@@ -236,14 +236,14 @@ describe("the key of this browser", () => {
     expect(old.map.size).toBe(1);
   });
 
-  test("a registration whose key cannot be kept is taken back", async () => {
+  test("a legacy enrollment sends no request without a pairing", async () => {
     const sent: string[] = [];
     globalThis.fetch = (async (path: string, init: RequestInit) => {
       sent.push(`${init.method} ${path}`);
       return Response.json({ device: { id: "d1" } });
     }) as unknown as typeof fetch;
-    await expect(enrollThisBrowser("Mac", null, { ...store(), put: async () => { throw new Error("full"); } })).rejects.toThrow("full");
-    expect(sent).toEqual(["POST /api/mfa/push/devices", "DELETE /api/mfa/push/devices/d1"]);
+    await expect(enrollThisBrowser("Phone", null)).rejects.toMatchObject({ body: { reason: "pairing_required" } });
+    expect(sent).toEqual([]);
   });
 
   test("an answer signs exactly what the server checks", async () => {

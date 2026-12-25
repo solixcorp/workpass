@@ -1,5 +1,7 @@
-// First: it has to be there before anything that keeps the browser's fetch.
+// The debug setup has to be there before anything that keeps the browser's fetch.
 import './features/auth/debug/early'
+// Move the pairing QR secret out of the address before the router reads it.
+import './lib/pairing/link'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { lazy, StrictMode, Suspense } from 'react'

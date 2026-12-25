@@ -69,6 +69,9 @@ import {
 import { sessionQuery } from '@/lib/queries'
 import { traceFrom } from '@/lib/trace'
 import { keepInvite } from '@/lib/invite'
+import { pairingApi } from '@/lib/pairing/api'
+import { heldPairingLink } from '@/lib/pairing/link'
+import { thisBrowser } from '@/lib/approval-place'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -236,6 +239,17 @@ async function requireSignIn({ context, location }: { context: RouterContext; lo
 
 let opening = true
 
+function isPairingView(location: { pathname: string; searchStr: string }): boolean {
+  return location.pathname === '/security' && new URLSearchParams(location.searchStr).get('view') === 'push'
+}
+
+function phonePairing() {
+  const here = thisBrowser()
+  return here.kind !== 'computer' && here.standalone
+    ? pairingApi.current(AbortSignal.timeout(3_000)).catch(() => null)
+    : Promise.resolve(null)
+}
+
 const authenticatedRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'authenticated',
@@ -244,7 +258,12 @@ const authenticatedRoute = createRoute({
     // An approval device opens on the request waiting for it. Only as WorkPass opens: later the shell sees to it.
     if (opening) {
       opening = false
-      if (await waitsHere(input.context.queryClient)) throw redirect({ to: '/a', replace: true })
+      const link = heldPairingLink()
+      const current = link ? null : await phonePairing()
+      if (current && current.state !== 'complete' && !isPairingView(input.location)) {
+        throw redirect({ to: '/security', search: { view: 'push' } as never, replace: true })
+      }
+      if ((!current || current.state === 'complete') && !link && await waitsHere(input.context.queryClient)) throw redirect({ to: '/a', replace: true })
     }
     return signedIn
   },
@@ -547,6 +566,28 @@ export const router = createRouter({
   defaultNotFoundComponent: NotFoundPage,
   defaultErrorComponent: RouteError,
 })
+
+if (typeof document !== 'undefined') {
+  let checkingPairing = false
+  const canOpenPairing = () => !document.hidden && !opening && !isPairingView(router.state.location) &&
+    router.state.matches.some((match) => match.routeId === authenticatedRoute.id)
+  const findPairingOnResume = () => {
+    if (checkingPairing || !canOpenPairing()) return
+    checkingPairing = true
+    void phonePairing().then((status) => {
+      if (status && status.state !== 'complete' && canOpenPairing()) {
+        return router.navigate({ to: '/security', search: { view: 'push' } as never, replace: true })
+      }
+    }).finally(() => { checkingPairing = false })
+  }
+  const pageRestored = (event: PageTransitionEvent) => { if (event.persisted) findPairingOnResume() }
+  document.addEventListener('visibilitychange', findPairingOnResume)
+  window.addEventListener('pageshow', pageRestored)
+  import.meta.hot?.dispose(() => {
+    document.removeEventListener('visibilitychange', findPairingOnResume)
+    window.removeEventListener('pageshow', pageRestored)
+  })
+}
 
 // Restart the same authorization request with fresh page state and no held password.
 onSessionEnded((reason) => {

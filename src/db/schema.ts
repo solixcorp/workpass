@@ -1508,6 +1508,19 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare("SELECT sync_groups FROM app_provisioning_targets LIMIT 0").all();
   await ensureFederationSchema(env);
   await ensurePushMfaSchema(env);
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS mfa_push_pairings (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, pc_hash TEXT NOT NULL, key_hash TEXT,
+      join_hash TEXT, app_hash TEXT, phone_kind TEXT, phone_os TEXT, phone_json TEXT,
+      app_jwk TEXT, app_thumbprint TEXT,
+      state TEXT NOT NULL, expires_at INTEGER NOT NULL, round_expires_at INTEGER, finish_expires_at INTEGER,
+      attempt INTEGER NOT NULL DEFAULT 1, round INTEGER NOT NULL DEFAULT 1, code TEXT, reason TEXT
+    )`),
+    env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS mfa_push_pairings_live ON mfa_push_pairings(user_id)
+      WHERE state IN ('waiting_phone', 'install', 'position', 'ready', 'reading', 'verified')`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS mfa_push_pairings_expires ON mfa_push_pairings(expires_at)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS mfa_push_pairings_owner ON mfa_push_pairings(user_id, expires_at)`),
+  ]);
   await addColumns(env, "mfa_push_challenges", "app_opening_id TEXT", "deliveries TEXT");
   // How an approval device is told (src/mfa/approval-delivery.ts). push_endpoint is from the first version of the
   // table; the subscription's keys and the kind of device come with it. All nullable: older code leaves them unset.

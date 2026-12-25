@@ -127,8 +127,13 @@ mfaAdminRoutes.post("/users/:id/mfa/reset", async (context) => {
     const approvals = [
       context.env.DB.prepare("UPDATE mfa_push_devices SET revoked_at = ?, push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
       context.env.DB.prepare("UPDATE mfa_push_challenges SET status = 'expired', decided_at = ? WHERE user_id = ? AND status = 'pending'").bind(now, user.id),
+      context.env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'cancelled', key_hash = NULL, code = NULL, round_expires_at = NULL
+        WHERE user_id = ? AND state IN ('waiting_phone', 'install', 'position', 'ready', 'reading', 'verified')`).bind(user.id),
     ];
     const results = await context.env.DB.batch<{ verified: number }>([...factors, ...approvals]).catch((error: unknown) => {
+      if (/no such table: mfa_push_pairings/i.test(error instanceof Error ? error.message : "")) {
+        return context.env.DB.batch<{ verified: number }>([...factors, ...approvals.slice(0, 2)]);
+      }
       if (!/no such table: mfa_push/i.test(error instanceof Error ? error.message : "")) throw error;
       return context.env.DB.batch<{ verified: number }>(factors);
     });

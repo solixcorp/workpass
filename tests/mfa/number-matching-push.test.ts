@@ -10,6 +10,7 @@ import { recordSessionMfaProof } from "../../src/mfa/second-factor";
 import { recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { createTestD1 } from "../test-d1";
 import { PHONE_UA } from "../oauth/ciba-device";
+import { PAIRINGS, PC_UA, verifyPushPairing } from "./pairing-helper";
 
 const ORIGIN = "https://auth.example.com";
 const PASSWORD = "PushTest-7d9Kpw9zL2";
@@ -103,10 +104,15 @@ async function signed(challenge: Awaited<ReturnType<typeof createChallenge>>, nu
 
 describe("number matching push", () => {
   test("enrolls a public key and rejects duplicates", async () => {
-    const response = await request("/mfa/push/devices", "POST", { label: "Phone", publicKeyJwk: jwk });
+    const pc = (path: string, body: unknown) => request(path, "POST", body, "u1", env, PC_UA);
+    const phone = (path: string, body: unknown) => request(path, "POST", body, "phone");
+    const register = async () => phone("/mfa/push/devices", { label: "Phone", publicKeyJwk: jwk, standalone: true, pairingId: await verifyPushPairing(pc, phone, pair) });
+    const response = await register();
     expect(response.status).toBe(201);
     deviceId = ((await response.json()) as { device: { id: string } }).device.id;
-    expect((await request("/mfa/push/devices", "POST", { label: "Phone", publicKeyJwk: jwk })).status).toBe(409);
+    const duplicate = await verifyPushPairing(pc, phone, pair);
+    expect((await phone("/mfa/push/devices", { label: "Phone", publicKeyJwk: jwk, standalone: true, pairingId: duplicate })).status).toBe(409);
+    await pc(`${PAIRINGS}/${duplicate}/cancel`, {});
   });
 
   const answer = async (challenge: Awaited<ReturnType<typeof createChallenge>>, number: number | null, user = "phone", bindings = env) =>

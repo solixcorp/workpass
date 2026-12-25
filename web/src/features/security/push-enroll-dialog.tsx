@@ -34,6 +34,7 @@ const NOT_ALLOWED: Record<NotAllowed['why'], string> = {
 function enrollError(cause: unknown): string {
   if (cause instanceof NotAllowed) return NOT_ALLOWED[cause.why]
   if (cause instanceof ApiError && (cause.body as { reason?: unknown } | null)?.reason === 'notifications_required') return NOT_ALLOWED.failed
+  if (cause instanceof ApiError && (cause.body as { reason?: unknown } | null)?.reason === 'pairing_required') return '컴퓨터에서 보안 > 승인 기기를 열고 등록을 시작하세요.'
   if (cause instanceof ApiError && cause.status === 403 && (cause.body as { reason?: unknown } | null)?.reason === 'phone_only') return '승인 기기는 휴대폰이나 태블릿에서만 등록할 수 있어요.'
   if (cause instanceof ApiError && cause.status === 409) return '승인 기기는 10대까지 등록할 수 있어요. 쓰지 않는 기기를 먼저 해제하세요.'
   if (cause instanceof ApiError && cause.status === 403) return '본인 확인이 끝나지 않았거나 시간이 지났어요. 창을 닫고 다시 시도하세요.'

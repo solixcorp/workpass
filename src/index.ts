@@ -81,7 +81,7 @@ import { cleanupAdvancedOidcState } from "./oauth/advanced-oidc-schema";
 import { x509AuthRoutes } from "./x509/routes";
 import { cleanupJwtBearerReplay, jwtBearerProtocolRoutes } from "./token/jwt-bearer-jag";
 import { pushMfaRoutes } from "./mfa/push-routes";
-import { cleanupPushChallenges } from "./mfa/push-schema";
+import { cleanupPushChallenges, cleanupPushPairings } from "./mfa/push-schema";
 import { cleanupDbscChallenges, dbscRoutes } from "./security/dbsc";
 import { customAuthServerPublicRoutes } from "./cas/server";
 import { cleanupCustomAuthCodes } from "./cas/schema";
@@ -293,6 +293,7 @@ async function scheduled(
     ["flushSiemStreams", () => flushSiemStreams(env)],
     ["reconcileGroupRules", () => reconcileGroupRules(env)],
     ["cleanupPushChallenges", () => cleanupPushChallenges(env, new Date(time))],
+    ["cleanupPushPairings", () => cleanupPushPairings(env, time)],
     ["cleanupAdvancedOidcState", () => cleanupAdvancedOidcState(env, new Date(time))],
     ["cleanupJwtBearerReplay", () => cleanupJwtBearerReplay(env, new Date(time))],
     ["cleanupCustomAuthCodes", () => cleanupCustomAuthCodes(env, new Date(time))],
@@ -312,6 +313,7 @@ async function scheduled(
   ];
   const fastDispatchJobs = new Set([
     "cleanupAppOpenings",
+    "cleanupPushPairings",
     "attemptPendingSSFDispatch",
     "expireScimLeases",
     "dispatchPendingScimOperations",

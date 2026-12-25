@@ -70,6 +70,7 @@ export const VOLATILE_TABLES: Readonly<Record<string, string>> = {
   profile_username_reservations: "released login names are held for 90 days, end when the name is assigned again or the owner is deleted",
   user_notifications: "read notifications are removed after 90 days; users can dismiss them",
   mfa_push_challenges: "number-matching push challenges expire or are decided and pruned after 24 hours",
+  mfa_push_pairings: "single-use approval device pairings are pruned after their short expiry and recovery windows",
   oauth_par_requests: "pushed authorization requests are single-use and expire in 60 seconds",
   oauth_token_cert_bindings: "certificate-bound token thumbprints expire with their access tokens",
   jwt_bearer_jti_cache: "JWT bearer assertion JTI replay records expire after their replay window",

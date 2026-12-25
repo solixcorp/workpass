@@ -63,7 +63,7 @@ describe("web/public/_headers", () => {
   test("the app itself may ask for the browser position; camera, microphone and payment stay off", async () => {
     const policy = ((await rootHeaders()).get("permissions-policy") ?? "").split(",").map((item) => item.trim());
     expect(policy).toContain("geolocation=(self)");
-    expect(policy).toContain("camera=()");
+    expect(policy).toContain("camera=(self)");
     expect(policy).toContain("microphone=()");
     expect(policy).toContain("payment=()");
   });

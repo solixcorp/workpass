@@ -11,6 +11,7 @@ import { saveLocationPolicy, DEFAULT_LOCATION_POLICY } from "../../src/security/
 import { insertAuditEvent } from "../../src/audit/store";
 import { base32Decode, hotpCode } from "../../src/mfa/hotp";
 import { PHONE_UA } from "../oauth/ciba-device";
+import { PAIRINGS, PC_UA, pairingTestSession, verifyPushPairing } from "../mfa/pairing-helper";
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from "@cloudflare/opaque-ts";
 
 const ORIGIN = "http://127.0.0.1:8787";
@@ -299,12 +300,20 @@ describe("security notifications", () => {
       for (const line of ["인증 수단: 인증 앱", "IP: 203.0.113.24 (AS4766, Korea Telecom)", "위치: Seoul, Korea", "기기: 등록된 기기 · 회사 노트북"]) expect(sent[0]).toContain(line);
       fact("인증 수단");
 
-      const { publicKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
-      // Only a phone or tablet becomes an approval device (src/mfa/device-kind.ts).
-      const enroll = () => crypto.subtle.exportKey("jwk", publicKey).then(async (publicKeyJwk) => {
+      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]) as CryptoKeyPair;
+      const publicKeyJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+      const phoneSession = await pairingTestSession(env, userId);
+      const geo = { country: "KR", city: "Example City", asn: 64512, asOrganization: "Example Network" };
+      const pc = (path: string, body: unknown) => call(`/api${path}`, { method: "POST", body, headers: { "user-agent": PC_UA } });
+      const phone = (path: string, body: unknown) => call(`/api${path}`, { method: "POST", body, cookies: false, keepJar: true,
+        headers: { Cookie: phoneSession.cookie, "cf-connecting-ip": "203.0.113.24", "user-agent": PHONE_UA }, cf: geo });
+      const enroll = async () => {
         await grantEnrollGate(db);
-        return call("/api/mfa/push/devices", { method: "POST", body: { label: "내 휴대폰", publicKeyJwk }, headers: { "cf-connecting-ip": "203.0.113.24", "user-agent": PHONE_UA }, cf: { country: "KR", city: "Seoul", asn: 4766, asOrganization: "Korea Telecom" } });
-      });
+        const pairingId = await verifyPushPairing(pc, phone, pair);
+        const response = await phone("/mfa/push/devices", { label: "내 휴대폰", publicKeyJwk, standalone: true, pairingId });
+        if (!response.ok) await pc(`${PAIRINGS}/${pairingId}/cancel`, {});
+        return response;
+      };
       const enrolled = await enroll();
       expect(enrolled.status).toBe(201);
       expect((await enroll()).status).toBe(409);

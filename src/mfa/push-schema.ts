@@ -12,7 +12,7 @@ export async function ensurePushMfaSchema(env: Env): Promise<void> {
 export const COMPUTER_DEVICES_NOTICE = {
   kind: "approval_device_computer",
   title: "컴퓨터로는 더 이상 로그인을 승인할 수 없어요",
-  body: "로그인 승인은 이제 휴대폰이나 태블릿에서만 할 수 있어요. 휴대폰에서 WorkPass를 열고 보안 > 승인 기기에서 등록하세요.",
+  body: "로그인 승인은 이제 휴대폰이나 태블릿에서만 할 수 있어요. 컴퓨터에서 WorkPass 보안 > 승인 기기를 열고 등록을 시작하세요.",
   link: "/security?view=push",
 } as const;
 
@@ -39,4 +39,15 @@ export async function cleanupPushChallenges(env: Env, now = new Date()): Promise
   // A device revoked by a release that did not know of notifications kept its subscription; none is ever sent to.
   await env.DB.prepare("UPDATE mfa_push_devices SET push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE revoked_at IS NOT NULL AND push_endpoint IS NOT NULL").run();
   await tellComputerOnlyOwners(env, now).catch((error: unknown) => console.error("approval device notice failed", error instanceof Error ? error.name : "UnknownError"));
+}
+
+export async function cleanupPushPairings(env: Env, now = Date.now()): Promise<void> {
+  // Keep terminal status briefly for the two pollers, then remove the pairing and all of its bindings.
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'expired', key_hash = NULL, code = NULL
+      WHERE state IN ('waiting_phone', 'install', 'position', 'ready', 'reading', 'verified')
+      AND (expires_at <= ? OR finish_expires_at <= ?)`).bind(now, now),
+    env.DB.prepare(`UPDATE mfa_push_pairings SET code = NULL WHERE state = 'reading' AND round_expires_at <= ? AND code IS NOT NULL`).bind(now),
+    env.DB.prepare("DELETE FROM mfa_push_pairings WHERE expires_at < ?").bind(now - 30 * 60_000),
+  ]);
 }

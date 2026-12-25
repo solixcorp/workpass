@@ -1,10 +1,7 @@
-import { Hono, type Context } from "hono";
-import { createAuth } from "../auth/config";
+import { Hono } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
 import { requireSameOrigin } from "../security/authorization";
-import { userIsActive } from "../security/issuance-guard";
-import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { satisfyPendingStepUpChallenges, sessionChallengeBlocks } from "../security/step-up";
 import { deviceDetails } from "../users/device";
 import { deviceLabel } from "../users/device-model";
@@ -12,7 +9,7 @@ import { notifySecurity } from "../users/notifications";
 import { factorAdded, factorRemoved } from "../users/security-notices";
 import { loginRequiresSecondFactor } from "./policy";
 import { APPROVAL_DEVICE_REQUIRED } from "./app-methods";
-import { mayEnrollFactor, sessionSatisfiesRequireMfa, type MfaCheckedSession } from "./second-factor";
+import { sessionSatisfiesRequireMfa, type MfaCheckedSession } from "./second-factor";
 import { base64url, decodeBase64url, findChallenge, provenDeviceKind, publicKey, randomNumber, verifyDeviceSignature } from "./push-store";
 import { OPENING_HEADER, openingId } from "../access/app-opening-store";
 import {
@@ -23,21 +20,12 @@ import { answeringFrom, kindOf, mayApprove, mayApproveSql, pretending, usable } 
 import { pushEndpoint, subscriptionKeys, vapidKeys, type SubscriptionKeys } from "./web-push";
 import { endOlderRequests, wasReplaced } from "./one-request";
 import { hashSessionToken } from "../users/login-history";
+import { authenticatePush as authenticate, pushBody as body, touchPoints, type PushContext as Ctx } from "./push-session";
+import { pushPairingRoutes } from "./pairing-routes";
+import { findPairing, pairingError, samePhone, terminalError } from "./pairing-store";
 
 export const pushMfaRoutes = new Hono<{ Bindings: Env }>();
-type Ctx = Context<{ Bindings: Env }>;
-async function authenticate(c: Ctx) {
-  const session = await createAuth(c.env).api.getSession({ headers: c.req.raw.headers });
-  if (!session || !await userIsActive(c.env, session.user.id).catch(() => false)) return Response.json({ error: "Unauthorized" }, { status: 401 });
-  const violation = await enforceAuthenticatedSessionGeoBinding(c.env, c.req.raw, session);
-  if (violation) return violation;
-  const token = session.session?.token;
-  if (typeof token !== "string" || !token || token.length > 512) return Response.json({ error: "Unauthorized" }, { status: 401 });
-  return { session, token, userId: session.user.id };
-}
-async function body(c: Ctx): Promise<Record<string, unknown> | null> {
-  try { const value: unknown = await c.req.json(); return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; } catch { return null; }
-}
+pushMfaRoutes.route("/", pushPairingRoutes);
 /**
  * Whether a session was opened by the password alone and still has to pass a second factor. The challenge
  * row is not enough: some sign-ins only get one when the client asks, and the daily cleanup removes lapsed ones.
@@ -104,38 +92,54 @@ const freeEndpoint = (env: Env, endpoint: string, keep: string) =>
   env.DB.prepare("UPDATE mfa_push_devices SET push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE push_endpoint = ? AND id <> ? AND EXISTS (SELECT 1 FROM mfa_push_devices WHERE id = ?)")
     .bind(endpoint, keep, keep);
 
-const touchPoints = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 64 ? value : 0);
-
 /**
  * Registers this phone or tablet. Requests reach it as notifications, so while the server sends them a device comes
  * with its subscription, which a browser gives only once the person has allowed them: without one nothing is stored.
  */
 pushMfaRoutes.post("/mfa/push/devices", async (c) => {
-  const origin = requireSameOrigin(c); if (origin) return origin;
+  if (requireSameOrigin(c)) return pairingError("invalid_origin", 403);
   const auth = await authenticate(c); if (auth instanceof Response) return auth;
-  if (!await mayEnrollFactor(c.env, auth.session)) return fail("Additional verification is required", 403);
   const input = await body(c);
-  const label = typeof input?.label === "string" ? input.label.trim() : "";
-  const key = await publicKey(input?.publicKeyJwk);
-  if (!label || label.length > 64 || !key) return fail("Invalid device", 400);
   // An iPad reads as a Mac; the touch points it reports tell it apart (a Mac has none).
   const details = deviceDetails(c.req.header("user-agent"), { touchPoints: touchPoints(input?.touchPoints) });
   // A Mac that reports touch points is taken for an iPad; one that sends client hints is not.
   if (!usable(details.kind) || pretending(c.req.raw.headers)) return phoneOnly("Only a phone or a tablet can be an approval device");
+  const pairing = await findPairing(c.env, input?.pairingId);
+  if (!pairing) return pairingError("pairing_required", 403);
+  if (pairing.user_id !== auth.userId) return pairingError("wrong_account", 403);
+  const sessionHash = await hashSessionToken(auth.token);
+  if (pairing.app_hash !== sessionHash) return pairingError("wrong_session", 403);
+  const terminal = terminalError(pairing); if (terminal) return terminal;
+  if (pairing.state !== "verified") return pairingError("pairing_required", 403);
+  if (input?.standalone !== true) return pairingError("standalone_required", 403);
+  const label = typeof input.label === "string" ? input.label.trim() : "";
+  const key = await publicKey(input.publicKeyJwk);
+  if (!label || label.length > 64 || !key) return pairingError("invalid_device", 400);
+  if (!samePhone(pairing, details) || pairing.app_thumbprint !== key.thumbprint) return pairingError("wrong_device", 403);
   const told = await vapidKeys(c.env) ? await subscriptionOf(input?.subscription) : undefined;
-  if (told === null) return Response.json({ error: "Notifications have to be allowed on the device", reason: "notifications_required" }, { status: 400 });
+  if (told === null) return pairingError("notifications_required", 400);
   // Added to an iPhone's home screen, WorkPass keeps storage apart from Safari's: a key there is that app's alone.
-  const standalone = input?.standalone === true ? 1 : 0;
-  const id = crypto.randomUUID(), createdAt = new Date().toISOString();
+  const standalone = 1;
+  const id = pairing.id, now = Date.now(), createdAt = new Date(now).toISOString();
   try {
     const results = await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: auth.userId, target_user_id: auth.userId, event_type: "mfa.push.device.enroll", outcome: "success", request_path: "/api/mfa/push/devices", event_context: { approvalDeviceId: id } }, [
       c.env.DB.prepare(`INSERT INTO mfa_push_devices (id, user_id, label, public_key_jwk, key_thumbprint, created_at, device_kind, device_os, device_browser, device_standalone, push_endpoint, push_p256dh, push_auth, push_saved_at)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM mfa_push_devices WHERE user_id = ? AND revoked_at IS NULL) < 10`)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM mfa_push_devices WHERE user_id = ? AND revoked_at IS NULL) < 10
+        AND EXISTS (SELECT 1 FROM mfa_push_pairings WHERE id = ? AND user_id = ? AND app_hash = ? AND app_thumbprint = ?
+          AND state = 'verified' AND expires_at > ? AND finish_expires_at > ?) ON CONFLICT(key_thumbprint) DO NOTHING`)
         .bind(id, auth.userId, label, JSON.stringify(key.jwk), key.thumbprint, createdAt, details.kind, details.os, details.browser, standalone,
-          told?.endpoint ?? null, told?.p256dh ?? null, told?.auth ?? null, told ? createdAt : null, auth.userId),
+          told?.endpoint ?? null, told?.p256dh ?? null, told?.auth ?? null, told ? createdAt : null, auth.userId,
+          id, auth.userId, sessionHash, key.thumbprint, now, now),
+      c.env.DB.prepare("UPDATE mfa_push_pairings SET state = 'complete', app_jwk = NULL, finish_expires_at = NULL WHERE id = ? AND changes() = 1").bind(id),
     ], { sql: "changes() = 1" });
-    if (!results[0]?.meta.changes) return fail("Device limit reached", 409);
-  } catch { return fail("Device could not be enrolled", 409); }
+    if (!results[0]?.meta.changes) {
+      const current = await findPairing(c.env, id);
+      const terminal = current && terminalError(current); if (terminal) return terminal;
+      if (!current || current.state !== "verified") return pairingError("pairing_required", 403);
+      const duplicate = await c.env.DB.prepare("SELECT 1 FROM mfa_push_devices WHERE key_thumbprint = ?").bind(key.thumbprint).first();
+      return pairingError(duplicate ? "device_key_exists" : "device_limit", 409);
+    }
+  } catch { return pairingError("unavailable", 503); }
   // It is registered either way: an older device left with the same endpoint is told twice at worst.
   if (told) await freeEndpoint(c.env, told.endpoint, id).run().catch(() => undefined);
   await notifySecurity(c.env, auth.userId, factorAdded(`승인 기기 · ${label}`));

@@ -29,6 +29,15 @@ export async function publicKey(value: unknown): Promise<{ jwk: JsonWebKey; thum
 
 export type DeviceProof = "valid" | "no_device" | "invalid_signature";
 
+export async function validDeviceSignature(jwk: JsonWebKey, signature: unknown, message: string): Promise<boolean> {
+  const bytes = typeof signature === "string" && signature.length === 86 ? decodeBase64url(signature) : null;
+  if (!bytes || bytes.length !== 64) return false;
+  try {
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, new Uint8Array(bytes), new TextEncoder().encode(message));
+  } catch { return false; }
+}
+
 /**
  * Whether `signature` (base64url, raw P-256 r||s) is the user's non-revoked approval device's signature of
  * `message`. Says which failed, for the caller's answer; whether the device still counts when the answer is
@@ -39,11 +48,8 @@ export async function verifyDeviceSignature(env: Env, userId: string, deviceId: 
   const device = await env.DB.prepare("SELECT public_key_jwk FROM mfa_push_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
     .bind(deviceId, userId).first<{ public_key_jwk: string }>();
   if (!device) return "no_device";
-  const bytes = typeof signature === "string" ? decodeBase64url(signature) : null;
-  if (!bytes || bytes.length !== 64) return "invalid_signature";
   try {
-    const key = await crypto.subtle.importKey("jwk", JSON.parse(device.public_key_jwk), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, new Uint8Array(bytes), new TextEncoder().encode(message))
+    return await validDeviceSignature(JSON.parse(device.public_key_jwk), signature, message)
       ? "valid" : "invalid_signature";
   } catch {
     return "invalid_signature";

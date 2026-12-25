@@ -3,6 +3,7 @@ import { ApiError, apiFetch } from '@/lib/api'
 import type { Delivery, DeviceKind, Via } from '@/lib/deliveries'
 import type { DeviceBrowser, DeviceOs } from '../../../src/users/device'
 import { isStandalone } from '@/lib/approval-place'
+import { pairingId, pairingReadMessage, type Round } from '../../../src/mfa/pairing-contract'
 
 /**
  * This browser as an approval device. Its private key lives in IndexedDB as a key object the browser never
@@ -52,6 +53,7 @@ export type KeyStore = {
 const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' } as const
 const DB_NAME = 'workpass-push'
 const STORE = 'device-keys'
+const PAIRING_PREFIX = 'pairing:'
 /** Where the readable copies were. */
 export const OLD_PREFIX = 'workpass:push-device-key:'
 
@@ -84,7 +86,7 @@ const browserKeys: KeyStore = {
   get: (id) => run('readonly', (store) => store.get(id) as IDBRequest<CryptoKey | undefined>),
   put: async (id, key) => void (await run('readwrite', (store) => store.put(key, id))),
   remove: async (id) => void (await run('readwrite', (store) => store.delete(id))),
-  ids: async () => (await run('readonly', (store) => store.getAllKeys())).map(String),
+  ids: async () => (await run('readonly', (store) => store.getAllKeys())).map(String).filter((id) => !id.startsWith(PAIRING_PREFIX)),
 }
 
 type OldStorage = Pick<Storage, 'getItem' | 'removeItem' | 'key'> & { readonly length: number }
@@ -168,27 +170,74 @@ export const pushRequestsQuery = queryOptions({
   refetchOnWindowFocus: true,
 })
 
-/**
- * Registers this browser, with the notifications its person allowed (`subscription`, push-notify.ts): while the server
- * sends them, it takes no device without. If its key cannot be kept, the registration is taken back: it could never answer. Only
- * a phone or tablet is taken (403 `phone_only`); an iPad, which says it is a Mac, shows by its touch points.
- */
+type PreparedPairingKey = { privateKey: CryptoKey; publicKeyJwk: JsonWebKey; createdAt: number }
+const pendingKey = (id: string) => run('readonly', (store) => store.get(PAIRING_PREFIX + id) as IDBRequest<PreparedPairingKey | undefined>)
+
+/** Create and persist the key before claiming any pairing. Every caller for a pairing gets the same key. */
+export async function preparePairingKey(id: string): Promise<JsonWebKey> {
+  if (!pairingId.test(id) || !isStandalone()) throw new Error('Open the pairing in the installed app')
+  const existing = await pendingKey(id)
+  if (existing) return existing.publicKeyJwk
+  const pair = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
+  const stored = { privateKey: pair.privateKey, publicKeyJwk: await crypto.subtle.exportKey('jwk', pair.publicKey), createdAt: Date.now() }
+  try { await run('readwrite', (store) => store.add(stored, PAIRING_PREFIX + id)) }
+  catch (error) {
+    const concurrent = await pendingKey(id)
+    if (concurrent) return concurrent.publicKeyJwk
+    throw error
+  }
+  // Drop stale, unclaimed local keys. These records are separate from registered device keys.
+  void run('readwrite', (store) => {
+    const cursor = store.openCursor(IDBKeyRange.bound(PAIRING_PREFIX, `${PAIRING_PREFIX}\uffff`))
+    cursor.onsuccess = () => {
+      const row = cursor.result
+      if (!row) return
+      if ((row.value as PreparedPairingKey).createdAt < Date.now() - 60 * 60_000) row.delete()
+      row.continue()
+    }
+    return cursor
+  }).catch(() => undefined)
+  return stored.publicKeyJwk
+}
+
+export async function signPairingRead(id: string, round: Round, code: string): Promise<string> {
+  const key = await pendingKey(id)
+  if (!key) throw new MissingKey('No key for this pairing')
+  return base64url(new Uint8Array(await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' }, key.privateKey, new TextEncoder().encode(pairingReadMessage(id, round, code)),
+  )))
+}
+
+export async function forgetPairingKey(id: string): Promise<void> {
+  await run('readwrite', (store) => store.delete(PAIRING_PREFIX + id))
+}
+
+/** The key is durable under the server's eventual device ID before the request is sent. */
 export async function enrollThisBrowser(
   label: string,
   subscription: Subscription | null,
-  keys: KeyStore = browserKeys,
-  where: { touchPoints: number; standalone: boolean } = { touchPoints: navigator.maxTouchPoints ?? 0, standalone: isStandalone() },
+  id?: string,
 ): Promise<PushDevice> {
-  const pair = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
-  const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey)
-  const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', { method: 'POST', body: JSON.stringify({ label, publicKeyJwk, ...where, ...(subscription ? { subscription } : {}) }) })
+  if (!id || !pairingId.test(id)) throw new ApiError(403, 'Start device pairing from a computer', { reason: 'pairing_required' })
+  if (!isStandalone()) throw new ApiError(403, 'Open the installed app', { reason: 'standalone_required' })
+  const prepared = await pendingKey(id)
+  if (!prepared) throw new MissingKey('No key for this pairing')
+  await browserKeys.put(id, prepared.privateKey)
   try {
-    await keys.put(device.id, pair.privateKey)
+    const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', {
+      method: 'POST', body: JSON.stringify({ pairingId: id, label, publicKeyJwk: prepared.publicKeyJwk,
+        touchPoints: navigator.maxTouchPoints ?? 0, standalone: true, ...(subscription ? { subscription } : {}) }),
+    })
+    await forgetPairingKey(id).catch(() => undefined)
+    return device
   } catch (error) {
-    await apiFetch(`/api/mfa/push/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' })
+    // Another request may have committed the device. Preserve its local key even when its response was lost.
+    if (error instanceof ApiError && error.status < 500 && (error.body as { reason?: unknown } | null)?.reason !== 'reused') {
+      const confirmed = await apiFetch<{ state: string }>(`/api/mfa/push/pairings/${id}`).catch(() => null)
+      if (confirmed && ['cancelled', 'failed', 'expired'].includes(confirmed.state)) await browserKeys.remove(id).catch(() => undefined)
+    }
     throw error
   }
-  return device
 }
 
 export async function revokeDevice(id: string, keys: KeyStore = browserKeys): Promise<void> {

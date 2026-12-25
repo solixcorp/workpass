@@ -8,7 +8,7 @@ export type AppMfaMethod = typeof APP_MFA_METHODS[number];
 
 export const APPROVAL_DEVICE_REQUIRED = {
   code: "approval_device_required",
-  message: "이 앱은 휴대폰 승인이 필요해요. 휴대폰에서 WorkPass를 열고 보안에서 승인 기기로 등록하세요.",
+  message: "이 앱은 휴대폰 승인이 필요해요. 컴퓨터에서 WorkPass 보안 > 승인 기기를 열고 등록을 시작하세요.",
 } as const;
 
 export async function availableAppMfaMethods(env: Env) {
