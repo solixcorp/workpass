@@ -37,7 +37,7 @@ describe("refresh entitlement", () => {
     sqlite.exec("DELETE FROM directory_group_members WHERE user_id = 'u'");
     expect((await (await enforceRefreshEntitlement(request(), env))!.json()).error).toBe("invalid_grant");
     expect(sqlite.query("SELECT actor_user_id, target_user_id, event_type, outcome, request_path, event_context FROM audit_events WHERE event_type = 'authorization.refresh_denied'").all()).toEqual([{
-      actor_user_id: "u", target_user_id: "u", event_type: "authorization.refresh_denied", outcome: "success", request_path: "/api/auth/oauth2/token", event_context: null,
+      actor_user_id: "u", target_user_id: "u", event_type: "authorization.refresh_denied", outcome: "success", request_path: "/api/auth/oauth2/token", event_context: '{"origin":{"kind":"system"}}',
     }]);
     sqlite.exec("DROP TABLE app_access_policies");
     expect((await enforceRefreshEntitlement(request(), env))?.status).toBe(400);

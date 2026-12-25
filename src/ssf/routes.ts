@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { createSsfInbox, ensureSsfInboxTable } from "./inbox";
 import { receivePush } from "./push";
@@ -75,6 +76,7 @@ ssfReceiverRoutes.post("/api/ssf/receiver/:streamId", async (context) => {
     algorithms: algorithmsFor(context.env),
   }, inbox);
   if (response.status === 202) {
+    noteAuditClient(trust.stream.id, "공유 보안 신호 발신자");
     // Queue/processing and audit are independent.
     const audited = await failClosedAudit(context.env);
     if (!audited) return context.json({ err: "processing_backlog" }, 503);

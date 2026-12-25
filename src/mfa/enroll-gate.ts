@@ -15,7 +15,9 @@ import type { Env } from "../env";
 import { reportRequestFailure } from "../audit/request-context";
 import { createAuth } from "../auth/config";
 import { base64Decode, base64Encode, opaqueBadRequest, opaqueConfig, opaqueServer } from "../auth/opaque";
-import { loadCredentialRecord, rateBucket, wireToBase64 } from "../auth/opaque-routes";
+import { clearSessionPasswordTries, rateBucket, sessionPasswordTry, wireToBase64 } from "../auth/opaque-routes";
+import { credentialRecords, offerNameRecords, openRecord, recordDigest } from "../auth/opaque-names";
+import { sessionChallengeBlocks } from "../security/step-up";
 import { auditStandaloneOperation } from "../audit/store";
 import { otpUnavailable } from "./otp-senders";
 import { sendSessionCode, useSessionCode } from "./session-code";
@@ -50,14 +52,18 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/start", async (context) => {
   let ke1Wire: string;
   try { ke1Wire = wireToBase64(body?.ke1); } catch { return opaqueBadRequest(context, "The verification could not be processed"); }
   if (!(await rateBucket(context.env, `gate:${acting.userId}`))) return context.json({ error: "Too many attempts; retry later" }, 429);
+  const tries = await sessionPasswordTry(context, acting.userId);
+  if (tries) return tries;
   try {
-    const stored = await loadCredentialRecord(context.env, acting.userId);
-    if (!stored) return context.json({ error: "이 계정에는 확인할 비밀번호가 없습니다. 관리자에게 문의하세요." }, 409);
+    const main = (await credentialRecords(context.env, acting.userId)).find((record) => record.primary);
+    if (!main) return context.json({ error: "이 계정에는 확인할 비밀번호가 없습니다. 관리자에게 문의하세요." }, 409);
+    const stored = { identity: main.identity, record: await openRecord(context.env, acting.userId, main) };
     const config = opaqueConfig();
     const { KE1, RegistrationRecord } = await import("@cloudflare/opaque-ts");
     const { server } = await opaqueServer(context.env);
     const record = RegistrationRecord.deserialize(config, Array.from(stored.record));
-    const init = await server.authInit(KE1.deserialize(config, Array.from(base64Decode(ke1Wire))), record, stored.identity, stored.identity);
+    const ke1 = KE1.deserialize(config, Array.from(base64Decode(ke1Wire)));
+    const init = await server.authInit(ke1, record, stored.identity, stored.identity);
     if (init instanceof Error) {
       reportRequestFailure(init, "mfa_password_start");
       return opaqueBadRequest(context, "The verification could not be processed");
@@ -65,8 +71,11 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/start", async (context) => {
     const id = crypto.randomUUID();
     const now = Date.now();
     await context.env.DB.prepare("DELETE FROM mfa_gate_transcripts WHERE expires_at < ?").bind(now).run();
-    await context.env.DB.prepare("INSERT INTO mfa_gate_transcripts (id, user_id, session_token, expected, expires_at) VALUES (?, ?, ?, ?, ?)")
-      .bind(id, acting.userId, acting.token, JSON.stringify(Array.from(init.expected.serialize())), now + TRANSCRIPT_TTL_MS).run();
+    // The proof holds only while this record is still the password (see /api/opaque/auth/finish).
+    await context.env.DB.prepare(`INSERT INTO mfa_gate_transcripts (id, user_id, session_token, expected, expires_at, record_digest, credential_request)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, acting.userId, acting.token, JSON.stringify(Array.from(init.expected.serialize())), now + TRANSCRIPT_TTL_MS,
+        await recordDigest(main.sealed), base64Encode(new Uint8Array(ke1.request.serialize()))).run();
     return context.json({
       ke2: base64Encode(new Uint8Array(init.ke2.serialize())),
       credentialIdentifier: stored.identity,
@@ -92,12 +101,17 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/finish", async (context) => {
   return auditStandaloneOperation(context.env, "mfa.gate.password", "/api/mfa/gate/password/finish", async () => {
     // Single use, and bound to this session and user.
     const row = await context.env.DB.prepare(
-      "DELETE FROM mfa_gate_transcripts WHERE id = ? AND user_id = ? AND session_token = ? AND expires_at > ? RETURNING expected",
-    ).bind(transcriptId, acting.userId, acting.token, Date.now()).first<{ expected: string }>().catch((error) => {
+      "DELETE FROM mfa_gate_transcripts WHERE id = ? AND user_id = ? AND session_token = ? AND expires_at > ? RETURNING expected, record_digest, credential_request",
+    ).bind(transcriptId, acting.userId, acting.token, Date.now()).first<{ expected: string; record_digest: string | null; credential_request: string | null }>().catch((error) => {
       reportRequestFailure(error, "mfa_password_finish");
       return null;
     });
     if (!row) return { response: opaqueBadRequest(context, "비밀번호가 올바르지 않습니다.", 401), actorUserId: acting.userId };
+    // The password changed since the start: the one just typed is no longer it.
+    const main = (await credentialRecords(context.env, acting.userId)).find((record) => record.primary);
+    if (!main || !row.record_digest || await recordDigest(main.sealed) !== row.record_digest) {
+      return { response: opaqueBadRequest(context, "비밀번호가 올바르지 않습니다.", 401), actorUserId: acting.userId, eventContext: { outcome: "changed" } };
+    }
     const config = opaqueConfig();
     const { KE3, ExpectedAuthResult } = await import("@cloudflare/opaque-ts");
     const { server } = await opaqueServer(context.env);
@@ -111,14 +125,38 @@ mfaEnrollGateRoutes.post("/mfa/gate/password/finish", async (context) => {
     if (proof instanceof Error) {
       return { response: opaqueBadRequest(context, "비밀번호가 올바르지 않습니다.", 401), actorUserId: acting.userId, eventContext: { outcome: "invalid" } };
     }
+    const provedAt = Date.now();
     await context.env.DB.prepare(
       `INSERT INTO mfa_enroll_gates (session_token, user_id, password_at) VALUES (?, ?, ?)
        ON CONFLICT (session_token) DO UPDATE SET
          password_at = excluded.password_at,
          second_at = CASE WHEN mfa_enroll_gates.user_id = excluded.user_id THEN mfa_enroll_gates.second_at ELSE NULL END,
          user_id = excluded.user_id`,
-    ).bind(acting.token, acting.userId, Date.now()).run();
-    return { response: context.json({ verified: true, validForSeconds: ENROLL_GATE_TTL_MS / 1000 }), actorUserId: acting.userId };
+    ).bind(acting.token, acting.userId, provedAt).run();
+    // A change that committed since the check above: the proof does not stand.
+    const after = (await credentialRecords(context.env, acting.userId)).find((record) => record.primary);
+    if (!after || await recordDigest(after.sealed) !== row.record_digest) {
+      await context.env.DB.prepare("UPDATE mfa_enroll_gates SET password_at = NULL WHERE session_token = ? AND password_at = ?").bind(acting.token, provedAt).run();
+      return { response: opaqueBadRequest(context, "비밀번호가 올바르지 않습니다.", 401), actorUserId: acting.userId, eventContext: { outcome: "changed" } };
+    }
+    await clearSessionPasswordTries(context.env, acting.userId);
+    // The client holds the password now: it may add the records of names that
+    // have none, including one a self-service change on this session waits on,
+    // once the session owes no second factor.
+    const offer = await (async () => {
+      if (await sessionChallengeBlocks(context.env, acting.token)) return null;
+      const waiting = await context.env.DB.prepare("SELECT sign_in_name AS name, sign_in_name_at AS at FROM mfa_enroll_gates WHERE session_token = ? AND user_id = ?")
+        .bind(acting.token, acting.userId).first<{ name: string | null; at: number | null }>();
+      const pending = waiting?.name && waiting.at && Date.now() - waiting.at <= ENROLL_GATE_TTL_MS ? [waiting.name] : [];
+      return await offerNameRecords(context.env, acting.userId, acting.token, row.credential_request, pending, row.record_digest);
+    })().catch((error) => {
+      reportRequestFailure(error, "mfa_password_finish");
+      return null;
+    });
+    return {
+      response: context.json({ verified: true, validForSeconds: ENROLL_GATE_TTL_MS / 1000, ...(offer ? { signInNames: offer } : {}) }),
+      actorUserId: acting.userId,
+    };
   }, { method: "password" });
 });
 
@@ -171,7 +209,8 @@ mfaEnrollGateRoutes.post("/mfa/gate/code/confirm", async (context) => {
 export async function cleanupEnrollGates(env: Env, now = Date.now()): Promise<void> {
   const cutoff = now - 2 * ENROLL_GATE_TTL_MS;
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM mfa_enroll_gates WHERE COALESCE(second_at, password_at, 0) < ? AND COALESCE(code_expires_at, 0) < ?").bind(cutoff, now),
+    env.DB.prepare(`DELETE FROM mfa_enroll_gates WHERE MAX(COALESCE(second_at, password_at, 0), COALESCE(sign_in_name_at, 0)) < ?
+      AND COALESCE(code_expires_at, 0) < ?`).bind(cutoff, now),
     env.DB.prepare("DELETE FROM mfa_gate_transcripts WHERE expires_at < ?").bind(now),
   ]);
 }

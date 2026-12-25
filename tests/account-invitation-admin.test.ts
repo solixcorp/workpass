@@ -66,7 +66,7 @@ test("administrators manage invitation IDs, reissue, delivery and account pages"
     expect(mail.to).toBe("new@example.test");
     expect(mail.subject).toContain("협력 팀");
     expect(mail.text).toContain("협력 팀");
-    expect(mail.text).toContain("team");
+    expect(mail.text).toContain("관리자로 초대");
     expect(mail.text).toContain(result.invitation.token);
     expect((await redeemAccountInvitation(env, invitation.token, "new-user"))).toEqual({ reason: "invalid_token" });
     expect(await redeemAccountInvitation(env, result.invitation.id, "new-user")).toEqual({ reason: "invalid_token" });

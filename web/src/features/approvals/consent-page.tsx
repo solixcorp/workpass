@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
+import { throughCheck } from '@/lib/app-opening'
 import { IDLE } from '@/lib/attempt'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { ScopeList } from './scope-list'
@@ -35,16 +36,17 @@ export function ConsentPage() {
 
   const decide = useMutation({
     mutationFn: async (accept: boolean) => {
-      const result = await apiFetch<{ redirectURI?: string; url?: string }>('/api/auth/oauth2/consent', {
+      const result = await throughCheck(apiFetch<{ redirectURI?: string; url?: string }>('/api/auth/oauth2/consent', {
         method: 'POST',
         // The page shows scopes only. Omitting claims would also approve unseen UserInfo claims.
         body: JSON.stringify({ oauth_query: oauthQuery(), accept, scope: (context.data?.scopes ?? []).join(' '), claims: {} }),
-      })
+      }))
       const target = result.redirectURI ?? result.url
       if (!target) throw new Error('no target')
       return target
     },
-    onSuccess: (target) => window.location.assign(target),
+    // Replaced, so that back from the app does not land on a request that was already answered.
+    onSuccess: (target) => window.location.replace(target),
     onError: (error) =>
       setFailure(
         error instanceof ApiError && error.status === 403

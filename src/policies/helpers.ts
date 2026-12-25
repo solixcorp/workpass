@@ -7,6 +7,7 @@
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
 import { isMailAddress } from "../mail/address";
+import { policyMail } from "../mail/messages";
 import { sendTransactionEmail } from "../mail/send";
 import { MAX_NOTIFICATION_DEPTH, NOTIFICATION_DEPTH_KEY, notificationDepth } from "./event-depth";
 import { boundedString, MAX_STRING_LENGTH } from "./expression";
@@ -362,8 +363,7 @@ export function buildGlobals(runtime: HelperRuntime, env: Env, context: PolicyEv
       for (const recipient of recipients) {
         await sendTransactionEmail(env, {
           to: recipient as string,
-          subject,
-          text: body,
+          ...policyMail(env, subject, body),
         });
       }
       return true;

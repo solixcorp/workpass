@@ -93,10 +93,25 @@ export function resolveSmokeTarget(args: readonly string[], options: SmokeGuardO
   return { base, remote: true };
 }
 
+/** What the smokes call themselves: they walk a person's sign-in, which a client without a browser's name may not start. */
+export const SMOKE_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+/** Every request of this process names a browser unless it names something itself (src/security/unidentified-client.ts). */
+function speakAsBrowser(): void {
+  const send = globalThis.fetch;
+  globalThis.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (!headers.has("user-agent")) headers.set("User-Agent", SMOKE_USER_AGENT);
+    return send(input, { ...init, headers });
+  }, send);
+}
+
 /** resolveSmokeTarget for a script's entry point: prints the refusal and exits 2. */
 export function guardSmoke(args: readonly string[], options: SmokeGuardOptions = {}): SmokeTarget {
   try {
-    return resolveSmokeTarget(args, options);
+    const target = resolveSmokeTarget(args, options);
+    speakAsBrowser();
+    return target;
   } catch (error) {
     if (!(error instanceof SmokeGuardError)) throw error;
     console.error(error.message);

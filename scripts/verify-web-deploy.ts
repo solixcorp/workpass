@@ -51,7 +51,7 @@ const post = (path: string, body = "{}") =>
 
 // 1. Every SPA route returns the app shell, including a path that does not exist.
 let indexHtml = "";
-for (const path of ["/", "/login", "/security", "/admin/users", "/activate", "/no/such/page"]) {
+for (const path of ["/", "/login", "/security", "/admin/users", "/activate", "/sign-out", "/no/such/page"]) {
   const response = await get(path);
   const body = await response.text();
   if (path === "/") indexHtml = body;
@@ -77,6 +77,12 @@ check("Permissions-Policy is set", header("permissions-policy").includes("camera
 // Location-restricted sign-in reads the browser position, which geolocation=() would forbid outright.
 check("Permissions-Policy lets the app itself ask for the location", header("permissions-policy").includes("geolocation=(self)"), header("permissions-policy"));
 check("index.html is revalidated, not immutable", !header("cache-control").includes("immutable"), header("cache-control"));
+// The text message's sign-out link has its code in the path. Opening it changes nothing.
+const short = await get("/t/23456789");
+check("/t/<code> returns the app shell", short.status === 200 && (await short.text()).includes('id="root"'), String(short.status));
+check("/t/<code> is not stored", short.headers.get("cache-control") === "no-store", short.headers.get("cache-control") ?? "");
+check("/t/<code> is not indexed", (short.headers.get("x-robots-tag") ?? "").includes("noindex"), short.headers.get("x-robots-tag") ?? "");
+check("/t/<code> sends no referrer", (short.headers.get("referrer-policy") ?? "").toLowerCase() === "no-referrer", short.headers.get("referrer-policy") ?? "");
 
 const fingerprintHost = await configuredFingerprintHost();
 if (fingerprintHost) {

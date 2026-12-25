@@ -10,6 +10,7 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
+import { invitationMail } from "../mail/messages";
 import { transactionEmailAvailable, sendTransactionEmail } from "../mail/send";
 import {
   ACCOUNT_NAME_PATTERN,
@@ -26,6 +27,7 @@ import {
   listAccountMembers,
   listAccounts,
   markAccountInvitationDelivered,
+  rememberAccountInvitationRecipient,
   revokeAccountInvitation,
   revokeInvitationById,
   reissueInvitation,
@@ -79,14 +81,11 @@ async function validApplicationIds(env: Env, input: unknown): Promise<string[] |
 
 async function deliverInvitation(env: Env, invitation: AccountInvitationRow, account: AccountRow, to: string): Promise<boolean> {
   try {
+    if (!await rememberAccountInvitationRecipient(env, invitation.token, to)) return false;
     await sendTransactionEmail(env, {
-      to, subject: `You are invited to join ${account.displayName}`,
-      text: [`You have been invited to join the organization "${account.displayName}" (${account.name}).`, "",
-        `To accept, open ${new URL("/accounts", env.AUTH_BASE_URL)}, sign in and enter this invitation code:`, "", invitation.token, "",
-        `Membership role: ${invitation.role}`, `The invitation expires at ${invitation.expiresAt}.`].join("\n"),
+      to, ...invitationMail(env, { organization: account.displayName, admin: invitation.role === "admin", token: invitation.token, expiresAt: invitation.expiresAt }),
     });
-    await markAccountInvitationDelivered(env, invitation.token, to);
-    return true;
+    return await markAccountInvitationDelivered(env, invitation.token, to);
   } catch (error) {
     console.error("Invitation email delivery failed", { name: error instanceof Error ? error.name : "UnknownError" });
     return false;
@@ -355,10 +354,11 @@ accountAdminRoutes.post("/accounts/:id/invitations", async (context) => {
   const account = await getAccount(context.env, accountId);
   if (!account) return context.json({ error: "Account not found" }, 404);
   return auditStandaloneOperation(context.env, "account.invitation.create", context.req.path, async () => {
+    const destination = typeof email === "string" ? email.trim() : undefined;
     const invitation = await createAccountInvitation(context.env, {
-      accountId, role: memberRole, ttlDays: parsedTtl, createdBy: actor.userId,
+      accountId, role: memberRole, ttlDays: parsedTtl, createdBy: actor.userId, deliverTo: destination,
     });
-    const delivered = typeof email === "string" ? await deliverInvitation(context.env, invitation, account, email.trim()) : undefined;
+    const delivered = destination ? await deliverInvitation(context.env, invitation, account, destination) : undefined;
     // The full token is returned exactly once; the list view masks it.
     return {
       response: Response.json({
@@ -424,9 +424,10 @@ accountAdminRoutes.post("/accounts/:id/invitations/by-id/:invitationId/reissue",
     if (!old) return { response: Response.json({ error: "Invitation not found" }, { status: 404 }), actorUserId: actor.userId };
     const account = await getAccount(context.env, accountId);
     if (!account) return { response: Response.json({ error: "Invitation not found" }, { status: 404 }), actorUserId: actor.userId };
-    const invitation = await reissueInvitation(context.env, old, actor.userId);
+    const destination = typeof deliverTo === "string" ? deliverTo.trim() : undefined;
+    const invitation = await reissueInvitation(context.env, old, actor.userId, destination);
     if (!invitation) return { response: Response.json({ error: "Invitation already accepted or revoked" }, { status: 409 }), actorUserId: actor.userId };
-    const delivered = typeof deliverTo === "string" ? await deliverInvitation(context.env, invitation, account, deliverTo.trim()) : undefined;
+    const delivered = destination ? await deliverInvitation(context.env, invitation, account, destination) : undefined;
     return { response: Response.json({ invitation: issuedInvitation(invitation), ...(delivered === undefined ? {} : { delivered }) }, { status: 201 }), actorUserId: actor.userId, targetUserId: accountId };
   });
 });

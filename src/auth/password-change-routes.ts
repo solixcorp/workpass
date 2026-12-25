@@ -3,7 +3,8 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "./config";
 import { base64Decode, base64Encode, opaqueConfig, opaqueServer } from "./opaque";
-import { wireToBase64 } from "./opaque-routes";
+import { clearSessionPasswordTries, namedWire, sessionPasswordTry, wireToBase64 } from "./opaque-routes";
+import { replaceNameRecords, sealNameRecord, signInNames } from "./opaque-names";
 import { sealString, unsealString } from "../crypto/sealed";
 import { activeAndBoundPasswordRules } from "../security/account-activation";
 import { insertAuditEvent, updateAuditEvent } from "../audit/store";
@@ -65,6 +66,7 @@ async function confirmed(c: Ctx, a: Actor): Promise<boolean> {
 
 passwordChangeRoutes.post(`${prefix}/verify-start`, async (c) => {
   const a = await guard(c, "verify"); if (a instanceof Response) return a;
+  const tries = await sessionPasswordTry(c, a.userId); if (tries) return tries;
   const b = await input(c);
   try {
     const row = await c.env.DB.prepare("SELECT record, credential_identifier FROM opaque_credential_records WHERE user_id = ?")
@@ -113,8 +115,17 @@ passwordChangeRoutes.post(`${prefix}/verify-finish`, async (c) => {
     VALUES (?, ?, ?, ?, NULL) ON CONFLICT(user_id, session_digest) DO UPDATE SET
     record_snapshot = excluded.record_snapshot, expires_at = excluded.expires_at, claim = NULL`)
     .bind(a.userId, a.digest, row.record_snapshot, expiresAt).run();
-  return c.json({ confirmed: true, expiresAt, rules: await activeAndBoundPasswordRules(c.env) });
+  await clearSessionPasswordTries(c.env, a.userId);
+  // The new password is registered under every sign-in name (src/auth/opaque-names.ts).
+  return c.json({ confirmed: true, expiresAt, rules: await activeAndBoundPasswordRules(c.env), credentialIdentifiers: await signInNames(c.env, a.userId) });
 });
+
+const namesChanged = (c: Ctx) => c.json({ error: "Sign-in names changed", code: "names_changed" }, 409);
+
+/** The records the client sent are for exactly the account's names now, the address first. */
+function coversNames(entries: Array<{ identity: string }>, names: string[]): boolean {
+  return names.length > 0 && entries.length === names.length && entries.every(({ identity }) => names.includes(identity));
+}
 
 passwordChangeRoutes.post(`${prefix}/register-start`, async (c) => {
   const a = await guard(c, "register"); if (a instanceof Response) return a;
@@ -125,11 +136,26 @@ passwordChangeRoutes.post(`${prefix}/register-start`, async (c) => {
       .bind(a.userId).first<{ credential_identifier: string }>();
     if (!row) return c.json({ error: "Password confirmation required" }, 403);
     const { RegistrationRequest } = await import("@cloudflare/opaque-ts");
+    const { server } = await opaqueServer(c.env);
+    const serverIdentity = new URL(c.env.AUTH_BASE_URL).origin;
+    if (b.registrations !== undefined) {
+      const requests = namedWire(b.registrations, "registrationRequest", null);
+      if (!requests) return c.json({ error: "Invalid OPAQUE request" }, 400);
+      if (!coversNames(requests, await signInNames(c.env, a.userId))) return namesChanged(c);
+      const registrations = [];
+      for (const { identity, wire } of requests) {
+        const response = await server.registerInit(RegistrationRequest.deserialize(opaqueConfig(), Array.from(base64Decode(wire))), identity);
+        if (response instanceof Error) throw response;
+        registrations.push({ credentialIdentifier: identity, registrationResponse: base64Encode(response.serialize()) });
+      }
+      return c.json({ serverIdentity, registrations });
+    }
+    // An older client registers the enrolled identifier only; the other names
+    // lose their records and get new ones at the next sign-in.
     const request = RegistrationRequest.deserialize(opaqueConfig(), Array.from(base64Decode(wireToBase64(b.registrationRequest))));
-    const { server } = await opaqueServer(c.env); const response = await server.registerInit(request, row.credential_identifier);
+    const response = await server.registerInit(request, row.credential_identifier);
     if (response instanceof Error) throw response;
-    return c.json({ registrationResponse: base64Encode(response.serialize()), credentialIdentifier: row.credential_identifier,
-      serverIdentity: new URL(c.env.AUTH_BASE_URL).origin });
+    return c.json({ registrationResponse: base64Encode(response.serialize()), credentialIdentifier: row.credential_identifier, serverIdentity });
   } catch { return c.json({ error: "Invalid OPAQUE request" }, 400); }
 });
 
@@ -137,12 +163,27 @@ passwordChangeRoutes.post(`${prefix}/register-finish`, async (c) => {
   const a = await guard(c, "register"); if (a instanceof Response) return a;
   if (!(await confirmed(c, a))) { await audit(c, a, "failure"); return c.json({ error: "Password confirmation required" }, 403); }
   const b = await input(c); let bytes: Uint8Array;
+  // The address's record becomes the password; the other names get theirs.
+  let identity: string | null = null;
+  const others: Array<{ identity: string; bytes: Uint8Array }> = [];
   try {
-    bytes = base64Decode(wireToBase64(b.record));
     const { RegistrationRecord } = await import("@cloudflare/opaque-ts");
-    RegistrationRecord.deserialize(opaqueConfig(), Array.from(bytes));
+    if (b.records !== undefined) {
+      const records = namedWire(b.records, "record", null);
+      if (!records) throw new Error("Malformed OPAQUE records");
+      const names = await signInNames(c.env, a.userId);
+      if (!coversNames(records, names)) { await audit(c, a, "failure"); return namesChanged(c); }
+      for (const record of records) RegistrationRecord.deserialize(opaqueConfig(), Array.from(base64Decode(record.wire)));
+      identity = names[0]!;
+      bytes = base64Decode(records.find((record) => record.identity === identity)!.wire);
+      for (const record of records) if (record.identity !== identity) others.push({ identity: record.identity, bytes: base64Decode(record.wire) });
+    } else {
+      bytes = base64Decode(wireToBase64(b.record));
+      RegistrationRecord.deserialize(opaqueConfig(), Array.from(bytes));
+    }
   } catch { await audit(c, a, "failure"); return c.json({ error: "Invalid OPAQUE request" }, 400); }
   const sealed = await sealString(c.env, JSON.stringify(Array.from(bytes)), `opaque_record:${a.userId}`);
+  const named = await Promise.all(others.map((other) => sealNameRecord(c.env, a.userId, other.identity, other.bytes, sealed)));
   // Snapshot before deleting sessions; their foreign keys may remove token evidence.
   const snapshot = await appSessionSnapshot(c.env, a.userId);
   const now = new Date().toISOString(); const claim = crypto.randomUUID();
@@ -154,8 +195,11 @@ passwordChangeRoutes.post(`${prefix}/register-finish`, async (c) => {
     c.env.DB.prepare(`UPDATE opaque_password_confirmations SET claim = ? WHERE user_id = ? AND session_digest = ? AND claim IS NULL
       AND expires_at > ? AND EXISTS (SELECT 1 FROM opaque_credential_records r WHERE r.user_id = ? AND r.record = record_snapshot)`)
       .bind(claim, a.userId, a.digest, now, a.userId),
-    c.env.DB.prepare(`UPDATE opaque_credential_records SET record = ?, updated_at = ? WHERE user_id = ? AND ${condition}`)
-      .bind(sealed, now, a.userId, a.userId, a.digest, claim),
+    c.env.DB.prepare(`UPDATE opaque_credential_records SET record = ?, credential_identifier = COALESCE(?, credential_identifier), updated_at = ?
+      WHERE user_id = ? AND ${condition}`)
+      .bind(sealed, identity, now, a.userId, a.userId, a.digest, claim),
+    // No other name keeps the old password: they are replaced or removed with it.
+    ...replaceNameRecords(c.env, a.userId, sealed, named, now),
     c.env.DB.prepare(`UPDATE "oauthAccessToken" SET revoked = ? WHERE userId = ? AND revoked IS NULL AND ${condition}`)
       .bind(Date.now(), a.userId, a.userId, a.digest, claim),
     c.env.DB.prepare(`UPDATE "oauthRefreshToken" SET revoked = ?, rotationReplayResponse = NULL, rotationReplayExpiresAt = NULL WHERE userId = ? AND revoked IS NULL AND ${condition}`)

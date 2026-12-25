@@ -9,16 +9,22 @@
  */
 
 import { Hono, type Context } from "hono";
+import { recordFirstAppAccess } from "../security/first-app-access";
+import { recordAppActivity } from "../applications/activity-store";
 import type { Env } from "../env";
 import { edgeClientIp } from "../security/cidr";
 import { insertAuditEvent } from "../audit/store";
-import { reportRequestFailure } from "../audit/request-context";
+import { afterResponse, noteAuditClient, reportRequestFailure } from "../audit/request-context";
+import { DEVICE_CODE_GRANT } from "./device-flow";
 import { createAuth } from "../auth/config";
 import { checkOidcAccess } from "../access/oidc-gate";
+import { browserOpening, gateAppOpening, isAppOpeningResume, openingMfaMethod } from "../access/app-opening";
+import { workpassClientId } from "../auth/workpass";
 import { hasEnabledOidcApplication } from "../access/policies";
-import { locationGate } from "../security/location-gate";
+import { locationForApp, locationGate } from "../security/location-gate";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { sessionChallengeBlocks } from "../security/step-up";
+import { describeDevice } from "../users/device";
 import {
   createDeviceGrant, decideDeviceGrant, loadDeviceGrantByUserCode, normalizeUserCode,
 } from "./device-flow";
@@ -108,6 +114,7 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
       event_type: "authentication.device_flow.client_auth_failed", outcome: "failure", request_path: path });
     return context.json({ error: "invalid_client" }, 401, FORM_HEADERS);
   }
+  if (client.tokenEndpointAuthMethod !== "none") noteAuditClient(client.clientId, client.name);
   const clientLimited = await overBudget(context, `device-authorize:client:${clientId}`, DEVICE_LIMIT_PER_CLIENT, path, null);
   if (clientLimited) return clientLimited;
   const requestedScopes = scope.split(" ").filter((entry) => entry.length > 0);
@@ -130,7 +137,13 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   }
   const location = await locationGate(env, { request, userId: session?.user.id ?? null, path, subject: `oidc:${clientId}` });
   if (!location.allowed) return context.json({ error: "access_denied", reason: "location_denied" }, 403, FORM_HEADERS);
-  const issuance = await createDeviceGrant(env, clientId, requestedScopes).catch((error) => {
+  const cf = request.cf;
+  const device = describeDevice(request.headers.get("user-agent"));
+  const issuance = await createDeviceGrant(env, clientId, requestedScopes, {
+    city: typeof cf?.city === "string" ? cf.city.slice(0, 120) : null,
+    country: typeof cf?.country === "string" && /^[A-Z]{2}$/.test(cf.country) && !["XX", "T1"].includes(cf.country) ? cf.country : null,
+    device: device.os !== "알 수 없는 기기" || device.browser ? device.label : null,
+  }).catch((error) => {
     reportRequestFailure(error, "oauth_device_issuance_failed");
     return null;
   });
@@ -186,12 +199,15 @@ deviceFlowRoutes.post("/api/device/flow/verify", async (context) => {
   if (grant.status !== "pending") {
     return context.json({ error: "invalid_request", error_description: "This request was already decided" }, 409);
   }
-  const client = await loadRegisteredClient(env, grant.clientId);
+  const app = await env.DB.prepare("SELECT name FROM applications WHERE protocol = 'oidc' AND binding = ? ORDER BY slug LIMIT 1")
+    .bind(grant.clientId).first<{ name: string }>();
+  const name = app?.name ?? (await loadRegisteredClient(env, grant.clientId))?.name ?? grant.clientId;
   return context.json({
-    client_name: client?.name ?? grant.clientId,
+    client_name: name,
     scopes: grant.scopes,
-    expires_in: Math.max(0, Math.floor((grant.expiresAt - Date.now()) / 1000)),
-  });
+    expires_in: Math.max(0, Math.ceil((grant.expiresAt - Date.now()) / 1000)),
+    request_context: grant.requestContext ?? null,
+  }, 200, FORM_HEADERS);
 });
 
 async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Promise<Response> {
@@ -207,26 +223,44 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
   const binding = await enforceAuthenticatedSessionGeoBinding(env, request, session);
   if (binding) return binding;
   const path = context.req.path;
-  const limited = await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, path, session.user.id);
+  const limited = !isAppOpeningResume(request) && await overBudget(context, `device-user:${session.user.id}`, DEVICE_LIMIT_PER_USER, path, session.user.id);
   if (limited) return limited;
+  const originalForm = request.clone();
   const form = (await formBody(context).catch(() => ({}))) as Record<string, unknown>;
   const userCodeRaw = form.user_code as string | undefined;
   const userCode = typeof userCodeRaw === "string" ? normalizeUserCode(userCodeRaw) : "";
   if (!userCode) return context.json({ error: "invalid_request" }, 400);
+  let approvalMfaMethod: string | null = null;
+  let approvedClient: string | null = null;
   if (approve) {
     try {
       const grant = await loadDeviceGrantByUserCode(env, userCode);
       if (!grant || grant.status !== "pending") return context.json({ error: "invalid_request" }, 409);
+      const subject = `oidc:${grant.clientId}`;
+      if (grant.clientId !== await workpassClientId(env)) {
+        const check = await gateAppOpening(env, request, session, subject, {
+          passive: !browserOpening(request), body: await originalForm.text(), delivery: "json",
+        });
+        if (check) return check;
+        approvalMfaMethod = openingMfaMethod(request, session, subject);
+      }
       const denied = await checkOidcAccess(env, grant.clientId, session, { clientIp: edgeClientIp(request.headers), request });
-      if (denied) return denied;
-      const location = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${grant.clientId}` });
-      if (!location.allowed) return context.json({ error: "access_denied", reason: "location_denied" }, 403, FORM_HEADERS);
+      if (denied) {
+        recordAppActivity(env, { subject, userId: session.user.id, kind: "authorization", method: DEVICE_CODE_GRANT, reason: "app-policy-denied" });
+        return denied;
+      }
+      const location = await locationForApp(env, { request, userId: session.user.id, path, subject: `oidc:${grant.clientId}` });
+      if (!location.allowed) {
+        recordAppActivity(env, { subject, userId: session.user.id, kind: "authorization", method: DEVICE_CODE_GRANT, reason: "location-denied" });
+        return context.json({ error: "access_denied", reason: "location_denied" }, 403, FORM_HEADERS);
+      }
+      approvedClient = grant.clientId;
     } catch (error) {
       reportRequestFailure(error, "oauth_policy_unavailable");
       return context.json({ error: "Authorization policy unavailable" }, 503);
     }
   }
-  const decided = await decideDeviceGrant(env, userCode, approve, session.user.id, session.session.id).catch((error) => {
+  const decided = await decideDeviceGrant(env, userCode, approve, session.user.id, session.session.id, approvalMfaMethod).catch((error) => {
     reportRequestFailure(error, "oauth_decision_failed");
     return false;
   });
@@ -237,6 +271,12 @@ async function decide(context: Context<{ Bindings: Env }>, approve: boolean): Pr
     request_path: path,
   });
   if (!decided) return context.json({ error: "invalid_request", error_description: "Unknown, expired, or already-decided request" }, 409);
+  void afterResponse(async () => {
+    const clientId = approvedClient ?? (await loadDeviceGrantByUserCode(env, userCode))?.clientId;
+    if (clientId) recordAppActivity(env, { subject: `oidc:${clientId}`, userId: session.user.id, kind: "authorization",
+      method: DEVICE_CODE_GRANT, ...(approve ? {} : { reason: "consent-denied" }) });
+  });
+  if (approvedClient) await recordFirstAppAccess(env, { userId: session.user.id, protocol: "oidc", binding: approvedClient, path });
   return context.json({ status: approve ? "approved" : "denied" });
 }
 

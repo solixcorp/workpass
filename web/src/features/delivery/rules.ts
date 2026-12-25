@@ -34,6 +34,7 @@ const PROVIDERS: Record<string, { to: string; hint: string }> = {
   cloudflare: { to: 'Cloudflare로', hint: 'Cloudflare에서 인증한 도메인의 주소로 보내요.' },
   maileroo: { to: 'Maileroo로', hint: '발송 키 하나면 돼요.' },
   ses: { to: 'Amazon SES로', hint: 'AWS 계정의 SES로 보내요.' },
+  koreaaitel: { to: '한국AI통신으로', hint: '알림과 인증 코드를 모두 보내요. 국내 번호로만 보낼 수 있어요.' },
   solapi: { to: '솔라피로', hint: '국내 서비스예요. 010 번호로만 보낼 수 있어요.' },
   twilio: { to: 'Twilio로', hint: '해외 번호로도 보낼 수 있어요.' },
   webhook: { to: '웹훅으로', hint: '직접 만든 발송 서버로 요청을 보내요.' },
@@ -74,19 +75,20 @@ export function channelState(kind: Kind, view: KindView): { text: string; troubl
 }
 
 /** The line about codes by text when another service than the 문자 channel sends them; null when that channel does. */
-export function codeState(smsOtp: DeliveryView['smsOtp']): { text: string; trouble: 'broken' | null } | null {
-  if (smsOtp.provider === 'delivery') return null
+export function codeState(smsOtp: DeliveryView['smsOtp'], sms?: Pick<KindView, 'provider' | 'available'>): { text: string; trouble: 'broken' | null } | null {
+  if (smsOtp.provider === 'delivery' || (smsOtp.available && sms?.available && sms.provider === smsOtp.provider)) return null
   if (smsOtp.available) return { text: '한국AI통신으로 보내요.', trouble: null }
   return { text: smsOtp.provider ? '서버에 한국AI통신 키가 없어서 문자로 코드를 받을 수 없어요.' : '서버에 정한 서비스를 알 수 없어서 문자로 코드를 받을 수 없어요.', trouble: 'broken' }
 }
 
 const FIELDS: Record<string, Partial<FieldSpec>> = {
   from: { help: '서비스에서 도메인 인증을 마친 주소여야 해요.' },
-  fromName: { placeholder: '예: 우리 회사' },
+  fromName: { placeholder: '비워 두면 WorkPass' },
   replyTo: { label: '답장받을 주소' },
   'smtp.port': { required: true },
   'smtp.password': { help: '로그인 없이 보내는 서버면 사용자 이름과 비밀번호를 비워 두세요.' },
   'ses.endpoint': { label: '다른 엔드포인트', placeholder: 'https://email.ap-northeast-2.amazonaws.com' },
+  'koreaaitel.from': { label: '발신번호', help: '한국AI통신에 문자 발신번호로 등록해 승인된 번호만 쓸 수 있어요.' },
   'solapi.from': { label: '발신번호', help: '솔라피에 등록한 번호만 쓸 수 있어요.' },
   'twilio.from': { help: undefined },
   'webhook.url': { help: '받는 번호, 코드, 내용, 시각을 JSON으로 보내요: { to, code, text, sentAt }' },

@@ -32,7 +32,7 @@ export function CodesPage({ method }: { method: 'totp' | 'otp' }) {
       ? { title: '인증 앱', description: '휴대폰의 인증 앱에 나오는 6자리 코드로 확인해요.' }
       : {
           title: by ? codesLabel(by) : '이메일 또는 문자 코드',
-          description: by === 'sms' ? '인증한 휴대전화에 문자로 온 코드로 확인해요.' : by === 'email' ? '이 계정의 이메일로 온 코드로 확인해요.' : '받은 코드로 확인해요.',
+          description: by === 'sms' ? '인증한 휴대폰에 문자로 온 코드로 확인해요.' : by === 'email' ? '이 계정의 이메일로 온 코드로 확인해요.' : '받은 코드로 확인해요.',
         }
   return (
     <MethodFrame view={method} {...text}>

@@ -14,6 +14,10 @@ export interface Env extends Partial<WorkerBindings> {
   FINGERPRINT_MIN_CONFIDENCE?: string;
   FINGERPRINT_SUSPECT_SCORE_THRESHOLD?: string;
   FINGERPRINT_MAX_EVENT_AGE_SECONDS?: string;
+  /** Identifications the plan includes per usage month; 1000 on the Free plan. */
+  FINGERPRINT_MONTHLY_LIMIT?: string;
+  /** The day of the month (1-28, UTC) the plan's usage starts again. */
+  FINGERPRINT_BILLING_DAY?: string;
   /**
    * GeoIP login-history policy (authentik GeoIP Policy semantics; requires
    * device assessment being on and a position in event/history data).
@@ -54,11 +58,17 @@ export interface Env extends Partial<WorkerBindings> {
   /** "on" lets people sign in with a code sent to them instead of the password; anything else does not. */
   LOGIN_ALLOW_EMAIL_CODE?: string;
   LOGIN_ALLOW_SMS_CODE?: string;
+  /** "off" lets a client whose User-Agent names no known OS and browser, or a tool or bot, start a sign-in; anything else refuses it (src/security/unidentified-client.ts). */
+  LOGIN_BLOCK_UNIDENTIFIED_CLIENT?: string;
+  /** "off" stops sending sign-in addresses to the outside IP information service (src/network/ip-intel.ts); anything else sends them. */
+  NETWORK_IP_LOOKUP?: string;
   /** Whether people may edit their own name, phone number and Telegram username (admin settings); anything but "on" closes the field. */
   PROFILE_SELF_EDIT_NAME?: string;
   PROFILE_SELF_EDIT_PHONE_NUMBER?: string;
   PROFILE_SELF_EDIT_TELEGRAM_USERNAME?: string;
   PROFILE_SELF_EDIT_PICTURE?: string;
+  PROFILE_SELF_EDIT_EMAIL?: string;
+  PROFILE_SELF_EDIT_USERNAME?: string;
   /** Public Fingerprint endpoint (custom subdomain) the browser agent talks to. */
   FINGERPRINT_ENDPOINT?: string;
   ENABLE_ADMIN_BOOTSTRAP?: string;
@@ -124,7 +134,9 @@ export interface Env extends Partial<WorkerBindings> {
   /** KoreaAI Tel Verify v2 uses the API key's account and an optional owned sender. */
   KAT_API_KEY?: string;
   KAT_VERIFY_FROM?: string;
-  /** SMS provider (twilio|solapi|webhook); with none selected, a legacy MFA_SMS_WEBHOOK_URL keeps working. */
+  /** The account general messages are sent from with SMS_PROVIDER=koreaaitel. */
+  KAT_ACCOUNT_ID?: string;
+  /** SMS provider (koreaaitel|twilio|solapi|webhook); with none selected, a legacy MFA_SMS_WEBHOOK_URL keeps working. */
   SMS_PROVIDER?: string;
   /** Sender number (or, for Twilio, a Messaging Service SID starting with MG). */
   SMS_FROM?: string;
@@ -134,6 +146,12 @@ export interface Env extends Partial<WorkerBindings> {
   SMS_SOLAPI_API_SECRET?: string;
   /** Sent as a bearer token to the SMS webhook, when set. */
   SMS_WEBHOOK_TOKEN?: string;
+  /**
+   * Notifications on approval devices (Web Push, RFC 8292): the P-256 pair as base64url, the public key
+   * uncompressed (65 bytes), the private one the 32-byte scalar (`bun run webpush:keygen`). Without both they are off.
+   */
+  WEB_PUSH_VAPID_PUBLIC_KEY?: string;
+  WEB_PUSH_VAPID_PRIVATE_KEY?: string;
   /** Sealed-storage AEAD key: 32 bytes, base64-encoded. */
   AEAD_SEALING_KEY?: string;
   /** Cipher for sealed storage; xchacha20poly1305 (default) or aes256gcm (FIPS-aligned). */

@@ -133,7 +133,7 @@ describe("KoreaAI Tel Verify in the WorkPass MFA routes", () => {
 
   test("the enrollment gate and OTP enrollment have separate single-use verifications", async () => {
     await h.passwordProof(h.admin.token(), userId);
-    expect(await (await h.admin.call("/api/mfa/enrollment")).json()).toMatchObject({ labels: { otpDestination: "인증된 휴대전화" } });
+    expect(await (await h.admin.call("/api/mfa/enrollment")).json()).toMatchObject({ labels: { otpDestination: "인증된 휴대폰" } });
     const gate = "/api/mfa/gate/code";
     const enroll = "/api/mfa/otp";
     expect((await h.admin.call(`${gate}/start`, post())).ok).toBeTrue();

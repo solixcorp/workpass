@@ -8,7 +8,8 @@
  */
 
 import { Hono } from "hono";
-import { locationGate } from "../security/location-gate";
+import { browserOpening, gateAppOpening, holdSamlSignIn, sessionSatisfiesAppMfa } from "../access/app-opening";
+import { locationForApp } from "../security/location-gate";
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { externalOrganizationAllows } from "../accounts/external-access";
@@ -32,7 +33,7 @@ import {
   policyTtlSeconds,
   type AppAccessPolicy,
 } from "../access/policies";
-import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
 import { usableSecondFactors } from "../security/step-up";
 import { requestClientIp } from "../security/rate-budget";
@@ -52,6 +53,8 @@ import { issuanceAllowed } from "../security/issuance-guard";
 import { askForOwedFactor } from "../security/owed-factor";
 import { enforceAuthenticatedSessionGeoBinding, revokeBoundSession } from "../security/session-geo-binding";
 import { autoSubmitScript, postPageCsp, postPageNonce } from "./post-page";
+import { assertionFields, disclose } from "../applications/disclosures";
+import { recordAppActivity } from "../applications/activity-store";
 
 export const SAML_SSO_PATH = "/saml/sso";
 const SAML_SLO_PATH = "/saml/slo";
@@ -190,45 +193,60 @@ async function authorizeAndIssueSamlResponse(options: {
   if (!allowedAcsUrls.includes(targetAcsUrl)) return reject(context, "acs-mismatch");
 
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
+  const policySubject = `saml:${provider.entityId}`;
   if (!session) {
     if (request?.isPassive) return reject(context, "passive-session-unavailable");
+    if (browserOpening(context.req.raw) && (context.req.method === "POST" || context.req.url.length > 2000)) {
+      return holdSamlSignIn(context.env, context.req.raw, policySubject, context.req.method === "POST" ? await context.req.text() : null);
+    }
     return redirectToSignIn(context);
   }
 
+  const check = await gateAppOpening(context.env, context.req.raw, session, policySubject, {
+    passive: request?.isPassive,
+    ...(context.req.method === "POST" ? { body: await context.req.text() } : {}),
+  });
+  if (check) return check;
+  const denied = (reason: string, response: Response = reject(context, reason)) => {
+    recordAppActivity(context.env, { userId: session.user.id, subject: policySubject, kind: "issuance", method: "saml", reason });
+    return response;
+  };
+
   const askFactor = async () => request?.isPassive ? null : askForOwedFactor(context.env, context.req.raw, session);
-  if (!(await issuanceAllowed(context.env, session))) return await askFactor() ?? reject(context, "step-up-or-inactive");
+  if (!(await issuanceAllowed(context.env, session))) return await askFactor() ?? denied("step-up-or-inactive");
   const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
-  if (geoViolation) return geoViolation;
+  if (geoViolation) return denied("session-location-changed", geoViolation);
 
   const sessionUser = session.user as { id: string; role?: unknown };
   const usable = await usableSecondFactors(context.env, sessionUser.id);
   const holdsFactor = heldSecondFactors(usable).length > 0;
   if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
-    return await askFactor() ?? reject(context, "mfa-required");
+    return await askFactor() ?? denied("mfa-required");
   }
 
-  const policySubject = `saml:${provider.entityId}`;
   if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) {
-    return reject(context, "external-organization-restricted");
+    return denied("external-organization-restricted");
   }
-  const location = await locationGate(context.env, {
+  const location = await locationForApp(context.env, {
     request: context.req.raw,
     userId: session.user.id,
     path: context.req.path,
     subject: policySubject,
   });
   if (!location.allowed) {
-    return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
+    if (request?.isPassive) return denied("location-denied", reject(context, "location-denied", 403));
+    return denied("location-denied", context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302));
   }
 
   const policy = await loadAppAccessPolicy(context.env, policySubject);
   if (policy?.requireMfa) {
-    const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
+    const satisfied = await sessionSatisfiesAppMfa(context.env, session, policySubject, policy, context.req.raw);
     if (!satisfied) {
+      if (request?.isPassive) return denied("mfa-required", reject(context, "mfa-required", 403));
       if (policy.mfaMethods?.length) {
         return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
       }
-      return reject(context, "mfa-required");
+      return denied("mfa-required");
     }
   }
   const evaluation = await evaluateAppAccess(
@@ -238,25 +256,26 @@ async function authorizeAndIssueSamlResponse(options: {
     { clientIp: requestClientIp(context.req.raw) },
   );
   if (!evaluation.allowed) {
-    return reject(context, "app-policy-denied");
+    return denied("app-policy-denied");
   }
 
   const nameIdFormat = provider.nameIdFormat ?? "emailAddress";
   const nameId = nameIdFormat === "persistent" ? session.user.id
     : nameIdFormat === "transient" ? `tr_${crypto.randomUUID().replace(/-/g, "")}` : session.user.email;
-  if (!nameId || nameId.length > 256) return reject(context, "no-nameid");
+  if (!nameId || nameId.length > 256) return denied("no-nameid");
   const authenticatedAt = new Date(session.session.createdAt);
   if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt.getTime() > now.getTime() + ISSUE_INSTANT_SKEW_MS) {
-    return reject(context, "invalid-session-time");
+    return denied("invalid-session-time");
   }
 
-  return auditStandaloneOperation(context.env, "saml.assertion.issue", auditPath, async () => {
+  let disclosed: Record<string, unknown> | undefined;
+  const response = await auditStandaloneOperation(context.env, "saml.assertion.issue", auditPath, async () => {
     if (request) {
       const claimed = await claimRequest(context.env, provider.id, request);
       if (!claimed) {
         console.error("SAML SSO rejected", { stage: "replayed-request" });
         return {
-          response: Response.json({ error: GENERIC_REJECTION }, { status: 400 }),
+          response: denied("replayed-request", Response.json({ error: GENERIC_REJECTION }, { status: 400 })),
           actorUserId: session.user.id,
           targetUserId: provider.id,
         };
@@ -272,7 +291,7 @@ async function authorizeAndIssueSamlResponse(options: {
       throw error;
     });
     if (hook && !hook.allowed) {
-      return { response: reject(context, "inline-hook-denied", 403), actorUserId: session.user.id, targetUserId: provider.id };
+      return { response: denied("inline-hook-denied", reject(context, "inline-hook-denied", 403)), actorUserId: session.user.id, targetUserId: provider.id };
     }
     const released = await samlAttributeRelease(
       context.env,
@@ -321,12 +340,18 @@ async function authorizeAndIssueSamlResponse(options: {
         }
       });
     }
+    disclosed = assertionFields(nameId, attributes);
     return {
       response: postResponse(issued, targetAcsUrl),
       actorUserId: session.user.id,
       targetUserId: provider.id,
     };
   });
+  if (response.ok && disclosed) {
+    disclose(context.env, policySubject, session.user.id, "saml", disclosed);
+    recordAppActivity(context.env, { userId: session.user.id, subject: policySubject, kind: "issuance", method: "saml" });
+  }
+  return response;
 }
 
 samlProtocolRoutes.get(SAML_SSO_PATH, async (context) => {

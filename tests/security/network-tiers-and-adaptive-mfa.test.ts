@@ -14,7 +14,10 @@ const config = getOpaqueConfig(OpaqueID.OPAQUE_P256);
 const wire = (bytes: number[]) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unwire = (value: string) => Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
 const cookieOf = (response: Response) => response.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
-const execution = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+/** What runs on after a response: mail and text messages. */
+let behind: Promise<unknown>[] = [];
+const settled = async () => { while (behind.length) await Promise.all(behind.splice(0)); };
+const execution = { waitUntil(work: Promise<unknown>) { behind.push(work); }, passThroughOnException() {} } as unknown as ExecutionContext;
 const priorSeen = "2025-01-01T00:00:00.000Z";
 const standard = "standard-oidc", sensitive = "sensitive-oidc";
 const employee = "employee@tiers.test", admin = "tieradmin@harden.test", unenrolled = "unenrolled@tiers.test";
@@ -64,12 +67,12 @@ describe("network tiers at interactive authentication and issuance", () => {
   }
 
   /** `seen`: where the device check saw the browser, when that is not where the request comes from. */
-  async function login(email: string, network: Network, seen = network) {
+  async function login(email: string, network: Network, seen = network, authenticatorCode?: string, eventId: string | null = event(seen)) {
     const client = new OpaqueClient(config, ScryptMemHardFn);
     const ke1 = await client.authInit(PASSWORD);
     if (ke1 instanceof Error) throw ke1;
     const start = await call("/api/opaque/auth/start", { network, body: { username: email,
-      ke1: wire(ke1.serialize()), fingerprint: { event_id: event(seen) } } });
+      ke1: wire(ke1.serialize()), fingerprint: { event_id: eventId }, ...(authenticatorCode ? { authenticatorCode } : {}) } });
     expect(start.status).toBe(200);
     const result = await start.json() as { ke2: string; serverIdentity: string; credentialIdentifier: string; transcriptId: string };
     const done = await client.authFinish(KE2.deserialize(config, unwire(result.ke2)), result.serverIdentity, result.credentialIdentifier);
@@ -106,11 +109,27 @@ describe("network tiers at interactive authentication and issuance", () => {
     return secret;
   }
 
-  async function authorize(clientId: string, cookie: string, network: Network, headers?: Record<string, string>) {
+  async function authorize(clientId: string, cookie: string, network: Network) {
     const pkce = await generatePKCEPair();
     return call("/api/auth/oauth2/authorize?" + new URLSearchParams({ client_id: clientId,
       redirect_uri: "https://rp.test/callback", response_type: "code", scope: "openid", state: crypto.randomUUID(),
-      code_challenge: pkce.challenge, code_challenge_method: "S256", fingerprint_event_id: event(network) }), { cookie, network, headers });
+      code_challenge: pkce.challenge, code_challenge_method: "S256" }), { cookie, network, headers: { accept: "text/html" } });
+  }
+
+  async function verifyOpening(response: Response, cookie: string, network: Network) {
+    const where = new URL(response.headers.get("location")!, ORIGIN);
+    expect([response.status, where.pathname]).toEqual([303, "/verify-device"]);
+    const id = where.searchParams.get("opening");
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    const path = `/api/security/app-openings/${id}`;
+    const checked = await call(path, { body: { fingerprintEventId: event(network) }, cookie, network });
+    return { path, checked };
+  }
+
+  async function openCheckedApp(cookie: string, network: Network) {
+    const { path, checked } = await verifyOpening(await authorize(standard, cookie, network), cookie, network);
+    expect(await checked.json()).toMatchObject({ state: "ready" });
+    return call(`${path}/resume`, { cookie, network, headers: { accept: "text/html" } });
   }
 
   async function assertBaselineOnly(network: Network, reason: string) {
@@ -124,12 +143,14 @@ describe("network tiers at interactive authentication and issuance", () => {
     expect(row?.reason).toBe(reason);
     expect(Date.parse(row!.expires_at) - Date.parse(row!.created_at)).toBe(30 * 24 * 3600_000);
     expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toEqual({ required: false, state: "none" });
-    const issued = await authorize(standard, cookie, network);
+    const issued = await openCheckedApp(cookie, network);
     expect(issued.status).toBe(302);
     const callback = new URL(issued.headers.get("Location")!);
     expect(callback.origin + callback.pathname).toBe("https://rp.test/callback");
     expect(callback.searchParams.get("code")).toBeTruthy();
-    expect((await authorize(sensitive, cookie, network)).status).toBe(403);
+    const denied = await verifyOpening(await authorize(sensitive, cookie, network), cookie, network);
+    expect(await denied.checked.json()).toMatchObject({ state: "mfa_required" });
+    expect((await call(`${denied.path}/resume`, { cookie, network })).status).toBe(409);
     expect((await call("/api/auth/two-factor/get-totp-uri", { cookie, network, body: {} })).status).toBe(403);
     expect((await call("/api/admin/location", { cookie, network })).status).toBe(403);
     return cookie;
@@ -292,28 +313,27 @@ describe("network tiers at interactive authentication and issuance", () => {
     }
     /** The app does not open, the person is still signed in, is asked, and with the code the app opens. */
     async function isAsked(cookie: string, token: string, network: Network) {
-      const page = { accept: "text/html,*/*;q=0.8" };
-      const stopped = await authorize(standard, cookie, network, page);
-      const where = new URL(stopped.headers.get("location")!, ORIGIN);
-      expect([stopped.status, where.pathname, where.searchParams.get("challenge")]).toEqual([302, "/verify-device", "1"]);
-      expect(where.searchParams.get("next")).toStartWith("/api/auth/oauth2/authorize?client_id=standard-oidc");
-      expect((await authorize(standard, cookie, network)).status).toBe(403);
+      const stopped = await verifyOpening(await authorize(standard, cookie, network), cookie, network);
+      expect(await stopped.checked.json()).toMatchObject({ state: "mfa_required", bindFactor: false });
+      expect((await call(`${stopped.path}/resume`, { cookie, network })).status).toBe(409);
       expect(await exempt(token)).toBeNull();
       expect(await (await call("/api/auth/get-session", { cookie, network })).json()).toMatchObject({ user: { id: employeeId } });
       expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toMatchObject({ required: true, reasons: ["mfa_enrolled"] });
       const verified = await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(employeeSecret) } });
       expect(verified.status).toBe(200);
-      const opened = await authorize(standard, cookieOf(verified) || cookie, network, page);
-      expect(new URL(opened.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+      const opened = await call(`${stopped.path}/resume`, { cookie: cookieOf(verified) || cookie, network, headers: { accept: "text/html" } });
+      expect(new URL(opened.headers.get("location")!, ORIGIN).searchParams.get("code")).toBeTruthy();
     }
     const opens = async (cookie: string, network: Network) =>
-      expect(new URL((await authorize(standard, cookie, network)).headers.get("location")!).searchParams.get("code")).toBeTruthy();
+      expect(new URL((await openCheckedApp(cookie, network)).headers.get("location")!, ORIGIN).searchParams.get("code")).toBeTruthy();
 
     test("away from the company network it is over, also after coming back", async () => {
       const { token, cookie } = await signIn({ ip: office });
       expect(await exempt(token)).toEqual({ reason: "corporate_network", source_id: "office" });
       await opens(cookie, { ip: "203.0.113.200" });
-      expect((await authorize(standard, cookie, { ip: isp })).status).toBe(403);
+      const away = { ip: isp };
+      const blocked = await verifyOpening(await authorize(standard, cookie, away), cookie, away);
+      expect(await blocked.checked.json()).toMatchObject({ state: "mfa_required" });
       await isAsked(cookie, token, { ip: office });
     });
     test.each(["UPDATE location_places SET enabled = 0", "DELETE FROM location_places"])("without the place it is over: %s", async (change) => {
@@ -442,6 +462,126 @@ describe("network tiers at interactive authentication and issuance", () => {
     await trust("device-B");
     await assertDenied(await login(employee, { ip: isp, visitor: "other", signals: { ip_blocklist: { tor_node: true, attack_source: true } } }));
     expect(await device("device-B")).toEqual({ revoked_at: null, last_seen_at: priorSeen });
+  });
+
+  describe("the owner is told how a risky sign-in ended", () => {
+    const tor = { ip_blocklist: { tor_node: true } };
+    const risky: Network = { ip: isp, signals: tor };
+    let mails: Array<{ subject: string; text: string }>, texts: string[];
+    beforeEach(async () => {
+      await settled();
+      mails = []; texts = [];
+      const provider = globalThis.fetch;
+      globalThis.fetch = (async (input, init) => {
+        if (String(input) !== "https://sms.test/hook") return provider(input as never, init);
+        texts.push(JSON.stringify(JSON.parse(String(init?.body)))); return new Response("ok");
+      }) as typeof fetch;
+      env = { ...env, MAIL_PROVIDER: "cloudflare", MAIL_FROM: "noreply@auth.test", SMS_PROVIDER: "webhook", MFA_SMS_WEBHOOK_URL: "https://sms.test/hook",
+        EMAIL: { async send(mail: { subject: string; text: string }) { mails.push(mail); return { messageId: "m" }; } } } as unknown as Env;
+      await db.prepare('UPDATE "user" SET "phoneNumber" = \'01012345678\', "phoneNumberVerified" = 1 WHERE id = ?').bind(employeeId).run();
+      await db.prepare("DELETE FROM login_history").run();
+      await db.prepare("DELETE FROM sign_out_links").run();
+    });
+    const subjects = async () => { await settled(); return mails.map(({ subject }) => subject); };
+
+    test("the password alone is held back; with the authenticator app it goes through, is mailed and texted, and ends with one press", async () => {
+      await trust("device-A");
+      const held = await login(employee, risky);
+      expect(await held.json()).toMatchObject({ code: "authenticator_required" });
+      expect(await subjects()).toEqual(["위험한 네트워크에서 내 계정에 로그인을 시도했어요"]);
+      expect(mails[0]!.text).toContain("아직 계정에는 접속되지 않았어요");
+      expect(mails[0]!.text).toContain("등록된 기기 · device-A");
+      expect(texts).toEqual([]);
+
+      const signed = await login(employee, risky, risky, await totpNow(employeeSecret));
+      expect(signed.status).toBe(200);
+      const cookie = cookieOf(signed);
+      expect((await subjects()).slice(1)).toEqual(["위험한 네트워크에서 내 계정에 로그인했어요"]);
+      const { text } = mails[1]!;
+      for (const part of ["198.51.100.88 (AS4766)", "비밀번호 + 인증 앱", "아직 접속해 있을 수 있어요"]) expect(text).toContain(part);
+      expect(text).not.toContain("막았어요");
+      const token = text.match(/\/sign-out#([A-Za-z0-9_-]{22})/)![1]!;
+      expect(texts).toHaveLength(1);
+      // The text has the short link of the same incident.
+      const code = (JSON.parse(texts[0]!) as { text: string }).text.match(/\/t\/([2-9A-HJ-NP-Z]{8})$/)![1]!;
+      expect((await db.prepare("SELECT kind FROM user_notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(employeeId).first<{ kind: string }>())!.kind).toBe("risky_login_succeeded");
+
+      expect(await (await call("/api/auth/get-session", { cookie, network: risky })).json()).not.toBeNull();
+      expect((await call("/api/sign-out-link", { body: { code } })).status).toBe(200);
+      expect(await db.prepare('SELECT 1 FROM "session" WHERE "userId" = ?').bind(employeeId).first()).toBeNull();
+      expect(await (await call("/api/sign-out-link", { body: { token } })).json()).toEqual({ ok: true, again: true });
+    });
+
+    test("every success is told, also right after another", async () => {
+      for (let time = 0; time < 2; time++) expect((await login(employee, risky, risky, await totpNow(employeeSecret))).status).toBe(200);
+      expect(await subjects()).toEqual(["위험한 네트워크에서 내 계정에 로그인했어요", "위험한 네트워크에서 내 계정에 로그인했어요"]);
+    });
+
+    test("an account without the app is refused and told so, once an hour", async () => {
+      const id = (await db.prepare('SELECT id FROM "user" WHERE email = ?').bind(unenrolled).first<{ id: string }>())!.id;
+      for (let time = 0; time < 2; time++) await assertDenied(await login(unenrolled, risky));
+      expect(await subjects()).toEqual(["위험한 네트워크의 로그인을 막았어요"]);
+      expect(mails[0]!.text).toContain("등록되지 않은 기기 · ");
+      expect((await db.prepare("SELECT count(*) AS n FROM user_notifications WHERE user_id = ?").bind(id).first<{ n: number }>())!.n).toBe(1);
+    });
+
+    test("where the check only watches, it has not signed in until the second factor is answered", async () => {
+      env.FINGERPRINT_BLOCK_SIGN_IN = "false";
+      const signed = await login(employee, risky);
+      const cookie = cookieOf(signed);
+      expect(await signed.json()).toMatchObject({ stepUpChallenge: { required: true } });
+      expect(await subjects()).toEqual(["위험한 네트워크에서 내 계정에 로그인을 시도했어요"]);
+      expect((await call("/api/auth/two-factor/verify-totp", { cookie, network: risky, body: { code: await totpNow(employeeSecret) } })).status).toBe(200);
+      expect((await subjects()).slice(1)).toEqual(["위험한 네트워크에서 내 계정에 로그인했어요"]);
+      expect(mails[1]!.text).toContain("198.51.100.88 (AS4766)");
+      expect(texts).toHaveLength(1);
+    });
+
+    test("leaving the device check out does not go unseen: told once per address, and again after the owner signed out", async () => {
+      const app = async (ip: string, eventId: string | null) => { expect((await login(employee, { ip }, { ip }, await totpNow(employeeSecret), eventId)).status).toBe(200); return subjects(); };
+      const title = "확인하지 못한 기기에서 내 계정에 로그인했어요";
+      expect(await app(isp, null)).toEqual([title]);
+      expect(texts).toHaveLength(1);
+      expect(await app(isp, "made-up")).toEqual([title]);
+      expect(await app("198.51.100.99", null)).toEqual([title, title]);
+      expect((await call("/api/sign-out-link", { body: { token: mails[0]!.text.match(/\/sign-out#([\w-]{22})/)![1] } })).status).toBe(200);
+      // One code is good for three tries; the counters are not what is tested here.
+      await db.prepare("DELETE FROM fingerprint_lookup_limits").run();
+      expect(await app(isp, null)).toEqual([title, title, title]);
+    });
+
+    test("past ten a day a success is told once an hour, and at once again after the owner signed out", async () => {
+      const add = (minutesAgo: number) => db.prepare("INSERT INTO user_notifications (id, user_id, kind, title, body, created_at) VALUES (?, ?, 'risky_login_succeeded', 't', 'b', ?)")
+        .bind(crypto.randomUUID(), employeeId, new Date(Date.now() - minutesAgo * 60_000).toISOString()).run();
+      const enter = async () => { await login(employee, risky, risky, await totpNow(employeeSecret)); return (await subjects()).length; };
+      for (let n = 0; n < 10; n++) await add(61 + n);
+      expect([await enter(), await enter()]).toEqual([1, 1]);
+      expect((await call("/api/sign-out-link", { body: { token: mails[0]!.text.match(/\/sign-out#([\w-]{22})/)![1] } })).status).toBe(200);
+      expect(await enter()).toBe(2);
+    });
+
+    test("a mail provider that hangs does not hold up the sign-in", async () => {
+      env = { ...env, EMAIL: { send: () => new Promise(() => {}) } } as unknown as Env;
+      const signed = await login(employee, risky, risky, await totpNow(employeeSecret));
+      behind = [];
+      expect(signed.status).toBe(200);
+    });
+
+    test("where the check only watches: a crowd of findings or a lapsed challenge does not lose the risk", async () => {
+      env.FINGERPRINT_BLOCK_SIGN_IN = "false";
+      const crowd: Network = { ip: isp, datacenter: true, signals: { virtual_machine: true, vpn: true, proxy: true, privacy_settings: true } };
+      const cookie = cookieOf(await login(employee, crowd));
+      expect(await subjects()).toEqual(["서버용 네트워크에서 내 계정에 로그인을 시도했어요"]);
+      await db.prepare("UPDATE session_step_up_requirements SET challenge_expires_at = ? WHERE user_id = ?").bind(priorSeen, employeeId).run();
+      expect(await (await call("/api/security/step-up/challenge", { cookie, network: crowd })).json()).toMatchObject({ required: true });
+      expect((await call("/api/auth/two-factor/verify-totp", { cookie, network: crowd, body: { code: await totpNow(employeeSecret) } })).status).toBe(200);
+      expect((await subjects()).slice(1)).toEqual(["서버용 네트워크에서 내 계정에 로그인했어요"]);
+    });
+
+    test("an ordinary sign-in raises none of it", async () => {
+      expect((await login(employee, { ip: isp }, { ip: isp }, await totpNow(employeeSecret))).status).toBe(200);
+      expect([await subjects(), texts]).toEqual([[], []]);
+    });
   });
 
   test("enforced country and ASN drift revokes the session and its linked trusted device", async () => {

@@ -36,6 +36,7 @@ import {
   GRANT_LABELS,
   integrationKey,
   integrationQuery,
+  isApprovalMethod,
   normalizeSamlDraft,
   SAML_NAME_ID_LABELS,
   samlDraftFromProvider,
@@ -49,6 +50,7 @@ import {
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { draftFromClient, oidcBody, oidcProblems, oidcServerProblem, type OidcDraft } from '@/lib/oidc-client'
 import { WorkpassAddresses } from './addresses'
+import { ApprovalSetup } from './approval-setup'
 import { OidcFields } from './oidc-fields'
 import { CopyField, Section, SettingRow } from './parts'
 import { OidcSecuritySection } from './oidc-security-section'
@@ -133,6 +135,8 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
   const [editing, setEditing] = useState(false)
   const [confirmRotate, setConfirmRotate] = useState(false)
   const [rotated, setRotated] = useState<string | null>(null)
+  const approvals = client.grants.filter(isApprovalMethod)
+  const browserLogin = client.grants.includes('authorization_code')
 
   const rotate = useMutation({
     mutationFn: () => apiFetch<{ clientSecret: string }>(`/api/admin/oidc-clients/${client.clientId}/rotate-secret`, { method: 'POST' }),
@@ -145,10 +149,10 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
 
   return (
     <div className="flex flex-col gap-6">
-      <Section title="클라이언트 자격 증명">
-        <SettingRow title="클라이언트 ID" description="앱이 이 시스템에 자신을 알리는 값이에요.">
+      {approvals.length && !client.confidential ? null : <Section title="클라이언트 자격 증명">
+        {approvals.length ? null : <SettingRow title="클라이언트 ID" description="앱이 이 시스템에 자신을 알리는 값이에요.">
           <CopyField label="클라이언트 ID" value={client.clientId} />
-        </SettingRow>
+        </SettingRow>}
         <SettingRow
           title="클라이언트 비밀키"
           description={client.confidential ? '서버가 토큰을 받을 때 쓰는 키예요. 저장된 값은 다시 볼 수 없어요.' : undefined}
@@ -168,8 +172,9 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
             <span className="text-sm text-ink-2">공개 클라이언트라서 비밀키가 없어요. PKCE로 보호해요.</span>
           )}
         </SettingRow>
-      </Section>
+      </Section>}
 
+      {approvals.map((method) => <ApprovalSetup key={method} method={method} client={client} />)}
       <WorkpassAddresses slug={slug} protocol="oidc" service={client.applicationType === 'service'} />
 
       <Section title="클라이언트 설정">
@@ -195,7 +200,7 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
         </SettingRow>
         <SettingRow title="토큰 보호">
           <div className="flex flex-wrap gap-1.5">
-            {client.applicationType !== 'service' ? <Badge variant="secondary">PKCE {client.requirePkce ? '필수' : '선택'}</Badge> : null}
+            {browserLogin ? <Badge variant="secondary">PKCE {client.requirePkce ? '필수' : '선택'}</Badge> : null}
             <Badge variant="secondary">DPoP {client.dpop ? '필수' : '사용 안 함'}</Badge>
           </div>
         </SettingRow>
@@ -215,9 +220,9 @@ function OidcPanel({ slug, client, builtIn }: { slug: string; client: OidcClient
           </SettingRow>
         ) : (
           <>
-            <SettingRow title="로그인 리다이렉트 주소">
+            {browserLogin ? <SettingRow title="로그인 리다이렉트 주소">
               <ValueList values={client.redirectUris} />
-            </SettingRow>
+            </SettingRow> : null}
             <SettingRow title="로그아웃 리다이렉트 주소">
               <ValueList values={client.postLogoutRedirectUris} />
             </SettingRow>

@@ -71,10 +71,13 @@ describe("self service and overview", () => {
     expect((await json(await call("/api/me/notifications"))).unread).toBe(0);
   });
 
-  test("a person edits their own name and phone number, not the administrator fields", async () => {
+  test("a person can edit their name and needs SMS verification for a new number", async () => {
     expect((await call("/api/me/profile", { method: "PUT", body: { phoneNumber: "010" } })).status).toBe(400);
-    expect((await call("/api/me/profile", { method: "PUT", body: { name: "Admin Self", phoneNumber: "01099998888" } })).status).toBe(200);
-    expect(await json(await call("/api/me/profile"))).toMatchObject({ name: "Admin Self", phoneNumber: "01099998888", phoneVerified: false });
+    expect((await call("/api/me/profile", { method: "PUT", body: { name: "Admin Self" } })).status).toBe(200);
+    const phone = await call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01099998888" } });
+    expect(phone.status).toBe(409);
+    expect(await json(phone)).toMatchObject({ reason: "unavailable" });
+    expect(await json(await call("/api/me/profile"))).toMatchObject({ name: "Admin Self", phoneNumber: null, phoneVerified: false });
     // A cross-origin write is refused.
     const refused = await call("/api/me/profile", { method: "PUT", body: { name: "x" }, headers: { Origin: "https://evil.example" } });
     expect(refused.status).toBe(403);
@@ -91,15 +94,38 @@ describe("self service and overview", () => {
 
     const loginId = activity.logins[0].loginId as string;
     expect((await call("/api/me/suspicious-reports", { method: "POST", body: { loginId: "nope" } })).status).toBe(404);
+    expect((await call(`/api/me/activity/${loginId}/confirm`, { method: "POST" })).status).toBe(200);
     const made = await call("/api/me/suspicious-reports", { method: "POST", body: { loginId, summary: "내가 아님" } });
     expect(made.status).toBe(201);
+    const receipt = await json(made);
+    expect(receipt).toMatchObject({ id: expect.any(String), reportedAt: expect.stringMatching(/^\d{4}-/) });
     expect((await call("/api/me/suspicious-reports", { method: "POST", body: { loginId } })).status).toBe(409);
     const told = await db.prepare("SELECT title FROM user_notifications WHERE kind = 'suspicious_report'").all<{ title: string }>();
     expect(told.results.length).toBe(1);
 
+    // The report is recorded as their "no", with its time, and replaces what they said before.
+    const after = (await json(await call("/api/me/activity"))).logins[0];
+    expect(after).toMatchObject({ reported: true, reportedAt: receipt.reportedAt });
+    expect((await json(await call("/api/me/security-state"))).confirmedActivity).not.toContain(loginId);
+    expect((await call(`/api/me/activity/${loginId}/confirm`, { method: "POST" })).status).toBe(409);
+    expect((await json(await call("/api/me/security-state"))).confirmedActivity).not.toContain(loginId);
+    const logged = await db.prepare("SELECT event_context AS context FROM audit_events WHERE event_type = 'security.suspicious_report' AND outcome = 'success' ORDER BY rowid DESC LIMIT 1").first<{ context: string }>();
+    expect(JSON.parse(logged!.context)).toMatchObject({ answer: "not_me", activityId: loginId });
+
     const reports = await json(await call("/api/admin/suspicious-reports"));
     expect(reports.reports).toHaveLength(1);
     expect(reports.reports[0]).toMatchObject({ email: "admin@self.test", status: "open" });
+    // One report leads to the exact record: the sign-in's own event when the log has it, else the sign-in itself.
+    const view = `/api/admin/suspicious-reports/${reports.reports[0].id}`;
+    const alone = await json(await call(view));
+    expect(alone).toMatchObject({ report: { email: "admin@self.test", summary: expect.stringContaining("내가 아님") }, eventId: null, signIn: { ip: "198.51.100.7", device: "Windows Chrome", location: "Seoul, KR" } });
+    const logSignIn = (id: string, ip: string, seconds: number) => db.prepare("INSERT INTO audit_events (id, occurred_at, actor_user_id, event_type, outcome, request_path, client_ip) VALUES (?, ?, ?, 'authentication.workpass.login', 'success', '/x', ?)")
+      .bind(id, new Date(Date.parse(alone.at) + seconds * 1000).toISOString(), adminId, ip).run();
+    await logSignIn("other-address", "198.51.100.8", 1);
+    await logSignIn("much-later", "198.51.100.7", 40);
+    await logSignIn("the-sign-in", "198.51.100.7", 2);
+    expect((await json(await call(view))).eventId).toBe("the-sign-in");
+    expect((await call("/api/admin/suspicious-reports/none")).status).toBe(404);
     expect((await call(`/api/admin/suspicious-reports/${reports.reports[0].id}/close`, { method: "POST", body: {} })).status).toBe(200);
     expect((await json(await call("/api/admin/suspicious-reports"))).reports).toHaveLength(0);
 
@@ -108,12 +134,69 @@ describe("self service and overview", () => {
       .bind(id, new Date().toISOString(), actor, target).run();
     await event("mine", adminId, adminId);
     await event("foreign", "x", "y");
-    const reported = async () => (await json(await call("/api/me/activity"))).events.find((entry: { id: string }) => entry.id === "mine").reported;
-    expect(await reported()).toBe(false);
+    const eventDetails = async () => (await json(await call("/api/me/activity"))).events.find((entry: { id: string }) => entry.id === "mine");
+    expect(await eventDetails()).toMatchObject({ reported: false, reportedAt: null });
     expect((await call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "foreign" } })).status).toBe(404);
-    expect((await call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "mine" } })).status).toBe(201);
-    expect((await call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "mine" } })).status).toBe(409);
-    expect(await reported()).toBe(true);
+    const submitted = await Promise.all([1, 2].map(() => call("/api/me/suspicious-reports", { method: "POST", body: { eventId: "mine" } })));
+    expect(submitted.map((response) => response.status).sort()).toEqual([201, 409]);
+    const eventReceipt = await json(submitted.find((response) => response.status === 201)!);
+    expect(await eventDetails()).toMatchObject({ reported: true, reportedAt: eventReceipt.reportedAt });
+  });
+
+  test("a chosen period lists every sign-in and change inside it, and says where a full list stops", async () => {
+    const login = (id: string, at: string, user = adminId) => db.prepare("INSERT INTO login_history (id, user_id, occurred_at, ip, user_agent, method) VALUES (?, ?, ?, '198.51.100.9', 'X', 'password')").bind(id, user, at).run();
+    const event = (id: string, at: string) => db.prepare("INSERT INTO audit_events (id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path) VALUES (?, ?, ?, ?, 'mfa.totp.enroll', 'success', '/x')").bind(id, at, adminId, adminId).run();
+    // 1 March in Seoul.
+    const start = Date.now() - 45 * 86_400_000;
+    const at = (hour: number, offset = 0) => new Date(start + hour * 3_600_000 + offset).toISOString();
+    const period = `?from=${at(0)}&to=${at(24)}`;
+    await login("before", at(0, -1));
+    await login("first", at(0));
+    await login("again", at(12));
+    await login("after", at(24));
+    await login("stranger", at(12), "someone-else");
+    await event("event-before", at(0, -1));
+    await event("event-first", at(0));
+    await event("old-change", at(13));
+    await event("event-after", at(24));
+    const ids = (body: any) => [body.logins.map((entry: any) => entry.loginId), body.events.map((entry: any) => entry.id), body.completeSince];
+    expect(ids(await json(await call(`/api/me/activity${period}`)))).toEqual([["again", "first"], ["old-change", "event-first"], null]);
+    expect((await json(await call("/api/me/activity"))).events.map((entry: any) => entry.id)).not.toContain("old-change");
+
+    for (let n = 0; n < 200; n += 1) await login(`many-${n}`, at(14, n * 1000));
+    const full = await json(await call(`/api/me/activity${period}`));
+    expect([full.logins.length, full.events.length, full.completeSince]).toEqual([200, 0, at(14)]);
+    await db.prepare("DELETE FROM login_history WHERE id LIKE 'many-%'").run();
+
+    const now = Date.now();
+    const retentionRange = `?from=${new Date(now - 181 * 86_400_000).toISOString()}&to=${at(24)}`;
+    const retained = await json(await call(`/api/me/activity${retentionRange}`));
+    expect(Math.abs(Date.parse(retained.completeSince) - (now - 180 * 86_400_000))).toBeLessThan(1000);
+    await db.prepare("ALTER TABLE login_history RENAME TO unavailable_login_history").run();
+    try {
+      expect((await call(`/api/me/activity${period}`)).status).toBe(503);
+    } finally {
+      await db.prepare("ALTER TABLE unavailable_login_history RENAME TO login_history").run();
+    }
+
+    for (const bad of ["?from=2025-03-01", "?from=2025-03-01T00:00:00Z", "?from=2025-03-02T00:00:00Z&to=2025-03-01T00:00:00Z", "?from=2025-01-01T00:00:00Z&to=2026-03-01T00:00:00Z", "?from=2025-13-01T00:00:00Z&to=2025-14-01T00:00:00Z"]) {
+      expect((await call(`/api/me/activity${bad}`)).status).toBe(400);
+    }
+  });
+
+  test("the default list publishes its cutoff when there are more than 50 security events", async () => {
+    expect((await json(await call("/api/me/activity"))).completeSince).toBeUndefined();
+    const now = Date.now();
+    const at = (n: number) => new Date(now + (n + 60) * 1000).toISOString();
+    for (let n = 0; n < 51; n++) {
+      await db.prepare(`INSERT INTO audit_events (id, occurred_at, actor_user_id, event_type, outcome, request_path)
+        VALUES (?, ?, ?, 'mfa.totp.enroll', 'success', '/test')`).bind(`recent-cap-${n}`, at(n), adminId).run();
+    }
+    const activity = await json(await call("/api/me/activity"));
+    expect(activity.events).toHaveLength(50);
+    expect(activity.events.at(-1)).toMatchObject({ id: "recent-cap-1", at: at(1) });
+    expect(activity.completeSince).toBe(at(1));
+    await db.prepare("DELETE FROM audit_events WHERE id LIKE 'recent-cap-%'").run();
   });
 
   test("recent activity prefers visitor digests and preserves legacy grouping", async () => {

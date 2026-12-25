@@ -13,6 +13,7 @@ import { safePath } from '../auth/workpass-routes';
 import { refusedByNetwork } from '../federation/protocol-routes';
 import { isBrowserNavigation } from '../pages/sign-in';
 import { insertAuditEvent } from '../audit/store';
+import { noteAuditSession } from '../audit/request-context';
 import { ensureX509Schema } from './schema';
 import { extractPresentedClientCertPem, parseX509Certificate, verifyClientCertificateAgainstAnchor } from './verify';
 
@@ -93,8 +94,15 @@ async function authenticate(c: Context<{Bindings:Env}>) {
       await bindSessionNetwork({env:c.env,sessionToken:session.token,userId,request:c.req.raw});
       if (exemption?.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption);
       const now = new Date().toISOString();
-      const stmt = binding ? c.env.DB.prepare('UPDATE x509_user_bindings SET last_used_at=? WHERE fingerprint_sha256=? AND user_id=?').bind(now,verified.fingerprintSha256,userId) : c.env.DB.prepare('INSERT INTO x509_user_bindings (id,user_id,anchor_id,serial_hex,fingerprint_sha256,subject_email,created_at,last_used_at) VALUES (?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),userId,anchor.id,verified.serialHex,verified.fingerprintSha256,verified.email,now,now);
-      await insertAuditEvent(c.env,{id:crypto.randomUUID(),actor_user_id:userId,target_user_id:userId,event_type:'authentication.x509.login',outcome:'success',request_path:c.req.path},[stmt]);
+      const stmt = binding
+        ? c.env.DB.prepare('UPDATE x509_user_bindings SET last_used_at=? WHERE fingerprint_sha256=? AND user_id=?').bind(now, verified.fingerprintSha256, userId)
+        : c.env.DB.prepare(`INSERT INTO x509_user_bindings (id,user_id,anchor_id,serial_hex,fingerprint_sha256,subject_email,created_at,last_used_at)
+          SELECT ?, id, ?, ?, ?, ?, ?, ? FROM "user" WHERE id = ? AND lower(email) = lower(?) AND COALESCE(banned, 0) = 0`)
+          .bind(crypto.randomUUID(), anchor.id, verified.serialHex, verified.fingerprintSha256, verified.email, now, now, userId, verified.email);
+      noteAuditSession({ id: userId }, session, true);
+      const [saved] = await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId,
+        event_type: 'authentication.x509.login', outcome: 'success', request_path: c.req.path }, [stmt], { sql: "changes() = 1" });
+      if (!saved?.meta.changes) throw new Error("Certificate account changed during sign-in");
       const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(auth.secret),{name:'HMAC',hash:'SHA-256'},false,['sign']); const sig = new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(session.token)));
       const signed = encodeURIComponent(`${session.token}.${btoa(Array.from(sig,x=>String.fromCharCode(x)).join(''))}`); c.header('Set-Cookie',`${auth.authCookies.sessionToken.name}=${signed}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${auth.authCookies.sessionToken.name.startsWith('__Secure-') ? '; Secure' : ''}`);
       const redirectTo = safePath(c.req.query('redirect')); return c.req.method === 'POST' ? c.json({redirectTo}) : c.redirect(redirectTo,302);

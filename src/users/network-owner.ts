@@ -16,6 +16,8 @@ export async function networksOfAddresses(env: Env, userId: string, addresses: r
      FROM audit_events
      WHERE actor_user_id = ? AND occurred_at >= ? AND client_ip IN (SELECT value FROM json_each(?))
        AND json_valid(event_context) AND json_extract(event_context, '$.geo.asn') IS NOT NULL
+       AND json_extract(event_context, '$.impersonatedBy') IS NULL
+       AND COALESCE(json_extract(event_context, '$.serverRequest'), 0) = 0
      GROUP BY client_ip, asn`,
   ).bind(userId, new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString(), JSON.stringify(unique))
     .all<{ ip: string; asn: string | number; organization: string | null }>().catch(() => ({ results: [] }));

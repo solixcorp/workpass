@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../env';
 import { requireAdministrator } from '../security/authorization';
 import { auditStandaloneOperation } from '../audit/store';
+import { noteAuditClient } from '../audit/request-context';
 import { setObjectAttributes, parseAttributesInput } from '../objects/attributes';
 
 export const directoryConnectorAdminRoutes = new Hono<{ Bindings: Env }>();
@@ -70,8 +71,18 @@ directoryConnectorAgentRoutes.post('/api/connectors/directory/heartbeat', async 
   await c.env.DB.prepare('UPDATE directory_connectors SET last_heartbeat_at=? WHERE id=?').bind(new Date().toISOString(), connector.id).run();
   return c.json({ ok: true });
 });
+
+async function deactivateDirectoryUser(env: Env, id: string, now: string): Promise<boolean> {
+  const [deactivated] = await env.DB.batch([
+    env.DB.prepare("UPDATE \"user\" SET banned=1,updatedAt=? WHERE id=? AND COALESCE(role, 'user') NOT LIKE '%admin%'").bind(now, id),
+    env.DB.prepare(`DELETE FROM "session" WHERE "userId"=? AND changes() = 1`).bind(id),
+  ]);
+  return Boolean(deactivated?.meta.changes);
+}
+
 directoryConnectorAgentRoutes.post('/api/connectors/directory/sync', async c => {
   const connector = await authenticate(c.env, c.req.header('authorization') ?? ''); if (!connector) return c.json({ error: 'Unauthorized' }, 401);
+  noteAuditClient(connector.id, connector.name);
   const body = await c.req.json().catch(() => null) as { users?: Array<{ externalId: string; email: string; name: string; active: boolean; attributes?: Record<string, string> }>; groups?: Array<{ name: string; memberExternalIds: string[] }> } | null;
   if (!body || !Array.isArray(body.users) || body.users.length > 200 || (body.groups !== undefined && (!Array.isArray(body.groups) || body.groups.length > 50))) return c.json({ error: 'Invalid batch' }, 400);
   const domains = JSON.parse(connector.allowed_domains) as string[];
@@ -84,27 +95,23 @@ directoryConnectorAgentRoutes.post('/api/connectors/directory/sync', async c => 
     const result = { created: 0, updated: 0, deactivated: 0, skipped: 0, groupsSynced: 0 }, now = new Date().toISOString();
     for (const u of body.users!) {
       const linked = await c.env.DB.prepare('SELECT u.id,u.email,u.role FROM directory_connector_links l JOIN "user" u ON u.id=l.user_id WHERE l.connector_id=? AND l.external_id=?').bind(connector.id, u.externalId).first<User>();
+      if (!u.active && linked && await deactivateDirectoryUser(c.env, linked.id, now)) result.deactivated++;
+      if (linked && linked.email.toLowerCase() !== u.email.toLowerCase()) { result.skipped++; continue; }
       const emailUser = await c.env.DB.prepare('SELECT id,email,role FROM "user" WHERE lower(email)=lower(?)').bind(u.email).first<User>();
       const user = linked ?? emailUser;
-      if ((user?.role ?? '').split(',').some(r => r.trim() === 'admin') || (linked && linked.email.toLowerCase() !== u.email.toLowerCase()) || (emailUser && linked && emailUser.id !== linked.id)) { result.skipped++; continue; }
+      if ((user?.role ?? '').split(',').some(r => r.trim() === 'admin') || (linked && emailUser && linked.id !== emailUser.id)) { result.skipped++; continue; }
       const id = user?.id ?? crypto.randomUUID();
       if (!user) {
         await c.env.DB.prepare('INSERT INTO "user" (id,name,email,emailVerified,createdAt,updatedAt,role,banned) VALUES (?,?,?,0,?,?,?,?)').bind(id, u.name, u.email, now, now, 'user', u.active ? 0 : 1).run(); result.created++;
       } else {
         // A directory may not lift bans owned by administrators or another system.
-        const updated = await c.env.DB.prepare("UPDATE \"user\" SET name=?, email=?, emailVerified=CASE WHEN lower(email) != lower(?) THEN 0 ELSE emailVerified END, updatedAt=? WHERE id=? AND COALESCE(role, 'user') NOT LIKE '%admin%'").bind(u.name, u.email, u.email, now, id).run();
+        const updated = await c.env.DB.prepare("UPDATE \"user\" SET name=?, email=?, updatedAt=? WHERE id=? AND lower(email)=lower(?) AND COALESCE(role, 'user') NOT LIKE '%admin%'").bind(u.name, u.email, now, id, u.email).run();
         if (updated.meta.changes !== 1) { result.skipped++; continue; }
         result.updated++;
       }
       const linkedResult = await c.env.DB.prepare("INSERT INTO directory_connector_links (connector_id,external_id,user_id,updated_at) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM \"user\" WHERE id=? AND COALESCE(role, 'user') NOT LIKE '%admin%') ON CONFLICT(connector_id,external_id) DO UPDATE SET user_id=excluded.user_id,updated_at=excluded.updated_at WHERE EXISTS (SELECT 1 FROM \"user\" WHERE id=excluded.user_id AND COALESCE(role, 'user') NOT LIKE '%admin%')").bind(connector.id, u.externalId, id, now, id).run();
       if (linkedResult.meta.changes !== 1) { result.skipped++; continue; }
-      if (!u.active) {
-        const deactivated = await c.env.DB.prepare("UPDATE \"user\" SET banned=1,updatedAt=? WHERE id=? AND COALESCE(role, 'user') NOT LIKE '%admin%'").bind(now,id).run();
-        if (deactivated.meta.changes === 1) {
-          await c.env.DB.prepare('DELETE FROM "session" WHERE "userId"=? AND EXISTS (SELECT 1 FROM "user" WHERE id=? AND COALESCE(banned,0)=1 AND COALESCE(role, \'user\') NOT LIKE \'%admin%\')').bind(id,id).run();
-          result.deactivated++;
-        }
-      }
+      if (!u.active && !linked && await deactivateDirectoryUser(c.env, id, now)) result.deactivated++;
       if (u.attributes) { const parsed = parseAttributesInput(u.attributes); if (parsed.ok) await setObjectAttributes(c.env, 'user', id, parsed.attributes, null); }
     }
     if (connector.sync_groups) for (const g of body.groups ?? []) {

@@ -7,6 +7,7 @@
 
 import { looksSealed, sealString, unsealString } from "../crypto/sealed";
 import type { Env } from "../env";
+import { insertAuditEvent } from "../audit/store";
 
 const HOTP_LOOKAHEAD = 5;
 const HOTP_DIGITS = 6;
@@ -136,9 +137,9 @@ export async function hotpEnrollVerify(
     return { verified: false, alreadyVerified: false, notFound: false };
   }
   const row = await env.DB.prepare(
-    `SELECT id, secret_base32 AS secretB32, counter, verified FROM mfa_hotp_tokens
+    `SELECT id, secret_base32 AS secretB32, counter, verified, label FROM mfa_hotp_tokens
      WHERE id = ? AND user_id = ? LIMIT 1`,
-  ).bind(tokenId, userId).first<{ id: string; secretB32: string; counter: number; verified: number | null }>();
+  ).bind(tokenId, userId).first<{ id: string; secretB32: string; counter: number; verified: number; label: string }>();
   if (!row) return { verified: false, alreadyVerified: false, notFound: true };
   let secret: Uint8Array | null = null;
   try {
@@ -161,10 +162,15 @@ export async function hotpEnrollVerify(
   for (let offset = 0; offset <= HOTP_LOOKAHEAD; offset += 1) {
     const candidate = await hotpCode(secret, row.counter + offset);
     if (candidate !== code) continue;
-    const updated = await env.DB.prepare(
+    const update = env.DB.prepare(
       "UPDATE mfa_hotp_tokens SET counter = ?, verified = 1 WHERE id = ? AND user_id = ? AND counter = ? AND verified = ?",
-    ).bind(row.counter + offset + 1, row.id, userId, row.counter, row.verified).run();
-    if (updated.meta.changes === 1) return { verified: true, alreadyVerified: row.verified === 1, notFound: false };
+    ).bind(row.counter + offset + 1, row.id, userId, row.counter, row.verified);
+    const updated = row.verified === 1 ? await update.run() : (await insertAuditEvent(env, {
+      id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId,
+      event_type: "mfa.hotp.enroll_verified", outcome: "success", request_path: "/api/mfa/hotp/verify",
+      event_context: { method: "hotp", tokenLabel: row.label },
+    }, [update], { sql: "changes() = 1" }))[0];
+    if (updated?.meta.changes === 1) return { verified: true, alreadyVerified: row.verified === 1, notFound: false };
     return { verified: false, alreadyVerified: false, notFound: false };
   }
   return { verified: false, alreadyVerified: false, notFound: false };

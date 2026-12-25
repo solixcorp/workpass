@@ -1,4 +1,4 @@
-import type { ClientType, Discovery, FieldProblem, GrantKey, OidcClient } from './integrations'
+import type { ApprovalMethod, ClientType, Discovery, FieldProblem, GrantKey, OidcClient } from './integrations'
 
 /** The settings of an OAuth client as a form holds them. The rules here are the server's (src/applications/oidc-clients.ts). */
 export type OidcDraft = {
@@ -17,10 +17,10 @@ export type OidcDraft = {
 const clean = (values: string[]) => values.map((value) => value.trim()).filter(Boolean)
 const USER_SCOPES = ['openid', 'profile', 'email', 'offline_access', 'phone', 'groups']
 
-export function defaultOidcDraft(type: ClientType): OidcDraft {
+export function defaultOidcDraft(type: ClientType, approval?: ApprovalMethod): OidcDraft {
   return {
-    grants: type === 'service' ? ['client_credentials'] : ['authorization_code'],
-    redirectUris: [''],
+    grants: approval ? [approval] : type === 'service' ? ['client_credentials'] : ['authorization_code'],
+    redirectUris: approval ? [] : [''],
     postLogoutRedirectUris: [],
     scopes: type === 'service' ? [''] : ['profile', 'email'],
     tokenEndpointAuthMethod: 'client_secret_basic',

@@ -6,6 +6,8 @@
  */
 
 import type { Env } from "../env";
+import { recordFirstAppAccess } from "./first-app-access";
+import { recordAppActivity } from "../applications/activity-store";
 
 const APP_WINDOW_MS = 10 * 60 * 1000;
 const SESSION_WINDOW_MS = 12 * 60 * 60 * 1000;
@@ -19,6 +21,7 @@ export interface GrantInput {
   kind: GrantKind;
   scopes?: string[];
   method?: string | null;
+  authorizationOnly?: boolean;
 }
 
 async function currentRisk(env: Env, userId: string, subject: string) {
@@ -59,14 +62,15 @@ export async function recordAppGrant(env: Env, input: GrantInput): Promise<void>
     const risk = await currentRisk(env, input.userId, input.subject);
     await env.DB.prepare(
       `INSERT INTO app_grant_events
-         (id, user_id, subject, kind, scopes, method, occurred_at, risk_action, risk_reasons, risk_at, risk_scope, country_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, subject, kind, scopes, method, occurred_at, risk_action, risk_reasons, risk_at, risk_scope, country_code, authorization_only)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       crypto.randomUUID(), input.userId, input.subject.slice(0, 2100), input.kind,
       input.scopes && input.scopes.length ? JSON.stringify(input.scopes.slice(0, 40)) : null,
       input.method ?? null, new Date().toISOString(),
       risk?.action ?? null, risk?.reasons ?? null, risk?.at ?? null, risk?.scope ?? null,
       await currentCountry(env, input.userId),
+      input.authorizationOnly ? 1 : 0,
     ).run();
   } catch {
     // The table does not exist before the first migration; nothing to record.
@@ -75,6 +79,13 @@ export async function recordAppGrant(env: Env, input: GrantInput): Promise<void>
 
 function field(body: unknown, key: string): unknown {
   return body && typeof body === "object" ? (body as Record<string, unknown>)[key] : undefined;
+}
+
+function hasAuthorizationCode(target: unknown, base: string): boolean {
+  if (typeof target !== "string" || !target) return false;
+  const query = new URL(target, base).searchParams;
+  const codes = query.getAll("code");
+  return !query.has("error") && codes.length === 1 && !!codes[0];
 }
 
 /**
@@ -87,25 +98,28 @@ export async function recordOAuthGrant(
   request: { url: string; method: string; headers: Headers; clone(): { json(): Promise<unknown> } },
   response: Response,
   userId: string | null,
+  startedAt: number,
 ): Promise<void> {
   try {
     if (!userId) return;
-    const path = new URL(request.url).pathname;
+    const path = new URL(request.url).pathname.replace(/\/+$/, "");
     const consent = request.method === "POST" && path === "/api/auth/oauth2/consent";
     const continued = request.method === "POST" && path === "/api/auth/oauth2/continue";
     const authorize = request.method === "GET" && path === "/api/auth/oauth2/authorize";
     if (!consent && !continued && !authorize) return;
 
-    let issued = false;
+    let destination: unknown;
     if (response.status >= 300 && response.status < 400) {
-      issued = /[?&]code=/.test(response.headers.get("location") ?? "");
+      destination = response.headers.get("location");
     } else if (response.ok) {
       const body = await response.clone().json().catch(() => null);
-      const target = [field(body, "url"), field(body, "redirectURI"), field(body, "redirect_uri")]
+      destination = [field(body, "url"), field(body, "redirectURI"), field(body, "redirect_uri")]
         .find((value) => typeof value === "string") as string | undefined;
-      issued = typeof target === "string" && /[?&]code=/.test(target);
     }
-    if (!issued) return;
+    const issued = hasAuthorizationCode(destination, request.url);
+    const refused = consent && typeof destination === "string" &&
+      new URL(destination, request.url).searchParams.get("error") === "access_denied";
+    if (!issued && !refused) return;
 
     let query: URLSearchParams;
     let scopes: string[] = [];
@@ -118,16 +132,24 @@ export async function recordOAuthGrant(
       query = new URLSearchParams(signed);
       const given = field(body, "scopes");
       if (consent && Array.isArray(given)) scopes = given.filter((entry): entry is string => typeof entry === "string");
-      if (consent && field(body, "accept") === false) return;
+      if (consent && field(body, "accept") === false) {
+        const clientId = query.get("client_id");
+        if (clientId && refused) recordAppActivity(env, { userId, subject: `oidc:${clientId}`,
+          kind: "authorization", method: "oidc", reason: "consent-denied" });
+        return;
+      }
     }
     const clientId = query.get("client_id");
-    if (!clientId) return;
+    if (!clientId || !issued) return;
+    recordAppActivity(env, { userId, subject: `oidc:${clientId}`, kind: "authorization", method: "oidc" });
     if (scopes.length === 0) scopes = (query.get("scope") ?? "").split(/[ +]/).filter(Boolean);
+    if (consent) await recordFirstAppAccess(env, { userId, protocol: "oidc", binding: clientId, path, startedAt });
     await recordAppGrant(env, {
       userId,
       subject: `oidc:${clientId}`,
       kind: consent ? "consent" : "sign_in",
       scopes,
+      authorizationOnly: !consent,
     });
   } catch {
     // Observational only.

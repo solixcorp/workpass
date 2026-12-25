@@ -2,9 +2,10 @@
  * Where a one-time code may be sent, and the check in front of sending it.
  *
  * The person first names the destination: the last four digits of the phone
- * number, or the account's email address. Whoever only got hold of a password
- * can then neither make somebody's phone ring nor learn the number from the
- * screen, which says what to enter and never shows any of it.
+ * number, or the account's email address. The second-factor SMS screen may show
+ * the last two digits after sign-in proof. That leaves 100 possible endings:
+ * someone who knows only the hint has up to a 10% chance with ten distinct
+ * guesses per hour if the remaining digits are uniformly distributed.
  */
 
 import type { Env } from "../env";
@@ -45,6 +46,21 @@ export async function otpChannels(env: Env, userId: string): Promise<OtpChannel[
   return usable.length > 0 ? usable : ["email"];
 }
 
+/** The SMS hint for a second-factor screen, bound to the acting account and live session. */
+export async function otpPhoneHint(env: Env, userId: string, sessionToken: string): Promise<string | undefined> {
+  if (!sessionToken || sessionToken.length > 512) return;
+  const now = new Date();
+  const row = await env.DB.prepare(`SELECT u."phoneNumber" AS phone FROM "user" u
+    JOIN "session" s ON s."userId" = u.id
+    WHERE u.id = ? AND u."phoneNumberVerified" = 1 AND s.token = ?
+      AND s."impersonatedBy" IS NULL
+      AND CASE WHEN typeof(s."expiresAt") IN ('integer', 'real') THEN s."expiresAt" > ? ELSE s."expiresAt" > ? END
+      AND NOT EXISTS (SELECT 1 FROM session_first_factors WHERE session_token = s.token)`)
+    .bind(userId, sessionToken, now.getTime(), now.toISOString()).first<{ phone: string | null }>().catch(() => null);
+  const digits = row?.phone?.replace(/\D/g, "");
+  if (digits && digits.length >= 4) return digits.slice(-2);
+}
+
 /** The channel a code may go to now, or the answer that refuses it. */
 export async function confirmOtpDestination(env: Env, userId: string, body: unknown, sessionToken?: string): Promise<OtpChannel | Response> {
   const { channel, confirm } = (body ?? {}) as { channel?: unknown; confirm?: unknown };
@@ -54,7 +70,7 @@ export async function confirmOtpDestination(env: Env, userId: string, body: unkn
   if (sessionToken && await sessionOpenedByCode(env, sessionToken)) {
     return Response.json({ error: "코드로 로그인했으니 다른 방법으로 확인해 주세요.", code: "same_factor" }, { status: 403 });
   }
-  // Counted before comparing: four digits must not be found by trying.
+  // Count both matches and misses against the same budget before comparing.
   const budget = await consumeBudget(env, `otp_destination:${userId}`, CONFIRMS_PER_HOUR, HOUR_MS);
   if (!budget) return Response.json({ error: "요청을 처리할 수 없어요." }, { status: 503 });
   if (!budget.allowed) {

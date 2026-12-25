@@ -1,4 +1,4 @@
-/** What the administrator's lists send and how they order things; no screen code, so it can be tested alone. */
+import { ORIGIN_LABELS } from '../audit/types'
 
 /**
  * Which field of the account list to search for what was typed: an address has an "@", a name has Korean or a
@@ -15,7 +15,7 @@ export function userSearchFields(term: string): Array<'email' | 'name'> {
  */
 export const HIDE_READS = '(outcome = "failure" or (type not endswith ".list" and type not endswith ".read"))'
 
-export type AuditFilters = { type: string; result: string; range: string; q: string; user: string; role: string; reads: boolean }
+export type AuditFilters = { type: string; result: string; range: string; q: string; user: string; role: string; reads: boolean; origin?: string }
 export const NO_AUDIT_FILTERS: AuditFilters = { type: 'all', result: 'all', range: 'all', q: '', user: '', role: 'any', reads: false }
 
 export const AUDIT_RANGES = [
@@ -33,6 +33,7 @@ export const looksLikeQuery = (text: string) => /[=~<>!]|\b(and|or|not|in|starts
 export function auditFiltersFrom(search: Record<string, unknown>, types: readonly string[]): AuditFilters {
   const text = (name: string) => (typeof search[name] === 'string' ? (search[name] as string) : '')
   const pick = (name: string, allowed: readonly string[], fallback: string) => (allowed.includes(text(name)) ? text(name) : fallback)
+  const origin = pick('origin', Object.keys(ORIGIN_LABELS), '')
   return {
     type: pick('type', types, 'all'),
     result: pick('result', ['success', 'failure', 'started'], 'all'),
@@ -41,6 +42,7 @@ export function auditFiltersFrom(search: Record<string, unknown>, types: readonl
     user: text('user'),
     role: pick('role', ['actor', 'target'], 'any'),
     reads: text('reads') === 'show',
+    ...(origin ? { origin } : {}),
   }
 }
 
@@ -54,6 +56,7 @@ export function auditSearch(filters: AuditFilters): Record<string, string | unde
     user: filters.user || undefined,
     role: filters.user && filters.role !== 'any' ? filters.role : undefined,
     reads: filters.reads ? 'show' : undefined,
+    origin: filters.origin || undefined,
   }
 }
 
@@ -69,6 +72,7 @@ export function auditParams(
   if (options.userId) params.set('userId', options.userId)
   if (options.prefix) params.set('eventPrefix', options.prefix)
   if (filters.result !== 'all') params.set('outcome', filters.result)
+  if (filters.origin) params.set('origin', filters.origin)
   const range = AUDIT_RANGES.find((entry) => entry.value === filters.range)
   if (range?.ms) params.set('from', new Date(options.now - range.ms).toISOString())
   const trace = looksLikeQuery(filters.q) ? null : options.trace

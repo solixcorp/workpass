@@ -5,6 +5,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 import { launchUrlProblem } from '@/lib/application-form'
 import { canHoldRules, gateSubject } from '@/lib/integrations'
+import { frequencyText } from './mfa-frequency'
 
 export type AccessPolicy = {
   subject: string
@@ -15,6 +16,8 @@ export type AccessPolicy = {
   requireMfa: boolean
   /** Which second factors count for this app; empty means any the person has. */
   mfaMethods?: string[]
+  /** How often it is asked for (mfa-frequency.ts); null is once per sign-in. */
+  mfaMaxAgeSeconds?: number | null
   groups: string[]
   requiredAccount: string | null
 }
@@ -26,6 +29,7 @@ export type MfaMethod = { id: string; label: string; enabledGlobally: boolean }
 /** Used until the server says which methods exist and which are switched on. */
 export const FALLBACK_MFA_METHODS: MfaMethod[] = [
   { id: 'totp', label: '인증 앱(TOTP)', enabledGlobally: true },
+  { id: 'push', label: '휴대폰 승인', enabledGlobally: true },
   { id: 'hotp', label: '보안 토큰(HOTP)', enabledGlobally: true },
   { id: 'duo', label: 'Duo', enabledGlobally: true },
   { id: 'passkey', label: '패스키', enabledGlobally: true },
@@ -58,8 +62,8 @@ export function appAccessQuery(app: PolicyApp) {
 }
 
 /** What the two stored copies of an app's rules are compared by. */
-export const rulesKeyOf = ({ allowedMethods, sessionTtlSeconds, enforcementMode, requireMfa, mfaMethods, groups, requiredAccount }: AccessPolicy) =>
-  JSON.stringify([allowedMethods.split(',').sort(), sessionTtlSeconds, enforcementMode, requireMfa, [...(mfaMethods ?? [])].sort(), [...groups].sort(), requiredAccount])
+export const rulesKeyOf = ({ allowedMethods, sessionTtlSeconds, enforcementMode, requireMfa, mfaMethods, mfaMaxAgeSeconds, groups, requiredAccount }: AccessPolicy) =>
+  JSON.stringify([allowedMethods.split(',').sort(), sessionTtlSeconds, enforcementMode, requireMfa, [...(mfaMethods ?? [])].sort(), requireMfa ? (mfaMaxAgeSeconds ?? null) : null, [...groups].sort(), requiredAccount])
 
 /** True when the app is shown under one set of rules and entered under another. */
 export function rulesApart(app: PolicyApp, policy: AccessPolicy | null, atGate: AccessPolicy | null) {
@@ -67,6 +71,11 @@ export function rulesApart(app: PolicyApp, policy: AccessPolicy | null, atGate: 
 }
 
 const METHOD_LABELS: Record<string, string> = { password: '비밀번호', passkey: '패스키' }
+const MFA_LABELS = new Map(FALLBACK_MFA_METHODS.map(({ id, label }) => [id, label]))
+
+export function mfaSummary(methods: string[] = []) {
+  return methods.map((method) => MFA_LABELS.get(method) ?? method).join(', ')
+}
 
 /** The sign-in conditions in a few words; who may open the app is told by its own row. */
 export function conditionsSummary(policy: AccessPolicy | null): string {
@@ -74,7 +83,8 @@ export function conditionsSummary(policy: AccessPolicy | null): string {
   const methods = policy.allowedMethods.split(',').filter(Boolean)
   const parts = [
     methods.length === 1 ? `${METHOD_LABELS[methods[0]!] ?? methods[0]} 로그인만` : null,
-    policy.requireMfa ? '2차 인증 필수' : null,
+    policy.requireMfa ? `2차 인증 필수(${frequencyText(policy.mfaMaxAgeSeconds)})` : null,
+    policy.requireMfa ? mfaSummary(policy.mfaMethods) : null,
     policy.sessionTtlSeconds ? `${Math.round(policy.sessionTtlSeconds / 60)}분까지` : null,
     policy.requiredAccount ? '지정한 계정의 멤버만' : null,
   ].filter(Boolean)

@@ -19,12 +19,13 @@ import {
 } from '@/components/ui/input-group'
 import { EnrollmentDialogs } from '@/features/security/mfa-section'
 import { canOpenAdminConsole } from '@/lib/admin-roles'
-import { ApiError, apiFetch } from '@/lib/api'
+import { ApiError, apiFetch, clientUnidentified } from '@/lib/api'
+import { appOpeningFrom } from '@/lib/app-opening'
 import { appBrandQuery, type AppBrand } from '@/lib/app-brand'
 import { Abandoned, isBusy, Refusal, type Attempt, type Outcome, type RefusalDetail, type Task } from '@/lib/attempt'
 import type { AuthSession } from '@/lib/auth-client'
 import { checkFederationStart, federationFor, federationProvidersQuery, federationStart, rememberReturn, shortName, signInExtrasQuery, smartCardStart, takeRefused, type FederationProvider, type SignInRefusal } from '@/lib/federation'
-import { fingerprintEventId, loginConfigQuery, type LoginConfig } from '@/lib/fingerprint'
+import { deviceProof, fingerprintEventId, loginConfigQuery, prepareDeviceCheck, type LoginConfig } from '@/lib/fingerprint'
 import { authorizeAddress, freshSignedRequest, onceMore, signInAgain } from '@/lib/fresh-request'
 import {
   idxChallenge,
@@ -41,6 +42,7 @@ import {
   type IdxUiField,
   type IdxUiMessages,
 } from '@/lib/idx'
+import { keepAccount, keptAccount } from '@/lib/kept-account'
 import { CLOCK_WRONG, currentPosition, positionEventId, positionOutcome, sendPosition, type ShareOutcome } from '@/lib/location'
 import { enrollmentQuery, type EnrollmentView } from '@/lib/mfa'
 import { normalizeIdentifier, opaqueSignIn, type OpaqueSignInResult, type StepUpRequirement } from '@/lib/opaque'
@@ -85,8 +87,7 @@ const SETUP_ICONS: Record<NonNullable<EnrollmentView['methods'][number]['signIn'
 function appChallenge(body: unknown): StepUpUi | null {
   const { ui, requiredMethods } = (body ?? {}) as { ui?: StepUpUi; requiredMethods?: string[] }
   if (!ui || !Array.isArray(ui.methods) || ui.methods.length === 0) return null
-  // The server records an approval on another device as an authenticator-app proof.
-  return { ...ui, push: !requiredMethods || requiredMethods.includes('totp') }
+  return { ...ui, push: ui.push ?? (!requiredMethods?.length || requiredMethods.includes('push')) }
 }
 
 const PROCEED: Record<IdxIcon, string> = { password: '비밀번호로 계속', passkey: '패스키로 계속', sms: '휴대폰으로 계속', email: '이메일로 계속' }
@@ -151,8 +152,8 @@ export function LoginPage() {
   const enrollment = useQuery({ ...enrollmentQuery, enabled: enrolling })
   const [values, setValues] = useState<Record<string, string>>({})
   const [identifier, setIdentifier] = useState('')
-  // Asked on the first step, sent with the proof. Off on every visit, and kept in this page only.
-  const [keepSignedIn, setKeepSignedIn] = useState(false)
+  // Asked on the first step, sent with the proof. Off, unless this browser kept the choice and the email with it.
+  const [keepSignedIn, setKeepSignedIn] = useState(() => keptAccount() !== null)
   const rememberMe = loginConfig?.login.keepSignedIn === true ? keepSignedIn : undefined
 
   // Each step shown gets a new number, so the shell can bring it in from the side the person is heading.
@@ -168,6 +169,10 @@ export function LoginPage() {
   const signedIn = useRef(false)
   /** The person proved who they are on this page, so a request for yet another sign-in is the end of it. */
   const proven = useRef(false)
+  /** This browser sent the kept email by itself: the choice it stands for stays in sight on the steps that follow. */
+  const [kept, setKept] = useState(false)
+  /** Whose email this browser keeps once the sign-in is through. */
+  const provenAs = useRef<string | null>(null)
 
   const [late, setLate] = useState(false)
   useEffect(() => {
@@ -178,8 +183,11 @@ export function LoginPage() {
   /**
    * The password while the step after it is open; never in the page itself. `right`: the server accepted it already.
    * `trust`: this browser is to be trusted once the second factor is through, which takes the password again.
+   * `names`: what adds the records of the account's other sign-in names once that factor is through.
    */
-  const held = useRef<{ password: string; right: boolean; trust: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const held = useRef<{
+    password: string; right: boolean; trust: boolean; names?: (password: string) => Promise<void>; timer: ReturnType<typeof setTimeout>
+  } | null>(null)
   /** The choice as the step shows it; null when it is not offered. */
   const [trust, setTrust] = useState<boolean | null>(null)
   function drop() {
@@ -215,6 +223,8 @@ export function LoginPage() {
   /** Another person, or the same one from the beginning. */
   function forget() {
     proven.current = false
+    provenAs.current = null
+    setKept(false)
     setIdentifier('')
     setMatch(null)
     setPassedOver(new Set())
@@ -230,6 +240,8 @@ export function LoginPage() {
   /** Turns an answer below 500 into what the person reads; a failed request goes on to the clock. */
   function refuse(cause: unknown, fallback: string | undefined): never {
     if (!(cause instanceof ApiError) || cause.status >= 500) throw cause
+    // Whichever way in was tried, the answer is about this browser: say so, with the code to report.
+    if (clientUnidentified(cause)) throw new Refusal({ text: cause.message, place: 'box', code: 'client_unidentified', trace: cause.trace })
     const own = /[가-힣]/.test(cause.message) ? cause.message : null
     if (cause.status === 429) throw new Refusal({ text: cause.codeLocked ? cause.message : messages.current?.rate_limited ?? own ?? '', place: 'box', wait: cause.retryAfter })
     throw new Refusal({ text: own ?? fallback ?? '지금은 로그인할 수 없어요. 잠시 후 다시 시도하세요.', place: 'box' })
@@ -249,7 +261,43 @@ export function LoginPage() {
     shown?.()
   }
 
+  /** The email goes to the server: the screen after it, and the outside service its domain belongs to. */
+  async function identified(stateHandle: string, email: string, signal: AbortSignal): Promise<IdxState> {
+    // Read here and not from the render: the first load has only just fetched them.
+    const known = queryClient.getQueryData<FederationProvider[]>(federationProvidersQuery.queryKey) ?? []
+    const [next, found] = await Promise.all([idxIdentify(stateHandle, email, signal), known.length > 0 ? federationFor(email) : null])
+    setMatch(found)
+    // With one method the server skips the list, where the service (and the preview) has its row.
+    const listed = found || (import.meta.env.DEV && appPreview)
+    return listed && next.ui.options.length === 0 ? idxChallenge(next.stateHandle, undefined, signal) : next
+  }
+
   // ── Starting ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** The first step, or the one after it when this browser keeps the email of whoever chose to stay signed in. */
+  async function begin(attempt: Attempt, start: IdxState, direction?: Direction): Promise<void> {
+    const email = start.ui.action === 'identify' ? keptAccount() : null
+    if (!email) return showIdx(start, direction)
+    if (queryClient.getQueryData<LoginConfig>(loginConfigQuery.queryKey)?.login.keepSignedIn !== true) {
+      // The organization no longer lets anyone stay signed in.
+      keepAccount(null)
+      return showIdx(start, direction)
+    }
+    let next: IdxState
+    try {
+      next = await attempt.request((signal) => identified(start.stateHandle, email, signal), REPEAT)
+    } catch (cause) {
+      if (cause instanceof Abandoned) throw cause
+      // The first step, with its other ways in; the email is there to be sent, or changed, by hand.
+      showIdx(start, direction)
+      setValues({ identifier: email })
+      if (cause instanceof ApiError && cause.status < 500) return refuse(cause, start.ui.messages.unavailable)
+      throw new Refusal({ text: start.ui.messages.unavailable, place: 'box' })
+    }
+    setIdentifier(email)
+    setKept(true)
+    showIdx(next, direction)
+  }
 
   /** First load: who is asked to sign in, to what, and whether this browser already is. */
   const load: Task = async (attempt) => {
@@ -284,7 +332,7 @@ export function LoginPage() {
       return attempt.next(finish)
     }
     if (Date.now() - began >= QUIET_MS) await attempt.answered()
-    showIdx(first)
+    await begin(attempt, first)
     if (refused === 'denied') passOver('federation')
     if (refused) throw new Refusal({ text: REFUSED[refused], place: 'box' })
   }
@@ -303,12 +351,13 @@ export function LoginPage() {
     return () => window.removeEventListener('pageshow', back)
   }, [])
 
-  /** Back to the first step: after a cancel, or forward once the location has been shared. */
-  async function first(attempt: Attempt, direction: Direction = 'back'): Promise<void> {
+  /** Back to the first step after a cancel, or on from the shared location. */
+  async function first(attempt: Attempt, direction: Direction = 'back', skipLocation = false): Promise<void> {
     const next = await attempt
-      .request((signal) => idxIntrospect(oq, { signal }), REPEAT)
+      .request((signal) => idxIntrospect(oq, { skipLocation, signal }), REPEAT)
       .catch((cause: unknown) => refuse(cause, messages.current?.unavailable))
     await attempt.answered()
+    if (direction === 'forward') return begin(attempt, next, direction)
     showIdx(next, direction)
   }
 
@@ -373,6 +422,12 @@ export function LoginPage() {
       )
       url = result?.url
     } catch (cause) {
+      const opening = appOpeningFrom(cause)
+      if (opening) {
+        if (proven.current) keepAccount(rememberMe ? provenAs.current : null)
+        window.location.replace(opening)
+        return
+      }
       if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
       if (cause.status !== 403) return startOver(attempt, identifier)
       // The app asks for a second factor this session has not shown yet: offer exactly those.
@@ -388,7 +443,11 @@ export function LoginPage() {
         .catch((failure: unknown) => refuse(failure, messages.current?.unavailable))
       showIdx(next, 'back')
       forget()
-      throw new Refusal({ text: next.ui.messages.forbidden_app, place: 'box', code: 'access_denied', trace: cause.trace })
+      const approvalRequired = (cause.body as { reason?: string } | null)?.reason === 'approval_device_required'
+      throw new Refusal({
+        text: approvalRequired ? cause.message : next.ui.messages.forbidden_app,
+        place: 'box', code: approvalRequired ? 'approval_device_required' : 'access_denied', trace: cause.trace,
+      })
     }
     if (!url) throw new Error('The server sent no address to go on to')
     // The application wants a new sign-in, so this one does not count. Following the address would come
@@ -405,6 +464,7 @@ export function LoginPage() {
       if (asked) throw new Refusal({ text: next.ui.messages.incomplete, place: 'box' })
       return
     }
+    if (proven.current) keepAccount(rememberMe ? provenAs.current : null)
     const to = url
     return attempt.leaving(
       () => show(() => setDestination(to)),
@@ -443,23 +503,29 @@ export function LoginPage() {
 
   // ── The steps ────────────────────────────────────────────────────────────────────────────────────
 
-  /** The device's event id, single use: every try needs its own. It has its own limit, so it is not timed. */
+  /**
+   * What the request says about the device: a Fingerprint event (single use, and a billed identification, so every
+   * try needs its own and only once the credential is in hand), or in the server's fallback the open-source id.
+   * It has its own limit, so it is not timed.
+   */
   function deviceEvent(attempt: Attempt, action: string, email?: string) {
-    return attempt.untimed(() => fingerprintEventId(fingerprintConfig, action, email), fingerprintConfig ? CHECKING_DEVICE : null)
+    return attempt.untimed(() => deviceProof(fingerprintConfig, action, email), fingerprintConfig ? CHECKING_DEVICE : null)
   }
 
   const passkey: Task = async (attempt) => {
     const failed = messages.current?.passkey_failed
-    const eventId = await deviceEvent(attempt, 'login.passkey')
     const optionsJSON = await attempt
       .request((signal) => apiFetch<Parameters<typeof startAuthentication>[0]['optionsJSON']>('/api/auth/passkey/generate-authenticate-options', { signal }))
       .catch((cause: unknown) => refusePasskey(cause))
+    // Loading the agent costs nothing; it warms up while the dialog is open, and a dialog given up costs no identification.
+    prepareDeviceCheck(fingerprintConfig)
     // The time in the browser's dialog is the person's.
     const { clientExtensionResults: _, ...response } = await attempt.untimed(() => startAuthentication({ optionsJSON })).catch((cause: unknown) => {
       if (cause instanceof Abandoned) throw cause
       passOver('passkey')
       throw new Refusal({ text: failed ?? '', place: 'box' })
     })
+    const proof = await deviceEvent(attempt, 'login.passkey')
     await attempt
       .request((signal) =>
         apiFetch('/api/auth/passkey/verify-authentication', {
@@ -467,7 +533,7 @@ export function LoginPage() {
           signal,
           body: JSON.stringify({
             response,
-            ...(eventId ? { fingerprint: { event_id: eventId } } : {}),
+            ...(proof ? { fingerprint: proof } : {}),
             ...(rememberMe === undefined ? {} : { rememberMe }),
           }),
         }),
@@ -475,6 +541,10 @@ export function LoginPage() {
       .catch((cause: unknown) => refusePasskey(cause))
     signedIn.current = true
     proven.current = true
+    // The passkey says who it was, whatever was typed before it.
+    provenAs.current = rememberMe
+      ? await attempt.untimed(() => apiFetch<AuthSession | null>('/api/auth/get-session', { signal: AbortSignal.timeout(ROLE_LIMIT_MS) }).then((session) => session?.user.email ?? null, () => null))
+      : null
     rememberPasskeyWorked()
     setPasskeyWorked(true)
     return attempt.next(afterSignIn)
@@ -487,7 +557,7 @@ export function LoginPage() {
     await attempt
       .request((signal) => checkFederationStart(address, signal))
       .catch((cause: unknown) => {
-        if (!(cause instanceof ApiError) || cause.status === 429) return refuse(cause, undefined)
+        if (!(cause instanceof ApiError) || cause.status === 429 || clientUnidentified(cause)) return refuse(cause, undefined)
         passOver('federation')
         throw new Refusal({ text: cause.status === 404 ? FEDERATION_GONE : FEDERATION_DOWN, place: 'box' })
       })
@@ -505,7 +575,7 @@ export function LoginPage() {
     await attempt
       .untimed(() => checkFederationStart(smartCardStart(returnTo), attempt.signal))
       .catch((cause: unknown) => {
-        if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+        if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429 || clientUnidentified(cause)) return refuse(cause, undefined)
         throw new Refusal({ text: SMART_CARD_REFUSED, place: 'box' })
       })
     go(returnTo)
@@ -513,7 +583,7 @@ export function LoginPage() {
   }
 
   function refusePasskey(cause: unknown): never {
-    if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+    if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429 || clientUnidentified(cause)) return refuse(cause, undefined)
     passOver('passkey')
     const byPlace = (cause.body as { code?: unknown } | null)?.code === 'location_denied' || cause.message.includes('location')
     throw new Refusal(
@@ -524,18 +594,25 @@ export function LoginPage() {
   }
 
   /** The credential held: the second factor it still owes, or on to the end. */
-  async function letIn(attempt: Attempt, challenge: Pick<StepUpRequirement, 'ui' | 'reasons'> | null, password: string | null = null): Promise<Outcome> {
+  async function letIn(
+    attempt: Attempt,
+    challenge: Pick<StepUpRequirement, 'ui' | 'reasons'> | null,
+    password: string | null = null,
+    names?: (password: string) => Promise<void>,
+  ): Promise<Outcome> {
     signedIn.current = true
     proven.current = true
+    provenAs.current = identifier
     if (challenge) {
       const offer = (administrator: boolean) =>
         mayOfferTrust({ reasons: challenge.reasons, fingerprint: fingerprintConfig, passwordHeld: Boolean(password), administrator })
       const offered = offer(false) && offer(await isAdministrator(attempt))
       await attempt.answered()
       show(() => setStepUp(challenge.ui))
-      if (password && offered) {
+      if (password && (offered || names)) {
         hold(password, true)
-        setTrust(false)
+        if (held.current) held.current.names = names
+        if (offered) setTrust(false)
       }
       return
     }
@@ -551,11 +628,13 @@ export function LoginPage() {
 
   /** The second factor is through: trust this browser if that was chosen, and finish whatever comes of it. */
   const afterSecond: Task = async (attempt) => {
-    const password = held.current?.trust ? held.current.password : null
+    const kept = held.current
     drop()
-    if (password) {
+    // First the other sign-in names, so that trusting this browser finds nothing left to add.
+    if (kept?.names) await attempt.untimed(() => kept.names!(kept.password).catch(() => undefined))
+    if (kept?.trust) {
       const eventId = () => fingerprintEventId(fingerprintConfig, 'trust.device')
-      await attempt.untimed(() => trustThisBrowser({ password, eventId, signal: attempt.signal }), TRUSTING)
+      await attempt.untimed(() => trustThisBrowser({ password: kept.password, eventId, signal: attempt.signal }), TRUSTING)
     }
     return attempt.next(finish)
   }
@@ -563,11 +642,13 @@ export function LoginPage() {
   /** One whole password exchange, with the one-time code when there is one. */
   async function tryPassword(attempt: Attempt, password: () => string, authenticatorCode?: string): Promise<OpaqueSignInResult> {
     password()
-    const eventId = await deviceEvent(attempt, 'login.password', identifier)
     if (import.meta.env.DEV && (debug?.server?.answers(authenticatorCode === undefined ? 'password' : 'otp'))) {
       return debug.server.signIn((request) => attempt.request(request), authenticatorCode !== undefined)
     }
-    return opaqueSignIn(identifier, password(), { send: (request) => attempt.request(request), fingerprintEventId: eventId, rememberMe, authenticatorCode })
+    // Asked for once the password has proved right here: a wrong one costs no identification.
+    const device = () => deviceEvent(attempt, 'login.password', identifier)
+    return opaqueSignIn(identifier, password(), { send: (request) => attempt.request(request), deviceProof: device, rememberMe, authenticatorCode })
+      .catch((cause: unknown) => (clientUnidentified(cause) ? refuse(cause, undefined) : Promise.reject(cause)))
   }
 
   function refusePassword(result: OpaqueSignInResult, message: keyof IdxUiMessages): never {
@@ -620,13 +701,13 @@ export function LoginPage() {
         })
       if (open) return letIn(attempt, open.required && open.ui ? { ui: open.ui } : null)
     }
-    const eventId = await deviceEvent(attempt, 'login.code', identifier)
+    const proof = await deviceEvent(attempt, 'login.code', identifier)
     let owed: Awaited<ReturnType<typeof idxVerifyCode>>
     try {
-      owed = await attempt.request((signal) => idxVerifyCode(stateHandle, code, { fingerprintEventId: eventId, rememberMe, signal }))
+      owed = await attempt.request((signal) => idxVerifyCode(stateHandle, code, { fingerprint: proof, rememberMe, signal }))
     } catch (cause) {
       if (cause instanceof ApiError && cause.codeLocked) setValues({})
-      if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429) return refuse(cause, undefined)
+      if (!(cause instanceof ApiError) || cause.status >= 500 || cause.status === 429 || clientUnidentified(cause)) return refuse(cause, undefined)
       if (cause.status === 401) return startOver(attempt, identifier)
       setValues({})
       const about = (cause.body as { code?: unknown } | null)?.code
@@ -669,17 +750,7 @@ export function LoginPage() {
       if (action === 'identify') {
         const email = normalizeIdentifier(values.identifier ?? '')
         setIdentifier(email)
-        attempts.start('submit', (attempt) => {
-          const lookup = providers.length > 0 ? federationFor(email) : Promise.resolve(null)
-          const identify = async (signal: AbortSignal) => {
-            const [next, found] = await Promise.all([idxIdentify(stateHandle, email, signal), lookup])
-            setMatch(found)
-            // With one method the server skips the list, where the service (and the preview) has its row.
-            const listed = found || (import.meta.env.DEV && appPreview)
-            return listed && next.ui.options.length === 0 ? idxChallenge(next.stateHandle, undefined, signal) : next
-          }
-          return idxStep(attempt, identify, email)
-        })
+        attempts.start('submit', (attempt) => idxStep(attempt, (signal) => identified(stateHandle, email, signal), email))
       } else if (action === 'passkey') {
         attempts.start('submit', passkey)
       } else if (action === 'share-location') {
@@ -707,7 +778,7 @@ export function LoginPage() {
             return secret
           }
           const result = await tryPassword(attempt, typed)
-          if (result.status === 'ok') return letIn(attempt, result.stepUp, secret)
+          if (result.status === 'ok') return letIn(attempt, result.stepUp, secret, result.afterChallenge)
           passOver('password')
           if (result.status !== 'authenticator_required') refusePassword(result, result.status)
           const password = typed()
@@ -721,7 +792,7 @@ export function LoginPage() {
           const kept = held.current
           if (!kept) return passwordAgain(attempt, { text: TYPE_AGAIN, place: 'note', focus: true })
           const result = await tryPassword(attempt, () => kept.password, code)
-          if (result.status === 'ok') return letIn(attempt, result.stepUp, kept.password)
+          if (result.status === 'ok') return letIn(attempt, result.stepUp, kept.password, result.afterChallenge)
           setValues({})
           if (result.status !== 'invalid_credentials') refusePassword(result, result.status === 'authenticator_required' ? 'unavailable' : result.status)
           // The server does not say which of the two was wrong. Only a password it accepted before is known to be right.
@@ -750,7 +821,7 @@ export function LoginPage() {
       }
       if (action === 'resend-code') return sendCode(attempt, null)
       // An exempt account can sign in from anywhere; the server decides at the end.
-      if (action === 'skip-location') return idxStep(attempt, (signal) => idxIntrospect(oq, { skipLocation: true, signal }))
+      if (action === 'skip-location') return first(attempt, 'forward', true)
       // Going another way: the list then recommends the next method.
       if (action === 'switch-method') {
         if (idx.ui.badge) passOver(idx.ui.badge)
@@ -760,9 +831,11 @@ export function LoginPage() {
     })
   }
 
-  /** Back to the first step to use another account. */
+  /** Back to the first step to use another account. The one this browser kept is not wanted any more. */
   const leave: Task = async (attempt) => {
     drop()
+    keepAccount(null)
+    setKeepSignedIn(false)
     await signOut(attempt)
     await first(attempt)
     forget()
@@ -926,6 +999,7 @@ export function LoginPage() {
       <SignInShell
         {...shell}
         title={stepUp.title}
+        backdrop={false}
         destination={goingTo}
         description={stepUp.description}
         account={identifier ? { identifier, action: cancel ? change('leave', leave) : undefined } : undefined}
@@ -1006,6 +1080,23 @@ export function LoginPage() {
       className="w-full"
       onPress={() => runAlternative(alternative)}
     />
+  )
+  const keepChoice = rememberMe === undefined ? null : (
+    <label data-slot="keep-signed-in" className="flex w-fit cursor-pointer items-center gap-2.5 pl-1.5 text-sm text-ink">
+      <Checkbox
+        checked={keepSignedIn}
+        aria-disabled={busy || undefined}
+        aria-describedby="keep-signed-in-hint"
+        onCheckedChange={(checked) => {
+          if (busy) return
+          // A passkey still on its way carries the old choice.
+          if (state.key === 'passkey') attempts.abandon()
+          setKeepSignedIn(checked === true)
+        }}
+      />
+      로그인 상태 유지
+      <span id="keep-signed-in-hint" className="sr-only" aria-hidden="true">공용 기기에서는 선택하지 마세요.</span>
+    </label>
   )
   if (import.meta.env.DEV && AppPreview && appOpen) {
     return (
@@ -1099,6 +1190,9 @@ export function LoginPage() {
 
       {recommended ? <MethodList {...controls} methods={methods} recommended={recommended.id} /> : null}
 
+      {/* A step without a field of its own, reached by the kept email. */}
+      {kept && !ui.submit ? keepChoice : null}
+
       {ui.submit ? (
         <form onSubmit={submit} noValidate>
           {ui.action === 'opaque-password' ? (
@@ -1123,23 +1217,7 @@ export function LoginPage() {
                 }}
               />
             ))}
-            {!later && rememberMe !== undefined ? (
-              <label data-slot="keep-signed-in" className="flex w-fit cursor-pointer items-center gap-2.5 pl-1.5 text-sm text-ink">
-                <Checkbox
-                  checked={keepSignedIn}
-                  aria-disabled={busy || undefined}
-                  aria-describedby="keep-signed-in-hint"
-                  onCheckedChange={(checked) => {
-                    if (busy) return
-                    // A passkey still on its way carries the old choice.
-                    if (state.key === 'passkey') attempts.abandon()
-                    setKeepSignedIn(checked === true)
-                  }}
-                />
-                로그인 상태 유지
-                <span id="keep-signed-in-hint" className="sr-only" aria-hidden="true">공용 기기에서는 선택하지 마세요.</span>
-              </label>
-            ) : null}
+            {!later || kept ? keepChoice : null}
             <Field>
               <ActionButton {...controls} name={submitKey} label={ui.submit.label} type="submit" size="lg" className="w-full" empty={missing} />
             </Field>
@@ -1237,7 +1315,7 @@ function ServerField({
           </InputGroupAddon>
         </InputGroup>
       ) : (
-        <Input {...common} type="email" inputMode="email" autoCapitalize="off" spellCheck={false} placeholder="name@example.com" />
+        <Input {...common} type={field.kind === 'identifier' ? 'text' : 'email'} inputMode={field.kind === 'identifier' ? 'text' : 'email'} autoCapitalize="off" spellCheck={false} placeholder={field.kind === 'identifier' ? undefined : 'name@example.com'} />
       )}
       {field.hint ? <FieldDescription id={`${id}-hint`}>{field.hint}</FieldDescription> : null}
     </Field>

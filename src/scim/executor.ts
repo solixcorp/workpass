@@ -12,10 +12,12 @@ import { getObjectAttributes, type AttributeValue } from "../objects/attributes"
 import { claimScimOperation, completeScimCreate, finishScimOperation, getScimOperation } from "./operations";
 import { getScimUserMapping } from "./mappings";
 import { insertAuditEvent } from "../audit/store";
+import { disclose } from "../applications/disclosures";
 
 export interface ScimExecutorConfig {
   targetId: string;
   target: ScimTarget;
+  applicationId?: string;
 }
 
 /**
@@ -49,9 +51,10 @@ export async function executeScimOperation(env: Env, config: ScimExecutorConfig,
     await finishScimOperation(env, operationId, "failed");
     return false;
   }
+  const appTarget = config.targetId.startsWith("app:");
   const user = await env.DB.prepare(
-    'SELECT id, email, name, username FROM "user" WHERE id = ?',
-  ).bind(operation.user_id).first<{ id: string; email: string; name: string; username: string | null }>();
+    `SELECT id, email, name, username${appTarget ? ", banned" : ""} FROM "user" WHERE id = ?`,
+  ).bind(operation.user_id).first<{ id: string; email: string; name: string; username: string | null; banned?: number | null }>();
   if (!user) {
     await finishScimOperation(env, operationId, "failed");
     return false;
@@ -60,11 +63,19 @@ export async function executeScimOperation(env: Env, config: ScimExecutorConfig,
     operation.operation === "deactivate" || !attributeRelease
       ? undefined
       : (await getObjectAttributes(env, "user", operation.user_id)).attributes;
+  const application = appTarget && !config.applicationId
+    ? await env.DB.prepare("SELECT id FROM applications WHERE slug = ?").bind(config.targetId.slice(4)).first<{ id: string }>().catch(() => null)
+    : null;
+  const appId = config.applicationId ?? application?.id;
+  const subject = appTarget ? (appId ? `app:${appId}` : null) : `scim:${config.targetId}`;
+  const target: ScimTarget = { ...config.target, observeUserFields: (fields) => {
+    if (subject) disclose(env, subject, user.id, "scim", fields);
+  } };
   const result = operation.operation === "create"
-    ? await createScimUser(config.target, { externalId: user.id, userName: user.username || user.email, displayName: user.name, email: user.email, active: true, customAttributes })
-    : await patchScimUser(config.target, mapped!, operation.operation === "deactivate"
+    ? await createScimUser(target, { externalId: user.id, userName: user.username || user.email, displayName: user.name, email: user.email, active: true, customAttributes })
+    : await patchScimUser(target, mapped!, operation.operation === "deactivate"
       ? { active: false }
-      : { userName: user.username || user.email, displayName: user.name, email: user.email, ...(config.targetId.startsWith("app:") ? { active: true } : {}), customAttributes });
+      : { userName: user.username || user.email, displayName: user.name, email: user.email, ...(appTarget ? { active: !user.banned } : {}), customAttributes });
   if (!result.ok) {
     const unknown = result.kind === "outcome_unknown" || result.kind === "invalid_response";
     await finishScimOperation(env, operationId, unknown ? "outcome_unknown" : "failed", result.status ?? null);
@@ -172,6 +183,22 @@ export async function scheduleScimDeactivation(env: Env, userId: string): Promis
     WHERE m.user_id = ? AND t.enabled = 1`).bind(userId).all<{ target_id: string }>();
   const { createScimOperation } = await import("./operations");
   for (const row of rows.results) await createScimOperation(env, { targetId: row.target_id, userId, operation: "deactivate" });
+}
+
+/** Queue the new identifiers against the same remote user records. */
+export async function scheduleScimIdentitySync(env: Env, userId: string): Promise<void> {
+  const { createScimOperation } = await import("./operations");
+  const mapped = await env.DB.prepare(`SELECT m.target_id FROM scim_user_mappings m
+    JOIN app_provisioning_targets t ON m.target_id = 'app:' || t.slug
+    WHERE m.user_id = ? AND t.enabled = 1`).bind(userId).all<{ target_id: string }>();
+  const defaultTarget = loadScimExecutorConfig(env)?.targetId;
+  const targets = new Set(mapped.results.map(({ target_id }) => target_id));
+  if (defaultTarget && await getScimUserMapping(env, defaultTarget, userId)) targets.add(defaultTarget);
+  for (const targetId of targets) {
+    if (!(await createScimOperation(env, { targetId, userId, operation: "update" }))) {
+      await recordSkippedAttributeSync(env, targetId, userId, "진행 중인 작업 있음");
+    }
+  }
 }
 
 async function recordSkippedAttributeSync(env: Env, targetId: string, userId: string, reason: string): Promise<void> {

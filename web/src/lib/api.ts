@@ -20,6 +20,11 @@ export class ApiError extends Error {
   }
 }
 
+/** A sign-in refused because the browser could not be told from a program (src/security/unidentified-client.ts). */
+export function clientUnidentified(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.status === 403 && (cause.body as { code?: unknown } | null)?.code === 'client_unidentified'
+}
+
 /** The request never got an answer: no connection, or it broke on the way. */
 export class NetworkError extends Error {
   constructor(cause: unknown) {

@@ -2,6 +2,7 @@ import { APIError } from "better-auth/api";
 import type { OAuthProviderExtension, OAuthExtensionGrantHandlerInput } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import { ACCESS_TOKEN_TYPE, authorizeExchange } from "./exchange-authorization";
 import { userMayUseOidcClient } from "../access/policies";
 
@@ -53,6 +54,7 @@ export async function handleTokenExchange(
     return reject("invalid_request");
   }
   const { client, clientId, confirmation } = await provider.authenticateClient({ requireCredentials: true });
+  noteAuditClient(clientId, client.name);
   // This profile cannot preserve a sender constraint on the issued token.
   if (confirmation != null) return reject("invalid_request");
   if (client.tokenEndpointAuthMethod === "none" || !allowedResource(env.TOKEN_EXCHANGE_ALLOWED_RESOURCES, clientId, body.resource)) {

@@ -2,10 +2,10 @@
 
 Device flow for input-constrained clients (CLIs, TVs, printers): the device
 posts a client_id, the user approves on a browser page, and the device polls
-for tokens. Fail-closed behind `ENABLE_DEVICE_FLOW=true` — the authorization
-endpoint, the approval pages, the discovery advertisement, and the token grant
-all check the flag; unset, every route 404s and the grant type is absent from
-the provider, exactly like the OAuth 1.0a and SSF surfaces.
+for tokens. `ENABLE_DEVICE_FLOW=true` enables the device authorization and
+approval APIs and makes the grant available in discovery and at the token
+endpoint. When disabled, the device APIs return 404 and discovery omits the
+grant and its endpoint.
 
 ## Flow
 
@@ -27,26 +27,26 @@ the provider, exactly like the OAuth 1.0a and SSF surfaces.
    - A client holds at most 20 pending grants; a new grant past the cap
      evicts that client's oldest pending grant. Refusing instead let anyone
      who knows a public `client_id` lock every device of the client out.
-2. The user opens `GET /device`. The page never collects credentials: an
-   unauthenticated visit renders a 403 guidance page ("sign in through your
-   organization's portal first, then reopen the verification link"). With a
-   session the user types (or follows `verification_uri_complete` to) the user
-   code and sees the requesting client name, scopes and the code itself
-   before deciding. A code that came in the link must be confirmed against
-   the device's screen (a checkbox) before approval is possible, since a link
-   can carry someone else's code.
+2. The user opens `GET /device`. The SPA sends users without a session through
+   the regular WorkPass sign-in and returns them to this page. The user types
+   the code or opens `verification_uri_complete`, then sees the app name,
+   requested scopes, the code itself, and the requesting device and approximate
+   location when known. A checkbox confirms that a code supplied in the link
+   matches the device's screen. The page warns users against entering or
+   approving a code shared by message or over the phone.
 3. Decisions POST `user_code` to `/api/device/flow/approve` or
    `/api/device/flow/deny` (session cookie required). The lookup endpoint
    `/api/device/flow/verify` is **session-required too** — only a signed-in
    user learns what a code is for, so codes cannot be probed without a portal
    session. Lookups and decisions share a budget of 30 per user per 10
-   minutes. Both are single-shot: the conditional update makes double-decisions
-   no-ops and expired or already decided requests answer 409.
+   minutes. Verification returns 404 for a missing or expired code and 409
+   for a decided request. Decisions are single-shot: the conditional update
+   makes double-decisions no-ops and returns 409 when the request is no longer pending.
 4. The device polls `POST /api/auth/oauth2/token` with
    `grant_type=urn:ietf:params:oauth:grant-type:device_code`.
    Lifecycle per RFC 8628 §3.5: pending → `authorization_pending`; polling
    faster than `interval` → `slow_down`; denied → `access_denied`; approved →
-   tokens (issued exactly once, then the grant is `consumed`'); expired →
+   tokens (issued exactly once, then the grant is `consumed`); expired →
    `invalid_grant`.
 
 ## Storage and fail-closed properties (`oauth_device_grants`)
@@ -61,16 +61,43 @@ the provider, exactly like the OAuth 1.0a and SSF surfaces.
   discipline the rest of the grant surface follows). The user's ban state is
   re-checked at the token moment; banned accounts get `invalid_grant`.
 - Poll bookkeeping (`last_poll_at`) is written on every poll; a violating poll
-  is answered `slow_down` and the poll clock keeps advancing.
+  is answered `slow_down`, extends the required interval by five seconds and
+  restarts the poll clock.
+- The schema migration adds nullable `request_context`. It stores the coarse
+  city and country from the authorization request's Cloudflare edge metadata
+  and a short device label inferred from its User-Agent. It is shown only in
+  session-authenticated code lookup, is informational, and expires with the
+  grant. When unavailable, the page says so.
 - Expired and decided rows are removed by the daily scheduled cleanup
   (`cleanupDeviceGrants`); cleanup runs regardless of the flag.
 
 ## Registration
 
-Register the client for the grant like every other client, e.g. with
-`grantTypes` including `urn:ietf:params:oauth:grant-type:device_code` (public
-clients use `tokenEndpointAuthMethod: "none"`; confidential ones
-authenticate with their registered credentials at the token request).
+In the admin console, choose **앱 추가 → 기기 코드 로그인**. The default is a
+public client for an installed app or TV. Select server-held credentials if a
+confidential server will initiate the request and poll for tokens. A redirect
+URI is unnecessary. The default scopes are `openid profile email`. Enable
+**로그인 유지** to allow `refresh_token` and request `offline_access` alongside
+the other scopes. Assign the users and enable the app. The creation screen and
+**연동 설정** show the deployment's addresses, scopes and a copyable polling
+example. Confidential credentials are available once at creation or when
+explicitly replaced. The app-add choice stays visible with a reason when the
+deployment omits the device authorization endpoint from discovery.
+
+For API registration, the admin API accepts `grants: ["device_code"]` and
+`redirectUris: []`. A `native` client has `tokenEndpointAuthMethod: "none"`;
+a `web` client authenticates at both the device authorization and token endpoints.
+
+## App access checks
+
+The initial request checks that the app is enabled and evaluates location on
+the requesting connection. A location rule that requires browser proof can
+refuse a CLI before it gets a code. The approval browser is checked for session and app
+MFA, user assignment, location and the app-opening device/risk policy. Initial
+token issuance rechecks the user's assignment, session and MFA proof. The CLI
+poll does not perform browser risk or location checks. Refresh rechecks current
+app access and provider session validity without repeating interactive MFA,
+location, or device-risk checks.
 
 ## Auditing
 

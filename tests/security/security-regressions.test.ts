@@ -57,6 +57,11 @@ describe("security regressions", () => {
           seen.push({ token: args[0], user: args[1], at: args[2] });
           return { meta: { changes: 1 } };
         }
+        if (sql.includes("INSERT INTO session_mfa_method_proofs")) {
+          expect(args.slice(0, 3)).toEqual(["tok", "user", "unknown"]);
+          expect(typeof args[3]).toBe("number");
+          return { meta: { changes: 1 } };
+        }
         throw new Error("unexpected sql");
       },
     }) }) } } as unknown as Env;
@@ -182,8 +187,9 @@ describe("security regressions", () => {
   // alive after the verification.
   test("two-factor verification records the rotated-in session, not the echoed token", async () => {
     const recordedProofs: Array<[string, string]> = [];
+    const recordedTotpUses: string[] = [];
     let sessionRowTokens: string[] = ["new-token"];
-    const env = { DB: { prepare: (sql: string) => ({ bind: (...args: unknown[]) => ({
+    const env = { AUTH_SECRET: "test-secret-for-mfa-proof-recording", DB: { prepare: (sql: string) => ({ bind: (...args: unknown[]) => ({
       first: async () => {
         if (sql.includes('FROM "session"')) {
           const token = args[0] as string;
@@ -193,6 +199,7 @@ describe("security regressions", () => {
         return null;
       },
       run: async () => {
+        if (sql.includes("INSERT INTO app_opening_totp_uses")) recordedTotpUses.push(args[0] as string);
         if (sql.includes("INSERT INTO session_mfa_proofs")) {
           recordedProofs.push([args[0] as string, args[1] as string]);
           return { meta: { changes: 1 } };
@@ -200,7 +207,9 @@ describe("security regressions", () => {
         return { meta: { changes: 0 } };
       },
     }) }) } } as unknown as Env;
-    const verifyRequest = new Request("https://idp.test/api/auth/two-factor/verify-totp", { method: "POST" });
+    const verifyRequest = new Request("https://idp.test/api/auth/two-factor/verify-totp", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: "123456" }),
+    });
 
     // Case 1: rotation — response cookie carries the NEW session, the body
     // carries the rotated-out one, which was already deleted.
@@ -231,6 +240,8 @@ describe("security regressions", () => {
       handler: async () => Response.json({ token: "ghost-token" }),
     } as unknown as AuthInstance);
     expect(ghost.status).toBe(503);
+    expect(recordedTotpUses).toHaveLength(2);
+    expect(recordedTotpUses[0]).toBe(recordedTotpUses[1]);
     expect(recordedProofs).toEqual([]);
   });
 

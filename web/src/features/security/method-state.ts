@@ -59,7 +59,7 @@ export type Unavailable = { label: string; why: string }
 /** `view` is null when it could not be read: the rest is still shown. */
 export function methodLines(
   view: View | null,
-  { passkeys, devices, passwordChangedAt, now }: { passkeys: Count; devices: number | null; passwordChangedAt: string | null; now?: Date },
+  { passkeys, devices, computers = 0, passwordChangedAt, now }: { passkeys: Count; devices: number | null; computers?: number; passwordChangedAt: string | null; now?: Date },
 ): { lines: MethodLine[]; unavailable: Unavailable[] } {
   const lines: MethodLine[] = []
   const unavailable: Unavailable[] = []
@@ -86,6 +86,10 @@ export function methodLines(
     }
   }
 
-  lines.push({ view: 'push', label: '승인 기기', hint: counted(devices, `기기 ${devices}대`) })
+  lines.push({
+    view: 'push',
+    label: '승인 기기',
+    hint: devices === 0 && computers > 0 ? '컴퓨터로는 더 이상 승인할 수 없어요. 휴대폰을 등록하세요.' : counted(devices, `휴대폰·태블릿 ${devices}대`),
+  })
   return { lines, unavailable }
 }

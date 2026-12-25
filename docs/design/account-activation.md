@@ -39,11 +39,11 @@ OPAQUE 로그인은 비밀번호 서버 기록(credential record)이 있어야 �
   └ 토큰 발급 (24시간, 1회용) → 메일 발송
 사용자: 링크 /activate#<토큰> 열기
   1. 프론트가 토큰을 서버로 보내 확인 (POST /api/activation/inspect)
-       → { email, ui } 또는 만료/사용됨 (구분 없이 같은 응답)
+       → { email, credentialIdentifiers, ui } 또는 만료/사용됨 (구분 없이 같은 응답)
   2. 사용자가 새 비밀번호 입력
-  3. 브라우저에서 OPAQUE 등록 (비밀번호는 서버로 가지 않음)
-       POST /api/activation/register/start  { token, registrationRequest }
-       POST /api/activation/register/finish { token, record }
+  3. 브라우저에서 로그인 이름마다 OPAQUE 등록 (비밀번호는 서버로 가지 않음)
+       POST /api/activation/register/start  { token, registrations: [{ credentialIdentifier, registrationRequest }] }
+       POST /api/activation/register/finish { token, records: [{ credentialIdentifier, record }] }
   4. 서버가 기록 저장 → 토큰 소진 → 기존 세션 폐기
   5. 일반 로그인 화면으로 이동 (이메일은 채워 둠)
 ```
@@ -55,7 +55,8 @@ OPAQUE 로그인은 비밀번호 서버 기록(credential record)이 있어야 �
 - 토큰: 256비트 랜덤, DB에는 `HMAC(AUTH_SECRET, "activation:"+token)`만 저장. 평문은 메일 본문과 한 번 보이는 관리자 응답에만 있다.
 - URL 조각(`#`)에 담아 서버 로그와 Referer로 새지 않게 한다. 프론트가 조각을 읽어 요청 본문으로 보낸다.
 - 만료·사용됨·없음은 같은 응답이다. 계정 존재 여부가 드러나지 않는다.
-- 등록 요청은 토큰에 묶인 이메일로만 `credential_identifier`를 만든다. 요청 본문의 이메일은 받지 않는다.
+- 등록 요청은 토큰에 묶인 이메일과 그 계정의 로그인 이름으로만 `credential_identifier`를 만든다. 다른 이름이 오면 거절한다. 이름마다 그 이름으로 등록하고 평가하는 기록을 따로 둔다. 그래서 로그인 전에는 두 이름이 한 계정인지 알 수 없다 (`docs/api/backend-api-v1.md`의 Sign-in names).
+- 이메일 기록은 비밀번호 자체(`opaque_credential_records`), 로그인 이름 기록은 `opaque_name_records`에 둔다. 다시 설정하면 예전 기록은 모두 바뀌거나 지워진다. `registrations`/`records` 없이 이메일 하나만 보내는 예전 클라이언트도 받는다. 이때 로그인 이름 기록은 지워지고, 다음 로그인 때 다시 만들어진다.
 - IP당 분당 속도 제한 (`fingerprint_lookup_limits` 재사용). 확인·시작·마침 합쳐서 제한.
 - 활성화 후 해당 사용자의 기존 세션과 신뢰 기기를 폐기한다.
 - 이미 비밀번호가 있는 계정에는 "다시 설정"으로 새 토큰을 발급할 수 있다. 이 경우 로그인 중인 세션을 모두 끊는다. (복구와 같은 위험이므로 관리자만 발급 가능, 감사 이벤트 기록)
@@ -88,9 +89,9 @@ D1 쓰기는 발급 때 1회, 완료 때 2회(기록 저장, 토큰 소진)다. 
 
 공개 (속도 제한, 토큰 필수):
 
-- `POST /api/activation/inspect` `{token}` → `{email, ui}`
-- `POST /api/activation/register/start` `{token, registrationRequest}` → OPAQUE 응답
-- `POST /api/activation/register/finish` `{token, record}` → `{activated: true}`
+- `POST /api/activation/inspect` `{token}` → `{email, expiresAt, credentialIdentifiers, ui}` (`credentialIdentifiers`: 이메일, 그다음 로그인 이름)
+- `POST /api/activation/register/start` `{token, registrations: [{credentialIdentifier, registrationRequest}]}` → `{registrationResponse, credentialIdentifier, serverIdentity, registrations: [{credentialIdentifier, registrationResponse}]}`. 예전 형식 `{token, registrationRequest}`는 이메일만 등록한다.
+- `POST /api/activation/register/finish` `{token, records: [{credentialIdentifier, record}]}` (예전 형식 `{token, record}`) → `{activated: true}`
 
 화면 문구는 로그인과 같은 방식으로 서버 응답의 `ui`에 담는다.
 

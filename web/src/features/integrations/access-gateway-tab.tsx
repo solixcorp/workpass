@@ -12,6 +12,10 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { frequencyOf, frequencyText, secondsOf } from '@/features/admin/mfa-frequency'
+import { MfaFrequencyField } from '@/features/admin/mfa-frequency-field'
+import { MfaMethodsField } from '@/features/admin/mfa-methods-field'
+import { FALLBACK_MFA_METHODS, mfaSummary, type MfaMethod } from '@/features/admin/app-access'
 import { AssignmentChooser } from '@/features/admin/integration/parts'
 import { ApiError, apiFetch } from '@/lib/api'
 import type { DirectoryGroup } from '@/lib/integrations'
@@ -51,7 +55,7 @@ async function fetchGroups(): Promise<DirectoryGroup[]> {
 /** Web apps that WorkPass stands in front of. */
 export function AccessGatewayTab() {
   const client = useQueryClient()
-  const query = useQuery({ queryKey, queryFn: () => apiFetch<{ apps: GatewayApp[] }>(path) })
+  const query = useQuery({ queryKey, queryFn: () => apiFetch<{ apps: GatewayApp[]; availableMfaMethods?: MfaMethod[] }>(path) })
   const groups = useQuery({ queryKey: ['admin', 'groups', 'names'], queryFn: fetchGroups })
   const [editing, setEditing] = useState<GatewayApp | 'new' | null>(null)
   const [connecting, setConnecting] = useState<Pick<GatewayApp, 'slug' | 'name'> | null>(null)
@@ -122,7 +126,8 @@ export function AccessGatewayTab() {
                 <TableCell className="max-w-64 whitespace-normal">
                   <div className="flex min-w-32 flex-wrap items-center gap-1.5 text-ink-2">
                     {groupNames(app)}
-                    {app.require_mfa ? <Badge variant="secondary">2차 인증 필수</Badge> : null}
+                    {app.require_mfa ? <Badge variant="secondary">2차 인증 필수({frequencyText(app.mfaMaxAgeSeconds)})</Badge> : null}
+                    {app.require_mfa && app.mfaMethods?.length ? <span className="text-xs">{mfaSummary(app.mfaMethods)}</span> : null}
                   </div>
                 </TableCell>
                 <RowControls
@@ -143,6 +148,7 @@ export function AccessGatewayTab() {
       {editing ? (
         <GatewayDialog
           stored={editing === 'new' ? null : editing}
+          mfaMethods={query.data?.availableMfaMethods ?? FALLBACK_MFA_METHODS}
           taken={apps.map((app) => app.slug)}
           groups={groups.data}
           groupsPending={groups.isPending}
@@ -164,11 +170,12 @@ export function AccessGatewayTab() {
             {
               label: 'ForwardAuth 주소',
               value: `${window.location.origin}/api/gateway/forward-auth/${connecting.slug}`,
-              hint: 'Traefik이나 nginx를 이미 쓰고 있다면 인증 확인 주소로 등록하세요.',
+              hint: 'Traefik이나 nginx를 이미 쓰고 있다면 인증 확인 주소로 등록하세요. 이때 아래 헤더를 꼭 함께 보내게 하세요.',
             },
           ]}
           onClose={() => setConnecting(null)}
         >
+          <ForwardAuthHeader slug={connecting.slug} />
           <p className="text-[13px] text-ink-2">
             앱은 요청마다 <span className="font-mono text-xs">X-WorkPass-Gateway-Token</span> 헤더의 서명(HS256)을 서명 키로 확인해야 해요. 확인하지 않으면 다른 경로로 들어온 요청을 가려낼 수 없어요.
           </p>
@@ -187,8 +194,50 @@ export function AccessGatewayTab() {
   )
 }
 
+/** The header a ForwardAuth proxy must send, shown whole so it can be checked against the proxy settings. */
+function ForwardAuthHeader({ slug }: { slug: string }) {
+  const query = useQuery({
+    queryKey: [...queryKey, slug, 'forward-auth'],
+    queryFn: () => apiFetch<{ header: string; value: string }>(`${appPath(slug)}/forward-auth`),
+    gcTime: 0,
+  })
+  return (
+    <div className="flex min-w-0 flex-col gap-2 rounded-md bg-tint p-2.5 text-[13px]">
+      <span className="font-medium text-ink">ForwardAuth 요청에 넣을 헤더</span>
+      {query.data ? (
+        <dl className="flex min-w-0 flex-col gap-2">
+          {[
+            { term: '헤더 이름', value: query.data.header },
+            { term: '헤더 값', value: query.data.value },
+          ].map((item) => (
+            <div key={item.term} className="flex min-w-0 flex-col gap-1">
+              <dt className="text-ink-3">{item.term}</dt>
+              <dd className="flex min-w-0 items-start gap-2">
+                <code className="min-w-0 flex-1 font-mono text-xs break-all text-ink">{item.value}</code>
+                <CopyButton text={item.value} label={`${item.term} 복사`} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : query.isError ? (
+        <span className="text-ink-2">헤더 값을 불러오지 못했어요. 창을 닫았다가 다시 열어 보세요.</span>
+      ) : (
+        <span className="flex items-center gap-2 text-ink-2">
+          <Spinner />
+          헤더 값을 불러오고 있어요.
+        </span>
+      )}
+      <span className="text-ink-2">
+        이 값은 서명 키가 아니에요. 서명 키에서 따로 만든 값이라, 프록시는 이 값으로 사용자 토큰을 만들 수 없어요. 서명 키를 바꾸면 이 값도 바뀌니 프록시
+        설정도 함께 바꾸세요.
+      </span>
+    </div>
+  )
+}
+
 function GatewayDialog({
   stored,
+  mfaMethods,
   taken,
   groups,
   groupsPending,
@@ -197,6 +246,7 @@ function GatewayDialog({
   onSaved,
 }: {
   stored: GatewayApp | null
+  mfaMethods: MfaMethod[]
   taken: string[]
   groups: DirectoryGroup[] | undefined
   groupsPending: boolean
@@ -211,9 +261,12 @@ function GatewayDialog({
     access: stored?.allowed_group_ids.length ? 'groups' : 'everyone',
     groups: stored?.allowed_group_ids ?? [],
     requireMfa: stored?.require_mfa ?? false,
+    mfaMethods: stored?.mfaMethods ?? [],
     secret: '',
     headers: Object.fromEntries(GATEWAY_HEADERS.map((header) => [header.key, stored?.[header.key] ?? header.initial])) as GatewayDraft['headers'],
   })
+  const [frequency, setFrequency] = useState(() => frequencyOf(stored?.mfaMaxAgeSeconds))
+  const [frequencyProblem, setFrequencyProblem] = useState<string | null>(null)
   const [slugTyped, setSlugTyped] = useState(false)
   const [generated, setGenerated] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
@@ -238,7 +291,14 @@ function GatewayDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    const prepared = prepareGateway(draft, stored, taken)
+    const chosen = draft.requireMfa ? secondsOf(frequency, stored?.mfaMaxAgeSeconds) : null
+    setFrequencyProblem(chosen && 'problem' in chosen ? chosen.problem : null)
+    if (chosen && 'problem' in chosen) {
+      setFailure(null)
+      document.getElementById('mfa-every-amount')?.focus()
+      return
+    }
+    const prepared = prepareGateway({ ...draft, ...(chosen ? { mfaMaxAgeSeconds: chosen.seconds } : {}) }, stored, taken)
     setFailure(prepared.error)
     if (prepared.error === null) save.mutate(prepared.body)
   }
@@ -358,6 +418,20 @@ function GatewayDialog({
               </FieldContent>
               <Switch id="gw-mfa" checked={draft.requireMfa} onCheckedChange={(requireMfa) => change({ requireMfa })} />
             </Field>
+            {draft.requireMfa ? (
+              <>
+                <MfaFrequencyField
+                  value={frequency}
+                  problem={frequencyProblem}
+                  onChange={(next) => {
+                    setFrequency(next)
+                    setFrequencyProblem(null)
+                  }}
+                  note={frequency.every === 'opening' ? 'ForwardAuth로 연결하면 화면에서 다시 물을 수 없어 앱이 열리지 않아요. 사용자가 여는 주소로 연결하세요.' : undefined}
+                />
+                <MfaMethodsField methods={mfaMethods} value={draft.mfaMethods} onChange={(methods) => change({ mfaMethods: methods })} />
+              </>
+            ) : null}
             <FieldSet>
               <FieldLegend variant="label">앱에 알려 줄 헤더 이름</FieldLegend>
               <FieldDescription>앱이 다른 이름을 기다릴 때만 바꾸세요.</FieldDescription>

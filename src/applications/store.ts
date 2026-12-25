@@ -383,7 +383,7 @@ export async function listVisibleApplications(env: Env, userId: string): Promise
 }
 
 /** A synthetic in-memory policy for the app:<slug> subject gate. */
-function subjectPolicy(slug: string): Parameters<typeof evaluateAppAccess>[1] {
+export function subjectPolicy(slug: string): Parameters<typeof evaluateAppAccess>[1] {
   return {
     subject: `app:${slug}`,
     allowedMethods: "password,passkey",
@@ -391,6 +391,7 @@ function subjectPolicy(slug: string): Parameters<typeof evaluateAppAccess>[1] {
     bypassWindowSeconds: 0,
     enforcementMode: "enforce" as const,
     requireMfa: false,
+    mfaMaxAgeSeconds: null,
     groups: [],
     requiredAccount: null,
   };

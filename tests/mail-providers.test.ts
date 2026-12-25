@@ -117,7 +117,7 @@ describe("cloudflare email sending provider", () => {
     expect(otpEmailAvailable({ ...sample, MAIL_FROM: "", MFA_OTP_EMAIL_FROM: MESSAGE.from })).toBeTrue();
     const { calls } = stubFetch(() => new Response("unexpected", { status: 500 }));
     try {
-      await sendOtpEmail(sample, { to: MESSAGE.to, userId: "u1", otp: "246810" });
+      await sendOtpEmail(sample, { to: MESSAGE.to, userId: "u1", otp: "246810", minutes: 3 });
       await sendTransactionEmail(sample, { to: MESSAGE.to, subject: "Invitation", text: "Welcome" });
       await cloudflareProvider.send(env({ EMAIL: sample.EMAIL }), { ...MESSAGE, html: "<p>Hello</p>" });
     } finally {
@@ -126,7 +126,7 @@ describe("cloudflare email sending provider", () => {
     expect(calls).toHaveLength(0);
     const common = { to: MESSAGE.to, from: { email: MESSAGE.from, name: "Auth" }, replyTo: "help@example.test" };
     expect(messages).toEqual([
-      { ...common, subject: expect.stringContaining("인증 코드 246810"), text: expect.stringContaining("246810") },
+      { ...common, subject: expect.stringContaining("인증 코드 246810"), text: expect.stringContaining("3분 안에"), html: expect.stringContaining("246810") },
       { ...common, subject: "Invitation", text: "Welcome" },
       { ...MESSAGE, html: "<p>Hello</p>" },
     ]);
@@ -149,7 +149,7 @@ describe("cloudflare email sending provider", () => {
     const { calls } = stubFetch(() => new Response(null, { status: 204 }));
     try {
       const sample = env({ MAIL_PROVIDER: "cloudflare", ENABLE_DEV_MOCKS: "true", MFA_OTP_EMAIL_WEBHOOK_URL: "https://mail.test/mock" });
-      await sendOtpEmail(sample, { to: MESSAGE.to, userId: "u1", otp: "123456" });
+      await sendOtpEmail(sample, { to: MESSAGE.to, userId: "u1", otp: "123456", minutes: 3 });
       expect(calls[0]?.body).toMatchObject({ otp: "123456" });
     } finally { restoreFetch(); }
   });
@@ -323,6 +323,7 @@ describe("dispatch and fail-closed paths", () => {
         to: "user@example.test",
         userId: "u1",
         otp: "246810",
+        minutes: 3,
       });
     } finally {
       restoreFetch();
@@ -336,13 +337,13 @@ describe("dispatch and fail-closed paths", () => {
     const sample = env({ RESEND_API_KEY: "k", MAIL_FROM: "auth-noreply@example.test" });
     const { calls } = stubFetch(() => new Response(JSON.stringify({ id: "m" }), { status: 200 }));
     try {
-      await sendOtpEmail(sample, { to: "user@example.test", userId: "u1", otp: "246810" });
+      await sendOtpEmail(sample, { to: "user@example.test", userId: "u1", otp: "246810", minutes: 3 });
     } finally {
       restoreFetch();
     }
     const body = calls[0]!.body as Record<string, unknown>;
     expect(calls[0]!.url).toBe("https://api.resend.com/emails");
-    expect(body.from).toBe("auth-noreply@example.test");
+    expect(body.from).toBe("WorkPass <auth-noreply@example.test>");
     expect(body.text).toContain("246810");
   });
 
@@ -355,6 +356,6 @@ describe("dispatch and fail-closed paths", () => {
       restoreFetch();
     }
     const body = calls[0]!.body as Record<string, unknown>;
-    expect(body.from).toBe("invites@example.test");
+    expect(body.from).toBe("WorkPass <invites@example.test>");
   });
 });

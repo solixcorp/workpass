@@ -63,6 +63,9 @@ MAIL_SMTP_PASSWORD=
 SMS_OTP_PROVIDER=koreaaitel
 KAT_API_KEY=
 # KAT_VERIFY_FROM=07012345678
+# Notifications on approval devices: bun run webpush:keygen >> .dev.vars (both lines, or neither).
+# WEB_PUSH_VAPID_PUBLIC_KEY=
+# WEB_PUSH_VAPID_PRIVATE_KEY=
 # Dev-only: permits an http://127.0.0.1|localhost SCIM target for local transport
 # verification. Never enable in production; production targets stay https-only.
 # Sealed storage: sensitive material at rest (e.g. hardware OTP token

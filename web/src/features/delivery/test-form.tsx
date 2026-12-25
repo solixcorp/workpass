@@ -25,7 +25,7 @@ export function TestForm({ kind, onClose }: { kind: Kind; onClose: () => void })
     event.preventDefault()
     if (test.isPending) return
     const address = testTarget(kind, to)
-    setWrong(address ? null : kind === 'email' ? '받을 메일 주소를 확인해 주세요.' : '010으로 시작하는 휴대전화 번호를 입력해 주세요.')
+    setWrong(address ? null : kind === 'email' ? '받을 메일 주소를 확인해 주세요.' : '010으로 시작하는 휴대폰 번호를 입력해 주세요.')
     if (address) test.mutate(address)
   }
 
@@ -38,7 +38,7 @@ export function TestForm({ kind, onClose }: { kind: Kind; onClose: () => void })
       </DialogHeader>
       <form id="delivery-test" noValidate onSubmit={submit} className="flex flex-col gap-4">
         <Field>
-          <FieldLabel htmlFor="delivery-test-to">{kind === 'email' ? '받을 메일 주소' : '받을 휴대전화 번호'}</FieldLabel>
+          <FieldLabel htmlFor="delivery-test-to">{kind === 'email' ? '받을 메일 주소' : '받을 휴대폰 번호'}</FieldLabel>
           <Input
             id="delivery-test-to"
             className="max-sm:min-h-10"
@@ -63,7 +63,7 @@ export function TestForm({ kind, onClose }: { kind: Kind; onClose: () => void })
             </Alert>
           ) : test.data?.ok && !test.isPending ? (
             <Alert variant="success">
-              <AlertDescription>보냈어요. {kind === 'email' ? '메일함' : '휴대전화'}에 왔는지 확인해 주세요.</AlertDescription>
+              <AlertDescription>보냈어요. {kind === 'email' ? '메일함' : '휴대폰'}에 왔는지 확인해 주세요.</AlertDescription>
             </Alert>
           ) : null}
         </div>

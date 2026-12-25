@@ -207,7 +207,7 @@ export async function buildEnrollmentView(
       hotpName: "토큰 이름",
       hotpSecret: "토큰 키 (Base32)",
       hotpVerify: "토큰을 눌러 나온 6자리 코드",
-      otpDestination: phone ? "인증된 휴대전화" : "계정 이메일",
+      otpDestination: phone ? "인증된 휴대폰" : "계정 이메일",
       otpEnabled: "일회용 코드를 켰습니다.",
     },
   };
@@ -240,12 +240,12 @@ mfaEnrollRoutes.delete("/mfa/hotp/:id", async (context) => {
     if (userMustUseMfa(context.env, user) && ownsOnlyThis) {
       return { response: context.json({ error: "필수 2차 인증의 마지막 수단은 삭제할 수 없습니다." }, 409), actorUserId: user.id };
     }
-    const result = await context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE id = ? AND user_id = ? RETURNING label")
-      .bind(id, user.id).first<{ label: string }>();
+    const result = await context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE id = ? AND user_id = ? RETURNING label, verified")
+      .bind(id, user.id).first<{ label: string; verified: number }>();
     return {
       response: result ? context.json({ removed: true }) : context.json({ error: "토큰을 찾을 수 없습니다." }, 404),
       actorUserId: user.id,
-      eventContext: result ? { tokenLabel: result.label.trim().slice(0, 64) } : undefined,
+      eventContext: result ? { tokenLabel: result.label.trim().slice(0, 64), factorChanged: result.verified === 1 } : undefined,
     };
   }, { method: "hotp" });
 });

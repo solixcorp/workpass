@@ -1,0 +1,336 @@
+{
+ "prefix": "1.0.0.0/13",
+ "paths": 357,
+ "origins": [
+  {
+   "asn": 4766,
+   "name": "Korea Telecom",
+   "share": 100.0,
+   "tier1": false
+  }
+ ],
+ "upstreams": [
+  {
+   "asn": 6939,
+   "name": "Hurricane Electric LLC",
+   "share": 40.1,
+   "tier1": false
+  },
+  {
+   "asn": 174,
+   "name": "Cogent Communications, LLC",
+   "share": 15.7,
+   "tier1": true
+  },
+  {
+   "asn": 3356,
+   "name": "Level 3 Parent, LLC",
+   "share": 6.4,
+   "tier1": true
+  },
+  {
+   "asn": 2914,
+   "name": "NTT America, Inc.",
+   "share": 4.5,
+   "tier1": true
+  },
+  {
+   "asn": 6762,
+   "name": "SEABONE-NET TELECOM ITALIA SPARKLE S.p.A.",
+   "share": 4.5,
+   "tier1": true
+  }
+ ],
+ "second": [
+  {
+   "asn": 24482,
+   "name": "SG.GS",
+   "share": 3.1,
+   "tier1": false,
+   "via": 2914
+  },
+  {
+   "asn": 8218,
+   "name": "NEO-ASN Zayo Infrastructure France SA",
+   "share": 1.7,
+   "tier1": false,
+   "via": 6939
+  },
+  {
+   "asn": 3320,
+   "name": "DTAG Deutsche Telekom AG",
+   "share": 1.4,
+   "tier1": true,
+   "via": 174
+  },
+  {
+   "asn": 14840,
+   "name": "BR.Digital Telecom",
+   "share": 1.4,
+   "tier1": false,
+   "via": 6939
+  },
+  {
+   "asn": 34927,
+   "name": "iFog-GmbH iFog GmbH",
+   "share": 1.1,
+   "tier1": false,
+   "via": 6939
+  },
+  {
+   "asn": 34549,
+   "name": "MEER-AS meerfarbig GmbH & Co. KG",
+   "share": 1.1,
+   "tier1": false,
+   "via": 174
+  },
+  {
+   "asn": 13030,
+   "name": "INIT7 Init7 (Switzerland) Ltd.",
+   "share": 1.1,
+   "tier1": false,
+   "via": 6939
+  },
+  {
+   "asn": 12779,
+   "name": "ITGATE IT.Gate S.p.A.",
+   "share": 1.1,
+   "tier1": false,
+   "via": 6939
+  },
+  {
+   "asn": 6453,
+   "name": "TATA COMMUNICATIONS (AMERICA) INC",
+   "share": 1.1,
+   "tier1": true,
+   "via": 174
+  },
+  {
+   "asn": 50628,
+   "name": "Leonix-Telecom Leonix Telecom SAS",
+   "share": 0.8,
+   "tier1": false,
+   "via": 3356
+  }
+ ],
+ "fetched_at": 1794794785,
+ "snapshots": [
+  {
+   "taken_at": 1794794783,
+   "upstreams": [
+    {
+     "asn": 6939,
+     "name": "Hurricane Electric LLC",
+     "share": 40.1,
+     "tier1": false
+    },
+    {
+     "asn": 174,
+     "name": "Cogent Communications, LLC",
+     "share": 15.7,
+     "tier1": true
+    },
+    {
+     "asn": 3356,
+     "name": "Level 3 Parent, LLC",
+     "share": 6.4,
+     "tier1": true
+    },
+    {
+     "asn": 2914,
+     "name": "NTT America, Inc.",
+     "share": 4.5,
+     "tier1": true
+    },
+    {
+     "asn": 6762,
+     "name": "SEABONE-NET TELECOM ITALIA SPARKLE S.p.A.",
+     "share": 4.5,
+     "tier1": true
+    }
+   ],
+   "second": [
+    {
+     "asn": 24482,
+     "name": "SG.GS",
+     "share": 3.1,
+     "tier1": false,
+     "via": 2914
+    },
+    {
+     "asn": 8218,
+     "name": "NEO-ASN Zayo Infrastructure France SA",
+     "share": 1.7,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 3320,
+     "name": "DTAG Deutsche Telekom AG",
+     "share": 1.4,
+     "tier1": true,
+     "via": 174
+    },
+    {
+     "asn": 14840,
+     "name": "BR.Digital Telecom",
+     "share": 1.4,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 34927,
+     "name": "iFog-GmbH iFog GmbH",
+     "share": 1.1,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 34549,
+     "name": "MEER-AS meerfarbig GmbH & Co. KG",
+     "share": 1.1,
+     "tier1": false,
+     "via": 174
+    },
+    {
+     "asn": 13030,
+     "name": "INIT7 Init7 (Switzerland) Ltd.",
+     "share": 1.1,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 12779,
+     "name": "ITGATE IT.Gate S.p.A.",
+     "share": 1.1,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 6453,
+     "name": "TATA COMMUNICATIONS (AMERICA) INC",
+     "share": 1.1,
+     "tier1": true,
+     "via": 174
+    },
+    {
+     "asn": 50628,
+     "name": "Leonix-Telecom Leonix Telecom SAS",
+     "share": 0.8,
+     "tier1": false,
+     "via": 3356
+    }
+   ],
+   "paths": 357
+  },
+  {
+   "taken_at": 1789535698,
+   "upstreams": [
+    {
+     "asn": 6939,
+     "name": "Hurricane Electric LLC",
+     "share": 40.4,
+     "tier1": false
+    },
+    {
+     "asn": 174,
+     "name": "Cogent Communications, LLC",
+     "share": 17.3,
+     "tier1": true
+    },
+    {
+     "asn": 3356,
+     "name": "Level 3 Parent, LLC",
+     "share": 6.0,
+     "tier1": true
+    },
+    {
+     "asn": 9002,
+     "name": "RETN-AS RETN Limited",
+     "share": 4.9,
+     "tier1": false
+    },
+    {
+     "asn": 2914,
+     "name": "NTT America, Inc.",
+     "share": 4.7,
+     "tier1": true
+    }
+   ],
+   "second": [
+    {
+     "asn": 24482,
+     "name": "SG.GS",
+     "share": 3.0,
+     "tier1": false,
+     "via": 2914
+    },
+    {
+     "asn": 8218,
+     "name": "NEO-ASN Zayo Infrastructure France SA",
+     "share": 1.9,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 34927,
+     "name": "iFog-GmbH iFog GmbH",
+     "share": 1.4,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 3320,
+     "name": "DTAG Deutsche Telekom AG",
+     "share": 1.4,
+     "tier1": true,
+     "via": 174
+    },
+    {
+     "asn": 199524,
+     "name": "GCORE G-Core Labs S.A.",
+     "share": 1.4,
+     "tier1": false,
+     "via": 174
+    },
+    {
+     "asn": 47147,
+     "name": "AS-ANX Anexia Cloud Solutions GmbH",
+     "share": 1.4,
+     "tier1": false,
+     "via": 9002
+    },
+    {
+     "asn": 14840,
+     "name": "BR.Digital Telecom",
+     "share": 1.4,
+     "tier1": false,
+     "via": 6939
+    },
+    {
+     "asn": 34549,
+     "name": "MEER-AS meerfarbig GmbH & Co. KG",
+     "share": 1.1,
+     "tier1": false,
+     "via": 174
+    },
+    {
+     "asn": 2914,
+     "name": "NTT America, Inc.",
+     "share": 1.1,
+     "tier1": true,
+     "via": 174
+    },
+    {
+     "asn": 13030,
+     "name": "INIT7 Init7 (Switzerland) Ltd.",
+     "share": 1.1,
+     "tier1": false,
+     "via": 6939
+    }
+   ],
+   "paths": 364
+  }
+ ],
+ "cached": true
+}

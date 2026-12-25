@@ -27,6 +27,10 @@ type CardProps = {
   direction?: Exclude<AuthMotion, 'enter'>
   /** The card was on the page already (another part of it draws this step), so it does not arrive again. */
   entered?: boolean
+  /** The first step is there at once: a screen people only pass through must not arrive like a page. */
+  still?: boolean
+  backdrop?: boolean
+  plain?: boolean
   /** Under the step, in a space that is always kept, so nothing moves when it fills. */
   status?: ReactNode
   /** The step's own controls say most of it, so less space is kept. */
@@ -122,20 +126,23 @@ function AuthCard({
   step = 0,
   direction = 'forward',
   entered = false,
+  still = false,
+  backdrop = true,
+  plain = false,
   hero,
   status,
   shortStatus = false,
   children,
 }: CardProps & { hero: ReactNode; steady?: boolean; busy?: boolean }) {
   // The motion belongs to the step, decided once when it changes: typing in a field must not replay it.
-  const [shown, setShown] = useState<{ step: number; motion: AuthMotion }>({ step, motion: entered ? direction : 'enter' })
+  const [shown, setShown] = useState<{ step: number; motion: AuthMotion | 'none' }>({ step, motion: still ? 'none' : entered ? direction : 'enter' })
   if (shown.step !== step) setShown({ step, motion: direction })
 
   // The pressed control leaves with its step. A field that takes the focus itself has it by now;
   // otherwise the new title gets it, so a keyboard or screen reader goes on from there.
   const heading = useRef<HTMLHeadingElement>(null)
   const told = useId()
-  const [arrives] = useState(!entered)
+  const [arrives] = useState(!entered && !still)
   const seen = useRef(entered ? NaN : step)
   useEffect(() => {
     if (seen.current === step) return
@@ -144,17 +151,17 @@ function AuthCard({
   }, [step])
 
   return (
-    <main className="auth-page relative isolate flex min-h-svh flex-col items-center px-4 pt-[max(20px,5vh)] pb-8 sm:pt-[max(32px,8vh)]">
-      <AuthBackdrop arrives={arrives} />
+    <main className={cn('auth-page relative isolate flex min-h-svh flex-col items-center px-4', plain ? 'justify-center py-6' : 'pt-[max(20px,5vh)] pb-8 sm:pt-[max(32px,8vh)]')}>
+      {backdrop && !plain ? <AuthBackdrop arrives={arrives} /> : null}
       <div
-        className={cn('auth-card flex w-full max-w-[400px] flex-col rounded-xl px-5 pt-9 sm:px-8', arrives && 'auth-enter', steady ? 'min-h-[592px] pb-3' : 'pb-7 sm:pb-8')}
+        className={cn('auth-card flex w-full max-w-[400px] flex-col rounded-xl px-5 pt-9 sm:px-8', plain && 'border shadow-none!', arrives && 'auth-enter', steady ? 'min-h-[592px] pb-3' : 'pb-7 sm:pb-8')}
         aria-busy={busy || undefined}
         data-busy={busy || undefined}
       >
         <div className="mb-5 flex justify-center">{hero}</div>
-        <div key={shown.step} className="auth-form auth-step flex flex-col gap-3.5" data-motion={shown.motion}>
+        <div key={shown.step} className="auth-form auth-step group/auth-step flex flex-col gap-3.5" data-motion={shown.motion}>
           {title ? (
-            <div className="mb-2 flex flex-col items-center gap-2 text-center">
+            <div className="mb-2 flex flex-col items-center gap-2 text-center group-has-[>[data-slot=step-up-help]]/auth-step:sr-only">
               <h1
                 ref={heading}
                 tabIndex={-1}

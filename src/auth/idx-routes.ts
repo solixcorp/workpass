@@ -34,11 +34,12 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Env } from "../env";
 import { edgeClientIp } from "../security/cidr";
-import { requestClientIp } from "../security/rate-budget";
+import { consumeBudget, requestClientIp } from "../security/rate-budget";
 import { sealString, unsealString } from "../crypto/sealed";
 import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { fingerprintMode } from "../security/fingerprint";
+import { fallbackState, QUOTA_CODES, RATE_CODES, recordRefusal } from "../security/device-check-usage";
 import { keepSignedInAllowed } from "./login-session";
 import { afterAnswer, secondsToNextMinute } from "./opaque-routes";
 import { deliverLoginCode, identifierKey, loginCodeBudget, loginCodeChannels, redeemLoginCode } from "./login-codes";
@@ -55,7 +56,8 @@ import { organizationName } from "../settings/registry";
 import { organizationLogo } from "../settings/organization-logo";
 import { getApplication } from "../applications/store";
 import { iconDisplayPath } from "../applications/icons";
-import { issueActivationLink, activationUrl, markActivationDelivered } from "../security/account-activation";
+import { issueActivationLink, activationUrl, linkMinutes, markActivationDelivered } from "../security/account-activation";
+import { passwordLinkMail } from "../mail/messages";
 import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { insertAuditEvent } from "../audit/store";
 
@@ -202,6 +204,8 @@ async function policyAuthenticators(env: Env): Promise<AuthenticatorKey[]> {
 
 async function authenticatorsFor(env: Env, identifier: string): Promise<AuthenticatorKey[]> {
   const allowed = await policyAuthenticators(env);
+  // Mail and SMS sign-in codes, and recovery links, use the current email.
+  if (!identifier.includes("@")) return allowed.filter((key) => key === "password" || key === "webauthn");
   const user = await env.DB.prepare('SELECT id, "phoneNumber" IS NOT NULL AND "phoneNumberVerified" = 1 AS phone FROM "user" WHERE lower(email) = ? LIMIT 1')
     .bind(identifier).first<{ id: string; phone: number }>().catch(() => null);
 
@@ -282,7 +286,7 @@ interface RemediationUi {
   fields: Array<{
     name: string;
     /** code: six digits; last4: the last four digits of a phone number. */
-    kind: "email" | "password" | "code" | "last4";
+    kind: "email" | "identifier" | "password" | "code" | "last4";
     label: string;
     hint?: string;
     autocomplete: string;
@@ -360,14 +364,14 @@ async function identifyResponse(env: Env, handle: string, expiresAt: string, req
         method: "POST",
         produces: ION,
         value: [
-          formField("identifier", { label: "이메일", required: true }),
+          formField("identifier", { label: "이메일 또는 로그인 이름", required: true }),
           stateHandleField(handle),
         ],
         accepts: ACCEPTS,
         ui: ui({
-          title: "이메일을 입력하세요",
+          title: "이메일 또는 로그인 이름을 입력하세요",
           action: "identify",
-          fields: [{ name: "identifier", kind: "email", label: "이메일", autocomplete: "username webauthn", required: true }],
+          fields: [{ name: "identifier", kind: "identifier", label: "이메일 또는 로그인 이름", autocomplete: "username webauthn", required: true }],
           submit: { label: "다음" },
           alternatives: passkeyAllowed
             ? [{ label: "패스키로 로그인", icon: "passkey", action: "passkey", placement: "before", variant: "outline" }]
@@ -507,7 +511,7 @@ function challengeRemediation(
       submit: { label: "확인" },
       alternatives: [
         ...switchAlternative,
-        { label: "비밀번호 설정·재설정 링크 받기", action: "request-link", placement: "after", variant: "link" },
+        ...(identifier.includes("@") ? [{ label: "비밀번호 설정·재설정 링크 받기", action: "request-link" as const, placement: "after" as const, variant: "link" as const }] : []),
         CANCEL_ALTERNATIVE,
       ],
     }),
@@ -821,7 +825,7 @@ idxRoutes.post("/idp/idx/code/verify", enforceProofNetwork, async (context) => {
   if (check instanceof Response) return check;
   const result = check ? await redeemLoginCode(env, { id, identifier: state.identifier, channel, code }) : { ok: false, userId: null };
   if (!result.ok || !result.userId) {
-    const locked = await check?.wrong();
+    const locked = await check?.wrong(undefined, result.userId);
     await recordReputationOutcome(env, policyClientIp(context.req.raw), result.userId, false).catch(() => undefined);
     if (locked) return locked;
     return context.json({ ...errorBody(OUTCOME_MESSAGES.code_invalid, 400).body, code: "code_invalid" }, 400);
@@ -831,10 +835,12 @@ idxRoutes.post("/idp/idx/code/verify", enforceProofNetwork, async (context) => {
   const { userId } = result;
   const requestPath = "/idp/idx/code/verify";
   const eventType = "authentication.code.login";
-  const eventId = (body.fingerprint as { event_id?: unknown } | undefined)?.event_id;
+  const proof = body.fingerprint as { event_id?: unknown; browser_id?: unknown } | undefined;
+  const eventId = proof?.event_id;
   const gate = await evaluateOpaqueLoginGate(env, {
     userId,
     eventId: typeof eventId === "string" && eventId.length > 0 && eventId.length <= 256 ? eventId : null,
+    browserId: proof && typeof proof === "object" ? proof.browser_id : undefined,
     request: context.req.raw,
     contextPath: requestPath,
     method: channel,
@@ -887,13 +893,7 @@ idxRoutes.post("/idp/idx/request-link", enforceProofNetwork, async (context) => 
           const link = await issueActivationLink({ env: context.env, userId: account.id, actorUserId: account.id, deliveredTo: account.email });
           await sendTransactionEmail(context.env, {
             to: account.email,
-            subject: "WorkPass 비밀번호 설정·재설정 링크",
-            text: [
-              `${account.name}님, 안녕하세요.`, "",
-              "로그인 화면에서 요청하신 비밀번호 설정·재설정 링크입니다. 링크는 한 번만 사용할 수 있고 만료됩니다.", "",
-              activationUrl(context.env, link.token), "",
-              "요청하지 않으셨다면 이 메일을 무시하셔도 됩니다.",
-            ].join("\n"),
+            ...passwordLinkMail(context.env, { url: activationUrl(context.env, link.token), minutes: linkMinutes(link), asked: true }),
           });
           await markActivationDelivered(context.env, link.token);
         }
@@ -950,9 +950,10 @@ idxRoutes.get("/api/config/login", async (context) => {
   }
   const publicKey = context.env.FINGERPRINT_PUBLIC_API_KEY?.trim();
   context.header("Cache-Control", "no-store");
-  const [row, logo] = await Promise.all([
+  const [row, logo, fallback] = await Promise.all([
     getApplication(context.env, WORKPASS_SLUG).catch(() => null),
     organizationLogo(context.env),
+    mode !== "disabled" && publicKey ? fallbackState(context.env).then((state) => state.active, () => false) : false,
   ]);
   return context.json({
     app: {
@@ -964,7 +965,29 @@ idxRoutes.get("/api/config/login", async (context) => {
     organization: { name: organizationName(context.env), logo },
     login: { passkey: passkeyAllowed(context.env), keepSignedIn: keepSignedInAllowed(context.env) },
     fingerprint: mode !== "disabled" && publicKey
-      ? { publicKey, region: context.env.FINGERPRINT_REGION ?? "us", endpoint: fingerprintEndpoint(context.env) }
+      ? {
+          publicKey, region: context.env.FINGERPRINT_REGION ?? "us", endpoint: fingerprintEndpoint(context.env),
+          // The month's allowance is used up by the server's own count, or an administrator said so.
+          ...(fallback ? { fallback: true } : {}),
+        }
       : null,
   });
+});
+
+/**
+ * The page tells that Fingerprint refused an identification for plan or rate
+ * reasons. Only counted, for the administrators: it never switches the
+ * fallback on, since whoever wants to skip the check would say just this.
+ */
+idxRoutes.post("/api/config/login/device-check-refused", async (context) => {
+  context.header("Cache-Control", "no-store");
+  if (!sameOrigin(context)) return context.json({ error: "Invalid origin" }, 403);
+  if (fingerprintMode(context.env) === "disabled") return context.body(null, 204);
+  const body = await context.req.json<{ code?: unknown }>().catch(() => null);
+  const code = typeof body?.code === "string" ? body.code : "";
+  const kind = QUOTA_CODES.has(code) ? "quota" : RATE_CODES.has(code) ? "rate" : null;
+  if (!kind) return context.json({ error: "Unknown code" }, 400);
+  const budget = await consumeBudget(context.env, `device_check_refused:${edgeClientIp(context.req.raw.headers) ?? "local"}`, 3, 60 * 60_000);
+  if (budget?.allowed) await recordRefusal(context.env, kind).catch(() => undefined);
+  return context.body(null, 204);
 });

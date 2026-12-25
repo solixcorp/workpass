@@ -10,11 +10,15 @@ import { webfingerRoutes } from "./oidc/webfinger";
 import { trustedDeviceRoutes } from "./security/trusted-device-routes";
 import { lockdownRoutes } from "./security/lockdown-routes";
 import { stepUpRoutes } from "./security/step-up-routes";
+import { appOpeningRoutes } from "./access/app-opening-routes";
+import { cleanupAppOpenings } from "./access/app-opening-store";
+import { cleanupAppActivity } from "./applications/activity-store";
 import { cleanupStepUpChallenges } from "./security/step-up";
 import { cleanupLoginCodes } from "./auth/login-codes";
 import { recoveryRoutes } from "./security/account-recovery-routes";
 import { cleanupRecoveryTokens } from "./security/account-recovery";
 import { cleanupFingerprintData } from "./security/fingerprint-retention";
+import { cleanupIpIntel } from "./network/ip-intel-store";
 import { cleanupSessionNetworkBindings } from "./security/session-geo-binding";
 import { cleanupSamlRequestClaims } from "./saml/request-claims";
 import { cleanupSwaGrants } from "./swa/applications";
@@ -32,6 +36,7 @@ import { idxRoutes } from "./auth/idx-routes";
 import { workpassRoutes } from "./auth/workpass-routes";
 import { activationRoutes } from "./auth/activation-routes";
 import { cleanupActivationTokens } from "./security/account-activation";
+import { cleanupSignOutLinks, signOutLinkRoutes } from "./security/sign-out-link";
 import { cleanupSessionMfaProofs } from "./mfa/second-factor";
 import { oauth1Routes } from "./oauth1/routes";
 import { cleanupOAuth1Temporaries } from "./oauth1/store";
@@ -62,11 +67,14 @@ import { applySettings } from "./settings/store";
 import { organizationLogoRoutes } from "./settings/routes";
 
 import { meRoutes } from "./users/me-routes";
+import { profileIdentityRoutes } from "./users/profile-identity-routes";
+import { cleanupProfileEmailChanges } from "./users/profile-change-schema";
+import { meDetailsRoutes } from "./users/me-details-routes";
 import { activityDetailRoutes } from "./users/activity-detail-routes";
 import { appSessionsRoutes } from "./users/app-sessions-routes";
 import { locationPublicRoutes } from "./security/location-routes";
 import { federationProtocolRoutes } from "./federation/protocol-routes";
-import { reportRequestFailure } from "./audit/request-context";
+import { auditRequestContext, reportRequestFailure } from "./audit/request-context";
 import { traceRequest } from "./audit/trace-response";
 import { parRoutes } from "./oauth/par";
 import { cleanupAdvancedOidcState } from "./oauth/advanced-oidc-schema";
@@ -97,6 +105,8 @@ import { cleanupHooksWorkflowsLogs } from "./hooks/schema";
 import { flushSiemStreams } from "./siem/streaming";
 import { reconcileGroupRules } from "./groups/rules-engine";
 import { edgeClientIp } from "./security/cidr";
+import { settleBrowserDevice } from "./security/browser-device";
+import { refuseUnidentifiedClient } from "./security/unidentified-client";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -121,6 +131,16 @@ app.use("*", async (context, next) => {
   if (context.req.path !== "/health") context.env = await applySettings(context.env);
   await next();
 });
+
+// Every path that issues a session (password, codes, passkey, federation, certificates, 2FA
+// rotation) is told which browser it went to here, after its own response is built.
+app.use("*", async (context, next) => {
+  await next();
+  await settleBrowserDevice(context);
+});
+
+// Before any route reads the account: a sign-in starts only from a client that says what it is.
+app.use("*", refuseUnidentifiedClient);
 
 app.onError((error, context) => {
   reportRequestFailure(error);
@@ -185,6 +205,7 @@ app.route("/", registrationPublicAndUserRoutes);
 app.route("/", accessGatewayPublicRoutes);
 app.route("/", pamUserAndBastionRoutes);
 app.route("/", activationRoutes);
+app.route("/", signOutLinkRoutes);
 app.route("/.well-known", webfingerRoutes);
 app.route("/api/admin", adminRoutes);
 app.route("/api/admin", bootstrapRoutes);
@@ -195,6 +216,7 @@ app.route("/api/security", lockdownRoutes);
 // Step-up challenge status for the acting session (second factor required
 // after a risky decision); see src/security/step-up.ts.
 app.route("/api/security", stepUpRoutes);
+app.route("/", appOpeningRoutes((request, env, execution) => app.fetch(request, env, execution)));
 app.route("/api/security", dbscRoutes);
 // Admin-issued one-time recovery links and redemption for locked accounts;
 // see src/security/account-recovery.ts.
@@ -215,6 +237,8 @@ app.route("/", devMockRoutes);
 app.route("/api/admin", accessRequestAdminRoutes);
 app.route("/", accessRequestUserRoutes);
 app.route("/", meRoutes);
+app.route("/", profileIdentityRoutes);
+app.route("/", meDetailsRoutes);
 app.route("/", activityDetailRoutes);
 app.route("/", appSessionsRoutes);
 app.route("/", locationPublicRoutes);
@@ -239,11 +263,16 @@ async function scheduled(
   // Cleanup runs even when its related feature is disabled.
   const jobs: Array<[string, () => Promise<unknown>]> = [
     ["cleanupFingerprintData", () => cleanupFingerprintData(env, new Date(time))],
+    ["cleanupIpIntel", () => cleanupIpIntel(env, new Date(time))],
     ["cleanupSessionNetworkBindings", () => cleanupSessionNetworkBindings(env, new Date(time))],
     ["cleanupStepUpChallenges", () => cleanupStepUpChallenges(env, new Date(time))],
+    ["cleanupAppOpenings", () => cleanupAppOpenings(env, time)],
+    ["cleanupAppActivity", () => cleanupAppActivity(env, time)],
     ["cleanupLoginCodes", () => cleanupLoginCodes(env, new Date(time))],
     ["cleanupRecoveryTokens", () => cleanupRecoveryTokens(env, new Date(time))],
     ["cleanupActivationTokens", () => cleanupActivationTokens(env, new Date(time))],
+    ["cleanupProfileEmailChanges", () => cleanupProfileEmailChanges(env, new Date(time))],
+    ["cleanupSignOutLinks", () => cleanupSignOutLinks(env, new Date(time))],
     ["cleanupSamlRequestClaims", () => cleanupSamlRequestClaims(env, new Date(time))],
     ["cleanupSwaGrants", () => cleanupSwaGrants(env, new Date(time))],
     ["cleanupSessionMfaProofs", () => cleanupSessionMfaProofs(env, new Date(time))],
@@ -257,7 +286,8 @@ async function scheduled(
     ["cleanupAccountSessionContexts", () => cleanupAccountSessionContexts(env, new Date(time))],
     ["cleanupAccountInvitations", () => cleanupAccountInvitations(env, new Date(time))],
     ["expireScimLeases", () => expireScimLeases(env, { now: new Date(time) })],
-    ["dispatchPendingScimOperations", () => dispatchPendingScimOperations(env)],
+    ["dispatchPendingScimOperations", () => auditRequestContext.run({ ip: null, geo: null,
+      waitUntil: (work) => _context.waitUntil(work) }, () => dispatchPendingScimOperations(env))],
     ["dispatchPendingEventNotifications", () => dispatchPendingEventNotifications(env, time)],
     ["cleanupAccessRequests", () => cleanupAccessRequests(env, time)],
     ["flushSiemStreams", () => flushSiemStreams(env)],
@@ -281,6 +311,7 @@ async function scheduled(
     ["backupAuditEvents", () => backupAuditEvents(env, time)],
   ];
   const fastDispatchJobs = new Set([
+    "cleanupAppOpenings",
     "attemptPendingSSFDispatch",
     "expireScimLeases",
     "dispatchPendingScimOperations",

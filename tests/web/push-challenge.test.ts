@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ApiError, NetworkError } from "../../web/src/lib/api";
 import {
-  browserLabel, clockText, EXPIRY_GRACE, hasOtherDevice, lifetimeOf, POLL_EVERY, POLL_HIDDEN, POLL_LIMIT, PUSH_LIFETIME, PUSH_METHOD, watchPush, withPush, type PushStatus,
+  browserLabel, clockText, EXPIRY_GRACE, lifetimeOf, POLL_EVERY, POLL_HIDDEN, POLL_LIMIT, PUSH_LIFETIME, PUSH_METHOD, watchPush, withPush, type PushStatus,
 } from "../../web/src/lib/push-challenge";
 import { answerRequest, answerText, enrollThisBrowser, migrateKeys, MissingKey, OLD_PREFIX, type KeyStore } from "../../web/src/lib/push-device";
 import type { StepUpUi } from "../../web/src/lib/step-up";
@@ -156,18 +156,31 @@ describe("waiting for an approval", () => {
 describe("offering the approval", () => {
   const ui = { methods: [{ key: "totp", label: "", fieldLabel: "", input: "otp6" }] } as unknown as StepUpUi;
 
+  const line = "내 휴대폰으로 문자를 보내요";
+
   test("last, once, and only where it can count", () => {
-    expect(withPush(ui, true).methods.map((method) => method.key)).toEqual(["totp", "workpass_push"]);
-    expect(withPush(withPush(ui, true), true).methods).toHaveLength(2);
-    expect(withPush({ ...ui, methods: [] }, true).methods).toEqual([PUSH_METHOD]);
-    expect(withPush(ui, false)).toBe(ui);
-    expect(withPush({ ...ui, push: false }, true).methods).toHaveLength(1);
+    expect(withPush(ui, { line }).methods.map((method) => method.key)).toEqual(["totp", "workpass_push"]);
+    expect(withPush(withPush(ui, { line }), { line }).methods).toHaveLength(2);
+    expect(withPush({ ...ui, methods: [] }, { line: "" }).methods).toEqual([PUSH_METHOD]);
+    expect(withPush({ ...ui, push: false }, { line }).methods).toHaveLength(1);
   });
 
-  test("not when this browser is the only device", () => {
-    expect(hasOtherDevice([], [])).toBeFalse();
-    expect(hasOtherDevice([{ id: "a" }], ["a"])).toBeFalse();
-    expect(hasOtherDevice([{ id: "a" }, { id: "b" }], ["a"])).toBeTrue();
+  test("named for a phone or tablet, with where the request goes", () => {
+    const [, method] = withPush(ui, { line }).methods;
+    expect(method).toMatchObject({ label: "휴대폰이나 태블릿에서 숫자 누르기", description: line });
+    expect(method!.send?.hint).toStartWith(line);
+    expect(method!.unavailable).toBeUndefined();
+  });
+
+  test("no phone or tablet registered: no row at all", () => {
+    expect(withPush(ui, null)).toBe(ui);
+  });
+
+  test("a device that cannot be used now stays on the list, dimmed, with the reason", () => {
+    const reason = "지금 쓰는 이 기기가 승인 기기라서 여기서는 승인할 수 없어요. 다른 방법을 고르세요.";
+    const methods = withPush(ui, { line: "", unavailable: reason }).methods;
+    expect(methods).toHaveLength(2);
+    expect(methods[1]).toMatchObject({ key: "workpass_push", unavailable: reason });
   });
 
   test("the time left survives a clock that is wrong", () => {

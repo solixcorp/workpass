@@ -116,12 +116,12 @@ test("retention and SCIM indexes are idempotent and usable", async () => {
 
 test("notification link literals resolve to SPA routes", async () => {
   // Keep this allow-list in sync with web/src/router.tsx, including nested admin paths.
-  const routes = new Set(["/", "/security", "/me", "/activity", "/requests", "/admin/access-requests", "/admin/users/$id"]);
+  const routes = new Set(["/", "/security", "/me", "/activity", "/requests", "/admin", "/admin/access-requests", "/admin/reports", "/admin/settings", "/admin/users/$id"]);
   const found: string[] = [];
   for await (const file of new Bun.Glob("**/*.ts").scan({ cwd: "src" })) {
     const source = await Bun.file(`src/${file}`).text();
     for (const match of source.matchAll(/\blink\s*:\s*(["'`])(\/[^"'`]*?)\1/g)) {
-      const route = match[2]!.replace(/\$\{[^}]+\}/g, "$id");
+      const route = match[2]!.replace(/\$\{[^}]+\}/g, "$id").replace(/\?.*$/, "");
       found.push(route);
       expect(routes.has(route)).toBe(true);
     }

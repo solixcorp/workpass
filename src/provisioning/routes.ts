@@ -222,11 +222,11 @@ provisioningRoutes.post("/applications/:slug/provisioning/sync", async (c) => {
         if (!allowed && !mapping) continue;
         const operation = await createScimOperation(c.env, { targetId, userId: user.id, operation: allowed ? (mapping ? "update" : "create") : "deactivate" });
         if (!operation) { failed++; continue; }
-        try { if (await executeScimOperation(c.env, { targetId, target: remote }, operation)) succeeded++; else failed++; }
+        try { if (await executeScimOperation(c.env, { targetId, target: remote, applicationId: app?.id }, operation)) succeeded++; else failed++; }
         catch { failed++; /* retain the open operation for reconciliation */ }
       }
       const groups = app && fresh.sync_groups === 1
-        ? await syncScimGroups(c.env, { slug, protocolSubject: protocolSubject(app) }, remote, { owner, heartbeat })
+        ? await syncScimGroups(c.env, { slug, id: app.id, protocolSubject: protocolSubject(app) }, remote, { owner, heartbeat })
         : { groupsSynced: 0, groupsFailed: 0 };
       await heartbeat();
       const cursor = users.results.at(-1)?.id ?? fresh.sync_cursor ?? "";

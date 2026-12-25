@@ -67,11 +67,17 @@ export async function positionEventId(config: LoginConfig['fingerprint']): Promi
  * inside an allowed place (as a short-lived cookie). The challenge works once, for a minute, from this
  * address and session, so every try asks for its own. A failed request is thrown.
  */
-export async function sendPosition(position: GeolocationPosition, eventId: string | null, signal?: AbortSignal): Promise<Exclude<ShareOutcome, 'blocked'>> {
+export async function sendPosition(
+  position: GeolocationPosition,
+  /** An event id, or how to get one: then it is asked for only when the server has no check of this session to go by. */
+  event: string | null | (() => Promise<string | null>),
+  signal?: AbortSignal,
+): Promise<Exclude<ShareOutcome, 'blocked'>> {
   let body: { ok?: boolean; reason?: string } | null
   let clockOff = false
   try {
-    const challenge = await apiFetch<LocationChallenge & { expiresAt: string }>('/api/location/challenge', { method: 'POST', signal })
+    const challenge = await apiFetch<LocationChallenge & { expiresAt: string; deviceCheck?: 'kept' }>('/api/location/challenge', { method: 'POST', signal })
+    const eventId = typeof event === 'function' ? (challenge.deviceCheck === 'kept' ? null : await event()) : event
     const now = Date.now()
     clockOff = Math.abs(now - (Date.parse(challenge.expiresAt) - CHALLENGE_LASTS)) > CLOCK_TOLERANCE
     const packet = await sealPosition({
@@ -120,5 +126,5 @@ export async function shareLocation(fingerprint: LoginConfig['fingerprint']): Pr
   } catch (error) {
     return positionOutcome(error)
   }
-  return sendPosition(position, await positionEventId(fingerprint)).catch(() => 'unavailable')
+  return sendPosition(position, () => positionEventId(fingerprint)).catch(() => 'unavailable')
 }

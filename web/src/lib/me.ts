@@ -28,7 +28,7 @@ export async function readNotifications(ids?: readonly string[]) {
 }
 
 /** The profile fields an administrator may close to self-service edits. */
-export type SelfEditField = 'name' | 'phoneNumber' | 'telegramUsername' | 'picture'
+export type SelfEditField = 'name' | 'phoneNumber' | 'telegramUsername' | 'picture' | 'email' | 'username'
 
 export type MyProfile = {
   name: string
@@ -46,7 +46,7 @@ export type MyProfile = {
   fields: { title: string | null; department: string | null; organization: string | null; manager: string | null }
 }
 
-export const canEditOwn = (profile: MyProfile, field: SelfEditField) => profile.editable?.[field] !== false
+export const canEditOwn = (profile: MyProfile, field: SelfEditField) => profile.editable?.[field] ?? (field !== 'email' && field !== 'username')
 
 /** The save was refused because an administrator closed the field after the page loaded. */
 export function isFieldLocked(error: unknown) {
@@ -58,16 +58,25 @@ export const myProfileQuery = queryOptions({
   queryFn: () => apiFetch<MyProfile>('/api/me/profile'),
 })
 
+export type ActivityCategory = 'password_changed' | 'suspicious_sign_in' | 'sign_in_step_added' | 'sign_in_step_removed' | 'suspicious_activity' | 'app_access_granted'
+
+/** `logins` are the devices, not part of the list. `reportedAt` is when they said it was not them, also once the administrator has closed the report. */
 export type MyActivity = {
-  logins: Array<{ loginId: string; device: string; os: string; lastAt: string; location: string | null; ip: string | null; count: number; reported: boolean; current?: boolean; digestTag?: string | null }>
+  /** Only for a chosen period, when there was too much for one answer: nothing older than this is in it. */
+  completeSince?: string | null
+  logins: Array<{ loginId: string; device: string; os: string; lastAt: string; location: string | null; ip: string | null; count: number; reported: boolean; reportedAt?: string | null; current?: boolean; digestTag?: string | null }>
   events: Array<{
     id: string
     at: string
     type: string
+    category?: ActivityCategory | null
+    /** Of an access that was granted. */
+    appName?: string | null
     outcome: string
     byAdministrator: boolean
-    actor?: 'self' | 'administrator' | 'system'
+    actor?: 'self' | 'administrator' | 'system' | 'link'
     reported?: boolean
+    reportedAt?: string | null
     actorName?: string | null
     ip?: string | null
     place?: string | null
@@ -76,10 +85,18 @@ export type MyActivity = {
   }>
 }
 
+/** The last 30 days. */
 export const myActivityQuery = queryOptions({
   queryKey: ['me', 'activity'],
   queryFn: () => apiFetch<MyActivity>('/api/me/activity'),
 })
+
+/** What happened between two instants (`to` not included). Read again together with the one above. */
+export const periodActivityQuery = ({ from, to }: { from: string; to: string }) =>
+  queryOptions({
+    queryKey: ['me', 'activity', from, to],
+    queryFn: () => apiFetch<MyActivity>(`/api/me/activity?${new URLSearchParams({ from, to })}`),
+  })
 
 /** The activity they said was theirs, and when the password was last changed. */
 export const securityStateQuery = queryOptions({

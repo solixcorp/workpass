@@ -1,7 +1,8 @@
+import { CopyValue } from '@/components/copy-value'
 import { ConfirmAction } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, TagsIcon, Trash2Icon, UserMinusIcon, UsersIcon, XIcon } from 'lucide-react'
+import { PencilIcon, PlusIcon, RefreshCwIcon, TagsIcon, Trash2Icon, UserMinusIcon, UsersIcon, XIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
@@ -609,21 +610,7 @@ function ManageDialog({ accountId, onClose }: { accountId: string | null; onClos
                   초대 코드 만들기
                 </Button>
               </div>
-              {issued ? (
-                <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md border bg-tint px-2.5 py-1.5 font-mono text-xs">{issued}</code>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(issued).catch(() => undefined)
-                      toast.success('복사했어요.')
-                    }}
-                  >
-                    <CopyIcon data-icon="inline-start" />복사
-                  </Button>
-                </div>
-              ) : null}
+              {issued ? <CopyValue label="초대 코드" value={issued} /> : null}
               {(invitations.data ?? []).length > 0 ? (
                 <ItemGroup className="gap-2" data-pick-scope="invitations">
                   {invitations.data!.map((entry) => {

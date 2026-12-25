@@ -1,0 +1,139 @@
+{
+ "ip": "1.2.3.162",
+ "cidr": "1.2.3.0/24",
+ "is_bogon": false,
+ "is_datacenter": false,
+ "isResidential": true,
+ "is_vpn": false,
+ "is_proxy": false,
+ "is_tor": false,
+ "is_crawler": false,
+ "is_abuser": false,
+ "is_mobile": false,
+ "company_type": "isp",
+ "company_name": "KT",
+ "abuser_score": "0 (Very Low)",
+ "datacenter_name": "",
+ "asn": 4766,
+ "asOrganization": "Korea Telecom",
+ "country": "South Korea",
+ "countryCode": "kr",
+ "region": "Gyeonggi-do",
+ "city": "Yongin",
+ "src": "g1",
+ "rdns": "",
+ "asname": "KIXS-AS-KR",
+ "range": {
+  "first": "1.2.3.0",
+  "last": "1.2.3.255",
+  "count": 256,
+  "prefix": 24
+ },
+ "asn_kind": "residential",
+ "rpki_status": "notfound",
+ "trust_score": 100,
+ "asn_tbps": "20-50Tbps",
+ "asn_ipv4_count": 69961146,
+ "asn_allocated": "1996-04-22",
+ "reddit_blocked": false,
+ "ai_verdict": {
+  "label": "Clean residential",
+  "confidence": 95,
+  "reasoning": "High trust score and no DC markers"
+ },
+ "geo_sources": [
+  {
+   "src": "g1",
+   "country": "South Korea",
+   "country_code": "kr",
+   "region": "Gyeonggi-do",
+   "city": "Yongin",
+   "lat": null,
+   "lon": null
+  },
+  {
+   "src": "g2",
+   "country": "South Korea",
+   "country_code": "kr",
+   "registered_country": "South Korea",
+   "registered_country_code": "kr",
+   "region": "Gyeonggi-do",
+   "city": "Suwon-si",
+   "lat": 37.263,
+   "lon": 127.0286,
+   "accuracy_km": 5
+  },
+  {
+   "src": "g3",
+   "country": "South Korea",
+   "country_code": "kr",
+   "region": "Gyeonggi-do",
+   "city": "Suwon-si (Yeongtong-gu)",
+   "lat": 37.2521,
+   "lon": 127.071
+  },
+  {
+   "src": "g7",
+   "country": "South Korea",
+   "country_code": "kr",
+   "region": "Gyeonggi-do",
+   "city": "Suwon-si",
+   "lat": 37.2710,
+   "lon": 127.0100
+  }
+ ],
+ "registered_country_code": "kr",
+ "registered_country": "South Korea",
+ "intelligence": {
+  "threats": [],
+  "abuser_level": "low",
+  "abuser_score_raw": "0 (Very Low)",
+  "rep_threat": null
+ },
+ "vpn_trace": null,
+ "location_history": [
+  {
+   "src": "g1",
+   "country": "South Korea",
+   "country_code": "kr",
+   "region": "Gyeonggi-do",
+   "city": "Yongin",
+   "seen_at": 1787563433
+  }
+ ],
+ "asn_history": [
+  {
+   "asn": 4766,
+   "asn_org": "Korea Telecom",
+   "seen_at": 1794500602
+  },
+  {
+   "asn": null,
+   "asn_org": "Kornet",
+   "seen_at": 1787563433
+  }
+ ],
+ "company_history": [
+  {
+   "company_name": "KT",
+   "company_type": "isp",
+   "seen_at": 1794500602
+  }
+ ],
+ "isp": "KT",
+ "dc_neighbors": [
+  {
+   "ip": "192.0.2.44",
+   "country_code": "kr",
+   "city": "Example",
+   "company": "Example",
+   "seen_at": 1798189552
+  }
+ ],
+ "related_domains": [
+  {
+   "domain": "neighbour.example",
+   "via": "rapiddns reverse-IP"
+  }
+ ]
+}

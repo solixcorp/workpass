@@ -5,14 +5,14 @@ describe("step-up screen definition", () => {
   test("offers exactly the methods the account can complete, plus backup codes", () => {
     const ui = stepUpUi(["totp"]);
     expect(ui.methods.map((method) => method.key)).toEqual(["totp", "backup_code"]);
-    expect(ui.title).toBe("추가 인증");
+    expect(ui.title).toBe("2단계 인증");
     expect(ui.submit.label).toBeTruthy();
     expect(ui.alternatives[0]?.action).toBe("cancel");
   });
 
   test("a code by text or email asks where it goes before it is sent, and shows nothing of it", () => {
     const [sms, email] = stepUpUi(["sms", "email"]).methods;
-    expect(sms).toMatchObject({ input: "otp6", send: { confirm: { kind: "last4" } } });
+    expect(sms).toMatchObject({ input: "otp6", description: "문자로 6자리 코드를 보내요.", send: { confirm: { kind: "last4" } } });
     expect(email).toMatchObject({ input: "otp6", send: { confirm: { kind: "email" } } });
     expect(JSON.stringify([sms, email])).not.toMatch(/\*{2,}|•|@/);
   });

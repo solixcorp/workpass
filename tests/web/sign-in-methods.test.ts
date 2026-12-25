@@ -28,7 +28,9 @@ describe("the list of ways to sign in", () => {
   test("says how each stands", () => {
     const { hints, unavailable, order } = lines(view({ totp: "enrolled" }), { passkeys: 3, devices: 2, passwordChangedAt: "2026-12-22T03:00:00Z" });
     expect(order).toEqual(["passkey", "password", "totp", "otp", "hotp", "push"]);
-    expect(hints).toEqual({ passkey: "패스키 3개", password: "12월 22일 변경", totp: "사용 중", otp: "설정하지 않았어요", hotp: "설정하지 않았어요", push: "기기 2대" });
+    expect(hints).toEqual({ passkey: "패스키 3개", password: "12월 22일 변경", totp: "사용 중", otp: "설정하지 않았어요", hotp: "설정하지 않았어요", push: "휴대폰·태블릿 2대" });
+    // A computer enrolled before only phones and tablets approved is no device to count, and says what to do.
+    expect(lines(view({ totp: "enrolled" }), { passkeys: 0, devices: 0, computers: 1 }).hints.push).toBe("컴퓨터로는 더 이상 승인할 수 없어요. 휴대폰을 등록하세요.");
     expect(unavailable).toEqual(["Duo"]);
   });
 

@@ -19,20 +19,23 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { notifySecurityEvent } from "../users/security-notices";
 import { opaqueConfig, opaqueIdentityFor, opaqueServer, base64Decode, base64Encode } from "./opaque";
-import { rateBucket, storeCredentialRecord, wireToBase64 } from "./opaque-routes";
+import { namedWire, rateBucket, storeCredentialRecord, wireToBase64 } from "./opaque-routes";
+import { signInNames } from "./opaque-names";
 import { requestClientIp } from "../security/rate-budget";
 import { edgeClientIp } from "../security/cidr";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation, insertAuditEvent } from "../audit/store";
 import {
   activationUrl,
+  linkMinutes,
+  type ActivationLink,
   activeAndBoundPasswordRules,
-  consumeActivation,
   findOpenActivation,
   issueActivationLink,
   markActivationDelivered,
   type PasswordRules,
 } from "../security/account-activation";
+import { passwordLinkMail } from "../mail/messages";
 import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { recordPasswordChange } from "../policies/password";
 
@@ -114,8 +117,14 @@ activationRoutes.post("/api/activation/inspect", async (context) => {
   const link = await findOpenActivation(context.env, body.token);
   if (!link) return context.json({ error: GENERIC_REJECTION }, 404);
   const rules = await activeAndBoundPasswordRules(context.env);
-  return context.json({ email: link.email, expiresAt: link.expiresAt, ui: activationUi(link.email, rules) });
+  return context.json({ email: link.email, expiresAt: link.expiresAt, credentialIdentifiers: await linkNames(context.env, link), ui: activationUi(link.email, rules) });
 });
+
+/** The names the password is registered under: the link's address first, then the account's login name. */
+async function linkNames(env: Env, link: { userId: string; email: string }): Promise<string[]> {
+  const identity = opaqueIdentityFor(link.email);
+  return [identity, ...(await signInNames(env, link.userId)).filter((name) => name !== identity && !name.includes("@"))];
+}
 
 activationRoutes.post("/api/activation/register/start", async (context) => {
   const blocked = await limited(context);
@@ -123,23 +132,30 @@ activationRoutes.post("/api/activation/register/start", async (context) => {
   const body = await readBody(context);
   const link = await findOpenActivation(context.env, body.token);
   if (!link) return context.json({ error: GENERIC_REJECTION }, 404);
-  let wire: string;
-  try {
-    wire = wireToBase64(body.registrationRequest);
-  } catch {
-    return context.json({ error: GENERIC_REJECTION }, 400);
-  }
+  const identity = opaqueIdentityFor(link.email);
+  // A client that knows the names (from inspect) registers each; an older one
+  // only the address, and the login name gets its record at the first sign-in.
+  const requests = body.registrations === undefined
+    ? (() => { try { return [{ identity, wire: wireToBase64(body.registrationRequest) }]; } catch { return null; } })()
+    : namedWire(body.registrations, "registrationRequest", await linkNames(context.env, link));
+  if (!requests || !requests.some((request) => request.identity === identity)) return context.json({ error: GENERIC_REJECTION }, 400);
   const config = opaqueConfig();
   const { RegistrationRequest } = await import("@cloudflare/opaque-ts");
-  const identity = opaqueIdentityFor(link.email);
   const { server } = await opaqueServer(context.env);
-  const request = RegistrationRequest.deserialize(config, Array.from(base64Decode(wire)));
-  const response = await server.registerInit(request, identity);
-  if (response instanceof Error) return context.json({ error: GENERIC_REJECTION }, 400);
+  const registrations: Array<{ credentialIdentifier: string; registrationResponse: string }> = [];
+  for (const { identity: name, wire } of requests) {
+    let response;
+    try { response = await server.registerInit(RegistrationRequest.deserialize(config, Array.from(base64Decode(wire))), name); }
+    catch { return context.json({ error: GENERIC_REJECTION }, 400); }
+    if (response instanceof Error) return context.json({ error: GENERIC_REJECTION }, 400);
+    registrations.push({ credentialIdentifier: name, registrationResponse: base64Encode(new Uint8Array(response.serialize())) });
+  }
+  const primary = registrations.find((registration) => registration.credentialIdentifier === identity)!;
   return context.json({
-    registrationResponse: base64Encode(new Uint8Array(response.serialize())),
+    registrationResponse: primary.registrationResponse,
     credentialIdentifier: identity,
     serverIdentity: new URL(context.env.AUTH_BASE_URL).origin,
+    ...(body.registrations === undefined ? {} : { registrations }),
   });
 });
 
@@ -149,20 +165,28 @@ activationRoutes.post("/api/activation/register/finish", async (context) => {
   const body = await readBody(context);
   const link = await findOpenActivation(context.env, body.token);
   if (!link) return context.json({ error: GENERIC_REJECTION }, 404);
+  const identity = opaqueIdentityFor(link.email);
   let recordBytes: Uint8Array;
+  const others: Array<{ identity: string; record: Uint8Array }> = [];
   try {
-    recordBytes = base64Decode(wireToBase64(body.record));
     const { RegistrationRecord } = await import("@cloudflare/opaque-ts");
-    RegistrationRecord.deserialize(opaqueConfig(), Array.from(recordBytes));
+    const records = body.records === undefined
+      ? [{ identity, wire: wireToBase64(body.record) }]
+      : namedWire(body.records, "record", await linkNames(context.env, link));
+    const primary = records?.find((record) => record.identity === identity);
+    if (!records || !primary) throw new Error("Malformed OPAQUE records");
+    for (const record of records) RegistrationRecord.deserialize(opaqueConfig(), Array.from(base64Decode(record.wire)));
+    recordBytes = base64Decode(primary.wire);
+    for (const record of records) if (record !== primary) others.push({ identity: record.identity, record: base64Decode(record.wire) });
   } catch {
     return context.json({ error: GENERIC_REJECTION }, 400);
   }
 
-  // Consume first: a second submit with the same link must fail.
-  if (!(await consumeActivation(context.env, link))) {
+  // The credential write and consumption happen together, including when an
+  // administrator replaces the address as the browser submits the record.
+  if (!await storeCredentialRecord(context.env, link.userId, identity, recordBytes, link, others)) {
     return context.json({ error: GENERIC_REJECTION }, 404);
   }
-  await storeCredentialRecord(context.env, link.userId, opaqueIdentityFor(link.email), recordBytes);
   // OPAQUE keeps the password from the server: only the change time is recorded
   // (reuse history needs the plaintext and cannot apply to this path).
   await recordPasswordChange(context.env, link.userId).catch(() => undefined);
@@ -181,22 +205,13 @@ activationRoutes.post("/api/activation/register/finish", async (context) => {
 
 // --- administrator -------------------------------------------------------
 
-async function deliver(env: Env, email: string, name: string, token: string): Promise<boolean> {
+async function deliver(env: Env, email: string, link: ActivationLink): Promise<boolean> {
   if (!transactionEmailAvailable(env)) return false;
   await sendTransactionEmail(env, {
     to: email,
-    subject: "WorkPass 비밀번호를 설정하세요",
-    text: [
-      `${name}님, 안녕하세요.`,
-      "",
-      "아래 링크에서 WorkPass 비밀번호를 설정할 수 있습니다. 링크는 한 번만 사용할 수 있고 곧 만료됩니다.",
-      "",
-      activationUrl(env, token),
-      "",
-      "요청한 적이 없다면 이 메일을 무시하세요.",
-    ].join("\n"),
+    ...passwordLinkMail(env, { url: activationUrl(env, link.token), minutes: linkMinutes(link), asked: false }),
   });
-  await markActivationDelivered(env, token);
+  await markActivationDelivered(env, link.token);
   return true;
 }
 
@@ -217,7 +232,7 @@ async function issueAndDeliver(
   let emailError = false;
   if (wantsEmail) {
     try {
-      emailed = await deliver(context.env, user.email, user.name, link.token);
+      emailed = await deliver(context.env, user.email, link);
     } catch {
       emailError = true;
     }
@@ -274,8 +289,8 @@ activationRoutes.post("/api/admin/users/:id/activation-link", async (context) =>
     }
     // An administrator sending the link to the address on file is the
     // re-confirmation that lets self-service links reach it again.
-    await context.env.DB.prepare("DELETE FROM unconfirmed_email_changes WHERE user_id = ?").bind(user.id).run();
     const issued = await issueAndDeliver(context, actor.userId, user, body.sendEmail !== false);
+    await context.env.DB.prepare("DELETE FROM unconfirmed_email_changes WHERE user_id = ? AND email = ?").bind(user.id, user.email).run();
     return { response: context.json({ activation: issued }), actorUserId: actor.userId, targetUserId: userId };
   });
 });

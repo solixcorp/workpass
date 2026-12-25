@@ -98,9 +98,8 @@ describe("self-service hardening", () => {
     expect(await revoked.json()).toMatchObject({ revoked: 1 });
   });
 
-  test("swapping the phone that receives codes needs reverification once a factor exists", async () => {
-    // Without any factor the number is a plain profile field.
-    expect((await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01011112222" } })).status).toBe(200);
+  test("removing the phone needs reverification once a factor exists", async () => {
+    expect((await h.admin.call(`/api/admin/users/${userId}/profile`, { method: "PUT", body: { phoneNumber: "01011112222" } })).status).toBe(200);
     await grantEnrollGate(h.db);
     const enable = await h.admin.call("/api/auth/two-factor/enable", { method: "POST", body: {} });
     expect(enable.status).toBe(200);
@@ -109,7 +108,7 @@ describe("self-service hardening", () => {
     await h.db.prepare("DELETE FROM mfa_enroll_gates").run();
     await h.db.prepare("DELETE FROM session_mfa_proofs").run();
 
-    const refused = await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01099998888" } });
+    const refused = await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: null } });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ code: "verification_required" });
     expect((await h.admin.call("/api/me/phone/send-code", { method: "POST", body: {} })).status).toBe(403);
@@ -121,11 +120,11 @@ describe("self-service hardening", () => {
     await recordSessionMfaProof(h.env, h.admin.token(), userId, "totp");
     await challenge();
     // An open challenge refuses it even with fresh proofs.
-    expect((await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01099998888" } })).status).toBe(403);
+    expect((await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: null } })).status).toBe(403);
     await clearChallenge();
-    expect((await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: "01099998888" } })).status).toBe(200);
+    expect((await h.admin.call("/api/me/profile", { method: "PUT", body: { phoneNumber: null } })).status).toBe(200);
     const row = await h.db.prepare('SELECT "phoneNumber" AS phone, "phoneNumberVerified" AS verified FROM "user" WHERE id = ?').bind(userId).first<{ phone: string; verified: number | null }>();
-    expect(row).toMatchObject({ phone: "01099998888" });
+    expect(row).toMatchObject({ phone: null });
     expect(row!.verified).not.toBe(1);
     // Reverified, the code step is no longer refused for that reason (SMS is not configured here).
     expect((await h.admin.call("/api/me/phone/send-code", { method: "POST", body: {} })).status).toBe(409);

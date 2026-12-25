@@ -5,15 +5,17 @@
  */
 
 import { gradeDeviceTrust } from "../security/device-trust";
+import { deviceRef } from "../security/browser-device";
 import { Hono } from "hono";
 import { createAuth } from "../auth/config";
 import type { Env } from "../env";
-import { requireAdministrator } from "../security/authorization";
+import { requireAdministrator, requireSuperAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { describeDevice } from "./device";
 import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
 import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { effectiveEntitlements } from "../entitlements/store";
+import { identityConflict, normalizeProfileEmail, normalizeProfileUsername, writeProfileIdentity } from "./profile-identity";
 
 export const userDetailRoutes = new Hono<{ Bindings: Env }>();
 
@@ -129,10 +131,14 @@ userDetailRoutes.get("/users/:id/devices", async (context) => {
     `SELECT id, label, created_at AS createdAt, last_seen_at AS lastSeenAt, expires_at AS expiresAt, revoked_at AS revokedAt
      FROM trusted_devices WHERE user_id = ? ORDER BY last_seen_at DESC LIMIT 50`,
   ).bind(id).all<{ id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string; revokedAt: string | null }>());
-  const logins = await rows(db.prepare(
-    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, country, region, city, method, visitor_digest AS visitorDigest
+  const readLogins = (browser: string) => db.prepare(
+    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, country, region, city, method, visitor_digest AS visitorDigest, ${browser} AS browserDigest
      FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100`,
-  ).bind(id).all<{ id: string; at: string; ip: string | null; userAgent: string | null; country: string | null; region: string | null; city: string | null; method: string | null; visitorDigest: string | null }>());
+  ).bind(id).all<{ id: string; at: string; ip: string | null; userAgent: string | null; country: string | null; region: string | null; city: string | null; method: string | null; visitorDigest: string | null; browserDigest: string | null }>();
+  const logins = await rows(readLogins("browser_digest").catch((error: unknown) => {
+    if (error instanceof Error && /no such column/i.test(error.message)) return readLogins("NULL");
+    throw error;
+  }));
   const observations = await rows(db.prepare(
     `SELECT id, visitor_digest AS visitorDigest, network_digest AS networkDigest, country_code AS countryCode,
             latitude, longitude, geo_source AS geoSource, occurred_at AS at,
@@ -147,17 +153,21 @@ userDetailRoutes.get("/users/:id/devices", async (context) => {
     "SELECT id, login_id AS loginId, created_at AS createdAt, status FROM suspicious_reports WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
   ).bind(id).all<{ id: string; loginId: string | null; createdAt: string; status: string }>());
 
-  // One row per device (same OS and browser), newest sign-in first.
-  const devices = new Map<string, { label: string; lastAt: string; location: string | null; ip: string | null; count: number; digests: string[] }>();
+  // One row per browser, newest sign-in first, wherever it signed in from. A sign-in from before browsers
+  // were told apart is grouped as before, by OS and browser, and never with a known browser.
+  const devices = new Map<string, { key: string; label: string; lastAt: string; location: string | null; ip: string | null; count: number; digests: string[] }>();
   for (const login of logins) {
     const label = describeDevice(login.userAgent).label;
     const place = [login.city, login.region, login.country].filter(Boolean).join(", ") || null;
-    const existing = devices.get(label);
+    const group = login.browserDigest ? `browser:${login.browserDigest}` : `label:${label}`;
+    const existing = devices.get(group);
     if (existing) {
       existing.count += 1;
       if (login.visitorDigest && !existing.digests.includes(login.visitorDigest)) existing.digests.push(login.visitorDigest);
     } else {
-      devices.set(label, { label, lastAt: login.at, location: place, ip: login.ip, count: 1, digests: login.visitorDigest ? [login.visitorDigest] : [] });
+      // The page tells rows apart by `key`: for a browser, a value of its own rather than its digest.
+      const key = login.browserDigest ? `browser:${await deviceRef(context.env, login.browserDigest)}` : group;
+      devices.set(group, { key, label, lastAt: login.at, location: place, ip: login.ip, count: 1, digests: login.visitorDigest ? [login.visitorDigest] : [] });
     }
   }
   return context.json({
@@ -244,7 +254,7 @@ userDetailRoutes.get("/users/:id/profile", async (context) => {
   const user = await userRow(context.env, id);
   if (!user) return context.json({ error: "사용자를 찾을 수 없습니다." }, 404);
   return context.json({
-    login: user.username ?? user.email, name: user.name, email: user.email, phoneNumber: user.phoneNumber,
+    login: user.username ?? user.email, username: user.username, name: user.name, email: user.email, phoneNumber: user.phoneNumber,
     telegramUsername: await readTelegramUsername(context.env, id),
     picture: recognizedPicture(context.env, user.image),
     fields: await readProfile(context.env, id),
@@ -258,12 +268,30 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
   const id = context.req.param("id");
   const user = await userRow(context.env, id);
   if (!user) return context.json({ error: "사용자를 찾을 수 없습니다." }, 404);
-  const body = await context.req.json().catch(() => null);
+  const body = await context.req.json<{ email?: unknown; username?: unknown }>().catch(() => null);
   const checked = validateProfile(body);
   if ("error" in checked) return context.json({ error: checked.error }, 400);
+  if (body?.email !== undefined || body?.username !== undefined) {
+    const superAdmin = await requireSuperAdministrator(context);
+    if (superAdmin instanceof Response) return superAdmin;
+  }
+  const email = body?.email === undefined ? undefined : normalizeProfileEmail(body.email);
+  if (email === null) return context.json({ error: "올바른 이메일 주소를 입력하세요.", reason: "invalid_email" }, 400);
+  const username = body?.username === undefined ? undefined : normalizeProfileUsername(body.username, email ?? user.email);
+  if (username === null) return context.json({ error: "사용할 수 있는 로그인 이름을 입력하세요.", reason: "invalid_username" }, 400);
+  const emailChanged = email !== undefined && email !== user.email.toLowerCase();
+  const usernameChanged = username !== undefined && username !== user.username;
   return auditStandaloneOperation(context.env, "identity.user.profile_update", context.req.path, async () => {
     const db = context.env.DB;
-    if (await writeUserColumns(context.env, id, checked) === "phone_conflict") {
+    const audit = { actorUserId: admin.userId, targetUserId: id };
+    if (emailChanged || usernameChanged) {
+      const result = await writeProfileIdentity(context.env, user, { email: emailChanged ? email : undefined, username }, {
+        admin: true, userId: admin.userId, profile: checked, previousPhone: user.phoneNumber, wasVerified: user.phoneVerified === 1,
+      });
+      return { response: result === "saved" ? Response.json({ saved: true }) : identityConflict(result), ...audit,
+        eventContext: { emailChanged, usernameChanged } };
+    }
+    if (await writeUserColumns(context.env, id, checked, admin.userId) === "phone_conflict") {
       return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), actorUserId: admin.userId, targetUserId: id };
     }
     if (checked.fields) {
@@ -274,7 +302,7 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
          ON CONFLICT (user_id) DO UPDATE SET data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
       ).bind(id, JSON.stringify(merged), admin.userId, new Date().toISOString()).run();
     }
-    return { response: Response.json({ saved: true }), actorUserId: admin.userId, targetUserId: id };
+    return { response: Response.json({ saved: true }), ...audit };
   });
 });
 

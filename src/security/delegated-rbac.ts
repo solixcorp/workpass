@@ -8,9 +8,9 @@ export type DelegatedRole = typeof DELEGATED_ROLES[number];
 const ADMIN_ROLES = ["admin", ...DELEGATED_ROLES];
 export const ROLE_DEFINITIONS = [
   { role: "admin", label: "최고 관리자", description: "모든 관리자 기능을 사용할 수 있어요." },
-  { role: "auditor", label: "감사 전용 관리자", description: "감사 및 보고 정보를 읽을 수 있어요." },
+  { role: "auditor", label: "감사 전용 관리자", description: "앱 사용 기록과 전달한 항목 이름을 비롯한 감사 및 보고 정보를 읽을 수 있어요." },
   { role: "helpdesk", label: "사용자 지원 관리자", description: "일반 사용자의 로그인과 인증을 지원할 수 있어요." },
-  { role: "app_admin", label: "앱 관리자", description: "앱과 프로토콜 연동을 관리할 수 있어요." },
+  { role: "app_admin", label: "앱 관리자", description: "앱과 프로토콜 연동을 관리하고, 앱 사용 집계와 전달한 항목 이름을 볼 수 있어요. 사용자 계정은 볼 수 없어요." },
 ];
 export function parseAdminRoles(role: unknown): string[] {
   return typeof role === "string" ? role.split(",").map((value) => value.trim()).filter(Boolean) : [];
@@ -21,9 +21,14 @@ const matches = (path: string, paths: string[]) => paths.some((base) => under(pa
 export function canAccessAdminSurface(roles: readonly string[], method: string, path: string): boolean {
   if (roles.includes("admin")) return true;
   const read = method === "GET" || method === "HEAD";
-  if (roles.includes("auditor") && read && matches(path, ["audit", "audit-events", "usage", "usage-snapshot", "overview", "users", "directory-groups", "applications", "policies", "integrations/status", "access-requests", "admin-roles"])) return true;
+  if (/^\/api\/admin\/applications\/[^/]+\/(?:usage|disclosures)\/?$/.test(path)) {
+    return read && (roles.includes("auditor") || roles.includes("app_admin"));
+  }
+  // `network`: the address pages, for the same roles that read people's sign-in history.
+  if (roles.includes("auditor") && read && matches(path, ["audit", "audit-events", "usage", "usage-snapshot", "overview", "users", "directory-groups", "applications", "policies", "integrations/status", "access-requests", "admin-roles", "network"])) return true;
   if (roles.includes("helpdesk")) {
-    if (read && matches(path, ["overview", "users", "directory-groups", "access-requests"])) return true;
+    if (read && matches(path, ["overview", "users", "directory-groups", "access-requests", "network"])) return true;
+    if (method === "POST" && /^\/api\/admin\/network\/[^/]+\/(?:refresh|ping)$/.test(path)) return true;
     if (method === "POST" && /^\/api\/admin\/users\/[^/]+\/(activation-link|unban|mfa\/[^/]+(?:\/[^/]+)*)$/.test(path)) return true;
     if (method === "DELETE" && /^\/api\/admin\/users\/[^/]+\/(?:mfa\/[^/]+(?:\/[^/]+)*|sessions(?:\/[^/]+)?)$/.test(path)) return true;
   }
@@ -32,6 +37,11 @@ export function canAccessAdminSurface(roles: readonly string[], method: string, 
     if (["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method) && matches(path, ["applications", "oidc-clients", "oauth-client-security", "saml", "saml-service-providers", "wsfed", "wsfed-relying-parties", "swa", "swa-applications", "swa-revocations", "oidc-logout-approvals", "claim-release-policies"])) return true;
   }
   return false;
+}
+
+export function appActivityVisibility(roles: readonly string[]) {
+  const values = roles.includes("admin");
+  return { values, people: values || (roles.includes("auditor") && !roles.includes("app_admin")) };
 }
 
 export async function enforceDelegatedTargetGuard(context: Context<{ Bindings: Env }>, roles: readonly string[]): Promise<Response | null> {

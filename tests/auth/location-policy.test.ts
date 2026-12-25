@@ -101,10 +101,10 @@ describe("sign-in places", () => {
   test("the session and location view use the Cloudflare address independently of request.cf", async () => {
     const session = await db.prepare('SELECT ipAddress FROM session WHERE userId = ?').bind(adminId).first();
     expect(session).toMatchObject({ ipAddress: "203.0.113.17" });
-    const cf = { ...SEOUL, city: "Goyang-si", asn: 4766 };
+    const cf = { ...SEOUL, city: "Suwon-si", asn: 4766 };
     const read = async (headers: Record<string, string>) => (await json(await call("/api/admin/location", { cf, headers }))).edge;
     for (const ip of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
-      expect(await read({ "CF-Connecting-IP": ip })).toMatchObject({ ip, loopback: true, city: "Goyang-si", country: "KR", asn: 4766 });
+      expect(await read({ "CF-Connecting-IP": ip })).toMatchObject({ ip, loopback: true, city: "Suwon-si", country: "KR", asn: 4766 });
     }
     for (const ip of ["203.0.113.17", "2001:db8::111"]) {
       expect(await read({ "CF-Connecting-IP": ip, "CF-Connecting-IPv6": "2001:db8:1::2", "X-Forwarded-For": "10.20.3.8" }))

@@ -949,6 +949,35 @@ paths:
                 userId: { type: string }
       responses:
         "200": { description: The number of grants revoked. }
+  /api/admin/app-access-policies:
+    get:
+      operationId: listAppAccessPolicies
+      summary: List application access policies and available MFA methods
+      responses:
+        "200":
+          description: Saved policies and organization-wide method availability.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  policies:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppAccessPolicy" }
+                  availableMfaMethods:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppMfaMethodOption" }
+    put:
+      operationId: saveAppAccessPolicy
+      summary: Save an application access policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppAccessPolicy" }
+      responses:
+        "200": { description: The saved policy in the `policy` field. }
+        "400": { description: Invalid policy or disabled required MFA method. }
   /api/admin/usage-snapshot:
     get:
       operationId: getUsageSnapshot
@@ -991,6 +1020,42 @@ components:
       scheme: bearer
       description: Short-lived first-administrator bootstrap token.
   schemas:
+    AppMfaMethod:
+      type: string
+      enum: [totp, push, hotp, duo, passkey, email, sms]
+      description: The `push` factor is number matching on a registered phone or tablet.
+    AppMfaMethodOption:
+      type: object
+      required: [id, label, enabledGlobally]
+      properties:
+        id: { $ref: "#/components/schemas/AppMfaMethod" }
+        label: { type: string }
+        enabledGlobally: { type: boolean }
+    AppAccessPolicy:
+      type: object
+      required: [subject]
+      properties:
+        subject: { type: string }
+        allowedMethods: { type: string }
+        sessionTtlSeconds: { type: [integer, "null"] }
+        bypassWindowSeconds: { type: integer }
+        enforcementMode: { type: string, enum: [enforce, observe] }
+        requireMfa: { type: boolean }
+        mfaMethods:
+          type: array
+          description: An empty list accepts any eligible MFA proof.
+          items: { $ref: "#/components/schemas/AppMfaMethod" }
+        mfaMaxAgeSeconds:
+          description: Null uses the session proof. Zero requires a proof for each opening.
+          oneOf:
+            - { type: "null" }
+            - { const: 0 }
+            - { type: integer, minimum: 60, maximum: 86400 }
+        requiredAccount: { type: [string, "null"] }
+        groups:
+          type: array
+          items: { type: string }
+        updatedAt: { type: string, readOnly: true }
     TraceId:
       type: string
       pattern: '^WP-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$'

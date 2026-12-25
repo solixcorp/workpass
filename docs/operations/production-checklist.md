@@ -39,8 +39,20 @@
 2. `web/public/_headers` took effect: `curl -sI $ORIGIN/` must show `content-security-policy`, `x-frame-options: DENY` and `strict-transport-security`; `curl -sI $ORIGIN/assets/<hashed file>` must show `cache-control: public, max-age=31536000, immutable`. If they are missing, static headers are not applied and the SPA is served without a CSP.
 3. Backend paths still reach the Worker: `curl -s -o /dev/null -w "%{http_code}\n" $ORIGIN/health` is 200 and `$ORIGIN/auth/login` redirects (302) to `/oauth2/v1/authorize`. Every path in `run_worker_first` must stay in sync with `BACKEND_PATHS` in `web/vite.config.ts`. The current lists cover `/api`, `/.well-known`, `/saml`, `/wsfed`, `/scim`, `/sign-in`, `/auth`, `/oauth2`, `/enduser`, `/idp`, `/health`, `/dev`, `/_internal`, `/application`, `/profile-picture` and `/posture` (tests/web/worker-paths.test.ts fails when a route is missing): Wrangler uses `/*` descendants except for the exact `/sign-in` and `/health` entries; Vite uses segment-boundary prefixes for local proxying.
 4. Sign in as the first administrator from the activation link above, then open users, settings, policies and the security page; the browser console must show no Content-Security-Policy violation.
-5. Fingerprint, after the keys are set (`FINGERPRINT_SERVER_API_KEY`, `FINGERPRINT_PUBLIC_API_KEY`): device assessment turns on by itself once the server key is set (there is no mode setting). Sign out and in once and watch the console for CSP violations. `FINGERPRINT_ENDPOINT` is required: the browser agent loads only from that custom subdomain, with no fallback to Fingerprint's own hosts, and starts only when the password or passkey request is sent (docs/security/device-risk-and-trust.md, "Browser agent placement"). The policy allows exactly `https://risksecurity.workpass.solixllc.com` in `script-src` and `connect-src`, and no `fpnpmcdn.net`, `*.fpjs.io` or wildcard subdomain. If you use another subdomain, change both directives in `web/public/_headers` to that exact host, update the expected host in `tests/security/csp-headers.test.ts`, and redeploy; `bun run verify:web` fails while the deployed policy and `FINGERPRINT_ENDPOINT` disagree. If device checks lock everyone out, set `FINGERPRINT_BREAK_GLASS=true` and redeploy; it is the only off switch.
+5. Fingerprint, after the keys are set (`FINGERPRINT_SERVER_API_KEY`, `FINGERPRINT_PUBLIC_API_KEY`): device assessment turns on by itself once the server key is set (there is no mode setting). Sign out and in once and watch the console for CSP violations. `FINGERPRINT_ENDPOINT` is required: the browser agent loads only from that custom subdomain, with no fallback to Fingerprint's own hosts, and identifies only once the password has proved right in the browser or the passkey dialog has returned (docs/security/device-risk-and-trust.md, "Browser agent placement" and "Identifications per sign-in"). The policy allows exactly `https://risksecurity.workpass.solixllc.com` in `script-src` and `connect-src`, and no `fpnpmcdn.net`, `*.fpjs.io` or wildcard subdomain. If you use another subdomain, change both directives in `web/public/_headers` to that exact host, update the expected host in `tests/security/csp-headers.test.ts`, and redeploy; `bun run verify:web` fails while the deployed policy and `FINGERPRINT_ENDPOINT` disagree. If device checks lock everyone out, set `FINGERPRINT_BREAK_GLASS=true` and redeploy; it is the only off switch.
 6. Mail: with the mail provider configured, create a user from the users page with "send email" and check `account.invitation.email` in the audit log. Without a provider the page shows the link once instead.
+
+### Fingerprint dashboard (Free plan)
+
+Done once by the owner in [dashboard.fingerprint.com](https://dashboard.fingerprint.com), in the workspace and environment whose keys are in `.env.prod`. Nothing here needs the keys themselves. Checked against Fingerprint's documentation in December 2026 (pricing, billing, request filtering, custom subdomain, regions); menu names can move.
+
+1. **Region.** The workspace's region is chosen when it is created and cannot be changed (docs.fingerprint.com/docs/regions). It must equal `FINGERPRINT_REGION` in `wrangler.jsonc` (`us`: Global, `api.fpjs.io`). If the workspace is in another region, set `FINGERPRINT_REGION` to `eu` or `ap`; the Worker then asks that region's Server API and the agent starts with the same region.
+2. **Custom subdomain is active.** Settings → Subdomains: `risksecurity.workpass.solixllc.com` must show **Active** (not Pending, Timed out, Failed or Expired). On Cloudflare DNS its two A records (and a CAA record if the dashboard lists one) must be **DNS only**, not proxied. From a terminal, `dig risksecurity.workpass.solixllc.com +short` returns the two addresses shown in the dashboard. Only then may `FINGERPRINT_ENDPOINT` point at it; the CSP in `web/public/_headers` already admits exactly this host in `script-src` and `connect-src`, and `worker-src 'self' blob:` covers the agent's worker, as the CSP guide asks for a custom subdomain.
+3. **Only our page may spend the allowance.** Security → Web → Websites → Configure: set **Default behavior** to `Forbid all besides origins listed below` and add one exception, `https://auth.solixllc.com`. Save. Filtering starts within 5 minutes. Filtered requests are not billed and get an error, so another website that copies the public key spends nothing. This does not stop a script that forges the `Origin` header; the server notices that only through the browser's refusal reports (step 6).
+4. **Exclude bots.** Security → Bots: turn on **Exclude Search Bots** and **Exclude AI Bots**. Those requests are not billed; they return only an `event_id`, which the Worker cannot verify (no identification), so such a sign-in follows the no-result rule, and it is not counted.
+5. **Smart Signals.** The Free plan includes VPN, IP geolocation, browser tampering, developer tools, velocity, suspect score, high-activity device, IP blocklist and proxy detection, and leaves out bot detection, AI agents, incognito, virtual machine, rare device, privacy-focused browser and raw device attributes. There is no switch to make for the included ones in the documentation we checked. Open one recent event (Identification → Events → an event, or the Server API reference view) and check that `vpn`, `proxy`, `tampering`, `ip_blocklist`, `velocity` and `suspect_score` are present; if one is missing, ask Fingerprint support whether it must be enabled for the workspace. The Worker treats every missing one as "not provided": it never blocks or passes on it alone (docs/security/device-risk-and-trust.md, "Free plan").
+6. **Usage and its month.** Settings → Billing shows the plan's usage and its billing date. Enter that day in WorkPass, Settings → 고급 → "한 달이 시작되는 날" (`fingerprint.billing_day`, UTC; default 1), and keep "한 달 기기 확인 한도" (`fingerprint.monthly_limit`) at 1,000 on the Free plan. WorkPass counts verified identifications itself and shows them on the admin overview; Fingerprint's figure is the exact one, ours leaves out identifications a browser made but never sent. Administrators are told at 80% and at 100%. At 100% by our count the sign-in switches to the open-source fallback until the month starts again. If browsers report that Fingerprint refused for quota while our count is lower, the administrators are told once; compare with the dashboard and, if the allowance is really gone, switch the fallback on in the same settings section for the rest of the month.
+7. **Agent version.** `web/package.json` pins `@fingerprint/agent` 4.1.6, a v4 agent (it uses `tags`, available since 4.1.5, and the v4 `endpoints`/`withoutDefault` options). 4.2.0 is the current release (minor fixes); upgrading is optional. The open-source fallback is `@fingerprintjs/fingerprintjs` 5.3.0, MIT-licensed since 5.0.0 (versions 4.x are BSL), pinned, bundled into `web/dist` and loaded from our own origin only in the fallback, with its statistics request (`monitoring`) off.
 
 ## 3. Post-deployment verification (Phase 6's deferred half)
 
@@ -67,6 +79,17 @@ Use this when the configured `SAML_IDP_SIGNING_CERTIFICATE` was made by an older
 6. Redeploy with `ENABLE_MIGRATIONS` back to `false`. The deployment can take up to about a minute to reach every isolate. Confirm with a request that carries no token or a deliberately wrong one (404 means the flag is off, 401 means a flag-on version is still serving), repeated until several consecutive requests answer 404. Never use the valid token for this check: while the old version is still served, it would run the call.
 
 Relying parties that pinned the old certificate must import the new metadata (or the new certificate). The key is unchanged, so signatures stay valid for any party that trusts the key itself or follows the metadata. This replaces only the active certificate: if `SAML_IDP_PREVIOUS_SIGNING_CERTIFICATE` is set and has the old shape, the metadata keeps publishing it until it is removed.
+
+## 4b. Outside service: IP address information (ip.net.coffee)
+
+The console looks up the addresses people sign in from at [ip.net.coffee](https://ip.net.coffee), a free and unofficial service without a key or contract (details: [API](../api/backend-api-v1.md#ip-address-information-administrator)). It is information for administrators only and never an input to blocking, step-up or location rules.
+
+- **What is sent**: the public IP address of a sign-in (after its credential was proven) or its AS number, nothing else: no name, mail, app, referrer or cookie, `User-Agent: Mozilla/5.0`. Cloudflare itself adds `CF-Worker: <our zone>` to every request a Worker makes, so the service can tell the requests come from our zone. The service's `robots.txt` disallows `/api/` for crawlers; this is a server-to-server use the owner chose. Its answers may change shape or stop without notice: the console then shows the last answer with its age.
+- **When**: lookup, network human/bot share and blocklists at sign-in (cached 24 h / 7 days), the heavier parts when an administrator opens an address, the latency probe only when one presses its button (the probe sends pings to that address from 8 places).
+- **Volume**: at most 30 requests a minute and 1500 a day in all, backing off after 429 or a server error.
+- **Switch**: 설정 → 고급 → "외부 서비스에서 IP 주소 정보 받기" (`network.ip_lookup`, default on, full admin only). Off, nothing leaves and the stored information still shows. Decide before the first deploy whether sending sign-in addresses to this service fits the privacy notice; if not, set `NETWORK_IP_LOOKUP=off`.
+- **After deploy**: `POST /_internal/migrate` creates `ip_intel_cache`, `login_ip_snapshots`, `ip_intel_backoff` and two indexes (`login_history (ip, occurred_at)`, `audit_events (client_ip)`; the second takes a moment on a large audit log). Sign in once from outside, open the user's 기기 tab: the sign-in row shows a short summary ("가정용 · KT") and the address opens.
+- **Retention**: 180 days like the sign-in history; an address no sign-in names any more is removed by the daily cleanup.
 
 ## 5. Known limits at first deploy
 
@@ -318,8 +341,50 @@ from discovery. Full flow and limits in `docs/design/ciba.md`.
   resolves to exactly one email **or** username (ambiguity, unknown and banned
   identities all answer `unknown_user_id`), `binding_message` sanitized to
   128 chars, caps: 5 pending per user / 20 per client.
-- Approval: `GET /ciba` lists pending requests (client, binding message,
-  scopes) with a no-JS Approve/Deny form; notification email is best-effort.
+- Approval: the answer to the app contains `verification_number`, which **the
+  app must show on its screen**; `/ciba` offers it among two decoys and the
+  person taps the same one on a registered approval device (보안 → 승인 기기),
+  whose key signs the choice. One wrong number denies the request. An app that
+  does not show it cannot be approved; a person without an approval device gets
+  `unknown_user_id` (audited as `authentication.ciba.no_approval_device`), so
+  people who should use CIBA apps need one registered first. Only a phone or
+  tablet is one (see "Approval devices" below). Any signed-in browser of the
+  person may deny. The person is told by an in-app notice and, on their phone
+  and tablets, by text and notification (best-effort); nothing is mailed.
+
+## Approval devices: texts and notifications (2026-12)
+
+- Secrets, optional: `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`.
+  Make them once with `bun run webpush:keygen` (prints the two lines, writes
+  nothing), paste them into `.env.prod`, `bun run env:push`. Both or neither:
+  `env:check` and the rollout refuse half a pair. **Never replace a live
+  pair**: every browser's notifications are tied to its public key, and a new
+  one turns them all off until each person turns them on again. `env:push`
+  keeps a live pair for that reason. Without the pair the Worker runs as
+  before; phones are told by text only and no screen offers notifications.
+- Texts go out through `SMS_PROVIDER` (wrangler.jsonc), to verified numbers,
+  only for a person with a phone registered as approval device: at most 1 a
+  minute, 5 an hour, 10 a day per person. Check one: sign in on a computer,
+  pick "휴대전화나 태블릿에서 숫자 누르기"; the phone gets
+  `[Solix Corporation] 로그인 승인 요청` with `https://auth.solixllc.com/a`.
+- Notifications: on the phone, 보안 → 승인 기기 → 알림 켜기, then
+  "테스트 알림 보내기". On an iPhone only WorkPass added to the home screen
+  can get them (Safari → 공유 → 홈 화면에 추가, then sign in there and register
+  that one too). The push services are reached directly: `fcm.googleapis.com`,
+  `updates.push.services.mozilla.com`, `*.push.apple.com`,
+  `*.notify.windows.com`. `curl -sI $ORIGIN/sw.js` must show
+  `cache-control: no-cache` and the CSP; `$ORIGIN/manifest.webmanifest`
+  `application/manifest+json`.
+- People whose approval devices are all computers get one in-app notice
+  (`approval_device_computer`) from the daily job; their computers approve
+  nothing any more. An approval device was never a second factor of the
+  account, so no one's sign-in requirement changes; tell them to register a
+  phone before relying on CIBA apps.
+- The deep links that open the approval page in another browser on a phone
+  (`x-safari-https://`, `googlechromes://`, `firefox://open-url`,
+  `microsoft-edge-https://`, Android `intent:` links) were not tried on real
+  phones: try each once on an iPhone and an Android phone; the copy-the-address
+  fallback is always there.
 - `auth_req_id` is stored SHA-256-hashed and never leaves the backchannel (the
   approval page sees only the digest). Token grant: single-use consumption,
   tokens bound to the approving session, ban re-checked at the token moment,
@@ -330,8 +395,7 @@ from discovery. Full flow and limits in `docs/design/ciba.md`.
 Verified in `tests/oauth/ciba.test.ts` and `tests/oauth/extended-grants.test.ts`,
 plus a live HTTP end-to-end smoke (2026-11-10, local worker): full poll
 lifecycle, page-form approval, confidential token exchange, channel-mismatch
-rejection. Notification email delivery was not exercised (best-effort by
-design). No external-interop testing has been performed.
+rejection. No external-interop testing has been performed.
 
 ## Accounts, custom attributes and claim release (2026-11)
 
@@ -373,6 +437,7 @@ These were added after the sections above; each has a design note under `docs/de
 4. Back-channel logout: an OIDC app's logout address must first be approved in "연동 → 로그아웃 주소 승인". Delivery is best effort. The hostname check does not stop DNS rebinding; keep outbound egress controls in place.
 5. SCIM: review [provisioning endpoint security](scim-provisioning-security.md) and establish operator-owned egress controls before sending authenticated traffic. After saving an app's target, use "연결 테스트" before "지금 동기화"; test success does not rule out DNS rebinding. An operation left unfinished for 10 minutes becomes "결과 불명" and stays blocking until an administrator checks the other system and presses "확인했음".
 6. Notifications: security notices cannot be switched off by the person; check one (for example change a password) reaches the notification page.
+7. Access gateway with ForwardAuth (Traefik, nginx `auth_request`): the reverse proxy must send the header `X-WorkPass-Gateway-Secret` with the app's forward-auth value, set from the proxy's own configuration so it overwrites any incoming header, and must forward the user's session cookie. Copy the header name and value from "기존 웹 앱 보호 (프록시) → 연결 주소" (or `GET /api/admin/access-gateway-apps/:slug/forward-auth`). The value is `base64url(HMAC-SHA256(signing key, "workpass-forward-auth-v1"))`, not the signing key: give the signing key only to the upstream app, which needs it to verify `X-WorkPass-Gateway-Token`, and never to the proxy. The raw signing key is refused with `403 proxy_authentication_required`. Changing the signing key changes the value, so update the proxy at the same time. Check with one request through the proxy that the app receives `X-WorkPass-Gateway-Token`.
 
 **Known limits**
 - Ending one session does not revoke OAuth tokens already issued; ending all sessions, banning, or disconnecting an app does (and notifies apps that registered a back-channel address). SAML single logout is not implemented.

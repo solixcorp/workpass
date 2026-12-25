@@ -20,7 +20,7 @@ describe("an app's conditions in words", () => {
   test("only what differs from a plain app is said", () => {
     expect(conditionsSummary(null)).toBe("추가 조건 없음");
     expect(conditionsSummary(policy({ groups: ["g1"] }))).toBe("추가 조건 없음");
-    expect(conditionsSummary(policy({ allowedMethods: "passkey", requireMfa: true, sessionTtlSeconds: 1800 }))).toBe("패스키 로그인만 · 2차 인증 필수 · 30분까지");
+    expect(conditionsSummary(policy({ allowedMethods: "passkey", requireMfa: true, sessionTtlSeconds: 1800 }))).toBe("패스키 로그인만 · 2차 인증 필수(로그인할 때 한 번) · 30분까지");
     expect(conditionsSummary(policy({ requireMfa: true, enforcementMode: "observe" }))).toContain("막지 않아요");
   });
 

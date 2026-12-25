@@ -20,8 +20,7 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "./config";
 import { insertAuditEvent } from "../audit/store";
-import { auditAuthRequest } from "../audit/auth-middleware";
-import { decodeBase64Url, rebuildRequest } from "./routes";
+import { authProtocolResponse, decodeBase64Url, rebuildRequest } from "./routes";
 import { reportRequestFailure } from "../audit/request-context";
 import { authorizeAnswerFor } from "../pages/sign-in";
 import { WORKPASS_CALLBACK_PATH, WORKPASS_SCOPES, workpassClientId, workpassRedirectUri } from "./workpass";
@@ -147,7 +146,7 @@ workpassRoutes.get("/auth/login", async (context) => {
 workpassRoutes.get("/oauth2/v1/authorize", async (context) => {
   const target = new URL(context.req.url);
   target.pathname = "/api/auth/oauth2/authorize";
-  const response = await auditAuthRequest(rebuildRequest(context.req.raw, target, context.req.raw as unknown as RequestInit), context.env);
+  const response = await authProtocolResponse(rebuildRequest(context.req.raw, target, context.req.raw as unknown as RequestInit), context.env, target.pathname);
   return authorizeAnswerFor(context.req.raw, context.env, response);
 });
 

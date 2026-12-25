@@ -21,8 +21,8 @@ describe("attribute delivery regressions", () => {
   test("SCIM create, changed PUT and PATCH identify the target; no-op writes do not emit", async () => {
     const { db } = createTestD1();
     const env = envFor(db);
+    await db.prepare('CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT, email TEXT, username TEXT, displayUsername TEXT, emailVerified INTEGER, createdAt TEXT, updatedAt TEXT, role TEXT, banned INTEGER)').run();
     await ensureApplicationTables(env);
-    await db.prepare('CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT, email TEXT, username TEXT, emailVerified INTEGER, createdAt TEXT, updatedAt TEXT, role TEXT, banned INTEGER)').run();
     await recipient(env);
     const app = new Hono<{ Bindings: Env }>().route("/", inboundScimRoutes);
     const original = globalThis.fetch;

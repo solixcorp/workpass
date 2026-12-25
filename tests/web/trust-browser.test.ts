@@ -137,6 +137,7 @@ test("the sign-in empties the kept password before it is used, when leaving and 
   expect(after.indexOf("drop()")).toBeLessThan(after.indexOf("trustThisBrowser("));
   expect(between("const leave: Task", "signOut(")).toContain("drop()");
   expect(login).toContain("window.addEventListener('pagehide', drop)");
-  // Kept only when it was offered.
-  expect(between("async function letIn", "return attempt.next(afterSignIn)")).toMatch(/if \(password && offered\) \{\s+hold\(password, true\)/);
+  // Kept only when trust was offered, or the sign-in's other names wait for the second factor.
+  expect(between("async function letIn", "return attempt.next(afterSignIn)")).toMatch(/if \(password && \(offered \|\| names\)\) \{\s+hold\(password, true\)/);
+  expect(after.indexOf("drop()")).toBeLessThan(after.indexOf("kept.names!(kept.password)"));
 });

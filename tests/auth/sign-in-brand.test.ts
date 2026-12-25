@@ -74,19 +74,22 @@ describe("sign-in card names the application that asked", () => {
     const path = "/api/auth/oauth2/authorize?client_id=client-wiki&response_type=code&state=s";
 
     const page = await call(path, { headers: { "Sec-Fetch-Mode": "navigate", Accept: "text/html" } });
-    expect(page.status).toBe(302);
-    const where = new URL(page.headers.get("location")!);
+    expect(page.status).toBe(303);
+    const where = new URL(page.headers.get("location")!, ORIGIN);
     expect(where.pathname).toBe("/verify-device");
-    expect(where.searchParams.get("next")).toBe(path);
+    const opening = where.searchParams.get("opening");
+    expect(opening).toMatch(/^[0-9a-f-]{36}$/);
+    const checked = await call(`/api/security/app-openings/${opening}`, { method: "POST", body: {} });
+    expect(checked.status).toBe(403);
+    expect(await checked.json()).toMatchObject({ error: "device_risk_denied", reasons: ["device_risk_denied", "missing_event"] });
 
     // Programmatic callers keep the JSON answer.
     const api = await call(path, { headers: { Accept: "application/json" } });
-    expect(api.status).toBe(403);
-    expect(await api.json()).toEqual({ error: "Additional device verification is required" });
-    // With blocking off the same request goes straight through to the provider.
+    expect(api.status).toBe(428);
+    expect(await api.json()).toMatchObject({ error: "device_verification_required" });
     delete (env as { FINGERPRINT_BLOCK_SIGN_IN?: string }).FINGERPRINT_BLOCK_SIGN_IN;
     const open = await call(path, { headers: { "Sec-Fetch-Mode": "navigate", Accept: "text/html" } });
-    expect(new URL(open.headers.get("location") ?? "http://x/", ORIGIN).pathname).not.toBe("/verify-device");
+    expect(new URL(open.headers.get("location")!, ORIGIN).pathname).toBe("/verify-device");
     delete (env as { FINGERPRINT_SERVER_API_KEY?: string }).FINGERPRINT_SERVER_API_KEY;
   });
 

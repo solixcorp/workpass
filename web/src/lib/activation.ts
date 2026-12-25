@@ -1,6 +1,7 @@
 import { getOpaqueConfig, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from '@cloudflare/opaque-ts'
 import { ApiError, apiFetch } from '@/lib/api'
 import { PASSWORD_REFUSAL, policyProblem, strengthProblem } from '@/lib/password-policy'
+import { registerUnderNames } from '@/lib/opaque'
 
 const config = getOpaqueConfig(OpaqueID.OPAQUE_P256)
 
@@ -50,7 +51,8 @@ export type ActivationUi = {
   }
 }
 
-export type ActivationInspect = { email: string; expiresAt: string; ui: ActivationUi }
+/** `credentialIdentifiers`: the sign-in names the password is registered under, the address first. */
+export type ActivationInspect = { email: string; expiresAt: string; credentialIdentifiers?: string[]; ui: ActivationUi }
 
 export function inspectActivation(token: string): Promise<ActivationInspect> {
   return apiFetch<ActivationInspect>('/api/activation/inspect', {
@@ -111,11 +113,22 @@ export const ACTIVATION_REFUSAL: Record<'breached' | 'weak', string> = {
  */
 export async function activateAccount(token: string, password: string, rules?: PasswordRules): Promise<ActivationResult> {
   try {
-    const effective = rules ?? (await inspectActivation(token)).ui.rules
+    const read = rules ? null : await inspectActivation(token)
+    const effective = rules ?? read!.ui.rules
     const problem = await policyProblem(password, effective, { 'X-Activation-Token': token })
     if (problem === PASSWORD_REFUSAL.breached) return 'breached'
     if (problem === PASSWORD_REFUSAL.weak) return 'weak'
     if (problem) return 'unavailable'
+    const inspected = read ?? (await inspectActivation(token))
+    if (inspected.credentialIdentifiers?.length) {
+      // One record per sign-in name: the email and the login name each sign in on their own.
+      const records = await registerUnderNames(password, inspected.credentialIdentifiers, (registrations) =>
+        apiFetch('/api/activation/register/start', { method: 'POST', body: JSON.stringify({ token, registrations }) }),
+      )
+      if (!records) return 'unavailable'
+      await apiFetch('/api/activation/register/finish', { method: 'POST', body: JSON.stringify({ token, records }) })
+      return 'ok'
+    }
     const client = new OpaqueClient(config, ScryptMemHardFn)
     const request = await client.registerInit(password)
     if (request instanceof Error) return 'unavailable'

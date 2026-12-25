@@ -71,10 +71,10 @@ describe("Fingerprint Smart Signals", () => {
     expect(risk.reasons).toHaveLength(12);
   });
 
+  // Signals the Free plan includes. Those it leaves out read as not provided instead (fingerprint-free-plan.test.ts).
   const invalid: Array<Record<string, unknown>> = [
     { vpn: { vpn: "true" } }, { vpn: [] }, { proxy: { proxy: 1 } },
-    { virtual_machine: { virtual_machine: null } },
-    ...["incognito", "developer_tools", "privacy_settings", "simulator", "rare_device", "high_activity_device"].map((key) => ({ [key]: "true" })),
+    ...["developer_tools", "high_activity_device", "tampering"].map((key) => ({ [key]: "true" })),
     ...["tor_node", "attack_source", "email_spam"].map((key) => ({ ip_blocklist: { [key]: 1 } })),
     { ip_blocklist: [] }, { ip_info: { v4: { asn: 5 } } },
     { ip_info: { v6: { datacenter_result: "true" } } },
@@ -185,7 +185,7 @@ describe("Fingerprint Smart Signals", () => {
     const audit = await db.prepare(
       "SELECT event_context FROM audit_events WHERE event_type = 'authentication.trusted_device.auto_revoke' AND actor_user_id = 'user'",
     ).first<{ event_context: string }>();
-    expect(JSON.parse(audit!.event_context)).toEqual({ deviceId: "matching", reasons: ["tampering_detected"] });
+    expect(JSON.parse(audit!.event_context)).toEqual({ deviceId: "matching", reasons: ["tampering_detected"], origin: { kind: "system" } });
   });
 
   test("Tier 2 suspends trusted-device benefits and preserves last seen until an allowed observation", async () => {
@@ -252,6 +252,6 @@ describe("session binding trusted-device revocation", () => {
     const audit = await db.prepare(
       "SELECT event_context FROM audit_events WHERE event_type = 'authentication.trusted_device.session_binding_revoke' AND request_path = ?",
     ).bind(path).first<{ event_context: string }>();
-    expect(JSON.parse(audit!.event_context)).toEqual({ deviceId: "linked", reason: "network_moved" });
+    expect(JSON.parse(audit!.event_context)).toEqual({ deviceId: "linked", reason: "network_moved", origin: { kind: "system" } });
   });
 });

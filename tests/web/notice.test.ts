@@ -60,6 +60,46 @@ describe("notice words", () => {
     expect(said("suspicious_report", "의심스러운 활동 신고", "박지민(b@example.com)님이 로그인을 의심스럽다고 신고했습니다.")).toEqual(["박지민님이 의심스러운 로그인을 신고했어요", null]);
   });
 
+  test("an app that waits for its number is named, asks for attention and stands for itself", () => {
+    const asked = () => notice("sign_in_request", "매장 단말기 로그인 승인 요청", "승인 기기에서 앱 화면에 보이는 숫자를 누르면 승인돼요.", at(23));
+    expect(noticeWords(asked())).toEqual({ title: "매장 단말기가 로그인 승인을 요청했어요", detail: "5분 안에 승인 기기에서 앱 화면과 같은 숫자를 누르세요. 내가 시작하지 않았다면 거절하세요.", mark: "request", app: "매장 단말기", attention: true });
+    expect(groupNotices([asked(), asked()]).map(({ notices }) => notices.length)).toEqual([1, 1]);
+    expect(noticeWords({ kind: "sign_in_request", title: "새 제목", body: "새 양식" })).toEqual({ title: "새 제목", detail: "새 양식", mark: "request", app: null, attention: true });
+  });
+
+  test("a trusted device that was added reads like its neighbours", () => {
+    expect(noticeWords({ kind: "security_account", title: "신뢰 기기가 등록되었습니다", body: "보안 설정에서 계정 상태를 확인하세요." })).toEqual({ title: "신뢰하는 기기가 추가됐어요", detail: "직접 추가한 게 아니라면 관리자에게 알려 주세요.", mark: "device", app: null, attention: false });
+  });
+
+  test("risky sign-ins: the server's title as it is, then the place and the device", () => {
+    const from = "Seoul, Korea · 203.0.113.24 (AS4766, Korea Telecom) · 등록되지 않은 기기 · Windows Chrome에서";
+    const detail = "Seoul, Korea · 등록되지 않은 기기 · Windows Chrome";
+    const causes = [["봇 의심", "봇으로 의심되는 로그인을 막았어요", "봇으로 의심되는 로그인 시도가 있어요", "봇으로 의심되는 로그인이 성공했어요"], ["위험 네트워크", "위험한 네트워크의 로그인을 막았어요", "위험한 네트워크에서 내 계정에 로그인을 시도했어요", "위험한 네트워크에서 내 계정에 로그인했어요"], ["먼 위치", "너무 먼 곳의 로그인을 막았어요", "너무 먼 곳에서 내 계정에 로그인을 시도했어요", "너무 먼 곳에서 내 계정에 로그인했어요"], ["서버 네트워크", "서버용 네트워크의 로그인을 막았어요", "서버용 네트워크에서 내 계정에 로그인을 시도했어요", "서버용 네트워크에서 내 계정에 로그인했어요"]];
+    for (const [cause, stopped, waiting, succeeded] of causes) {
+      expect(noticeWords({ kind: "risky_login_blocked", title: stopped!, body: `${from} ${cause} 로그인을 막았어요.` })).toEqual({ title: stopped!, detail, mark: "warning", app: null, attention: true });
+      expect(noticeWords({ kind: "risky_login_blocked", title: waiting!, body: `${from} ${cause} 로그인을 감지했어요.` })).toEqual({ title: waiting!, detail, mark: "warning", app: null, attention: true });
+      expect(noticeWords({ kind: "risky_login_succeeded", title: succeeded!, body: `${from} ${cause} 로그인이 성공했어요.` })).toEqual({ title: succeeded!, detail, mark: "warning", app: null, attention: true });
+    }
+  });
+
+  test("the place and the device of a risky sign-in are found whatever stands around them", () => {
+    const detail = (body: string) => noticeWords({ kind: "risky_login_succeeded", title: "너무 먼 곳에서 내 계정에 로그인했어요", body }).detail;
+    expect(detail("Seoul, Korea · 2001:db8::1 · 등록된 기기 · 서윤의 맥북에서 먼 위치 로그인이 성공했어요.")).toBe("Seoul, Korea · 등록된 기기 · 서윤의 맥북");
+    expect(detail("알 수 없음 · 알 수 없음 · MacOS, Chrome에서 먼 위치 로그인이 성공했어요.")).toBe("macOS Chrome");
+    expect(detail("알 수 없음 · 203.0.113.24 · 등록되지 않은 기기 · 알 수 없음에서 먼 위치 로그인이 성공했어요.")).toBe("등록되지 않은 기기");
+    expect(detail("Paris, France · 203.0.113.24 (AS64500, Example (EU) Ltd.) · 등록된 기기 · 회사에서 쓰는, 큰 맥북에서 먼 위치 로그인이 성공했어요.")).toBe("Paris, France · 등록된 기기 · 회사에서 쓰는, 큰 맥북");
+  });
+
+  test("risky sign-ins stored before, and titles added later, are warnings too", () => {
+    const old = "KR · 203.0.113.7 · Windows, Edge에서 봇 의심 로그인을 감지했습니다.";
+    expect(noticeWords({ kind: "risky_login_blocked", title: "봇으로 의심되는 로그인 시도를 감지했습니다", body: old })).toEqual({ title: "봇으로 보이는 로그인이 있었어요", detail: "KR · Windows Edge", mark: "warning", app: null, attention: true });
+    for (const kind of ["risky_login_blocked", "risky_login_succeeded"]) {
+      expect(noticeWords({ kind, title: "새로운 이유의 로그인이 있었어요", body: "Seoul, Korea · 203.0.113.7 · Windows, Edge에서 새 이유 로그인을 확인했어요." })).toEqual({ title: "새로운 이유의 로그인이 있었어요", detail: "Seoul, Korea · Windows Edge", mark: "warning", app: null, attention: true });
+      expect(noticeWords({ kind, title: "새 제목", body: "새 양식" })).toMatchObject({ title: "새 제목", detail: "새 양식", mark: "warning", attention: true });
+      expect(noticeWords({ kind, title: "새 제목", body: "새 제목" }).detail).toBeNull();
+    }
+  });
+
   test("a text it does not know stays as the server wrote it", () => {
     expect(said("backup_done", "백업이 끝났습니다", "보관했습니다.")).toEqual(["백업이 끝났습니다", "보관했습니다."]);
     expect(said("app_assigned", "앱 안내", "새 양식입니다.")).toEqual(["앱 안내", "새 양식입니다."]);

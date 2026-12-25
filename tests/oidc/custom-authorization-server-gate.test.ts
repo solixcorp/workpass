@@ -25,14 +25,23 @@ function send(path: string, { cf = SEOUL, as = cookie, body, method }: { cf?: Re
   Object.defineProperty(request, "cf", { value: cf });
   return mod.fetch(request, app.env, execution);
 }
-async function authorize(over: Record<string, string> = {}, cf?: Record<string, unknown>) {
+async function authorize(over: Record<string, string> = {}, cf?: Record<string, unknown>, stopAtOpening = false) {
   const { challenge } = await generatePKCEPair();
   const path = `/oauth2/billing/authorize?${new URLSearchParams({
     client_id: clientId, redirect_uri: CALLBACK, response_type: "code", scope: "openid", state: "s", code_challenge: challenge, code_challenge_method: "S256", ...over,
   })}`;
-  const response = await send(path, { cf });
+  let response = await send(path, { cf });
+  let screen: any = null;
+  const first = response.headers.get("location") && new URL(response.headers.get("location")!, ORIGIN);
+  if (!stopAtOpening && response.status === 303 && first && first.pathname === "/verify-device") {
+    const opening = `/api/security/app-openings/${first.searchParams.get("opening")}`;
+    const checked = await send(opening, { cf, body: {} });
+    screen = await checked.json();
+    if (screen.state === "ready") response = await send(`${opening}/resume`, { cf });
+    else if (!checked.ok) response = checked;
+  }
   const to = response.headers.get("location") ? new URL(response.headers.get("location")!, ORIGIN) : null;
-  return { path, status: response.status, to, error: to?.searchParams.get("error") ?? null, code: to?.origin + to!?.pathname === CALLBACK && Boolean(to?.searchParams.get("code")) };
+  return { path, status: response.status, to, screen, error: to?.searchParams.get("error") ?? null, code: to?.origin + to!?.pathname === CALLBACK && Boolean(to?.searchParams.get("code")) };
 }
 const silent = { prompt: "none" };
 
@@ -72,9 +81,10 @@ describe("an authorization request to a custom server", () => {
 
   test("asks for the second factor the person holds, and comes back", async () => {
     holdFactor();
-    const { path, to, code } = await authorize();
+    const { screen, to, code } = await authorize();
     expect(code).toBeFalse();
-    expect([to!.pathname, to!.searchParams.get("redirect")]).toEqual(["/auth/login", path]);
+    expect(to!.pathname).toBe("/verify-device");
+    expect(screen).toMatchObject({ state: "mfa_required", methods: ["hotp"] });
     expect(await authorize(silent)).toMatchObject({ code: false, error: "interaction_required" });
     expect(await recordSessionMfaProof(app.env, token, userId, "hotp")).toBeTrue();
     expect(await authorize()).toMatchObject({ code: true });
@@ -87,11 +97,11 @@ describe("an authorization request to a custom server", () => {
 
   test("waits for an open challenge and for the app's own second factor", async () => {
     run("INSERT INTO app_access_policies (subject, require_mfa, updated_by, updated_at) VALUES (?, 1, 'x', 'x')", `oidc:${clientId}`);
-    expect(await authorize()).toMatchObject({ code: false, error: "access_denied" });
+    expect(await authorize()).toMatchObject({ code: false, screen: { state: "denied", error: "mfa_unavailable" } });
     expect(await recordSessionMfaProof(app.env, token, userId, "totp")).toBeTrue();
     expect(await authorize()).toMatchObject({ code: true });
     expect(await openStepUpChallenge({ env: app.env, sessionToken: token, userId, reasons: ["vpn_detected"], requestPath: "/" })).toBeTrue();
-    expect((await authorize()).to!.pathname).toBe("/auth/login");
+    expect(await authorize()).toMatchObject({ code: false, screen: { state: "denied", error: "mfa_unavailable" } });
     expect(await authorize(silent)).toMatchObject({ code: false, error: "interaction_required" });
   });
 
@@ -101,10 +111,12 @@ describe("an authorization request to a custom server", () => {
     expect((await policy("enforce", "network")).status).toBe(200);
     try {
       expect(await authorize({}, SEOUL)).toMatchObject({ code: true });
-      expect(await authorize({}, BUSAN)).toMatchObject({ code: false, error: "access_denied" });
+      expect(await authorize({}, BUSAN)).toMatchObject({ code: false, screen: { state: "denied", error: "location_denied" } });
       expect((await policy("enforce", "network_or_browser")).status).toBe(200);
-      const { path, to } = await authorize({}, BUSAN);
-      expect([to!.pathname, to!.searchParams.get("redirect")]).toEqual(["/location", path]);
+      const { screen, to } = await authorize({}, BUSAN);
+      expect(to!.pathname).toBe("/verify-device");
+      expect(screen).toMatchObject({ state: "location_required" });
+      expect(new URL(screen.verificationUrl, ORIGIN).searchParams.get("redirect")).toBe(`${to!.pathname}${to!.search}`);
       expect(await authorize(silent, BUSAN)).toMatchObject({ code: false, error: "interaction_required" });
     } finally {
       expect((await policy("off", "network")).status).toBe(200);
@@ -113,8 +125,9 @@ describe("an authorization request to a custom server", () => {
 
   test("checks the device where devices are checked", async () => {
     Object.assign(env, { FINGERPRINT_SERVER_API_KEY: "test", FINGERPRINT_PUBLIC_API_KEY: "public", FINGERPRINT_BLOCK_SIGN_IN: "true" });
-    const { path, to } = await authorize();
-    expect([to!.pathname, to!.searchParams.get("next")]).toEqual(["/verify-device", path]);
+    const { to } = await authorize({}, undefined, true);
+    expect(to!.pathname).toBe("/verify-device");
+    expect(to!.searchParams.get("opening")).toMatch(/^[0-9a-f-]{36}$/);
     expect(await authorize(silent)).toMatchObject({ code: false, error: "interaction_required" });
   });
 

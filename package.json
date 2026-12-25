@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test tests/",
     "saml:keygen": "bun run scripts/generate-saml-key.ts",
+    "webpush:keygen": "bun run scripts/generate-vapid-keys.ts",
     "smoke": "bun run scripts/run-all-smokes.ts",
     "rollout": "bun run scripts/rollout/cli.ts",
     "env:check": "bun run scripts/env.ts check",

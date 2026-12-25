@@ -3,6 +3,8 @@ import type { Context } from "hono";
 import { createAuth } from "../auth/config";
 import { evaluateAppAccess, loadAppAccessPolicy } from "../access/policies";
 import { auditStandaloneOperation } from "../audit/store";
+import { disclose } from "../applications/disclosures";
+import { recordAppActivity } from "../applications/activity-store";
 import { sealString, unsealString } from "../crypto/sealed";
 import type { Env } from "../env";
 import { requireAdministrator, requireSameOrigin } from "../security/authorization";
@@ -258,5 +260,10 @@ swaVaultUserRoutes.post("/api/swa/autofill", async (c) => {
   headers.set("Access-Control-Allow-Origin", origin);
   headers.set("Vary", "Origin");
   headers.set("Cache-Control", "no-store");
+  if (response.ok) {
+    const subject = `swa:${app.origin}`;
+    disclose(c.env, subject, grant.userId, "swa", { autofill: credential.scope === "shared" ? "공용 로그인 정보" : "개인 로그인 정보" });
+    recordAppActivity(c.env, { subject, userId: grant.userId, kind: "autofill", method: "swa" });
+  }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 });

@@ -8,6 +8,7 @@ import { BackLink } from '@/components/back-link'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
 import { PickCheckbox, PickSpacer, usePickRow } from '@/components/pick'
+import { Flagged } from '@/components/country-flag'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -26,8 +27,6 @@ export { TrustedDevicesPage } from './trusted-devices'
 
 /** How many devices of one kind show before "더 보기". */
 const SHOWN = 4
-/** The server lists no more sign-ins than this. */
-const LISTED = 100
 
 const KIND_ICON: Record<KindKey, LucideIcon> = { mac: LaptopIcon, windows: MonitorIcon, ios: SmartphoneIcon, android: SmartphoneIcon, linux: MonitorIcon, other: MonitorSmartphoneIcon }
 
@@ -59,7 +58,7 @@ export function DeviceRows() {
                 title={
                   <>
                     {kind.name}
-                    {kind.current ? <Badge variant="secondary">이 기기</Badge> : null}
+                    {kind.current ? <Badge variant="success">지금 쓰는 기기</Badge> : null}
                   </>
                 }
                 hint={
@@ -85,14 +84,15 @@ export function DevicesPage() {
   // The kind whose row was pressed on the security page: its card is brought into view.
   const wanted = securityView(useSearch({ strict: false })).id
   const kinds = query.data ? kindsOf(devicesOf(query.data)) : []
-  const listed = query.data?.sessions.length ?? 0
-  const others = query.data?.sessions.filter((session) => !session.current).length ?? 0
+  // The server lists at most 1000 sessions and says so; `others` counts the unlisted ones too.
+  const more = query.data?.more === true
+  const others = query.data?.others ?? query.data?.sessions.filter((session) => !session.current).length ?? 0
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
         <BackLink to="/security">보안</BackLink>
-        <PageHeader className="pt-0" title="내 기기" description="로그인된 기기와 최근 30일 안에 쓰고 로그아웃한 기기예요." actions={others ? <SignOutOthers count={others} more={listed >= LISTED} /> : undefined} />
+        <PageHeader className="pt-0" title="내 기기" description="로그인된 기기와 최근 30일 안에 쓰고 로그아웃한 기기예요." actions={others ? <SignOutOthers count={others} more={more && query.data?.others === undefined} /> : undefined} />
       </div>
       {query.error ? (
         <DevicesError query={query}>기기를 불러오지 못했어요.</DevicesError>
@@ -105,7 +105,7 @@ export function DevicesPage() {
               <KindCard key={kind.key} kind={kind} wanted={index > 0 && kind.key === wanted} />
             ))}
           </div>
-          {listed >= LISTED ? <p className="text-[13px] break-keep text-ink-3">최근에 시작한 로그인 {LISTED}개까지만 보여요. ‘다른 기기 모두 로그아웃’은 보이지 않는 것까지 끝내요.</p> : null}
+          {more ? <p className="text-[13px] break-keep text-ink-3">최근에 시작한 로그인 {query.data?.sessions.length}개까지만 보여요. ‘다른 기기 모두 로그아웃’은 보이지 않는 것까지 끝내요.</p> : null}
           <SignOutEverywhere />
           <SecurityBulkBar />
         </>
@@ -161,7 +161,9 @@ function PickDeviceRow({ device, pickId }: { device: Device; pickId: string }) {
 function DeviceRow({ device, pick, row }: { device: Device; pick: ReactNode; row?: ComponentProps<'li'> }) {
   const warning = deviceWarning(device)
   const signIns = device.group?.sessions.length ?? 0
-  const when = device.current ? '지금 사용 중' : device.group ? formatWhen(device.lastAt) : `${formatWhen(device.lastAt)} 로그인`
+  const when = device.current ? '접속 중' : device.group ? formatWhen(device.lastAt) : `${formatWhen(device.lastAt)} 로그인`
+  // Two of the same name at the same place: the address and the first sign-in tell them apart.
+  const apart = device.twin ? [device.newest.ipAddress, `처음 로그인 ${formatWhen(device.firstSeenAt)}`].filter(Boolean).join(' · ') : null
   return (
     <li {...row} className="flex hover:bg-surface-2">
       <span data-pick-cell="" className="box-content flex w-[18px] shrink-0 items-center justify-center pl-4">
@@ -175,13 +177,14 @@ function DeviceRow({ device, pick, row }: { device: Device; pick: ReactNode; row
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-ink">
             {device.name}
-            {device.current ? <Badge variant="secondary">이 기기</Badge> : null}
+            {device.current ? <Badge variant="success">지금 쓰는 기기</Badge> : null}
             {device.trusted ? <Badge variant="outline">신뢰함</Badge> : null}
             {device.group ? null : <Badge variant="outline">로그아웃됨</Badge>}
             {signIns > 1 ? <span className="text-[13px] font-normal text-ink-3">로그인 {signIns}개</span> : null}
           </span>
           <span className="text-[13px] break-keep wrap-anywhere text-ink-2" title={formatDateTime(device.lastAt)}>
-            {device.place || '위치 알 수 없음'} · {when}
+            <Flagged code={device.newest.location?.country}>{device.place || '위치 알 수 없음'}</Flagged> · {when}
+            {apart ? ` · ${apart}` : null}
           </span>
           {device.apps.length ? <span className="truncate text-[13px] text-ink-2">{appsText(device.apps)}</span> : null}
           {warning ? <span className={cn('text-[13px] break-keep', warning.tone === 'danger' ? 'text-danger-text' : 'text-warn-text')}>{warning.text}</span> : null}
@@ -193,7 +196,7 @@ function DeviceRow({ device, pick, row }: { device: Device; pick: ReactNode; row
 }
 
 /** Ends every sign-in but this one, also those the list is too short to show. */
-function SignOutOthers({ count, more }: { count: number; more: boolean }) {
+export function SignOutOthers({ count, more, variant = 'outline' }: { count: number; more: boolean; variant?: 'outline' | 'default' }) {
   const queryClient = useQueryClient()
   const [asking, setAsking] = useState(false)
   const revoke = useMutation({
@@ -203,7 +206,12 @@ function SignOutOthers({ count, more }: { count: number; more: boolean }) {
           const result = await authClient.revokeOtherSessions()
           if (result.error) throw new Error(result.error.message ?? 'revoke failed')
         },
-        async () => (await queryClient.fetchQuery({ ...devicesQuery, staleTime: 0 })).sessions.filter((entry) => !entry.current).length,
+        async () => {
+          const data = await queryClient.fetchQuery({ ...devicesQuery, staleTime: 0 })
+          return data.others ?? data.sessions.filter((entry) => !entry.current).length
+        },
+        // One round ends at most 100; the unlisted ones are counted, so there are enough rounds for all.
+        Math.max(5, Math.ceil(count / 100) + 1),
       ),
     onSuccess: (left) => {
       if (left) toast.warning(`다른 로그인 ${left}개는 남아 있어요. 다시 시도하세요.`)
@@ -217,7 +225,7 @@ function SignOutOthers({ count, more }: { count: number; more: boolean }) {
   })
   return (
     <>
-      <Button variant="outline" className={ROW_BUTTON} disabled={revoke.isPending} onClick={() => setAsking(true)}>
+      <Button variant={variant} className={ROW_BUTTON} disabled={revoke.isPending} onClick={() => setAsking(true)}>
         {revoke.isPending ? <Spinner data-icon="inline-start" /> : null}
         다른 기기 모두 로그아웃
       </Button>

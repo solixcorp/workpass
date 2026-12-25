@@ -59,7 +59,7 @@ describe("what an audit event was about", () => {
     expect(deleted.resource).toEqual({ kind: "group", id: group.id, name: "Sales" });
     // Only the display name is recorded, beside what every event already carries.
     expect(JSON.parse(deleted.event_context).targetName).toBe("Sales");
-    expect(Object.keys(JSON.parse(deleted.event_context)).filter((key) => !["geo", "device", "traceId"].includes(key))).toEqual(["targetName"]);
+    expect(Object.keys(JSON.parse(deleted.event_context)).filter((key) => !["geo", "device", "traceId", "origin", "client"].includes(key))).toEqual(["targetName"]);
     // Who was put in it stays readable too.
     expect((await latest("directory.member.add")).resource).toEqual({ kind: "group", id: group.id, name: "Sales" });
     expect((await verifyAuditEventChain(app.env)).verified).toBe(true);

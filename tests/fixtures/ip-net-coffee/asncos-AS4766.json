@@ -1,0 +1,157 @@
+{
+ "asn": 4766,
+ "companies": [
+  {
+   "name": "Korea Telecom",
+   "type": "isp",
+   "n": 3153
+  },
+  {
+   "name": "KT",
+   "type": "isp",
+   "n": 1236
+  },
+  {
+   "name": "Ace Data Centers II, LLC",
+   "type": "hosting",
+   "n": 76
+  },
+  {
+   "name": "netname",
+   "type": "business",
+   "n": 73
+  },
+  {
+   "name": "Jeonbukbonbujang",
+   "type": "isp",
+   "n": 65
+  },
+  {
+   "name": "Sudogwonseobubonbu",
+   "type": "business",
+   "n": 64
+  },
+  {
+   "name": "Jeonnambonbujang",
+   "type": "isp",
+   "n": 48
+  },
+  {
+   "name": "Chungbukbonbujang",
+   "type": "isp",
+   "n": 30
+  },
+  {
+   "name": "Evoxt (KR)",
+   "type": "business",
+   "n": 26
+  },
+  {
+   "name": "Sudogwongangnambonbujang",
+   "type": "business",
+   "n": 23
+  },
+  {
+   "name": "Korean Education Network",
+   "type": "isp",
+   "n": 20
+  },
+  {
+   "name": "Busanbonbu(saeop)",
+   "type": "business",
+   "n": 12
+  },
+  {
+   "name": "Ace Data Centers II, L.L.C.",
+   "type": "hosting",
+   "n": 11
+  },
+  {
+   "name": "SUWON SCIENCE COLLEGE",
+   "type": "education",
+   "n": 11
+  },
+  {
+   "name": "ILINKKOREA",
+   "type": "isp",
+   "n": 10
+  },
+  {
+   "name": "HAIonNet",
+   "type": "isp",
+   "n": 8
+  },
+  {
+   "name": "KYONGGI UNIVERSTY",
+   "type": "education",
+   "n": 8
+  },
+  {
+   "name": "Sudogwongangbukbonbujang",
+   "type": "business",
+   "n": 8
+  },
+  {
+   "name": "Chungbukgogaekteojang",
+   "type": "business",
+   "n": 8
+  },
+  {
+   "name": "Improvizus MB",
+   "type": "hosting",
+   "n": 5
+  },
+  {
+   "name": "dongyangUniversity",
+   "type": "education",
+   "n": 5
+  },
+  {
+   "name": "Ace Data Centers, Inc.",
+   "type": "hosting",
+   "n": 4
+  },
+  {
+   "name": "NET 51 241 199 0 24",
+   "type": "business",
+   "n": 4
+  },
+  {
+   "name": "Sudogwongangnambonbu",
+   "type": "business",
+   "n": 4
+  },
+  {
+   "name": "Miraeneteuseu jusikhoesa",
+   "type": "business",
+   "n": 3
+  },
+  {
+   "name": "Sangji University",
+   "type": "education",
+   "n": 3
+  },
+  {
+   "name": "(ju)seowonin",
+   "type": "business",
+   "n": 2
+  },
+  {
+   "name": "Baekseokyesuldaehakgyo",
+   "type": "business",
+   "n": 2
+  },
+  {
+   "name": "Daegugatoldaehakgyo",
+   "type": "business",
+   "n": 2
+  },
+  {
+   "name": "GANGDONG UNIVERSITY",
+   "type": "education",
+   "n": 2
+  }
+ ],
+ "total_profiles": 18016,
+ "ts": 1798190490
+}

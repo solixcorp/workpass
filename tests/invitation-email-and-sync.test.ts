@@ -53,7 +53,7 @@ describe("invitation email delivery", () => {
       });
       expect(calls).toHaveLength(1);
       expect(calls[0]!.url).toBe("https://api.resend.com/emails");
-      expect((calls[0]!.body as Record<string, unknown>).from).toBe("invites@example.test");
+      expect((calls[0]!.body as Record<string, unknown>).from).toBe("WorkPass <invites@example.test>");
       const body = calls[0]!.body as Record<string, string[]>;
       expect(body.to[0]).toBe("new-hire@example.test");
       expect(await markAccountInvitationDelivered(env, invitation.token, "new-hire@example.test")).toBe(true);

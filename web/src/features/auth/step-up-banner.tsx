@@ -12,7 +12,6 @@ import {
 } from '@/components/ui/dialog'
 import { stepUpQuery } from '@/lib/queries'
 import type { StepUpUi } from '@/lib/step-up'
-import { useWithPush } from './use-with-push'
 import { TwoFactorForm } from './two-factor-form'
 
 /**
@@ -22,14 +21,12 @@ import { TwoFactorForm } from './two-factor-form'
  */
 export function StepUpBanner() {
   const { data } = useQuery(stepUpQuery)
-  return data?.required ? <OpenChallenge sent={data.ui} expired={data.state === 'expired'} /> : null
+  return data?.required ? <OpenChallenge ui={data.ui} expired={data.state === 'expired'} /> : null
 }
 
-function OpenChallenge({ sent, expired }: { sent: StepUpUi; expired: boolean }) {
+function OpenChallenge({ ui, expired }: { ui: StepUpUi; expired: boolean }) {
   const queryClient = useQueryClient()
-  const ui = useWithPush(sent)
   const [open, setOpen] = useState(false)
-  const canVerify = ui.methods.length > 0
 
   return (
     <>
@@ -39,7 +36,7 @@ function OpenChallenge({ sent, expired }: { sent: StepUpUi; expired: boolean }) 
         <AlertDescription>
           {expired ? ui.banner.expiredDescription : ui.banner.description}
         </AlertDescription>
-        {!expired && canVerify ? (
+        {!expired ? (
           <AlertAction>
             <Button size="sm" onClick={() => setOpen(true)}>
               {ui.banner.action}
@@ -48,8 +45,8 @@ function OpenChallenge({ sent, expired }: { sent: StepUpUi; expired: boolean }) 
         ) : null}
       </Alert>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="group/step-up sm:max-w-md">
+          <DialogHeader className="group-has-[>[data-slot=step-up-help]]/step-up:sr-only">
             <DialogTitle>{ui.banner.dialogTitle}</DialogTitle>
             <DialogDescription>{ui.banner.dialogDescription}</DialogDescription>
           </DialogHeader>

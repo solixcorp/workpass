@@ -1,0 +1,94 @@
+{
+ "ip": "2606:4700:4700::1111",
+ "cidr": "2606:4700:4700::0/48",
+ "is_bogon": false,
+ "is_datacenter": true,
+ "isResidential": false,
+ "is_vpn": false,
+ "is_proxy": false,
+ "is_tor": false,
+ "is_crawler": false,
+ "is_abuser": false,
+ "is_mobile": false,
+ "company_type": "hosting",
+ "company_name": "Cloudflare, Inc.",
+ "abuser_score": "",
+ "datacenter_name": "",
+ "asn": 13335,
+ "asOrganization": "Cloudflare, Inc.",
+ "country": "United States",
+ "countryCode": "us",
+ "region": "California",
+ "city": "San Francisco",
+ "src": "g1",
+ "rdns": "one.one.one.one",
+ "asname": "CLOUDFLARENET",
+ "range": {
+  "first": "2606:4700:4700::",
+  "last": "2606:4700:4700:ffff:ffff:ffff:ffff:ffff",
+  "count": 1208925819614629174706176,
+  "prefix": 48
+ },
+ "asn_kind": "hosting",
+ "rpki_status": "valid",
+ "trust_score": 85,
+ "asn_tbps": "100+Tbps",
+ "asn_ipv4_count": 1604096,
+ "asn_allocated": "2010-07-14",
+ "reddit_blocked": false,
+ "ai_verdict": {
+  "label": "公共 DNS 任播",
+  "confidence": 100,
+  "reasoning": "已识别为 Cloudflare Public DNS：全球任播部署，地理/威胁数据无法归因到单一节点，已屏蔽误导性标签。"
+ },
+ "geo_sources": [
+  {
+   "src": "g1",
+   "country": "United States",
+   "country_code": "us",
+   "region": "California",
+   "city": "San Francisco",
+   "lat": null,
+   "lon": null
+  },
+  {
+   "src": "g3",
+   "country": "Canada",
+   "country_code": "ca",
+   "region": "Quebec",
+   "city": "Montreal",
+   "lat": 45.5019,
+   "lon": -73.5674
+  },
+  {
+   "src": "g7",
+   "country": "Canada",
+   "country_code": "ca",
+   "region": "Quebec",
+   "city": "Montreal",
+   "lat": 45.5019,
+   "lon": -73.5674
+  }
+ ],
+ "intelligence": {
+  "threats": [],
+  "abuser_level": "safe",
+  "abuser_score_raw": "",
+  "rep_threat": null
+ },
+ "vpn_trace": null,
+ "is_public_service": true,
+ "public_service": {
+  "service": "Cloudflare Public DNS",
+  "operator": "Cloudflare",
+  "service_type": "anycast_dns",
+  "note": "全球任播部署（IPv6）",
+  "ip": "2606:4700:4700::1111"
+ },
+ "location_history": [],
+ "asn_history": [],
+ "company_history": [],
+ "registered_country_code": "us",
+ "registered_country": "United States",
+ "isp": "Cloudflare, Inc."
+}

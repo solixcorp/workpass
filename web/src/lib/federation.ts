@@ -59,7 +59,11 @@ export async function checkFederationStart(address: string, signal: AbortSignal)
   } catch (error) {
     throw error instanceof DOMException && error.name === 'AbortError' ? error : new NetworkError(error)
   }
-  if (response.type !== 'opaqueredirect') throw new ApiError(response.status, `Request failed (${response.status})`, null, response.headers)
+  if (response.type === 'opaqueredirect') return
+  // A refusal in JSON keeps its body, so that the screen can tell why.
+  const body: unknown = /^application\/json\b/i.test(response.headers.get('Content-Type') ?? '') ? await response.json().catch(() => null) : null
+  const error = (body as { error?: unknown } | null)?.error
+  throw new ApiError(response.status, typeof error === 'string' && error ? error : `Request failed (${response.status})`, body, response.headers)
 }
 
 /** Where the sign-in with a smart card begins. */

@@ -5,6 +5,7 @@ import { createDeviceGrant } from "../../src/oauth/device-flow";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
+import { addApprovalDevice, PHONE } from "../oauth/ciba-device";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
 
@@ -107,12 +108,20 @@ describe("approval pages data", () => {
   });
 
   test("pending sign-in requests are listed for their user and decided from the page", async () => {
-    await createCibaRequest(env, { clientId, userId: adminId, scopes: ["openid"], bindingMessage: "코드 4821" });
+    const { verificationNumber } = await createCibaRequest(env, { clientId, userId: adminId, scopes: ["openid"], bindingMessage: "코드 4821" });
     const pending = await json(await call("/api/ciba/pending"));
     expect(pending.requests).toHaveLength(1);
     expect(pending.requests[0]).toMatchObject({ clientName: "Wiki", scopes: ["openid"], bindingMessage: "코드 4821" });
+    // Three numbers, the app's among them, and nothing that says which.
+    expect(Object.keys(pending.requests[0]).sort()).toEqual(["bindingMessage", "clientName", "createdAt", "deliveries", "expiresAt", "id", "numbers", "scopes"]);
+    expect(pending.requests[0].numbers).toHaveLength(3);
+    expect(pending.requests[0].numbers).toContain(verificationNumber);
 
-    const decided = await call("/api/ciba/decide", { method: "POST", body: { request: pending.requests[0].id, decision: "approve" } });
+    // This signed-in browser is no approval device: it cannot approve, whatever it sends.
+    const body = { request: pending.requests[0].id, decision: "approve", number: verificationNumber };
+    expect(await json(await call("/api/ciba/decide", { method: "POST", body }))).toEqual({ error: "access_denied", reason: "approval_device_required" });
+    const phone = await addApprovalDevice(env, adminId);
+    const decided = await call("/api/ciba/decide", { method: "POST", body: await phone.approve(pending.requests[0].id, verificationNumber), headers: PHONE });
     expect(await json(decided)).toEqual({ status: "approved" });
     expect((await json(await call("/api/ciba/pending"))).requests).toHaveLength(0);
     expect((await call("/api/ciba/decide", { method: "POST", body: { request: pending.requests[0].id, decision: "deny" } })).status).toBe(409);

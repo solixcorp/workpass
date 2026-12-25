@@ -12,8 +12,12 @@ import { harness, hotp, ORIGIN, PASSWORD } from "../security/hardening-harness";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { createAuth } from "../../src/auth/config";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
-import { handleFingerprintRiskAuthorization } from "../../src/security/risk-auth-middleware";
-import { usableSecondFactors } from "../../src/security/step-up";
+import { gateAppOpening } from "../../src/access/app-opening";
+import { workpassClientId, workpassRedirectUri } from "../../src/auth/workpass";
+import { appMfaChallenge, usableSecondFactors } from "../../src/security/step-up";
+import { stepUpUiFor } from "../../src/security/step-up-ui";
+import { generatePKCEPair } from "../oidc/oidc-crypto";
+import { signIn } from "../security/opaque-client";
 
 const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)));
 const h = harness({ MFA_OTP_EMAIL_WEBHOOK_URL: "https://otp.test/mail", MFA_SMS_WEBHOOK_URL: "https://otp.test/sms", OPAQUE_MASTER_KEY: key });
@@ -67,6 +71,7 @@ beforeAll(async () => {
   memberId = await createUser(MEMBER);
   plainId = await createUser(PLAIN);
   await h.db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 1 WHERE id = ?').bind("01012345678", plainId).run();
+  await h.db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 1 WHERE id = ?').bind("+12025550135", memberId).run();
   await addApp(memberId);
   await addPassword(memberId, MEMBER);
   await addPassword(plainId, PLAIN);
@@ -257,6 +262,7 @@ describe("signing in with a code", () => {
     const methods = answer.stepUpChallenge.ui.methods.map((method: any) => method.key);
     expect(methods).toEqual(["totp", "backup_code"]);
     const token = b.token();
+    expect(JSON.stringify(await stepUpUiFor(env, memberId, ["sms"], [], { phoneHintForSession: token }))).not.toContain("•");
     expect(await usableSecondFactors(env, memberId)).toContain("otp");
     expect(await usableSecondFactors(env, memberId, token)).not.toContain("otp");
     const second = await post(b, "/api/auth/two-factor/send-otp", { channel: "email", confirm: MEMBER });
@@ -296,6 +302,56 @@ describe("the password together with the authenticator app", () => {
       await post(h.browser(), "/api/opaque/auth/start", { username, ke1: wire(ke1.serialize()) }, `192.0.2.${i + 1}`);
     }
   }
+
+  test("only the proven password session sees the verified SMS suffix on its second-factor screen", async () => {
+    const b = h.browser();
+    const known = await identify(b, MEMBER);
+    const unknown = await identify(h.browser(), NOBODY);
+    expect(icons(known)).toContain("sms");
+    expect(known.remediation.value[0].ui).toEqual(unknown.remediation.value[0].ui);
+    for (const view of [known, unknown]) expect(JSON.stringify(view.remediation)).not.toMatch(/•|0135/);
+    const wrong = await signIn(b, MEMBER, "wrong password", { enroll: false });
+    expect(wrong.finish).toBeNull();
+    expect(wrong.body).not.toHaveProperty("stepUpChallenge");
+    const path = "/api/security/step-up/challenge";
+    const unauthorized = await b.call(path);
+    expect(unauthorized.status).toBe(401);
+    expect(await unauthorized.text()).not.toContain("•");
+
+    const signed = await signIn(b, MEMBER, PASSWORD, { enroll: false });
+    expect(signed.body).not.toHaveProperty("stepUpChallenge");
+    expect(signed.finish?.status).toBe(200);
+    const login = await signed.finish!.json() as any;
+    const challenge = await b.call(path);
+    expect(challenge.headers.get("Cache-Control")).toBe("no-store");
+    const pending = await challenge.json() as any;
+    const clientId = await workpassClientId(env);
+    const query = new URLSearchParams({ client_id: clientId, redirect_uri: workpassRedirectUri(env),
+      response_type: "code", scope: "openid", code_challenge: (await generatePKCEPair()).challenge, code_challenge_method: "S256" });
+    const request = new Request(`${ORIGIN}/api/auth/oauth2/authorize?${query}`);
+    const opened = await gateAppOpening(env, request, { session: { token: b.token() }, user: { id: memberId } }, `oidc:${clientId}`, { required: true });
+    expect(opened?.status).toBe(303);
+    const target = new URL(opened!.headers.get("location")!, ORIGIN);
+    expect(target.pathname).toBe("/verify-device");
+    const openingId = target.searchParams.get("opening");
+    const opening = await b.call(`/api/security/app-openings/${openingId}`, { method: "POST", body: {} });
+    expect(opening.status).toBe(200);
+    expect(opening.headers.get("Cache-Control")).toBe("no-store");
+    const openingScreen = await opening.json() as any;
+    expect(openingScreen.state).toBe("mfa_required");
+    for (const ui of [login.stepUpChallenge.ui, pending.ui, openingScreen.ui]) {
+      const sms = ui.methods.find((entry: any) => entry.key === "sms");
+      expect(sms.label).toBe("(•••) ••••-••35번으로 인증 코드 받기");
+      expect(sms.send.hint).toBe("35로 끝나는 번호의 뒷자리 4자리를 입력하세요.");
+      expect(JSON.stringify(sms)).not.toMatch(/0135|1202555/);
+    }
+    const error = await b.call("/api/auth/two-factor/send-otp", { method: "POST", body: { channel: "sms", confirm: "9935" } });
+    expect(error.status).toBe(400);
+    expect(await error.json()).toMatchObject({ error: "등록된 번호의 뒷자리와 맞지 않아요.", code: "destination_mismatch" });
+    const appError = await appMfaChallenge(env, memberId, ["sms"], b.token());
+    expect(appError.status).toBe(403);
+    expect(await appError.json()).toMatchObject({ ui: { methods: [{ key: "sms", label: "(•••) ••••-••35번으로 인증 코드 받기" }] } });
+  });
 
   test("after ten tries only both together get in, and no answer tells which was wrong or who exists", async () => {
     for (const email of [MEMBER, PLAIN, NOBODY]) {
@@ -338,7 +394,8 @@ describe("the password together with the authenticator app", () => {
     const ke1 = await client.authInit(PASSWORD); if (ke1 instanceof Error) throw ke1;
     const s = await (await post(h.browser(), "/api/opaque/auth/start", { username: PLAIN, ke1: wire(ke1.serialize()) })).json() as any;
     const done = await client.authFinish(KE2.deserialize(config, unwire(s.ke2)), s.serverIdentity, PLAIN); if (done instanceof Error) throw done;
-    expect((await post(h.browser(), "/api/opaque/auth/finish", { username: MEMBER, ke3: wire(done.ke3.serialize()), transcriptId: s.transcriptId })).status).toBe(200);
+    expect((await post(h.browser(), "/api/opaque/auth/finish", { username: MEMBER, ke3: wire(done.ke3.serialize()), transcriptId: s.transcriptId })).status).toBe(401);
+    expect(await login(h.browser(), PLAIN, PASSWORD)).toBe(200);
     expect(await login(h.browser(), MEMBER, PASSWORD)).toBe("authenticator_required");
   });
 
@@ -381,14 +438,24 @@ describe("the password together with the authenticator app", () => {
       const b = h.browser();
       expect(await login(b, MEMBER, PASSWORD, await step())).toBe(200);
       expect(await signedIn(b)).toBe(MEMBER);
-      // The same verdict at the authorize address does not undo that, as long as the app's answer stands.
-      const cookie = [...b.jar].map(([name, value]) => `${name}=${value}`).join("; ");
-      const authorize = async () => (await handleFingerprintRiskAuthorization({
-        env, auth: createAuth(env), request: new Request(`${ORIGIN}/api/auth/oauth2/authorize?client_id=x&fingerprint_event_id=bad`, { headers: { Cookie: cookie } }),
-      }))?.status ?? "goes on";
-      expect(await authorize()).toBe("goes on");
+      const query = new URLSearchParams({ client_id: await workpassClientId(env), redirect_uri: workpassRedirectUri(env),
+        response_type: "code", scope: "openid", code_challenge: (await generatePKCEPair()).challenge, code_challenge_method: "S256" });
+      const path = `/api/auth/oauth2/authorize?${query}`;
+      const authorize = async () => {
+        const response = await b.call(path, { headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate" } });
+        expect(response.status).toBe(303);
+        const target = new URL(response.headers.get("location")!, ORIGIN);
+        expect(target.pathname).toBe("/verify-device");
+        return `/api/security/app-openings/${target.searchParams.get("opening")}`;
+      };
+      const opening = await authorize();
+      expect(await (await post(b, opening, {})).json()).toMatchObject({ state: "ready" });
+      const passive = await b.call(`${path}&prompt=none`);
+      expect(new URL(passive.headers.get("location")!, ORIGIN).searchParams.has("code")).toBe(true);
       await h.db.prepare("DELETE FROM session_mfa_proofs WHERE session_token = ?").bind(b.token()).run();
-      expect(await authorize()).toBe(403);
+      const denied = await post(b, await authorize(), {});
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: "device_risk_denied" });
       await h.db.prepare('UPDATE "user" SET banned = 1 WHERE id = ?').bind(memberId).run();
       const gate = await evaluateOpaqueLoginGate(env, { userId: memberId, eventId: null, request: new Request(ORIGIN), contextPath: "/x", authenticator: true });
       expect([gate.allowed, gate.action]).toEqual([false, "deny"]);

@@ -11,7 +11,7 @@
 
 import type { Env } from "../env";
 
-export type SettingGroup = "organization" | "login" | "mfa" | "device-risk" | "step-up" | "activation" | "profile";
+export type SettingGroup = "organization" | "login" | "mfa" | "device-risk" | "ip-info" | "step-up" | "activation" | "profile";
 
 interface BaseDefinition {
   key: string;
@@ -25,7 +25,7 @@ interface BaseDefinition {
 export type SettingDefinition =
   | (BaseDefinition & { type: "enum"; options: Array<{ value: string; label: string; description?: string }> })
   | (BaseDefinition & { type: "int"; min: number; max: number; unit?: string })
-  | (BaseDefinition & { type: "number"; min: number; max: number; step: number })
+  | (BaseDefinition & { type: "number"; min: number; max: number; step: number; options?: Array<{ value: string; label: string }> })
   | (BaseDefinition & { type: "text"; maxLength: number });
 
 export const SETTING_GROUPS: Record<SettingGroup, { label: string; description: string }> = {
@@ -44,6 +44,10 @@ export const SETTING_GROUPS: Record<SettingGroup, { label: string; description: 
   "device-risk": {
     label: "로그인할 때 기기 확인",
     description: "얼마나 확실하게 알아본 기기를 믿을지 정해요.",
+  },
+  "ip-info": {
+    label: "IP 주소 정보",
+    description: "관리자 콘솔에서 로그인한 IP 주소가 어떤 곳인지 보여 줘요.",
   },
   "step-up": {
     label: "추가 인증",
@@ -117,7 +121,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "login",
     type: "enum",
     label: "문자 코드",
-    description: "비밀번호 대신 인증한 휴대전화로 받은 코드로 로그인해요.",
+    description: "비밀번호 대신 인증한 휴대폰으로 받은 코드로 로그인해요.",
     default: "off",
     options: [
       { value: "on", label: "켜짐" },
@@ -144,7 +148,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "mfa",
     type: "enum",
     label: "인증 앱",
-    description: "휴대전화 앱에 나오는 6자리 코드로 확인해요.",
+    description: "휴대폰 앱에 나오는 6자리 코드로 확인해요.",
     default: "on",
     options: [
       { value: "on", label: "켜짐" },
@@ -157,7 +161,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "mfa",
     type: "enum",
     label: "메일, 문자 코드",
-    description: "이메일이나 휴대전화로 받은 코드로 확인해요.",
+    description: "이메일이나 휴대폰으로 받은 코드로 확인해요.",
     default: "on",
     options: [
       { value: "on", label: "켜짐" },
@@ -183,7 +187,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "mfa",
     type: "enum",
     label: "Duo 푸시",
-    description: "휴대전화의 Duo 앱에서 승인해요.",
+    description: "휴대폰의 Duo 앱에서 승인해요.",
     default: "on",
     options: [
       { value: "on", label: "켜짐" },
@@ -217,16 +221,36 @@ export const SETTINGS: SettingDefinition[] = [
     ],
   },
   {
+    // What the User-Agent says is easily faked: this keeps out careless scripts, the Fingerprint check does the rest.
+    key: "login.block_unidentified_client",
+    envName: "LOGIN_BLOCK_UNIDENTIFIED_CLIENT",
+    group: "device-risk",
+    type: "enum",
+    label: "알아볼 수 없는 기기 막기",
+    description: "어떤 브라우저인지 알 수 없거나 스스로 프로그램이라고 밝힌 접속은 로그인할 수 없어요. 평범한 브라우저는 언제나 로그인할 수 있어요.",
+    default: "on",
+    options: [
+      { value: "on", label: "켜짐" },
+      { value: "off", label: "꺼짐" },
+    ],
+  },
+  {
     key: "fingerprint.min_confidence",
     envName: "FINGERPRINT_MIN_CONFIDENCE",
     group: "device-risk",
     type: "number",
-    label: "최소 기기 신뢰도",
-    description: "이보다 낮게 알아본 기기는 위험한 기기로 봐요.",
+    label: "알아보기 애매한 기기",
+    description: "전에 쓰던 기기인지 확실하지 않을 때 추가 인증을 얼마나 자주 물을지 정해요.",
     default: "0.7",
     min: 0,
     max: 1,
     step: 0.05,
+    // The provider's confidence that it did not take this browser for another. Any other share still works.
+    options: [
+      { value: "0.95", label: "조금만 애매해도 묻기" },
+      { value: "0.7", label: "꽤 애매하면 묻기 (추천)" },
+      { value: "0.5", label: "많이 애매할 때만 묻기" },
+    ],
   },
   {
     key: "fingerprint.max_event_age_seconds",
@@ -239,6 +263,44 @@ export const SETTINGS: SettingDefinition[] = [
     min: 30,
     max: 600,
     unit: "초",
+  },
+  {
+    key: "fingerprint.monthly_limit",
+    envName: "FINGERPRINT_MONTHLY_LIMIT",
+    group: "device-risk",
+    type: "int",
+    label: "한 달 기기 확인 한도",
+    description: "Fingerprint 요금제에 들어 있는 한 달 기기 확인 횟수예요. 무료 요금제는 1,000회예요. 이만큼 쓰면 그달 남은 동안 무료 공개 버전으로 확인해요.",
+    default: "1000",
+    min: 100,
+    max: 100000000,
+    unit: "회",
+  },
+  {
+    key: "fingerprint.billing_day",
+    envName: "FINGERPRINT_BILLING_DAY",
+    group: "device-risk",
+    type: "int",
+    label: "한 달이 시작되는 날",
+    description: "Fingerprint는 결제일부터 한 달을 세요. Fingerprint 대시보드의 결제 화면에 있는 날짜를 넣으세요. 그날 오전 9시에 새 달이 시작돼요.",
+    default: "1",
+    min: 1,
+    max: 28,
+    unit: "일",
+  },
+  {
+    // Information for administrators only, never an input to a sign-in decision (src/network/ip-intel.ts).
+    key: "network.ip_lookup",
+    envName: "NETWORK_IP_LOOKUP",
+    group: "ip-info",
+    type: "enum",
+    label: "외부 서비스에서 IP 주소 정보 받기",
+    description: "로그인한 사람의 IP 주소를 외부 서비스 ip.net.coffee에 보내서 통신사, 회선 종류, VPN 여부 같은 정보를 받아 와요. 주소만 보내고 이름이나 메일은 보내지 않아요. 관리자만 보고, 로그인을 막거나 허용하는 데는 쓰지 않아요. 끄면 더 보내지 않고, 이미 받은 정보는 그대로 보여요.",
+    default: "on",
+    options: [
+      { value: "on", label: "켜짐" },
+      { value: "off", label: "꺼짐" },
+    ],
   },
   {
     key: "step_up.challenge_ttl_seconds",
@@ -282,7 +344,7 @@ export const SETTINGS: SettingDefinition[] = [
     envName: "PROFILE_SELF_EDIT_PHONE_NUMBER",
     group: "profile",
     type: "enum",
-    label: "휴대전화 번호",
+    label: "휴대폰 번호",
     description: "꺼 두어도 저장된 번호를 확인하는 일은 할 수 있어요.",
     default: "on",
     options: [
@@ -315,6 +377,26 @@ export const SETTINGS: SettingDefinition[] = [
       { value: "on", label: "사용자가 바꿈" },
       { value: "off", label: "관리자만" },
     ],
+  },
+  {
+    key: "profile.self_edit_email",
+    envName: "PROFILE_SELF_EDIT_EMAIL",
+    group: "profile",
+    type: "enum",
+    label: "이메일",
+    description: "사용자가 새 이메일 주소를 확인한 뒤 바꿀 수 있어요.",
+    default: "off",
+    options: [{ value: "on", label: "사용자가 바꿈" }, { value: "off", label: "관리자만" }],
+  },
+  {
+    key: "profile.self_edit_username",
+    envName: "PROFILE_SELF_EDIT_USERNAME",
+    group: "profile",
+    type: "enum",
+    label: "로그인 이름",
+    description: "사용자가 본인 확인을 마친 뒤 바꿀 수 있어요.",
+    default: "off",
+    options: [{ value: "on", label: "사용자가 바꿈" }, { value: "off", label: "관리자만" }],
   },
 ];
 

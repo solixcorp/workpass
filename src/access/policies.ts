@@ -31,6 +31,7 @@ export interface AppAccessPolicy {
   enforcementMode: "enforce" | "observe";
   /** Applications with this flag require the user to have a second factor. */
   requireMfa: boolean;
+  mfaMaxAgeSeconds?: number | null;
   mfaMethods?: string[];
   groups: string[];
   /**
@@ -54,7 +55,15 @@ const MAX_METHODS = 8;
 const MAX_TTL_SECONDS = 43_200; // 12h
 const MIN_TTL_SECONDS = 60;
 
+export function validMfaMaxAge(value: unknown): value is number | null {
+  return value === null || value === 0 ||
+    (typeof value === "number" && Number.isInteger(value) && value >= 60 && value <= 86_400);
+}
+
 export function validateAppAccessPolicy(policy: AppAccessPolicy): void {
+  if (policy.mfaMaxAgeSeconds !== undefined && !validMfaMaxAge(policy.mfaMaxAgeSeconds)) {
+    throw new Error("MFA maximum age must be null, 0, or 60 to 86400 seconds");
+  }
   if (!Array.isArray(policy.mfaMethods ?? []) || (policy.mfaMethods ?? []).some((m) => !(APP_MFA_METHODS as readonly string[]).includes(m))) {
     throw new Error("알 수 없는 2차 인증 방법입니다.");
   }
@@ -81,6 +90,13 @@ export function validateAppAccessPolicy(policy: AppAccessPolicy): void {
 
 export async function upsertAppAccessPolicy(env: Env, policy: AppAccessPolicy, updatedBy: string): Promise<void> {
   validateAppAccessPolicy(policy);
+  if (policy.requireMfa && policy.mfaMethods?.includes("push")) {
+    // The phone that approves must be signed in to WorkPass itself: asked for there, nobody could sign in or enroll one.
+    const { workpassClientId } = await import("../auth/workpass");
+    if (policy.subject === `oidc:${await workpassClientId(env)}`) {
+      throw new Error("WorkPass 로그인에는 휴대폰 승인을 고를 수 없어요. 승인할 휴대폰도 먼저 WorkPass에 로그인해야 해요.");
+    }
+  }
   if (policy.enforcementMode === "enforce" && policy.requireMfa) {
     const disabled = (await availableAppMfaMethods(env)).find((method) => policy.mfaMethods?.includes(method.id) && !method.enabledGlobally);
     if (disabled) throw new Error(`${disabled.label} 인증 방법을 사용할 수 없습니다.`);
@@ -92,8 +108,8 @@ export async function upsertAppAccessPolicy(env: Env, policy: AppAccessPolicy, u
   }
   await env.DB.prepare(
     `INSERT INTO app_access_policies
-       (subject, allowed_methods, session_ttl_seconds, bypass_window_seconds, enforcement_mode, require_mfa, mfa_methods, required_account, updated_by, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (subject, allowed_methods, session_ttl_seconds, bypass_window_seconds, enforcement_mode, require_mfa, mfa_methods, mfa_max_age_seconds, required_account, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (subject) DO UPDATE SET
        allowed_methods = excluded.allowed_methods,
        session_ttl_seconds = excluded.session_ttl_seconds,
@@ -101,6 +117,7 @@ export async function upsertAppAccessPolicy(env: Env, policy: AppAccessPolicy, u
        enforcement_mode = excluded.enforcement_mode,
         require_mfa = excluded.require_mfa,
         mfa_methods = excluded.mfa_methods,
+        mfa_max_age_seconds = CASE WHEN ? = 1 THEN excluded.mfa_max_age_seconds ELSE app_access_policies.mfa_max_age_seconds END,
        required_account = excluded.required_account,
        updated_by = excluded.updated_by,
        updated_at = excluded.updated_at`,
@@ -113,9 +130,11 @@ export async function upsertAppAccessPolicy(env: Env, policy: AppAccessPolicy, u
       policy.enforcementMode,
       policy.requireMfa ? 1 : 0,
       [...new Set(policy.mfaMethods ?? [])].join(","),
+      policy.mfaMaxAgeSeconds ?? null,
       policy.requiredAccount,
       updatedBy,
       new Date().toISOString(),
+      policy.mfaMaxAgeSeconds === undefined ? 0 : 1,
     )
     .run();
   // The configured group set is the gate itself: rewrite it wholesale so an
@@ -137,7 +156,7 @@ export async function upsertAppAccessPolicy(env: Env, policy: AppAccessPolicy, u
 
 export async function loadAppAccessPolicy(env: Env, subject: string): Promise<AppAccessPolicy | null> {
   const row = await env.DB.prepare(
-    `SELECT subject, allowed_methods AS allowedMethods, session_ttl_seconds AS sessionTtlSeconds,
+    `SELECT app_access_policies.*, allowed_methods AS allowedMethods, session_ttl_seconds AS sessionTtlSeconds,
             bypass_window_seconds AS bypassWindowSeconds, enforcement_mode AS enforcementMode, require_mfa AS requireMfa,
             required_account AS requiredAccount, mfa_methods AS mfaMethods
      FROM app_access_policies WHERE subject = ?`,
@@ -149,6 +168,7 @@ export async function loadAppAccessPolicy(env: Env, subject: string): Promise<Ap
     enforcementMode: "enforce" | "observe";
     requireMfa: number;
     mfaMethods: string;
+    mfa_max_age_seconds?: number | null;
     requiredAccount: string | null;
   }>();
   if (!row) return null;
@@ -163,6 +183,7 @@ export async function loadAppAccessPolicy(env: Env, subject: string): Promise<Ap
     enforcementMode: row.enforcementMode as "enforce" | "observe",
     requireMfa: row.requireMfa === 1,
     mfaMethods: row.mfaMethods ? row.mfaMethods.split(",") : [],
+    mfaMaxAgeSeconds: row.mfa_max_age_seconds ?? null,
     requiredAccount: row.requiredAccount,
     groups: groups.results.map((r) => r.group_id),
   };
@@ -293,6 +314,11 @@ export async function userMayUseOidcClient(
 
 /** Record a successful issuance for the prior-success bypass and the activity views. */
 export async function recordAppIssuance(env: Env, subject: string, userId: string, method: string, enforcementMode: string): Promise<void> {
+  const protocol = subject.startsWith("saml:") ? "saml" : subject.startsWith("wsfed:") ? "wsfed" : null;
+  if (protocol) {
+    const { recordFirstAppAccess } = await import("../security/first-app-access");
+    await recordFirstAppAccess(env, { userId, protocol, binding: subject.slice(protocol.length + 1), path: protocol === "saml" ? "/saml/sso" : "/wsfed/signin" });
+  }
   await env.DB.prepare(
     `INSERT INTO app_issuance_history (subject, user_id, issued_at, enforcement_mode, method)
      VALUES (?, ?, ?, ?, ?)

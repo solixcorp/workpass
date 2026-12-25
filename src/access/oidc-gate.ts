@@ -2,18 +2,20 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { reportRequestFailure } from "../audit/request-context";
 import { edgeClientIp } from "../security/cidr";
-import type { AuthInstance } from "../auth/config";
+import { oidcIssuer, type AuthInstance } from "../auth/config";
 import { evaluateAppAccess, hasEnabledOidcApplication, loadAppAccessPolicy, type AppAccessPolicy } from "./policies";
-import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { heldSecondFactors, userMustUseMfa, workpassMfaRequired } from "../mfa/policy";
 import { appMfaChallenge, sessionChallengeBlocks, usableSecondFactors } from "../security/step-up";
 import { workpassClientId } from "../auth/workpass";
 import { externalOrganizationAllows } from "../accounts/external-access";
 import { loadRegisteredClient } from "../oauth/client-registry";
-import { locationGate } from "../security/location-gate";
+import { locationForApp } from "../security/location-gate";
 import { askForOwedFactor } from "../security/owed-factor";
-import { handleFingerprintRiskAuthorization } from "../security/risk-auth-middleware";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
+import { fingerprintBlocksSignIn } from "../security/fingerprint";
+import { browserOpening, consumeOpeningConsent, gateAppOpening, openingError, sessionSatisfiesAppMfa, type GrantMfaProof, type OpeningSession } from "./app-opening";
+import { recordAppActivity } from "../applications/activity-store";
 
 const claimScopes = new Map([
   ["email", "email"], ["email_verified", "email"],
@@ -96,16 +98,50 @@ export async function enforceOidcPolicy(request: Request, env: Env, auth: AuthIn
     const claimsRejection = await validateClaims(env, clientId, params, bodyClaims);
     if (claimsRejection) return claimsRejection;
     if (!session) return null; // The provider handles authentication.
-    const binding = await enforceAuthenticatedSessionGeoBinding(env, request, session);
-    if (binding) return binding;
-    // Authorize GETs already go through the location gate in auth middleware.
-    if (request.method === "POST" && path !== "/api/auth/oauth2/authorize" && env.AUTH_BASE_URL) {
-      const location = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${clientId}` });
-      if (!location.allowed) {
-        return Response.json({ error: "access_denied", reason: "location_denied" }, { status: 403 });
+    const subject = `oidc:${clientId}`;
+    const refusedBy = (reason: string) => recordAppActivity(env, { subject, userId: session.user.id,
+      kind: "authorization", method: "oidc", reason });
+    const prompt = params.get("prompt")?.split(" ").map((value) => value.trim()).filter(Boolean) ?? [];
+    const passive = prompt.includes("none");
+    const portal = clientId === await workpassClientId(env);
+    if (portal ? path === "/api/auth/oauth2/authorize" && fingerprintBlocksSignIn(env) : await hasEnabledOidcApplication(env, clientId)) {
+      if (request.method === "POST" && browserOpening(request) && request.headers.get("origin") !== new URL(env.AUTH_BASE_URL).origin) {
+        return openingError("invalid_origin", 403);
       }
+      const signature = params.get("sig");
+      if (path === "/api/auth/oauth2/consent" && signature && browserOpening(request)) {
+        await consumeOpeningConsent(env, request, session, subject, signature);
+      }
+      // The provider will send this request to sign-in. The resulting signed continuation opens the app.
+      if (!portal && request.method === "GET" && params.getAll("prompt").length === 1 && prompt.length === 1 &&
+          (prompt[0] === "login" || prompt[0] === "create")) return null;
+      const check = await gateAppOpening(env, request, session, subject, { passive, delivery: "oauth" });
+      if (check) return passive ? passiveAuthorizeAnswer(env, clientId, params, "interaction_required") : check;
+    }
+    const binding = await enforceAuthenticatedSessionGeoBinding(env, request, session);
+    if (binding) {
+      refusedBy("session-location-changed");
+      return binding;
+    }
+    const location = env.AUTH_BASE_URL && await enforceLocationAtAuthorize(request, env, session, clientId, passive);
+    if (location) {
+      refusedBy("location-denied");
+      if (!passive || request.method !== "GET") return location;
+      const { error } = await location.json<{ error: string }>();
+      return passiveAuthorizeAnswer(env, clientId, params, error);
     }
     const refused = await checkOidcAccess(env, clientId, session, { clientIp: edgeClientIp(request.headers), request });
+    if (refused?.status === 403) {
+      const detail = await refused.clone().json<{ reason?: string; requiredMethods?: unknown }>().catch(() => null);
+      const reason = detail?.reason;
+      refusedBy(reason === "mfa_required" || reason === "step_up_required" || reason === "external_organization_restricted" ||
+        reason === "application_not_registered" ? reason : detail?.requiredMethods ? "mfa_required" : "app-policy-denied");
+    }
+    if (refused && passive && request.method === "GET") {
+      const detail = await refused.clone().json<{ reason?: string; requiredMethods?: unknown }>().catch(() => null);
+      const mfa = detail?.reason === "mfa_required" || detail?.reason === "step_up_required" || detail?.requiredMethods !== undefined;
+      return passiveAuthorizeAnswer(env, clientId, params, mfa ? "interaction_required" : "access_denied");
+    }
     if (refused?.status !== 403 || request.method !== "GET") return refused;
     const { reason } = await refused.clone().json<{ reason?: unknown }>();
     return (reason === "mfa_required" || reason === "step_up_required") && await askForOwedFactor(env, request, session) || refused;
@@ -121,10 +157,11 @@ export async function checkOidcAccess(
   clientId: string,
   session: { user: { id: string; role?: unknown }; session?: { token?: unknown } | null },
   /** `request`: the browser behind this; none where a device or a program redeems what was approved before. */
-  options: { clientIp?: string | null; request?: Request | null } = {},
+  options: { clientIp?: string | null; request?: Request | null; grantProof?: GrantMfaProof } = {},
 ): Promise<Response | null> {
   const sessionUser = session.user;
   const subject = `oidc:${clientId}`;
+  const portal = clientId === await workpassClientId(env);
   if (!(await hasEnabledOidcApplication(env, clientId))) {
     return Response.json({ error: "access_denied", reason: "application_not_registered" }, { status: 403 });
   }
@@ -137,7 +174,7 @@ export async function checkOidcAccess(
   // Any recorded proof counts, a passkey sign-in included.
   const usable = await usableSecondFactors(env, sessionUser.id);
   const holdsFactor = heldSecondFactors(usable).length > 0;
-  if (clientId === (await workpassClientId(env))) {
+  if (portal) {
     // WorkPass itself: a user who can complete a second factor must have done
     // so. One with no factor yet is let in to enroll.
     if (
@@ -158,8 +195,10 @@ export async function checkOidcAccess(
     subject, allowedMethods: "password,passkey", sessionTtlSeconds: null, bypassWindowSeconds: 0,
     enforcementMode: "enforce", requireMfa: false, groups: [], requiredAccount: null,
   };
-  if (policy.requireMfa && !(await sessionSatisfiesRequireMfa(env, session, policy.mfaMethods))) {
-    return policy.mfaMethods?.length ? appMfaChallenge(env, sessionUser.id, policy.mfaMethods, session.session?.token) : Response.json({ error: "access_denied" }, { status: 403 });
+  const mfa = portal ? { ...policy, mfaMaxAgeSeconds: null } : policy;
+  if (!await sessionSatisfiesAppMfa(env, session, subject, mfa, options.request, options.grantProof)) {
+    return policy.mfaMethods?.length ? appMfaChallenge(env, sessionUser.id, policy.mfaMethods, session.session?.token)
+      : Response.json({ error: "access_denied", reason: "mfa_required" }, { status: 403 });
   }
   if (!(await evaluateAppAccess(env, policy, sessionUser.id, options)).allowed) {
     return Response.json({ error: "access_denied" }, { status: 403 });
@@ -172,12 +211,13 @@ export async function checkOidcAccess(
  * that could still prove its position is sent to the page that asks for it
  * and then back here; anything else ends at the access-denied page.
  */
-async function enforceLocationAtAuthorize(request: Request, env: Env, session: { user: { id: string } }): Promise<Response | null> {
+async function enforceLocationAtAuthorize(request: Request, env: Env, session: { user: { id: string } }, clientId: string, passive: boolean): Promise<Response | null> {
   const path = new URL(request.url).pathname.replace(/\/+$/, "");
-  let verdict = await locationGate(env, { request, userId: session.user.id, path });
-  const clientId = new URL(request.url).searchParams.get("client_id");
-  if (verdict.allowed && clientId) verdict = await locationGate(env, { request, userId: session.user.id, path, subject: `oidc:${clientId}` });
+  const verdict = await locationForApp(env, { request, userId: session.user.id, path, subject: `oidc:${clientId}` });
   if (verdict.allowed) return null;
+  if (passive || request.method !== "GET") {
+    return Response.json({ error: passive && verdict.needsBrowser ? "interaction_required" : "access_denied", reason: "location_denied" }, { status: 403 });
+  }
   const origin = new URL(env.AUTH_BASE_URL).origin;
   const url = new URL(request.url);
   if (verdict.needsBrowser) {
@@ -186,11 +226,19 @@ async function enforceLocationAtAuthorize(request: Request, env: Env, session: {
   return Response.redirect(`${origin}/api/auth/error?error=access_denied`, 302);
 }
 
-/** The place and the device behind a signed-in browser that opens an authorization address. */
-export async function enforcePlaceAndDevice(request: Request, env: Env, auth: AuthInstance): Promise<Response | null> {
-  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  const located = session && await enforceLocationAtAuthorize(request, env, session);
-  return located || handleFingerprintRiskAuthorization({ request, env, auth });
+async function passiveAuthorizeAnswer(env: Env, clientId: string, params: URLSearchParams, error: string): Promise<Response> {
+  const uri = params.get("redirect_uri");
+  const client = await env.DB.prepare('SELECT redirectUris FROM "oauthClient" WHERE clientId = ? AND COALESCE(disabled, 0) = 0')
+    .bind(clientId).first<{ redirectUris: string }>();
+  const target = uri && URL.parse(uri);
+  if (!target || !client || !(JSON.parse(client.redirectUris) as string[]).includes(uri!) || params.getAll("redirect_uri").length !== 1) {
+    return Response.json({ error }, { status: 403 });
+  }
+  target.searchParams.set("error", error);
+  const state = params.get("state");
+  if (state !== null) target.searchParams.set("state", state);
+  target.searchParams.set("iss", oidcIssuer(env));
+  return new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store" } });
 }
 
 /**
@@ -199,12 +247,17 @@ export async function enforcePlaceAndDevice(request: Request, env: Env, auth: Au
  * the device. The callers translate the answer for their protocol.
  */
 export async function enforceAppAuthorization(
-  request: Request, env: Env, auth: AuthInstance, clientId: string, session: Parameters<typeof checkOidcAccess>[2] & Parameters<typeof enforceAuthenticatedSessionGeoBinding>[2],
+  request: Request, env: Env, clientId: string, session: OpeningSession,
 ): Promise<Response | null> {
   try {
-    return await enforceAuthenticatedSessionGeoBinding(env, request, session)
+    const passive = new URL(request.url).searchParams.get("prompt") === "none";
+    if (!(await hasEnabledOidcApplication(env, clientId))) {
+      return Response.json({ error: "access_denied", reason: "application_not_registered" }, { status: 403 });
+    }
+    const screen = clientId === await workpassClientId(env) ? null : await gateAppOpening(env, request, session, `oidc:${clientId}`, { passive });
+    return screen ?? await enforceAuthenticatedSessionGeoBinding(env, request, session)
       ?? await checkOidcAccess(env, clientId, session, { clientIp: edgeClientIp(request.headers), request })
-      ?? await enforcePlaceAndDevice(request, env, auth);
+      ?? await enforceLocationAtAuthorize(request, env, session, clientId, passive);
   } catch (error) {
     reportRequestFailure(error, "oauth_policy_unavailable");
     return Response.json({ error: "Authorization policy unavailable" }, { status: 503 });

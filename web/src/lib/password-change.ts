@@ -1,6 +1,6 @@
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from '@cloudflare/opaque-ts'
 import { ApiError, apiFetch } from '@/lib/api'
-import { fromWire, normalizeIdentifier, toWire } from '@/lib/opaque'
+import { fromWire, normalizeIdentifier, registerUnderNames, toWire } from '@/lib/opaque'
 import type { PasswordRules } from '@/lib/activation'
 import { policyProblem, strengthProblem } from '@/lib/password-policy'
 
@@ -8,7 +8,8 @@ const config = getOpaqueConfig(OpaqueID.OPAQUE_P256)
 
 export type ChangeOutcome = 'ok' | 'wrong_password' | 'rate_limited' | 'expired' | 'unavailable'
 
-export type PasswordChangeSession = { rules: PasswordRules; email: string }
+/** `credentialIdentifiers`: every sign-in name the new password is registered under, from a server that has them. */
+export type PasswordChangeSession = { rules: PasswordRules; credentialIdentifier: string; credentialIdentifiers?: string[] }
 
 /** Why a candidate fails the rules the server delivered, in Korean; null when it passes. */
 export function passwordProblem(password: string, rules: PasswordRules): string | null {
@@ -30,7 +31,7 @@ export async function newPasswordProblem(session: PasswordChangeSession, passwor
 }
 
 /** Step 1: prove the current password with a fresh OPAQUE login bound to this session. */
-export async function confirmCurrentPassword(email: string, currentPassword: string): Promise<{ outcome: ChangeOutcome; session?: PasswordChangeSession }> {
+export async function confirmCurrentPassword(email: string, currentPassword: string): Promise<{ outcome: ChangeOutcome; session?: PasswordChangeSession; retryAfter?: number }> {
   const identity = normalizeIdentifier(email)
   try {
     const client = new OpaqueClient(config, ScryptMemHardFn)
@@ -40,20 +41,21 @@ export async function confirmCurrentPassword(email: string, currentPassword: str
       method: 'POST',
       body: JSON.stringify({ ke1: toWire(ke1.serialize()) }),
     })
-    // Bind the identity the browser already knows, never one the server supplies.
-    if (normalizeIdentifier(start.credentialIdentifier ?? identity) !== identity) return { outcome: 'unavailable' }
+    // This authenticated endpoint returns the enrollment identity for the current session's account.
+    const credentialIdentifier = start.credentialIdentifier ?? identity
     const finished = await client
-      .authFinish(KE2.deserialize(config, fromWire(start.ke2)), start.serverIdentity, identity)
+      .authFinish(KE2.deserialize(config, fromWire(start.ke2)), start.serverIdentity, credentialIdentifier)
       .catch((error: unknown) => (error instanceof Error ? error : new Error('OPAQUE finish failed')))
     if (finished instanceof Error) return { outcome: 'wrong_password' }
-    const done = await apiFetch<{ confirmed: boolean; rules: PasswordRules }>('/api/me/password/verify-finish', {
+    const done = await apiFetch<{ confirmed: boolean; rules: PasswordRules; credentialIdentifiers?: string[] }>('/api/me/password/verify-finish', {
       method: 'POST',
       body: JSON.stringify({ ke3: toWire(finished.ke3.serialize()), transcriptId: start.transcriptId }),
     })
-    return done.confirmed ? { outcome: 'ok', session: { rules: done.rules, email: identity } } : { outcome: 'wrong_password' }
+    const names = Array.isArray(done.credentialIdentifiers) && done.credentialIdentifiers.length > 0 ? { credentialIdentifiers: done.credentialIdentifiers } : {}
+    return done.confirmed ? { outcome: 'ok', session: { rules: done.rules, credentialIdentifier, ...names } } : { outcome: 'wrong_password' }
   } catch (error) {
     if (error instanceof ApiError) {
-      if (error.status === 429) return { outcome: 'rate_limited' }
+      if (error.status === 429) return { outcome: 'rate_limited', retryAfter: error.retryAfter ?? undefined }
       if (error.status === 401 || error.status === 403) return { outcome: 'wrong_password' }
     }
     return { outcome: 'unavailable' }
@@ -67,6 +69,15 @@ export async function registerNewPassword(session: PasswordChangeSession, newPas
   // it is because callers map every outcome to their own text.
   if (await newPasswordProblem(session, newPassword)) return 'unavailable'
   try {
+    if (session.credentialIdentifiers) {
+      // Every sign-in name gets a record of its own, so none keeps the old password.
+      const records = await registerUnderNames(newPassword, session.credentialIdentifiers, (registrations) =>
+        apiFetch('/api/me/password/register-start', { method: 'POST', body: JSON.stringify({ registrations }) }),
+      )
+      if (!records) return 'unavailable'
+      await apiFetch('/api/me/password/register-finish', { method: 'POST', body: JSON.stringify({ records }) })
+      return 'ok'
+    }
     const client = new OpaqueClient(config, ScryptMemHardFn)
     const request = await client.registerInit(newPassword)
     if (request instanceof Error) return 'unavailable'
@@ -74,9 +85,7 @@ export async function registerNewPassword(session: PasswordChangeSession, newPas
       method: 'POST',
       body: JSON.stringify({ registrationRequest: toWire(request.serialize()) }),
     })
-    // The account identifier is what the server stores the record under, so it must be the one the sign-in uses.
-    // It has to equal the e-mail this page already knows; a different value would lock the person out.
-    if (normalizeIdentifier(start.credentialIdentifier) !== session.email) return 'unavailable'
+    if (start.credentialIdentifier !== session.credentialIdentifier) return 'unavailable'
     const finished = await client.registerFinish(RegistrationResponse.deserialize(config, fromWire(start.registrationResponse)), start.serverIdentity, start.credentialIdentifier)
     if (finished instanceof Error) return 'unavailable'
     await apiFetch('/api/me/password/register-finish', { method: 'POST', body: JSON.stringify({ record: toWire(finished.record.serialize()) }) })

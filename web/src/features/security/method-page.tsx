@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
 import { ShieldAlertIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { cn } from 'cn'
@@ -7,6 +7,7 @@ import { BackLink } from '@/components/back-link'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { activitySearch } from '@/features/me/activity-period'
 import { enrollmentQuery } from '@/lib/mfa'
 import { codesBy, methodOf, nextLabel } from './method-state'
 import { protection, type NextStep } from './protection'
@@ -70,10 +71,18 @@ function Owed({ view }: { view: MethodView }) {
 
 /** A page behind one of the rows: the way back, what the method is, and how it stands. */
 export function MethodFrame({ view, title, description, actions, children }: { view: MethodView; title: string; description: string; actions?: ReactNode; children: ReactNode }) {
+  // Opened from the steps after a report: the way back leads to the next of them.
+  const { report } = useSearch({ strict: false }) as { report?: unknown }
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <BackLink to="/security">보안</BackLink>
+        {report && typeof report === 'object' ? (
+          <BackLink to="/activity" search={activitySearch(report as Record<string, unknown>)}>
+            신고한 활동
+          </BackLink>
+        ) : (
+          <BackLink to="/security">보안</BackLink>
+        )}
         <PageHeader className="pt-0" title={title} description={description} actions={actions} />
       </div>
       <Owed view={view} />

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { AppWindowIcon } from 'lucide-react'
 import { useState } from 'react'
@@ -14,18 +14,9 @@ import { Facts } from '@/features/security/facts'
 import { LinkRow, ROW_BUTTON, Rows } from '@/features/security/row'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime, formatDay } from '@/lib/format'
+import { useConnectedApps, type Connected } from './use-connected-apps'
 
-type Connected = { clientId: string; slug: string | null; applicationName: string; activeTokens: number; lastIssuedAt: string | null; consentGrantedAt: string | null; scopes: string[] }
-
-/** This portal itself is how the person got here, not an app they let in. */
-const PORTAL = 'workpass-dashboard'
 const SHOWN = 3
-
-function useConnectedApps() {
-  const query = useQuery({ queryKey: ['me', 'connected-apps'], queryFn: () => apiFetch<{ apps: Connected[] }>('/api/me/connected-apps') })
-  const apps = (query.data?.apps ?? []).filter((app) => app.slug !== PORTAL).sort((a, b) => (b.lastIssuedAt ?? '').localeCompare(a.lastIssuedAt ?? ''))
-  return { ...query, apps }
-}
 
 const usedText = (app: Connected) => (app.lastIssuedAt ? `${formatDay(app.lastIssuedAt)} 마지막 로그인` : '지금은 로그인되어 있지 않아요')
 

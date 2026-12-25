@@ -247,9 +247,9 @@ describe("WorkPass client and IDX identify", () => {
     // The screen is defined by the server: every remediation carries its own
     // copy, fields, choices and alternative actions.
     const identifyUi = introspect.remediation.value[0].ui;
-    expect(identifyUi.title).toBe("이메일을 입력하세요");
+    expect(identifyUi.title).toBe("이메일 또는 로그인 이름을 입력하세요");
     expect(identifyUi.action).toBe("identify");
-    expect(identifyUi.fields[0]).toMatchObject({ name: "identifier", kind: "email" });
+    expect(identifyUi.fields[0]).toMatchObject({ name: "identifier", kind: "identifier" });
     expect(identifyUi.submit.label).toBe("다음");
     expect(identifyUi.alternatives.some((entry: any) => entry.action === "passkey")).toBeTrue();
     for (const view of [known, unknown]) {

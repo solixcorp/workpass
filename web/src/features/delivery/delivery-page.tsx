@@ -32,7 +32,7 @@ export function DeliveryPage() {
   const [testing, setTesting] = useState<Kind | null>(null)
   const [resetting, setResetting] = useState<Kind | null>(null)
   const view = query.data
-  const codes = view ? codeState(view.smsOtp) : null
+  const codes = view ? codeState(view.smsOtp, view.sms) : null
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">

@@ -1,19 +1,21 @@
 import type { Env } from "../env";
 import { createAuth, type AuthInstance } from "../auth/config";
 import { auditStandaloneOperation, insertAuditEvent, updateAuditEvent } from "./store";
-import { reportRequestFailure } from "./request-context";
+import { noteAuditClient, noteAuditSession, reportRequestFailure } from "./request-context";
+import { readClientCredentials } from "../oauth/client-registry";
 import {
   handleFingerprintRiskLogin,
-  isInteractiveAuthorization,
   isFingerprintRiskLogin,
 } from "../security/risk-auth-middleware";
 import { revokeTrustedDevices } from "../security/trusted-device-store";
-import { enforceOidcPolicy, enforcePlaceAndDevice } from "../access/oidc-gate";
+import { enforceOidcPolicy } from "../access/oidc-gate";
 import { recordOAuthGrant } from "../security/app-grants";
 import { recordLogin } from "../users/login-history";
+import { linkDeviceCheck } from "../security/device-check-history";
 import { notifySecurity } from "../users/notifications";
-import { mfaEnrolledNotice, mfaRemovedNotice } from "../users/security-notices";
+import { factorAdded, factorRemoved } from "../users/security-notices";
 import { mayEnrollFactor, recordSessionMfaProof } from "../mfa/second-factor";
+import { OPENING_HEADER, recordAcceptedTotp, recordOpeningFactor } from "../access/app-opening-store";
 import { findNewSessionFromResponse } from "../security/risk-auth-middleware";
 import { confirmOtpDestination, OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
 import { enforceMfaPolicy } from "../mfa/policy";
@@ -33,9 +35,11 @@ const auditEventTypes: Record<string, string> = {
   "POST /api/auth/sign-in/email": "authentication.password.success_or_failure",
   "POST /api/auth/sign-in/username": "authentication.username.success_or_failure",
   "POST /api/auth/change-password": "identity.user.password_change.success_or_failure",
+  "POST /api/auth/set-password": "identity.user.password_set",
   "POST /api/auth/sign-out": "authentication.session.sign_out",
   "POST /api/auth/passkey/verify-authentication": "authentication.passkey.success_or_failure",
   "POST /api/auth/passkey/verify-registration": "authentication.passkey.registration.success_or_failure",
+  "POST /api/auth/passkey/delete-passkey": "authentication.passkey.delete",
   "GET /api/auth/oauth2/authorize": "oauth.authorization.request",
   "POST /api/auth/oauth2/authorize": "oauth.authorization.request",
   "POST /api/auth/oauth2/token": "oauth.token.issue_or_refresh",
@@ -56,7 +60,15 @@ const auditEventTypes: Record<string, string> = {
   "POST /api/auth/admin/impersonate-user": "identity.user.impersonate.success_or_failure",
   "POST /api/auth/admin/stop-impersonating": "identity.user.impersonate_stop.success_or_failure",
   "POST /api/auth/two-factor/disable": "mfa.two_factor.disable",
+  "POST /api/auth/two-factor/generate-backup-codes": "mfa.backup_code.generate",
 };
+
+const oauthClientPaths = new Set(["/api/auth/oauth2/token", "/api/auth/oauth2/revoke", "/api/auth/oauth2/introspect"]);
+
+async function oauthClientId(request: Pick<Request, "headers" | "formData">): Promise<string> {
+  const form = await request.formData().catch(() => null);
+  return readClientCredentials(request.headers.get("authorization") ?? undefined, { client_id: form?.get("client_id") }).clientId;
+}
 
 /**
  * What a session still owing a second factor may call on the Better Auth
@@ -142,6 +154,7 @@ async function lastAdminConflict(env: Env, path: string, targetUserId: string | 
 }
 
 export async function auditAuthRequest(request: Request, env: Env): Promise<Response> {
+  const startedAt = Date.now();
   const path = new URL(request.url).pathname.replace(/\/+$/, "");
   const login = request.method === "POST" && isFingerprintRiskLogin(path);
   const body = login ? await request.clone().json().catch(() => null) as { rememberMe?: unknown } | null : null;
@@ -157,8 +170,10 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     return Response.json({ error: "Not found" }, { status: 404 });
   }
 
-  const bindingRejection = await enforceSessionGeoBinding({ request, env, auth });
-  if (bindingRejection) return bindingRejection;
+  if (!["/api/auth/oauth2/authorize", "/api/auth/oauth2/consent", "/api/auth/oauth2/continue"].includes(path)) {
+    const bindingRejection = await enforceSessionGeoBinding({ request, env, auth });
+    if (bindingRejection) return bindingRejection;
+  }
 
   const impersonationPath = path === "/api/auth/admin/impersonate-user" || path === "/api/auth/admin/stop-impersonating";
   if (impersonationPath && request.method === "POST" && request.headers.get("origin") !== new URL(env.AUTH_BASE_URL).origin) {
@@ -274,13 +289,13 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   }
 
   if (login) {
-    let visitorDigest: string | null = null;
+    let visitorDigest: string | null = null, told = false, deviceCheck: { id: string | null; owes: boolean } = { id: null, owes: false };
     const response = await handleFingerprintRiskLogin(
       request,
       env,
       auth,
       eventType ?? "authentication.login.success_or_failure",
-      (digest) => { visitorDigest = digest; },
+      (seen) => { visitorDigest = seen.visitorDigest; told = seen.told; deviceCheck = { id: seen.deviceCheckId ?? null, owes: seen.owesFactor === true }; },
       rememberMe,
     );
     if (response.ok) {
@@ -288,18 +303,14 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
         const newSession = await findNewSessionFromResponse(env, response);
         if (newSession) {
           if (path === "/api/auth/passkey/verify-authentication") await recordSessionMfaProof(env, newSession.token, newSession.userId, "passkey").catch(() => false);
-          await recordLogin(env, request, newSession.userId, path === "/api/auth/passkey/verify-authentication" ? "passkey" : "password", newSession.token, visitorDigest);
+          const loginId = await recordLogin(env, request, newSession.userId, path === "/api/auth/passkey/verify-authentication" ? "passkey" : "password", newSession.token, visitorDigest, told);
+          await linkDeviceCheck(env, deviceCheck.id, loginId, newSession.token, deviceCheck.owes);
         }
       } catch {
         // History is best-effort; without a durable proof, method-specific gates fail closed.
       }
     }
     return response;
-  }
-
-  if (isInteractiveAuthorization(path)) {
-    const refused = await enforcePlaceAndDevice(request, env, auth);
-    if (refused) return refused;
   }
 
   if (path === "/api/auth/oauth2/register" && eventType) {
@@ -310,22 +321,20 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const grantCopy = path.startsWith("/api/auth/oauth2/") ? request.clone() : null;
 
   if (!eventType) {
-    const removal = request.method === "POST" && path === "/api/auth/passkey/delete-passkey";
-    const removalSession = removal ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
     const answer = await auth.handler(request);
-    if (answer.ok && removalSession) await notifySecurity(env, removalSession.user.id, mfaRemovedNotice);
     if (grantCopy && path === "/api/auth/oauth2/continue") {
       const continuing = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-      await recordOAuthGrant(env, grantCopy, answer, continuing?.user.id ?? null);
+      await recordOAuthGrant(env, grantCopy, answer, continuing?.user.id ?? null, startedAt);
     }
     return answer;
   }
 
   let targetUserId: string | null = null;
-  let adminBody: { userId?: unknown; role?: unknown } | null = null;
+  let adminBody: { userId?: unknown; role?: unknown; password?: unknown } | null = null;
   if (request.method === "POST" && path.startsWith("/api/auth/admin/")) {
     try {
-      adminBody = (await request.clone().json()) as { userId?: unknown; role?: unknown } | null;
+      const { userId, role, password } = await request.clone().json() as { userId?: unknown; role?: unknown; password?: unknown };
+      adminBody = { userId, role, password: typeof password === "string" && password.length > 0 };
       targetUserId = typeof adminBody?.userId === "string" ? adminBody.userId : null;
     } catch {
       // Bodies can contain credentials; only retain the target identifier.
@@ -337,7 +346,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   // every event it causes names them, not only the impersonation itself.
   let impersonatedBy: string | null = null;
   try {
-    const session = await auth.api.getSession({ headers: request.headers });
+    const session = oauthClientPaths.has(path) ? null : await auth.api.getSession({ headers: request.headers });
     actorUserId = session?.user.id ?? null;
     impersonatedBy = impersonatorOf(session);
   } catch {
@@ -407,6 +416,9 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     return Response.json({ error: "Audit event could not be recorded" }, { status: 503 });
   }
 
+  // Turning it off deletes the row that tells an authenticator app from codes alone.
+  const turningOff = path === "/api/auth/two-factor/disable" && actorUserId ? await codeFactors(env, actorUserId) : null;
+
   let response: Response;
   // The ban trigger and session FK actions can erase the active-token/sid
   // evidence. Capture it before the mutation; only dispatch after success.
@@ -414,6 +426,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     (path === "/api/auth/admin/ban-user" || path === "/api/auth/admin/revoke-user-sessions")
     ? await appSessionSnapshot(env, targetUserId).catch(() => undefined) : undefined;
   const selfLogout = revokeSession ? await appSessionSnapshot(env, revokeSession.user.id).catch(() => undefined) : undefined;
+  const credentials = oauthClientPaths.has(path) ? request.clone() : null;
   try {
     response = await auth.handler(request);
   } catch (error) {
@@ -432,6 +445,10 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   }
   if (response.status >= 500) {
     response = await lastAdminConflict(env, path, targetUserId, adminBody).catch(() => null) ?? response;
+  }
+  if (credentials && response.ok) {
+    const clientId = await oauthClientId(credentials);
+    if (clientId) noteAuditClient(clientId);
   }
   if (response.ok && targetUserId && (path === "/api/auth/admin/ban-user" || path === "/api/auth/admin/revoke-user-sessions")) {
     await logoutUserFromApps(env, targetUserId, { reason: path, snapshot: appLogout });
@@ -453,7 +470,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       sessionCount = beforeSessions.results.filter((row) => !remaining.has(row.id)).length;
     }
   }
-  if (grantCopy) await recordOAuthGrant(env, grantCopy, response, actorUserId);
+  if (grantCopy) await recordOAuthGrant(env, grantCopy, response, actorUserId, startedAt);
   if (
     response.ok &&
     (path === "/api/auth/admin/ban-user" ||
@@ -473,8 +490,9 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   if (response.ok && path === "/api/auth/admin/impersonate-user" && targetUserId) {
     await notifySecurity(env, targetUserId, impersonationNotice);
   }
-  if (response.ok && path === "/api/auth/two-factor/disable" && actorUserId) {
-    await notifySecurity(env, actorUserId, mfaRemovedNotice);
+  const factorChanged = turningOff !== null && (turningOff.app || turningOff.codes);
+  if (response.ok && path === "/api/auth/two-factor/disable" && actorUserId && factorChanged) {
+    await notifySecurity(env, actorUserId, factorRemoved(turningOff.app ? "인증 앱" : "일회용 코드"));
   }
   if (response.ok && path !== "/api/auth/admin/stop-impersonating") {
     try {
@@ -500,9 +518,11 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
       outcome: response.ok || (response.status >= 300 && response.status < 400)
         ? "success"
         : "failure",
-      event_context: sessionCount === undefined && !impersonatedBy ? undefined : {
+      event_context: {
         ...(sessionCount === undefined ? {} : { sessionCount }),
         ...(impersonatedBy ? { impersonatedBy } : {}),
+        ...(path === "/api/auth/two-factor/disable" ? { factorChanged } : {}),
+        ...(path === "/api/auth/admin/create-user" && adminBody?.password === true ? { passwordSet: true } : {}),
       },
     });
   } catch (error) {
@@ -552,23 +572,20 @@ async function auditTwoFactorVerification(request: Request, env: Env, auth: Auth
     return {
       response: result.response,
       actorUserId: result.userId ?? userId,
-      eventContext: { method: result.method ?? factor, ...(impersonatedBy ? { impersonatedBy } : {}) },
+      eventContext: { method: result.method ?? factor, factorChanged: result.factorChanged === true, ...(impersonatedBy ? { impersonatedBy } : {}) },
     };
   }, { method: factor, ...(impersonatedBy ? { impersonatedBy } : {}) });
 }
 
-async function performTwoFactorVerification(request: Request, env: Env, auth: AuthInstance): Promise<{ response: Response; userId?: string; method?: string }> {
+async function performTwoFactorVerification(request: Request, env: Env, auth: AuthInstance): Promise<{ response: Response; userId?: string; method?: string; factorChanged?: boolean }> {
   const verifyPath = new URL(request.url).pathname.replace(/\/+$/, "");
-  let otpCode: string | undefined;
-  if (verifyPath === "/api/auth/two-factor/verify-otp") {
-    const body = await request.clone().json().catch(() => null) as { code?: unknown } | null;
-    if (typeof body?.code === "string") otpCode = body.code;
-  }
+  // A signed-in person's right code is also what confirms a new factor.
+  const enrolling = verifyPath === "/api/auth/two-factor/verify-totp" ? "app" : verifyPath === "/api/auth/two-factor/verify-otp" ? "codes" : null;
+  const submitted = enrolling ? (await request.clone().json<{ code?: unknown }>().catch(() => null))?.code : undefined;
+  const code = typeof submitted === "string" ? submitted : undefined;
   let priorSession: Awaited<ReturnType<typeof auth.api.getSession>> | null = null;
   try { priorSession = await auth.api.getSession({ headers: request.headers }); } catch { /* Best effort. */ }
-  const enrolling = verifyPath === "/api/auth/two-factor/verify-totp" ? priorSession : null;
-  const wasEnabled = enrolling ? await env.DB.prepare('SELECT "twoFactorEnabled" AS enabled FROM "user" WHERE id = ?')
-    .bind(enrolling.user.id).first<{ enabled: number | boolean | null }>().catch(() => null) : null;
+  const before = enrolling && priorSession ? await codeFactors(env, priorSession.user.id) : null;
   let response: Response;
   try {
     response = await auth.handler(request);
@@ -607,31 +624,66 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
       userId = null;
     }
   }
-  const method = verifyPath === "/api/auth/two-factor/verify-totp" ? "totp"
-    : userId && otpCode ? await (await import("../mfa/otp-channel")).otpChannel(env, userId, otpCode) ?? "otp" : undefined;
-  if (!token || !userId || !(await recordSessionMfaProof(env, token, userId, method))) {
-    return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId: userId ?? undefined, method };
+  const method = enrolling === "app" ? "totp"
+    : userId && code ? await (await import("../mfa/otp-channel")).otpChannel(env, userId, code) ?? "otp" : undefined;
+  const enrolledUser = priorSession?.user.id;
+  const factorChanged = !!(enrolledUser && enrolling && before && !before[enrolling] && (await codeFactors(env, enrolledUser))?.[enrolling]);
+  if (factorChanged && enrolledUser) await notifySecurity(env, enrolledUser, factorAdded(enrolling === "app" ? "인증 앱" : "일회용 코드"));
+  if (!token || !userId || (method === "totp" && !code) || !(await recordSessionMfaProof(env, token, userId, method))) {
+    return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId: userId ?? undefined, method, factorChanged };
   }
   const previousToken = priorSession?.session?.token;
+  let rotated = false;
   if (issuedSession && priorSession?.user.id === userId && typeof previousToken === "string" && previousToken !== token) {
     try {
       // The verification endpoint authenticated the predecessor and issued this
       // successor; deletion distinguishes actual rotation from another login.
       if (await sessionUserIdForToken(env, previousToken) === null) {
+        rotated = true;
         await transferVerifiedStepUpChallenge(env, userId, previousToken, token);
       }
     } catch (error) {
       reportRequestFailure(error, "mfa_state_unavailable");
-      return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId, method };
+      return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), userId, method, factorChanged };
     }
   }
-  if (issuedSession && !priorSession) await recordLogin(env, request, userId, "password", token);
-  if (enrolling && enrolling.user.id === userId && wasEnabled && !wasEnabled.enabled) {
-    const current = await env.DB.prepare('SELECT "twoFactorEnabled" AS enabled FROM "user" WHERE id = ?')
-      .bind(userId).first<{ enabled: number | boolean | null }>().catch(() => null);
-    if (current?.enabled) await notifySecurity(env, userId, mfaEnrolledNotice);
+  let openingRecorded = true;
+  if (request.headers.has(OPENING_HEADER) && !factorChanged) {
+    const openingMethod = verifyPath === "/api/auth/two-factor/verify-backup-code" ? "backup_code" : method;
+    if (openingMethod && (!enrolling || before?.[enrolling]) && priorSession?.user.id === userId && (previousToken === token || rotated)) {
+      openingRecorded = await recordOpeningFactor(env, request, token, userId, openingMethod, { previousToken, code });
+    } else {
+      openingRecorded = false;
+      if (method === "totp" && code) await recordAcceptedTotp(env, userId, code);
+    }
+  } else if (method === "totp" && code) {
+    await recordAcceptedTotp(env, userId, code);
   }
-  return { response, userId, method };
+  if (rotated && previousToken) {
+    await env.DB.prepare("UPDATE app_openings SET session_token = ? WHERE session_token = ? AND user_id = ? AND expires_at > ?")
+      .bind(token, previousToken, userId, Date.now()).run().catch((error: unknown) => {
+        if (!(error instanceof Error) || !/no such table: app_openings\b/i.test(error.message)) throw error;
+      });
+  }
+  if (issuedSession && !priorSession) {
+    noteAuditSession({ id: userId }, { token }, true);
+    await recordLogin(env, request, userId, "password", token);
+  }
+  if (!openingRecorded) {
+    const headers = new Headers({ "Cache-Control": "no-store" });
+    for (const cookie of response.headers.getSetCookie()) headers.append("Set-Cookie", cookie);
+    response = Response.json({ error: "The verification could not be recorded for this app opening" }, { status: 409, headers });
+  }
+  return { response, userId, method, factorChanged };
+}
+
+/** Whether the account has a confirmed authenticator app, and codes by mail or text; null when that cannot be read. */
+async function codeFactors(env: Env, userId: string): Promise<{ app: boolean; codes: boolean } | null> {
+  const row = await env.DB.prepare(
+    `SELECT "twoFactorEnabled" AS codes, EXISTS (SELECT 1 FROM "twoFactor" WHERE "userId" = "user".id AND COALESCE(verified, 1) <> 0) AS app
+     FROM "user" WHERE id = ?`,
+  ).bind(userId).first<{ codes: number | null; app: number }>().catch(() => null);
+  return row && { app: Boolean(row.app), codes: Boolean(row.codes) };
 }
 
 /** Resolve the owning user of a session token directly from storage. */

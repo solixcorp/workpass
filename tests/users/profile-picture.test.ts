@@ -527,7 +527,7 @@ describe("profile pictures", () => {
   });
 
   test("16. editable.picture follows the setting and is true with nothing stored", async () => {
-    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: true, phoneNumber: true, telegramUsername: true, picture: true });
+    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: true, phoneNumber: true, telegramUsername: true, picture: true, email: false, username: false });
     expect((await h.setting("off")).status).toBe(200);
     invalidateSettings(h.env);
     expect((await json(await h.ana("/api/me/profile"))).editable.picture).toBe(false);
@@ -588,7 +588,7 @@ describe("profile pictures", () => {
     expect((await json(await h.admin(`/api/admin/users/${ids.ana}/profile`))).picture).toBeNull();
     expect((await json(await h.admin(`/api/admin/users/${ids.ana}/detail`))).user.picture).toBeNull();
     expect(Object.keys(me).sort()).toEqual(["editable", "email", "fields", "login", "name", "phoneNumber", "phoneVerified", "picture", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
-    expect(Object.keys((await json(await h.admin(`/api/admin/users/${ids.ana}/profile`)))).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername"]);
+    expect(Object.keys((await json(await h.admin(`/api/admin/users/${ids.ana}/profile`)))).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername", "username"]);
     expect(b.calls).toEqual([]);
   });
 });

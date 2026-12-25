@@ -5,11 +5,13 @@ import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
 import { isMailAddress } from "../mail/address";
 import { selectedMailProviderId, usesCloudflareEmail } from "../mail/provider";
+import { testMail } from "../mail/messages";
 import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { requireAdministrator } from "../security/authorization";
-import { organizationName } from "../settings/registry";
 import { deploymentEnv } from "../settings/store";
 import { selectedSmsProvider, sendSms, smsAvailable } from "../sms/provider";
+import { testText } from "../sms/texts";
+import { KOREAAITEL_ACCOUNT_ID, KoreaAiTelError } from "../sms/koreaaitel";
 import { smsOtpAvailable, smsOtpProvider } from "../sms/verification";
 import { allFields, CATALOG, COMMON_FIELDS, providerSpec, secretDestination, smtpPortFor, type DeliveryField, type DeliveryKind } from "./catalog";
 import { OutboundDestinationError, outboundHttpsUrlProblem, SMTP_PORTS, smtpDestinationProblem } from "./outbound";
@@ -138,6 +140,8 @@ deliveryRoutes.put("/delivery/:kind", async (context) => {
   } else {
     if (provider === "webhook" && !/^https:\/\/[^\s]+$/.test(values.url ?? "")) return context.json({ error: "웹훅 주소는 https://로 시작하는 주소로 입력해 주세요." }, 400);
     if (provider === "webhook" && outboundHttpsUrlProblem(values.url)) return context.json({ error: "웹훅 주소는 공개된 https 주소여야 해요. 내부망, 루프백, 사설 주소는 쓸 수 없어요." }, 400);
+    if (provider === "koreaaitel" && !KOREAAITEL_ACCOUNT_ID.test(values.accountId ?? "")) return context.json({ error: "계정 ID를 다시 확인해 주세요.", field: "accountId" }, 400);
+    if (provider === "koreaaitel" && !/^0\d{7,11}$|^1\d{7}$/.test((values.from ?? "").replace(/[\s-]/g, ""))) return context.json({ error: "발신번호는 07012345678처럼 숫자로 입력해 주세요.", field: "from" }, 400);
     if (provider !== "webhook" && !/^[+0-9A-Za-z -]{3,40}$/.test(values.from ?? "")) return context.json({ error: "발신번호를 다시 확인해 주세요." }, 400);
   }
   if (Object.keys(secrets).length > 0 && !context.env.AEAD_SEALING_KEY) {
@@ -161,6 +165,16 @@ deliveryRoutes.delete("/delivery/:kind", async (context) => {
   });
 });
 
+/** KoreaAI Tel's documented reasons an administrator can act on, in our own words. */
+const KOREAAITEL_REASONS: Record<string, string> = {
+  overseas_ip_blocked: "한국AI통신이 해외 IP에서 온 요청이라 막았어요. 한국AI통신 콘솔에서 국외 접속 예외를 신청해 주세요.",
+  from_not_registered: "발신번호가 한국AI통신에 등록되지 않았거나 아직 승인되지 않았어요.",
+  api_key_scope_denied: "이 API 키에는 문자를 보낼 권한이 없어요. 한국AI통신에서 문자 권한이 있는 키를 새로 발급해 주세요.",
+  quota_exceeded: "한국AI통신 요금제의 문자 한도를 넘었어요.",
+  recipient_blocked: "받는 번호가 한국AI통신의 수신거부 명단에 있어요.",
+  content_blocked: "한국AI통신의 차단 규칙에 걸려서 문자를 보내지 못했어요.",
+};
+
 /**
  * What the console is told when a test send fails. Provider answers are never
  * passed on: their bodies can echo a credential, and with an administrator
@@ -170,6 +184,8 @@ deliveryRoutes.delete("/delivery/:kind", async (context) => {
  */
 function testFailureMessage(error: unknown, secrets: string[]): string {
   if (error instanceof OutboundDestinationError) return "보낼 주소가 내부망, 루프백, 사설 주소라서 보내지 않았어요. 공개된 주소로 바꿔 주세요.";
+  const known = error instanceof KoreaAiTelError && error.code ? KOREAAITEL_REASONS[error.code] : undefined;
+  if (known) return known;
   const text = error instanceof Error ? error.message : "";
   if (/not configured|is not supported|sender address/i.test(text) && !/ — |: \d{3}\b/.test(text)) {
     return "발송 설정이 끝나지 않았어요. 서비스와 보내는 주소를 확인해 주세요.";
@@ -198,9 +214,9 @@ deliveryRoutes.post("/delivery/:kind/test", async (context) => {
   let outcome: { ok: true } | { ok: false; error: string };
   try {
     if (kind === "email") {
-      await sendTransactionEmail(effective, { to, subject: `[${organizationName(context.env)}] 테스트 메일`, text: "관리자가 보낸 테스트 메일입니다. 이 메일이 보인다면 메일 발송 설정이 올바른 것입니다." });
+      await sendTransactionEmail(effective, { to, ...testMail(effective) });
     } else {
-      await sendSms(effective, { to, text: `[${organizationName(context.env)}] 테스트 문자입니다. 이 문자가 보인다면 SMS 설정이 올바른 것입니다.` });
+      await sendSms(effective, { to, text: testText(effective) });
     }
     outcome = { ok: true };
   } catch (error) {

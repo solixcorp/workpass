@@ -2,7 +2,8 @@ import { queryOptions } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 
 /** How an app signs users in. `api` is an OAuth client with no user (machine to machine). */
-export type Method = 'oidc' | 'saml' | 'wsfed' | 'swa' | 'api' | 'bookmark'
+export type ApprovalMethod = 'device_code' | 'ciba'
+export type Method = 'oidc' | 'saml' | 'wsfed' | 'swa' | 'api' | 'bookmark' | ApprovalMethod
 export type ClientType = 'web' | 'spa' | 'native' | 'service'
 export type GrantKey = 'authorization_code' | 'refresh_token' | 'client_credentials' | 'device_code' | 'ciba'
 
@@ -28,12 +29,28 @@ export const METHODS: Array<{ value: Method; title: string; protocol: string; de
   { value: 'swa', title: '비밀번호를 대신 채우기', protocol: 'SWA', description: 'SSO를 지원하지 않는 사이트의 로그인 칸을 채워 줘요.', common: false },
   { value: 'api', title: '서버끼리 API 호출', protocol: 'OAuth 2.0', description: '사용자 없이 프로그램이 자기 이름으로 토큰을 받아요.', common: false },
   { value: 'wsfed', title: '오래된 Microsoft 서비스 연결', protocol: 'WS-Federation', description: 'SharePoint 서버처럼 WS-Fed만 쓰는 서비스에 써요.', common: false },
+  { value: 'device_code', title: '기기 코드 로그인', protocol: 'RFC 8628', description: '터미널 프로그램, TV처럼 로그인 화면을 띄우기 어려운 앱이에요. 앱에 나온 코드를 휴대폰이나 컴퓨터에서 확인하고 승인해요.', common: false },
+  { value: 'ciba', title: '휴대폰 승인 로그인', protocol: 'CIBA', description: '콜센터나 매장 단말기에서 써요. 직원이 등록한 휴대폰에서 앱 화면과 같은 숫자를 눌러 승인해요.', common: false },
 ]
+
+export const isApprovalMethod = (method: unknown): method is ApprovalMethod => method === 'device_code' || method === 'ciba'
+
+export const protocolForMethod = (method: Method) => method === 'api' || isApprovalMethod(method) ? 'oidc' : method
+
+export function approvalEndpoint(method: ApprovalMethod, discovery?: Discovery): string | undefined {
+  return method === 'device_code' ? discovery?.device_authorization_endpoint : discovery?.backchannel_authentication_endpoint
+}
+
+export function approvalMethodStatus(method: ApprovalMethod, discovery: Discovery | undefined, failed = false) {
+  if (failed) return '서버에서 이 방법을 쓸 수 있는지 확인하지 못했어요. 잠시 뒤 다시 시도하세요.'
+  if (!discovery) return '서버에서 이 방법을 쓸 수 있는지 확인 중이에요.'
+  return approvalEndpoint(method, discovery) ? null : '이 서버에서 이 로그인 방법이 꺼져 있어요.'
+}
 
 export const CLIENT_TYPES: Array<{ value: Exclude<ClientType, 'service'>; label: string; description: string }> = [
   { value: 'web', label: '웹 애플리케이션', description: '서버가 비밀키를 보관해요. 예: Java, Node.js, PHP' },
   { value: 'spa', label: '싱글 페이지 애플리케이션', description: '서버 없이 브라우저에서만 돌아요. 예: React, Vue' },
-  { value: 'native', label: '네이티브 애플리케이션', description: '휴대전화나 컴퓨터에 설치해요. 예: iOS, Android' },
+  { value: 'native', label: '네이티브 애플리케이션', description: '휴대폰이나 컴퓨터에 설치해요. 예: iOS, Android' },
 ]
 
 /**
@@ -71,7 +88,7 @@ export const GRANT_LABELS: Record<GrantKey, { label: string; description: string
   refresh_token: { label: '리프레시 토큰', description: '다시 로그인하지 않고 토큰을 갱신해요.' },
   client_credentials: { label: '클라이언트 자격 증명', description: '앱이 자기 자신의 이름으로 토큰을 받아요.' },
   device_code: { label: '기기 코드', description: '화면이 작거나 입력이 불편한 기기에서 다른 기기로 승인해요.' },
-  ciba: { label: 'CIBA', description: '앱이 요청하면 사용자가 자기 기기에서 승인해요.' },
+  ciba: { label: 'CIBA', description: '사용자가 등록한 승인 기기에서 앱 화면과 같은 숫자를 눌러 승인해요.' },
 }
 
 export type OidcClient = {

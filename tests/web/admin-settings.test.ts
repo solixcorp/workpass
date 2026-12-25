@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  durationChoices, durationText, isOn, onDay, passwordSentence, percentToShare, sectionOf, settingHarm, settingsSearch, settingText, shareToPercent, storedDuration, withParticle, withRo,
+  durationChoices, durationText, isOn, onDay, passwordSentence, percentToShare, sectionOf, settingHarm, settingsSearch, settingText, shareToPercent, stepChoices, storedDuration, withParticle, withRo,
   type SettingEntry,
 } from "../../web/src/lib/admin-settings";
 import { channelState, codeState, fieldsOf, prepareDelivery, startValues, testTarget, withSecurity, type KindView } from "../../web/src/features/delivery/rules";
@@ -42,6 +42,17 @@ describe("settings", () => {
       expect(percentToShare(percent)).toEqual({ error: null, value: share });
     }
     for (const typed of ["", "-1", "101", "x"]) expect(percentToShare(typed).error).not.toBeNull();
+  });
+
+  test("a share with named steps is chosen by name, and another stored one stays choosable", () => {
+    const definition = SETTINGS.find(({ key }) => key === "fingerprint.min_confidence")!;
+    const confidence = (value: string) => entry({ type: "number", min: 0, max: 1, options: definition.options, value });
+    for (const { value, label } of definition.options!) expect(settingText(confidence(value))).toBe(label);
+    expect(definition.options!.some(({ value }) => value === definition.default)).toBe(true);
+    expect(stepChoices(confidence("0.7"))).toEqual(definition.options!);
+    expect(stepChoices(confidence("0.70")).map(({ value }) => value)).toEqual(["0.95", "0.70", "0.5"]);
+    expect(stepChoices(confidence("0.8")).map(({ value }) => value)).toEqual(["0.95", "0.8", "0.7", "0.5"]);
+    expect(settingText(confidence("0.8"))).toBe("직접 정한 값 80%");
   });
 
   test("on and off read as the server reads them", () => {
@@ -93,6 +104,8 @@ describe("message delivery", () => {
     expect(codeState({ provider: "delivery", available: true })).toBeNull();
     expect(codeState({ provider: "koreaaitel", available: true })).toEqual({ text: "한국AI통신으로 보내요.", trouble: null });
     expect(codeState({ provider: "koreaaitel", available: false })?.trouble).toBe("broken");
+    expect(codeState({ provider: "koreaaitel", available: true }, { provider: "koreaaitel", available: true })).toBeNull();
+    expect(codeState({ provider: "koreaaitel", available: true }, { provider: "solapi", available: true })?.trouble).toBeNull();
     expect(codeState({ provider: null, available: false })?.trouble).toBe("broken");
   });
 

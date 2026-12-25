@@ -63,7 +63,7 @@ const KNOWN: Record<string, Pick<NoticeWords, 'title' | 'mark'> & { detail?: str
   '보안 토큰 코드가 여러 번 틀렸어요': { title: '보안 토큰 코드가 여러 번 틀렸어요', detail: '잠시 보안 토큰을 쓸 수 없어요. 직접 한 게 아니라면 비밀번호를 바꿔 주세요.', mark: 'warning', attention: true },
   '비밀번호가 변경되었습니다': { title: '비밀번호가 바뀌었어요', detail: `직접 바꾼 게 아니라면 ${TELL}`, mark: 'password', attention: true },
   '2차 인증 수단이 삭제되었습니다': { title: '2차 인증 수단이 삭제됐어요', detail: `직접 지운 게 아니라면 ${TELL}`, mark: 'factor', attention: true },
-  '2차 인증 수단이 등록되었습니다': { title: '2차 인증 수단이 등록됐어요', detail: `직접 등록한 게 아니라면 ${TELL}`, mark: 'factor' },
+  '2차 인증 수단이 등록되었습니다': { title: '2차 인증 수단이 추가됐어요', detail: `직접 추가한 게 아니라면 ${TELL}`, mark: 'factor' },
   '관리자가 내 계정으로 로그인했어요': { title: '관리자가 내 계정으로 로그인했어요', detail: `모르는 일이라면 ${TELL}`, mark: 'account', attention: true },
   '계정이 잠겼습니다': { title: '계정이 잠겼어요', mark: 'account', attention: true },
   '계정 잠금이 해제되었습니다': { title: '계정 잠금이 풀렸어요', mark: 'account' },
@@ -74,10 +74,12 @@ const KNOWN: Record<string, Pick<NoticeWords, 'title' | 'mark'> & { detail?: str
   '세션이 해제되었습니다': { title: '기기 한 대에서 로그아웃됐어요', mark: 'device' },
   '앱에서 로그아웃되었습니다': { title: '앱에서 로그아웃됐어요', mark: 'device' },
   '신뢰 기기가 해제되었습니다': { title: '신뢰하는 기기가 해제됐어요', mark: 'device' },
-  '휴대전화 번호를 확인했습니다': { title: '휴대전화 번호를 확인했어요', detail: '이제 이 번호로 인증 코드를 받을 수 있어요.', mark: 'phone' },
+  '신뢰 기기가 등록되었습니다': { title: '신뢰하는 기기가 추가됐어요', detail: `직접 추가한 게 아니라면 ${TELL}`, mark: 'device' },
+  '휴대폰 번호를 확인했습니다': { title: '휴대폰 번호를 확인했어요', detail: '이제 이 번호로 인증 코드를 받을 수 있어요.', mark: 'phone' },
   '신고를 확인했습니다': { title: '신고한 활동을 관리자가 확인했어요', mark: 'report' },
 }
 
+/** Titles of risky sign-ins from before the server wrote them in the screen's words. */
 const RISKY: Record<string, string> = {
   '봇으로 의심되는 로그인 시도를 차단했습니다': '봇으로 보이는 로그인을 막았어요',
   '봇으로 의심되는 로그인 시도를 감지했습니다': '봇으로 보이는 로그인이 있었어요',
@@ -106,8 +108,17 @@ function country(code: string): string | null {
   }
 }
 
-const device = (label: string) => label.replace(/Mac OS X|MacOS/, 'macOS').replace(', ', ' ')
+const device = (label: string) => label.replace(/Mac OS X|MacOS/, 'macOS').replace(/(macOS|Windows|Linux|Android|iOS|알 수 없는 기기), /, '$1 ')
 const line = (...parts: Array<string | null>) => parts.filter((part) => part && part !== UNKNOWN).join(' · ')
+
+/**
+ * Where a risky sign-in came from: "place · device" out of "place · ip · device에서 cause 로그인을 막았어요.".
+ * The IP may carry its network's name, and the device may have a " · " or a "에서" of its own.
+ */
+function riskyFrom(body: string): string | null {
+  const from = body.match(/^(.+?) · .+? · (.+)에서 .*로그인[을이] \S+$/)
+  return from ? line(from[1]!, ...device(from[2]!).split(' · ')) : null
+}
 
 /** The name of the app an "app_assigned" notice is about. */
 export function assignedApp(notice: Pick<Notification, 'kind' | 'body'>): string | null {
@@ -137,6 +148,13 @@ export function noticeWords(notice: Pick<Notification, 'kind' | 'title' | 'body'
     if (from) return words(`${from[1]}님이 ${app ? withParticle(app, '을') : '앱을'} 요청했어요`, from[2], 'request', { app })
   }
 
+  // An app waits for its number to be tapped on an approval device. It is over in five minutes, so it stands with what needs a look.
+  if (kind === 'sign_in_request') {
+    const app = title.match(/^(.+) 로그인 승인 요청$/)?.[1]
+    if (app) return words(`${withParticle(app, '이')} 로그인 승인을 요청했어요`, '5분 안에 승인 기기에서 앱 화면과 같은 숫자를 누르세요. 내가 시작하지 않았다면 거절하세요.', 'request', { app, attention: true })
+    return words(title, body, 'request', { attention: true })
+  }
+
   if (kind === 'suspicious_report') {
     const from = body.match(/^(.+?)\([^()\s]+@[^()\s]+\)님이 로그인을 의심스럽다고 신고했습니다\.\s*([\s\S]*)$/)
     if (from) return words(`${from[1]}님이 의심스러운 로그인을 신고했어요`, from[2], 'report', { attention: true })
@@ -148,9 +166,9 @@ export function noticeWords(notice: Pick<Notification, 'kind' | 'title' | 'body'
     return words('새 기기에서 로그인했어요', detail, 'device', { attention: true })
   }
 
-  if (kind === 'risky_login_blocked' && RISKY[title]) {
-    const where = body.match(/^(.+) · (.+?) · (.+)에서 .+ 로그인을 (?:차단|감지)했습니다\.$/)
-    return words(RISKY[title], where ? line(where[1]!, device(where[3]!)) : body, 'warning', { attention: true })
+  // By kind, so that a title added later is still a warning.
+  if (kind === 'risky_login_blocked' || kind === 'risky_login_succeeded') {
+    return words(RISKY[title] ?? title, riskyFrom(body) ?? (body === title ? null : body), 'warning', { attention: true })
   }
 
   const known = KNOWN[title]

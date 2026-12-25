@@ -125,7 +125,7 @@ For interactive sign-in and passkey verification, the browser-to-Worker request 
 
 A password sign-in refused because of its device is offered a second way when the account has an authenticator app: the password and a code from the app, checked together (see "Password with the authenticator app" in [the API document](../api/backend-api-v1.md)).
 
-Login endpoints accept `fingerprint: { event_id }`; `sealed_result` is explicitly rejected. This includes the OPAQUE two-phase login: `/api/opaque/auth/start` carries the event id on the login transcript and `/api/opaque/auth/finish` verifies, claims and evaluates it through the shared gate before issuing a session. Interactive OAuth authorization accepts a `fingerprint_event_id` query parameter only when an authenticated session is already present. A request without a session proceeds to the normal login flow; after login, the authorization request must be continued with a current event in enforce mode. Responses do not reveal provider details or risk rules. A missing event never grants trust or bypasses primary authentication.
+Login endpoints accept `fingerprint: { event_id }`, and in the fallback `fingerprint: { browser_id }` (see "When the month's allowance is used up"); `sealed_result` is explicitly rejected. This includes the OPAQUE two-phase login: the page sends the event with `/api/opaque/auth/finish`, once the password has proved right in the browser, and the finish verifies, claims and evaluates it through the shared gate before issuing a session. An event sent with `/api/opaque/auth/start` (pages from before) is still kept on the transcript and used when the finish carries none. Interactive OAuth authorization accepts a `fingerprint_event_id` query parameter only when an authenticated session is already present. A request without a session proceeds to the normal login flow; after login, the authorization request must be continued with a current event in enforce mode. Responses do not reveal provider details or risk rules. A missing event never grants trust or bypasses primary authentication.
 
 Event claims are retained for 24 hours for replay prevention, device/network observations for 30 days, and risk-decision records for 90 days. These are initial technical defaults and still require privacy-owner approval and a deletion policy.
 
@@ -141,6 +141,85 @@ Residual risk, tracked as a follow-up:
 1. Once loaded, the agent stays in the page. After a failed attempt the person types the password again while it is present, and a compromised or malicious agent build served from the custom subdomain could read the form. The session cookie is `HttpOnly`, but same-origin API calls made with it are still within the script's reach. The CSP pin narrows who can serve that script; it does not limit what the script can do.
 2. The full fix is isolation: run the agent in a sandboxed cross-origin iframe (a small static page on its own subdomain, framed with `sandbox="allow-scripts allow-same-origin"`, which is safe only because that origin differs from the sign-in origin) and hand only the event id back to the sign-in page with `postMessage`, checking the message origin. The event origin check (`AUTH_BASE_URL` plus `FINGERPRINT_ALLOWED_ORIGINS`) then has to admit the iframe origin, and the sign-in page CSP would allow `frame-src` for that origin instead of `script-src`.
 3. Subresource integrity is not available for this loader: the script URL is versioned by Fingerprint and its content changes without notice.
+
+## Free plan
+
+The Free plan returns identification, IP geolocation, VPN, proxy, tampering, developer tools, velocity, suspect score, high-activity device and the IP blocklist, and leaves out bot detection, AI agents, incognito, virtual machine, rare device, privacy-focused browser and raw device attributes (fingerprint.com/pricing). In API v4 a signal that is not available is omitted from the event (Smart Signals reference). `parseEvent` (src/security/fingerprint.ts) reads an event like that:
+
+- A left-out signal (`bot`, `incognito`, `virtual_machine`, `rare_device`, `privacy_settings`, `simulator`) that is absent, `null` or in a shape we do not know reads as **not provided** and never refuses the event.
+- An included signal that is absent or `null` is also not provided. One with the wrong type (for example `tampering: "false"`) still refuses the event as `invalid_event`, as before: reading a broken answer as "no" would let a device through.
+- Not provided is `undefined` in the event, `null` in the signal snapshot and in our record, and "무료 요금제에서 제공하지 않아요" or "받지 못했어요" on the administrator's screen; it is never stored or shown as "no".
+- The confidence score is optional in the v4 schema. Without it the event parses, but the device is not taken as one the account trusts (`untrusted_device`, no trusted-device id, nothing renewed): a missing score neither blocks nor lets a device pass as known.
+
+Rules that never fire on the Free plan, because their signal is not delivered: `bot_detected`, `incognito_detected` (informational anyway), `virtual_machine_detected`, `rare_device_detected`, `privacy_settings_detected` and `simulator_detected` (iOS only, so never on the web either). `suspect_score_threshold` fires only when `FINGERPRINT_SUSPECT_SCORE_THRESHOLD` is set, which production does not do. `datacenter_ip_detected` depends on `ip_info.*.datacenter_result`; whether the Free plan fills it is not documented.
+
+## Identifications per sign-in
+
+Each `get()` of the agent that returns an event id is one billed identification; `start()` and the Server API are free (docs.fingerprint.com/docs/billing). Event ids stay single use (`fingerprint_event_claims`), replay protection is unchanged, and the page never caches an event or sends one twice.
+
+| Step | Before | Now |
+| - | - | - |
+| Opening the sign-in page | 0 | 0 |
+| Password, each wrong one | 1 | 0: identified only after the OPAQUE client proved the password locally, sent with `auth/finish` |
+| Password, right | 1 | 1 |
+| Passkey dialog given up | 1 | 0: the agent only loads while the dialog is open; `get()` follows the assertion |
+| Passkey, verified | 1 | 1 |
+| Email or text code | 1 per try | 1 per try (a wrong code still costs one; the code and the event are one request) |
+| Location step before the password | 1 | 1 (there is no session yet to keep a result for) |
+| "Trust this browser" after the second factor | 1 | 0 within 10 minutes: the server uses this session's own sign-in check |
+| Opening an app within 10 minutes of the sign-in | 1 | 0: the same kept check (state `device_required` with `fingerprint: false`) |
+| Opening an app later | 1 | 1 |
+| Location page after sign-in, within 10 minutes | 1 | 0: `/api/location/challenge` answers `deviceCheck: "kept"` |
+| Authorize page after an owed second factor (`/verify-device?next=`) | 1 | 0: nothing on the server ever read that event |
+
+A typical sign-in into an app (password, new device with second factor, trust chosen, the app opened right after) cost 3, and 4 with a location rule; it now costs 1 (2 with the location rule). Every wrong password or given-up passkey dialog used to add one.
+
+The kept result is the verified result of this very session's sign-in, in our record (`device_check_signals`): the same session token, account, client address and User-Agent (as a keyed digest), at most 10 minutes old (one more minute for an app opening the page was already told needs nothing). It is never another session's, account's or browser's, never an open-source id, and no event id is accepted twice. The residual: a stolen session cookie used from the same address with the same User-Agent within those 10 minutes is judged by the victim's sign-in check instead of its own. The session-network binding and the step-up state still apply to it.
+
+## Our own record and usage
+
+Fingerprint keeps a Free plan's events for 7 days. For every verified identification tied to a proven credential (password, passkey, code, app opening) the Worker keeps the normalised signals in `device_check_signals`: confidence, VPN with its confidence, methods, origin time zone and country, proxy with type and provider, tampering with confidence and anomaly score, developer tools, suspect score, velocity counts, high activity, blocklist flags, datacenter and network, IP geolocation, browser and OS, first and last seen, the action, verdict and reasons; not provided is `NULL`. No provider JSON, the visitor only as the existing keyed digest, no IP address (the sign-in history has it). The row is linked to the sign-in-history row (`login_id`) when the session is issued, kept 180 days like the sign-in history (daily cleanup), and removed with the account (trigger on `"user"`). There is no self-service data export to include it in.
+
+`device_check_months` counts the verified identifications per usage month, once per event id (`device_check_seen_events`, two days), plus what browsers reported as refused for quota or rate reasons. A self-serve plan's month starts on its billing date, not on the first (Fingerprint billing docs; only Enterprise uses calendar months), so the start day is the setting `fingerprint.billing_day` (UTC, default 1) and the allowance `fingerprint.monthly_limit` (default 1,000). Administrators are told once at 80% and once at 100% (in-app notification, kind `device_check_quota`). The count is ours: identifications a browser made but never sent here are missing from it, so the dashboard's figure is the exact one, and the screens say so.
+
+## When the month's allowance is used up
+
+The owner's decision. Before, a sign-in without a usable result (`missing_event`, `invalid_event`, `provider_unavailable`, `replayed_event`, `lookup_rate_limited`) with `FINGERPRINT_BLOCK_SIGN_IN=true` went like this, and it still does in a month with allowance left:
+
+- **Password, with an authenticator app:** refused with `authenticator_required`; the password together with a code from the app signs in (recorded as `device_unchecked`).
+- **Password, with another second factor only (codes by mail or text, a hardware token, push, a passkey as second factor):** refused. No way in by password.
+- **Password, without any second factor:** refused.
+- **Passkey:** refused (403), whatever factors the account has.
+- **Email or text code sign-in:** refused.
+- **App opening:** refused (`device_risk_denied`), unless the session proved a code from the authenticator app in the last 24 hours.
+
+Once the month's allowance is used up every identification fails, so that would lock out everyone without an authenticator app, and anyone who spends the allowance with our public key (it is in the page) could cause it.
+
+Now the server switches to the fallback when its own count reaches `fingerprint.monthly_limit`, or when a full administrator switches it on for the rest of the month (`PUT /api/admin/usage/device-checks/fallback`, audited as `admin.setting.device_check_fallback`). Both end with the new usage month. The login configuration then carries `fingerprint.fallback: true`, the page stops calling Fingerprint and sends the id of the open-source FingerprintJS library (5.3.0, MIT, bundled, no CDN, statistics off) as `fingerprint.browser_id`. The browser cannot switch it on: an id sent while the server says no is ignored. A browser's report that Fingerprint refused (`POST /api/config/login/device-check-refused`) is only counted and told to the administrators once.
+
+The open-source id is computed in the browser and can be forged. It is stored and shown as "브라우저가 알려준 값", under its own digest namespace (`open-source:`), never mixed with Fingerprint's visitor digests. It never marks or renews a trusted device, never satisfies a rule that demands a verified device or location proof, and never removes a reason found elsewhere. It answers one question: has this account completed a sign-in from this browser before (complete means the session owed no second factor, or the factor was answered)?
+
+| Case | Month with allowance left (unchanged) | Allowance used up (new) |
+| - | - | - |
+| Verified event | Fingerprint verdict | Fingerprint verdict: an event the page still sends is verified as before |
+| No event, no id | no-result rule above | no-result rule above (`open_id_missing`) |
+| Malformed id | no-result rule (no event) | no-result rule (`open_id_invalid`) |
+| Id sent, server not in fallback | no-result rule (`missing_event`); the id is ignored | — |
+| Id new for this account (also: account A's id used for account B) | — | like a device not seen before (`untrusted_device`): a second factor where the account has one, otherwise signed in |
+| Id known to this account | — | an ordinary device: no device reason; the account's own MFA rule still applies, the adaptive exemption still needs a trusted device |
+| Tor (Cloudflare `T1`), blocked countries, IP reputation | pre-authentication gate | the same, plus `tor_network_detected` (deny) |
+| Travel between sign-ins, network change in 15 minutes | from the event's geolocation | from Cloudflare's position and address of the request (`impossible_travel` denies, others ask for a second factor) |
+| Device change in 15 minutes, VPN, proxy, tampering, blocklist, datacenter | from the event | not known until the next month |
+| Company network exemption | event address and request | request (Cloudflare) |
+| Unidentified-client block, location rules, account lockout, login policies | in force | in force |
+| Passkey | Fingerprint verdict, or refused without a result | the id's verdict, or refused without an id |
+| Email or text code | Fingerprint verdict | the id's verdict |
+| "Trust this browser" | kept sign-in check or a new event | not offered; the server has no verified device to trust (409 `device_check_needed`) |
+| App opening | kept check, or a new event | kept check, otherwise the id's verdict; without an id the no-result rule |
+| Location proof | event signals or the sign-in's recent verdict | no event: the recent sign-in verdict and Cloudflare's data only |
+| New usage month | — | fallback off by itself; the administrator's switch too |
+
+Rules that demand a real verified result keep refusing or asking for a second factor as before: trusting a browser (and the adaptive MFA exemption that rests on a trusted device), `prompt=none` and SAML `IsPassive` app requests when device checks block (they never had an event either), and the location proof's own disqualifying Fingerprint signals.
 
 ## Rollout and open prerequisites
 

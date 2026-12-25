@@ -3,6 +3,17 @@ import { describeDevice } from "../users/device";
 import { generateTraceId } from "./trace-code";
 import type { ErrorKind } from "../pages/sign-in";
 import { edgeClientIp } from "../security/cidr";
+import { auditClientOf, type AuditClient } from "./client";
+
+export const AUDIT_ORIGINS = ["person", "admin", "impersonation", "client", "system", "anonymous", "unknown"] as const;
+export type AuditOrigin = { kind: typeof AUDIT_ORIGINS[number]; id?: string; name?: string };
+interface AuditSession {
+  userId: string;
+  token: string;
+  impersonatedBy: string | null;
+  issued: boolean;
+  privileged: boolean;
+}
 
 export interface AuditGeo { country: string | null; region: string | null; city: string | null; asn: string | null; asOrganization?: string; timezone: string | null }
 export interface AuditRequestState {
@@ -13,33 +24,70 @@ export interface AuditRequestState {
   ip: string | null;
   geo: AuditGeo | null;
   device?: string | null;
-  /** The session cookie's token part (unverified): used only to look up who is impersonating. */
-  sessionToken?: string | null;
-  /** Memoized impersonator lookup for this request: undefined until asked. */
-  impersonatedBy?: string | null;
+  client?: AuditClient | null;
+  request?: Request;
+  beforeSession?: boolean;
+  session?: AuditSession;
+  clientOrigin?: AuditOrigin;
+  deviceCheck?: { userId: string; id: string };
+  administrator?: boolean;
+  sessionLink?: Promise<{ sessionHash: string; browserDigest: string | null }>;
+  /** Keeps work alive after the response, where the platform can. */
+  waitUntil?: (work: Promise<unknown>) => void;
 }
 export const auditRequestContext = new AsyncLocalStorage<AuditRequestState>();
 
-const SESSION_COOKIE_NAMES = new Set(["better-auth.session_token", "__Secure-better-auth.session_token"]);
-
-/** The session token from the Better Auth cookie (`token.signature`), without checking the signature. */
-export function sessionTokenFromCookie(header: string | null): string | null {
-  if (!header) return null;
-  for (const part of header.split(";")) {
-    const index = part.indexOf("=");
-    if (index <= 0) continue;
-    if (!SESSION_COOKIE_NAMES.has(part.slice(0, index).trim())) continue;
-    let value = part.slice(index + 1).trim();
-    try { value = decodeURIComponent(value); } catch { return null; }
-    const token = value.split(".")[0] ?? "";
-    return /^[A-Za-z0-9_-]{16,128}$/.test(token) ? token : null;
+/**
+ * Mail and text messages go out behind the response: a provider that hangs must not
+ * hold up the sign-in it tells of, and a client that leaves must not stop them.
+ */
+export async function afterResponse(work: () => Promise<void>): Promise<void> {
+  const running = work().catch((error) => console.error("work after the response failed", { name: error instanceof Error ? error.name : "UnknownError" }));
+  try {
+    const waitUntil = auditRequestContext.getStore()?.waitUntil;
+    if (waitUntil) return waitUntil(running);
+  } catch {
+    // Without it the work is waited for here.
   }
-  return null;
+  await running;
+}
+
+/** Call only after the auth provider has verified the session. */
+export function noteAuditSession(user: { id: string; role?: unknown }, session: { token?: unknown; impersonatedBy?: unknown }, issued = false): void {
+  const state = auditRequestContext.getStore();
+  if (!state || typeof session.token !== "string" || !session.token || (!issued && state.session?.issued)) return;
+  if (state.session?.token !== session.token || state.session.userId !== user.id) state.sessionLink = undefined;
+  state.session = {
+    userId: user.id,
+    token: session.token,
+    impersonatedBy: typeof session.impersonatedBy === "string" ? session.impersonatedBy : null,
+    privileged: typeof user.role === "string" && /(?:^|,)\s*(?:admin|auditor|app_admin|helpdesk)\s*(?:,|$)/.test(user.role),
+    issued,
+  };
+}
+
+export function noteAuditAdministrator(): void {
+  const state = auditRequestContext.getStore();
+  if (state) state.administrator = true;
+}
+
+export function noteAuditDeviceCheck(userId: string, id: string): void {
+  const state = auditRequestContext.getStore();
+  if (state) state.deviceCheck = { userId, id };
+}
+
+/** IDs and display names come from the verified client registration, never credentials. */
+export function noteAuditClient(id: string, name?: string | null): void {
+  const state = auditRequestContext.getStore();
+  if (!state) return;
+  const clientId = id.slice(0, 160);
+  const label = name?.slice(0, 120) ?? (state.clientOrigin?.id === clientId ? state.clientOrigin.name : undefined);
+  state.clientOrigin = { kind: "client", id: clientId, ...(label ? { name: label } : {}) };
 }
 
 export function auditContextForRequest(request: Request): AuditRequestState & { traceId: string } {
   const cf = (request as Request & { cf?: Record<string, unknown> }).cf;
-  const text = (value: unknown) => typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
+  const text = (value: unknown) => typeof value === "string" ? value.slice(0, 120) : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
   const asOrganization = text(cf?.asOrganization)?.slice(0, 120);
   const geo = cf ? { country: text(cf.country), region: text(cf.region), city: text(cf.city), asn: text(cf.asn), timezone: text(cf.timezone), ...(asOrganization ? { asOrganization } : {}) } : null;
   return {
@@ -47,7 +95,8 @@ export function auditContextForRequest(request: Request): AuditRequestState & { 
     ip: edgeClientIp(request.headers),
     geo: geo && Object.values(geo).some(Boolean) ? geo : null,
     device: request.headers.get("user-agent") ? describeDevice(request.headers.get("user-agent")).label : null,
-    sessionToken: sessionTokenFromCookie(request.headers.get("cookie")),
+    client: auditClientOf(request.headers),
+    request,
   };
 }
 
@@ -61,7 +110,7 @@ type FailureReason = "opaque_auth_start" | "opaque_auth_finish" | "mfa_password_
   | "oauth_device_issuance_failed" | "oauth_ciba_issuance_failed" | "oauth_rate_budget_failed"
   | "oauth_callback_session_failed" | "oauth_callback_exchange_failed" | "oauth_callback_invalid_response"
   | "oauth_grant_revocation_failed" | "oauth_device_lookup_failed" | "oauth_decision_failed"
-  | "auth_handler_failed" | "device_risk_unavailable" | "audit_write_failed" | "audit_finalize_failed"
+  | "auth_handler_failed" | "device_risk_unavailable" | "audit_write_failed" | "audit_finalize_failed" | "app_opening_unavailable"
   | `page_${ErrorKind}`;
 
 export function requestFailureDetails(error: unknown, reason?: FailureReason): NonNullable<AuditRequestState["failure"]> {

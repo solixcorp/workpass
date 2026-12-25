@@ -128,6 +128,7 @@ function pageTitle(pathname: string): string {
   const adminItem = [...ADMIN_NAV].sort((a, b) => b.to.length - a.to.length).find((item) => (item.exact ? pathname === item.to : pathname.startsWith(item.to)) && pathname.startsWith('/admin'))
   if (adminItem) return adminItem.label.endsWith('관리') ? adminItem.label : `${adminItem.label} · 관리`
   if (pathname === '/activity') return '최근 보안 활동'
+  if (pathname === '/me/details') return '추가 정보'
   const portalItem = [...PORTAL_NAV].sort((a, b) => b.to.length - a.to.length).find((item) => (item.exact ? pathname === item.to : pathname.startsWith(item.to)))
   return portalItem?.label ?? ''
 }
@@ -218,6 +219,13 @@ function NavGroup({ label, items, counts }: { label?: string; items: NavItem[]; 
 export function AppShell() {
   const { data: session } = useQuery(sessionQuery)
   const { data: profile } = useQuery(myProfileQuery)
+  // Only a place an administrator registered has a name; anywhere else shows nothing.
+  const place = useQuery({
+    queryKey: ['me', 'place'],
+    queryFn: async () => (await apiFetch<{ place: string | null }>('/api/me/place')).place,
+    enabled: Boolean(session),
+    staleTime: 60_000,
+  }).data
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const admin = canOpenAdminConsole(session)
@@ -315,6 +323,17 @@ export function AppShell() {
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
+            {place ? (
+              <SidebarMenuItem>
+                <p title={`${place}에서 접속 중`} className="flex h-8 min-w-0 items-center gap-2 px-2 text-xs text-ink-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+                  <MapPinIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+                  <span className="flex min-w-0 group-data-[collapsible=icon]:sr-only">
+                    <span className="truncate">{place}</span>
+                    <span className="shrink-0">에서 접속 중</span>
+                  </span>
+                </p>
+              </SidebarMenuItem>
+            ) : null}
             <SidebarMenuItem>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

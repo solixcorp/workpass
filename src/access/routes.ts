@@ -7,7 +7,7 @@ import { Hono } from "hono";
 import { requireAdministrator } from "../security/authorization";
 import type { Env } from "../env";
 import { auditStandaloneOperation } from "../audit/store";
-import { loadAppAccessPolicy, upsertAppAccessPolicy, validateAppAccessPolicy } from "./policies";
+import { loadAppAccessPolicy, upsertAppAccessPolicy, validateAppAccessPolicy, validMfaMaxAge } from "./policies";
 import { withdrawOidcAccess } from "../db/oidc-offboarding";
 import { availableAppMfaMethods } from "../mfa/app-methods";
 
@@ -19,9 +19,10 @@ accessPolicyRoutes.get("/app-access-policies", async (context) => {
   const rows = await context.env.DB.prepare(
     `SELECT subject, allowed_methods AS allowedMethods, session_ttl_seconds AS sessionTtlSeconds,
             bypass_window_seconds AS bypassWindowSeconds, enforcement_mode AS enforcementMode,
-            require_mfa AS requireMfaRaw, mfa_methods AS mfaMethodsRaw, required_account AS requiredAccount, updated_at AS updatedAt
+            require_mfa AS requireMfaRaw, mfa_methods AS mfaMethodsRaw, mfa_max_age_seconds AS mfaMaxAgeSeconds,
+            required_account AS requiredAccount, updated_at AS updatedAt
      FROM app_access_policies ORDER BY subject ASC LIMIT 200`,
-  ).all<{ subject: string; allowedMethods: string; sessionTtlSeconds: number | null; bypassWindowSeconds: number; enforcementMode: string; updatedAt: string; requiredAccount: string | null }>();
+  ).all<{ subject: string; allowedMethods: string; sessionTtlSeconds: number | null; bypassWindowSeconds: number; enforcementMode: string; updatedAt: string; requiredAccount: string | null; mfaMaxAgeSeconds: number | null }>();
   const subjects = rows.results.map((row) => row.subject);
   const groupIdsBySubject = new Map<string, string[]>();
   for (const subject of subjects) groupIdsBySubject.set(subject, []);
@@ -58,6 +59,10 @@ accessPolicyRoutes.put("/app-access-policies", async (context) => {
   const bypassWindowSeconds = typeof value.bypassWindowSeconds === "number" ? value.bypassWindowSeconds : 28800;
   const enforcementMode = value.enforcementMode === "observe" ? "observe" : "enforce";
   const requireMfa = value.requireMfa === true;
+  const maxAge = value.mfaMaxAgeSeconds;
+  if (maxAge !== undefined && !validMfaMaxAge(maxAge)) {
+    return context.json({ error: "MFA maximum age must be null, 0, or 60 to 86400 seconds" }, 400);
+  }
   if (value.mfaMethods !== undefined && (!Array.isArray(value.mfaMethods) || value.mfaMethods.some((m) => typeof m !== "string"))) {
     return context.json({ error: "2차 인증 방법은 목록이어야 합니다." }, 400);
   }
@@ -78,6 +83,7 @@ accessPolicyRoutes.put("/app-access-policies", async (context) => {
     bypassWindowSeconds,
     enforcementMode: enforcementMode as "enforce" | "observe",
     requireMfa,
+    mfaMaxAgeSeconds: maxAge,
     mfaMethods: [...new Set(mfaMethods)],
     groups,
     requiredAccount,
@@ -93,6 +99,7 @@ accessPolicyRoutes.put("/app-access-policies", async (context) => {
       [...before.groups].sort().join("\n") !== [...new Set(policy.groups)].sort().join("\n");
     if (subject.startsWith("oidc:") && narrows) await withdrawOidcAccess(context.env, subject.slice(5));
     await upsertAppAccessPolicy(context.env, policy, admin.userId);
+    if (maxAge === undefined) policy.mfaMaxAgeSeconds = (await loadAppAccessPolicy(context.env, subject))?.mfaMaxAgeSeconds ?? null;
   } catch (error) {
     return context.json({ error: error instanceof Error ? error.message : "Invalid policy" }, 400);
   }
@@ -100,6 +107,7 @@ accessPolicyRoutes.put("/app-access-policies", async (context) => {
     response: Response.json({ policy }),
     actorUserId: admin.userId,
     targetUserId: subject,
+    eventContext: policy.requireMfa ? { mfaMethods: policy.mfaMethods } : undefined,
   }));
 });
 

@@ -1,5 +1,5 @@
 import { startAuthentication } from '@simplewebauthn/browser'
-import { BellRingIcon, KeyRoundIcon, LifeBuoyIcon, MailIcon, MessageSquareIcon, MicrochipIcon, MonitorSmartphoneIcon, SmartphoneIcon } from 'lucide-react'
+import { BellRingIcon, CircleHelpIcon, KeyRoundIcon, LifeBuoyIcon, MailIcon, MessageSquareIcon, MicrochipIcon, SmartphoneIcon, TabletSmartphoneIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -11,7 +11,7 @@ import { Abandoned, isBusy, Refusal, type Attempt, type Attempts, type AttemptSt
 import { recommendedSecond, rememberSecondWorked, secondWorkedHere } from '@/lib/recommend'
 import type { StepUpMethodUi, StepUpUi } from '@/lib/step-up'
 import { useAttempts } from '@/lib/use-attempts'
-import { ActionButton, ALERT_ID, AttemptStatus, MethodList, methodName } from './attempt-controls'
+import { ActionButton, ALERT_ID, AttemptStatus, MethodRows, methodName } from './attempt-controls'
 import { PushApproval } from './push-approval'
 import { useWithPush } from './use-with-push'
 
@@ -37,22 +37,29 @@ const CODE_PATHS: Partial<Record<Key, string>> = {
   hotp: '/api/mfa/hotp/verify',
 }
 
-const LOOK: Record<Key, { icon: ReactNode; proceed: string }> = {
-  passkey: { icon: <KeyRoundIcon />, proceed: '패스키로 계속' },
-  totp: { icon: <SmartphoneIcon />, proceed: '인증 앱으로 계속' },
-  sms: { icon: <MessageSquareIcon />, proceed: '휴대폰으로 계속' },
-  email: { icon: <MailIcon />, proceed: '이메일로 계속' },
-  workpass_push: { icon: <MonitorSmartphoneIcon />, proceed: '다른 기기로 승인' },
-  duo_push: { icon: <BellRingIcon />, proceed: '푸시 보내기' },
-  hotp: { icon: <MicrochipIcon />, proceed: '보안 토큰으로 계속' },
-  backup_code: { icon: <LifeBuoyIcon />, proceed: '백업 코드로 계속' },
+/** A right code that was already used: an app that asks every time wants one nobody has used yet. */
+const USED_CODE: Partial<Record<Key, string>> = {
+  totp: '이미 쓴 코드예요. 인증 앱에 다음 코드가 나오면 그 코드를 입력하세요.',
+  hotp: '이미 쓴 코드예요. 토큰 버튼을 다시 눌러 새 코드를 입력하세요.',
+  sms: '이미 쓴 코드예요. 새 코드를 받아 입력하세요.',
+  email: '이미 쓴 코드예요. 새 코드를 받아 입력하세요.',
 }
 
-/** Confirmed on the spot, by the browser or another device: nothing to type, so they run from the list. */
-const isDirect = (method: StepUpMethodUi) => method.input === 'passkey' || method.input === 'push'
+const ICON: Record<Key, ReactNode> = {
+  passkey: <KeyRoundIcon />,
+  totp: <SmartphoneIcon />,
+  sms: <MessageSquareIcon />,
+  email: <MailIcon />,
+  workpass_push: <TabletSmartphoneIcon />,
+  duo_push: <BellRingIcon />,
+  hotp: <MicrochipIcon />,
+  backup_code: <LifeBuoyIcon />,
+}
 
-const post = <T,>(attempt: Attempt, path: string, body: unknown = {}) =>
-  attempt.request((signal) => apiFetch<T>(path, { method: 'POST', body: JSON.stringify(body), signal }))
+const HELP = '도움이 더 필요하신가요?'
+
+const post = <T,>(attempt: Attempt, path: string, body: unknown = {}, headers?: HeadersInit) =>
+  attempt.request((signal) => apiFetch<T>(path, { method: 'POST', body: JSON.stringify(body), signal, headers }))
 
 /**
  * Second factor: the recommended method and the others under it, then the one that was chosen. Every
@@ -65,12 +72,7 @@ const post = <T,>(attempt: Attempt, path: string, body: unknown = {}) =>
  */
 export function TwoFactorForm({ ui: sent, ...props }: Props) {
   const ui = useWithPush(sent)
-  if (ui.methods.length > 0) return <MethodForm {...props} ui={ui} />
-  return (
-    <Alert>
-      <AlertDescription>지금 쓸 수 있는 인증 방법이 없어요. 관리자에게 문의하세요.</AlertDescription>
-    </Alert>
-  )
+  return <MethodForm {...props} ui={ui} />
 }
 
 type Props = {
@@ -80,16 +82,23 @@ type Props = {
   onCancel?: () => void
   shared?: [AttemptState, Attempts]
   alreadyDone?: (signal: AbortSignal) => Promise<boolean>
+  appOpening?: string
   /** Under the main button, at the list and at every method, so that it moves nothing. */
   choice?: ReactNode
 }
 
-function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: Props) {
+function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice, appOpening }: Props) {
   const own = useAttempts()
+  const openingHeaders = appOpening ? { 'X-WorkPass-App-Opening': appOpening } : undefined
   const [state, attempts] = shared ?? own
-  const only = ui.methods.length === 1 && !isDirect(ui.methods[0]!) ? ui.methods[0]! : null
+  const usable = ui.methods.filter((entry) => entry.unavailable === undefined)
+  const only = ui.methods.length === 1 ? usable.find((entry) => entry.input === 'text' || entry.input === 'otp6') : undefined
   const [chosen, setChosen] = useState<Key | null>(null)
-  const method = only ?? ui.methods.find((entry) => entry.key === chosen) ?? null
+  const method = only ?? usable.find((entry) => entry.key === chosen) ?? null
+  const [help, setHelp] = useState(false)
+  const helpTitle = useRef<HTMLHeadingElement>(null)
+  const helpLink = useRef<HTMLButtonElement>(null)
+  const returnToHelp = useRef(false)
   const [worked] = useState(secondWorkedHere)
   const [passedOver, setPassedOver] = useState<ReadonlySet<Key>>(new Set())
   const [code, setCode] = useState('')
@@ -108,9 +117,18 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
   const list = useRef<HTMLDivElement>(null)
   const left = useRef(false)
   useEffect(() => {
-    if (!chosen && left.current) list.current?.querySelector('button')?.focus()
+    if (!chosen && left.current) list.current?.querySelector<HTMLButtonElement>('button:enabled:not([aria-disabled="true"])')?.focus()
     left.current = Boolean(chosen)
   }, [chosen])
+
+  useEffect(() => {
+    if (help) helpTitle.current?.focus()
+    else if (returnToHelp.current) {
+      const trigger = helpLink.current ?? list.current?.querySelector<HTMLButtonElement>('[data-control="method:help"]')
+      trigger?.focus()
+      returnToHelp.current = false
+    }
+  }, [help])
 
   const passOver = (key: Key) => setPassedOver((current) => new Set(current).add(key))
 
@@ -144,7 +162,7 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
     verify(methodName(push.key), push, async (attempt) => {
       // The answer comes when the person has approved on the phone, so its time says nothing about the server.
       const { result } = await attempt
-        .untimed(() => apiFetch<{ result: string }>('/api/mfa/duo/verify', { method: 'POST', body: '{}', signal: attempt.signal }), push.send?.hint)
+        .untimed(() => apiFetch<{ result: string }>('/api/mfa/duo/verify', { method: 'POST', body: '{}', signal: attempt.signal, headers: openingHeaders }), push.send?.hint)
         .catch((cause) => refuse(cause, 'box', ui.messages.invalid_code))
       if (result === 'allow') return
       passOver(push.key)
@@ -157,7 +175,7 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
     verify(methodName(passkey.key), passkey, async (attempt) => {
       const failed = '패스키를 확인하지 못했어요.'
       const said = (cause: unknown) => (cause instanceof ApiError && cause.status === 409 && /[가-힣]/.test(cause.message) ? cause.message : failed)
-      const optionsJSON = await post<Parameters<typeof startAuthentication>[0]['optionsJSON']>(attempt, '/api/security/step-up/passkey/options').catch(
+      const optionsJSON = await post<Parameters<typeof startAuthentication>[0]['optionsJSON']>(attempt, '/api/security/step-up/passkey/options', {}, openingHeaders).catch(
         (cause) => refuse(cause, 'box', said(cause)),
       )
       const assertion = await attempt.untimed(() => startAuthentication({ optionsJSON })).catch((cause: unknown) => {
@@ -165,36 +183,65 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
         passOver(passkey.key)
         throw new Refusal({ text: isPasskeyDeclined(cause) ? '패스키 확인이 취소됐거나 시간이 지났어요. 다시 시도하세요.' : failed, place: 'box' })
       })
-      await post(attempt, '/api/security/step-up/passkey/verify', assertion).catch((cause) => refuse(cause, 'box', said(cause)))
+      await post(attempt, '/api/security/step-up/passkey/verify', assertion, openingHeaders).catch((cause) => refuse(cause, 'box', said(cause)))
     })
   }
 
   const status = shared ? null : <AttemptStatus state={state} />
   const cancel = onCancel ? (
-    <Button type="button" variant="ghost" className="w-full text-ink-2" onClick={onCancel} disabled={busy}>
+    <Button type="button" variant="ghost" size="lg" className="w-full text-ink-2" onClick={onCancel} disabled={busy}>
       {ui.alternatives[0]?.label}
     </Button>
   ) : null
 
+  if (help) {
+    return (
+      <section data-slot="step-up-help" className="flex flex-col gap-3 break-keep">
+        <h2 ref={helpTitle} tabIndex={-1} className="text-center text-lg font-semibold outline-none">관리자에게 도움을 받으세요</h2>
+        <p className="text-sm leading-relaxed text-pretty text-ink-2">
+          휴대폰을 바꿨거나 인증 방법을 쓸 수 없으면 회사의 WorkPass 관리자에게 로그인을 위한 도움을 요청하세요.
+          관리자가 본인인지 확인한 뒤 인증 방법을 초기화해 줄 수 있어요.
+        </p>
+        <p className="text-[13px] font-medium">관리자는 비밀번호나 인증 코드를 묻지 않아요.</p>
+        <Button type="button" variant="outline" size="lg" onClick={() => {
+          returnToHelp.current = true
+          setHelp(false)
+        }}>
+          뒤로
+        </Button>
+      </section>
+    )
+  }
+
   if (!method) {
+    const recommended = recommendedSecond(usable.map((entry) => entry.key), { worked, passedOver })
+    const first = usable.find((entry) => entry.key === recommended)
+    const ordered = first ? [first, ...ui.methods.filter((entry) => entry !== first)] : ui.methods
     return (
       <>
+        {ui.methods.length === 0 ? (
+          <Alert>
+            <AlertDescription>지금 쓸 수 있는 인증 방법이 없어요.</AlertDescription>
+          </Alert>
+        ) : null}
         <div ref={list}>
-          <MethodList
+          <MethodRows
             state={state}
             attempts={attempts}
-            recommended={recommendedSecond(ui.methods.map((entry) => entry.key), { worked, passedOver })!}
-            methods={ui.methods.map((entry) => ({
-              id: entry.key,
-              icon: LOOK[entry.key].icon,
-              label: entry.label,
-              description: entry.description,
-              proceed: LOOK[entry.key].proceed,
-              onPress: () => (entry.input === 'passkey' ? checkPasskey(entry) : entry.input === 'push' ? sendPush(entry) : choose(entry.key)),
-            }))}
+            methods={[
+              ...ordered.map((entry) => ({
+                id: entry.key,
+                icon: ICON[entry.key],
+                label: entry.label,
+                description: entry.description,
+                unavailable: entry.unavailable,
+                onPress: () => (entry.input === 'passkey' ? checkPasskey(entry) : entry.input === 'push' ? sendPush(entry) : choose(entry.key)),
+              })),
+              { id: 'help', icon: <CircleHelpIcon />, label: HELP, description: '회사 관리자에게 로그인 도움을 요청해요.', onPress: () => setHelp(true) },
+            ]}
           />
         </div>
-        {choice}
+        {usable.length > 0 ? choice : null}
         {status}
         {cancel}
       </>
@@ -202,7 +249,7 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
   }
 
   const another = only ? null : (
-    <Button type="button" variant="link" size="sm" className="h-8 text-[13px] text-ink-2 hover:text-ink" disabled={busy} onClick={() => choose(null)}>
+    <Button type="button" variant="link" size="lg" className="text-[13px] text-ink-2 hover:text-ink" disabled={busy} onClick={() => choose(null)}>
       다른 방법으로 확인
     </Button>
   )
@@ -216,6 +263,7 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
           attempts={attempts}
           name={name}
           method={method}
+          appOpening={appOpening}
           refuse={(cause, message) => {
             passOver(method.key)
             return refuse(cause, 'box', message)
@@ -272,9 +320,13 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
       if (asking) return sendCode(method)
       const typed = code.trim()
       verify(name, method, async (attempt) => {
-        await post(attempt, CODE_PATHS[method.key]!, { code: typed }).catch((cause) => {
+        await post(attempt, CODE_PATHS[method.key]!, { code: typed }, openingHeaders).catch((cause) => {
           if (cause instanceof ApiError && cause.status < 500) setCode('')
-          return refuse(cause, 'field', ui.messages.invalid_code)
+          // Right, but not for this opening: a code opens one app, so a second app wants the next one.
+          const used = Boolean(appOpening) && cause instanceof ApiError && cause.status === 409
+          // The server takes these codes only from an account that has them set up, whatever it offered.
+          if (cause instanceof ApiError && cause.status === 403) return refuse(cause, 'box', '이 계정에는 이 인증 방법이 아직 등록되지 않았어요. 보안에서 2차 인증을 등록한 뒤 다시 시도하세요.')
+          return refuse(cause, 'field', used ? (USED_CODE[method.key] ?? '이미 쓴 코드예요. 쓰지 않은 코드를 입력하세요.') : ui.messages.invalid_code)
         })
       })
     })
@@ -332,8 +384,8 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
             <Button
               type="button"
               variant="link"
-              size="sm"
-              className="h-8 text-[13px] text-ink-2 hover:text-ink"
+              size="lg"
+              className="text-[13px] text-ink-2 hover:text-ink"
               disabled={busy}
               onClick={() => {
                 // What was typed stays: one more press sends the next code.
@@ -346,6 +398,11 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice }: P
             </Button>
           ) : null}
           {another}
+          {only ? (
+            <Button ref={helpLink} type="button" variant="link" size="lg" className="text-[13px]" disabled={busy} onClick={() => setHelp(true)}>
+              {HELP}
+            </Button>
+          ) : null}
         </div>
         {status}
         {cancel}

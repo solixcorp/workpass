@@ -70,6 +70,11 @@ describe("signing in with an outside account", () => {
     await checkFederationStart(address, new AbortController().signal);
     answer(() => Response.json({ error: "Provider unavailable" }, { status: 502 }));
     expect(checkFederationStart(address, new AbortController().signal)).rejects.toMatchObject({ status: 502 });
+    // A refusal keeps what the server said, so the screen can say why.
+    answer(() => Response.json({ error: "이 브라우저를 알아볼 수 없어서 로그인할 수 없어요.", code: "client_unidentified" }, { status: 403 }));
+    await expect(checkFederationStart(address, new AbortController().signal)).rejects.toMatchObject({
+      status: 403, message: "이 브라우저를 알아볼 수 없어서 로그인할 수 없어요.", body: { code: "client_unidentified" },
+    });
   });
 
   test("a refused account returns to the same sign-in, which says so once", () => {

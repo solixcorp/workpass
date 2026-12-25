@@ -7,8 +7,12 @@ import { revokeTrustedDevices } from "./trusted-device-store";
 import { requireAdministrator, requireSameOrigin } from "./authorization";
 import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
+import { deviceRef } from "./browser-device";
 import { showsDeviceRisk } from "./pre-auth-network-gate";
+import { keptSessionCheck } from "./device-check-history";
 import { deviceTrustReasons, latestObservations } from "./device-trust";
+import { notifySecurity } from "../users/notifications";
+import { byAdmin, trustedDeviceAdded, trustedDevicesRemoved } from "../users/security-notices";
 import { networksOfAddresses, type NetworkOwner } from "../users/network-owner";
 import { WORKPASS_SLUG } from "../auth/workpass";
 import { ENROLL_GATE_TTL_MS, enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
@@ -30,28 +34,41 @@ interface ActiveSession {
   expiresAt: string | null;
   ipAddress: string | null;
   userAgent: string | null;
+  browserDigest: string | null;
 }
 
+/** How many open sessions the device list reads. Ending "all others" is not limited by it. */
+const LISTED_SESSIONS = 1000;
+
 /**
- * The account's unexpired sessions, read straight from the session table.
+ * The account's unexpired sessions, read straight from the session table,
+ * newest first and at most LISTED_SESSIONS of them; `total` counts them all.
  * better-auth's listSessions refuses a session older than its freshAge (one
  * day), which turned the device list into a 500 for anyone signed in longer.
  */
-async function activeSessions(env: Env, userId: string): Promise<ActiveSession[]> {
-  const rows = await env.DB.prepare(
+async function activeSessions(env: Env, userId: string): Promise<{ sessions: ActiveSession[]; total: number }> {
+  const now = new Date();
+  const read = (digest: string) => env.DB.prepare(
     `SELECT id, token, "createdAt" AS createdAt, "updatedAt" AS updatedAt, "expiresAt" AS expiresAt,
-            "ipAddress" AS ipAddress, "userAgent" AS userAgent
-     FROM "session" WHERE "userId" = ? ORDER BY "createdAt" DESC LIMIT 100`,
-  ).bind(userId).all<{ id: string; token: string; createdAt: string | number; updatedAt: string | number | null; expiresAt: string | number | null; ipAddress: string | null; userAgent: string | null }>();
+            "ipAddress" AS ipAddress, "userAgent" AS userAgent, ${digest} AS browserDigest, COUNT(*) OVER () AS total
+     FROM "session" WHERE "userId" = ?
+       AND CASE WHEN typeof("expiresAt") IN ('integer', 'real') THEN "expiresAt" > ? ELSE "expiresAt" > ? END
+     ORDER BY "createdAt" DESC LIMIT ?`,
+  ).bind(userId, now.getTime(), now.toISOString(), LISTED_SESSIONS).all<{ id: string; token: string; createdAt: string | number; updatedAt: string | number | null; expiresAt: string | number | null; ipAddress: string | null; userAgent: string | null; browserDigest: string | null; total: number }>();
+  // Between a deployment and its migration the column may not be there yet.
+  const rows = await read('"browserDigest"').catch((error: unknown) => {
+    if (error instanceof Error && /no such column/i.test(error.message)) return read("NULL");
+    throw error;
+  });
   const iso = (value: string | number | null): string | null => {
     if (value === null || value === undefined) return null;
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? null : date.toISOString();
   };
-  const now = Date.now();
-  return rows.results
-    .map((row) => ({ ...row, createdAt: iso(row.createdAt) ?? "", updatedAt: iso(row.updatedAt), expiresAt: iso(row.expiresAt) }))
-    .filter((row) => row.expiresAt !== null && Date.parse(row.expiresAt) > now);
+  const sessions = rows.results
+    .map(({ total: _total, ...row }) => ({ ...row, createdAt: iso(row.createdAt) ?? "", updatedAt: iso(row.updatedAt), expiresAt: iso(row.expiresAt) }))
+    .filter((row) => row.expiresAt !== null && Date.parse(row.expiresAt) > now.getTime());
+  return { sessions, total: Number(rows.results[0]?.total ?? 0) };
 }
 
 trustedDeviceRoutes.get("/sessions/overview", async (context) => {
@@ -61,11 +78,11 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   const session = await auth.api.getSession({ headers });
   if (!session) return context.json({ error: "Unauthorized" }, 401);
 
-  const sessions = await activeSessions(context.env, session.user.id);
+  const { sessions, total } = await activeSessions(context.env, session.user.id);
   const hashes = new Map(await Promise.all(sessions.map(async (item) => [item.token, await hashSessionToken(item.token)] as const)));
   const sessionHashes = [...hashes.values()];
-  const history = await context.env.DB.prepare(
-    `SELECT id, occurred_at, ip, user_agent, city, region, country, session_token_hash, visitor_digest, asn, as_organization FROM login_history
+  const readHistory = (browser: string) => context.env.DB.prepare(
+    `SELECT id, occurred_at, ip, user_agent, city, region, country, session_token_hash, visitor_digest, ${browser} AS browser_digest, asn, as_organization FROM login_history
      WHERE user_id = ? AND (
        session_token_hash IN (SELECT value FROM json_each(?)) OR
        id IN (SELECT id FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100)
@@ -77,12 +94,22 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
     as_organization: string | null;
     session_token_hash: string | null;
     visitor_digest: string | null;
+    browser_digest: string | null;
     ip: string | null;
     user_agent: string | null;
     city: string | null;
     region: string | null;
     country: string | null;
   }>();
+  const history = await readHistory("browser_digest").catch((error: unknown) => {
+    if (error instanceof Error && /no such column/i.test(error.message)) return readHistory("NULL");
+    throw error;
+  });
+  // A browser is named to the page by a value of its own, neither its cookie nor the stored digest.
+  const refs = new Map<string, string>();
+  for (const digest of new Set([...sessions.map((item) => item.browserDigest), ...history.results.map((row) => row.browser_digest)])) {
+    if (digest) refs.set(digest, await deviceRef(context.env, digest));
+  }
 
   const historyBySession = new Map<string, (typeof history.results)[number]>();
   const digestBySession = new Map<string, string>();
@@ -132,7 +159,10 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       os: device.os,
       network: networkOf(linked, ipAddress),
       riskReasons: reasonsOf(digest),
-      firstSeenAt: (digest ? firstSeen.byDigest.get(digest) : firstSeen.byAgent.get(item.userAgent ?? "")) ?? item.createdAt,
+      firstSeenAt: (item.browserDigest ? firstSeen.byBrowser.get(item.browserDigest) : undefined)
+        ?? (digest ? firstSeen.byDigest.get(digest) : firstSeen.byAgent.get(item.userAgent ?? "")) ?? item.createdAt,
+      /** The browser it was signed in from; null for one from before browsers were told apart. */
+      device: item.browserDigest ? refs.get(item.browserDigest) ?? null : null,
       apps: apps.get(item.id) ?? [],
       createdAt: item.createdAt,
       updatedAt: item.updatedAt ?? null,
@@ -159,26 +189,38 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       os: device.os,
       label: device.label,
       lastAt: row.occurred_at,
-      firstSeenAt: (row.visitor_digest ? firstSeen.byDigest.get(row.visitor_digest) : firstSeen.byAgent.get(row.user_agent ?? "")) ?? row.occurred_at,
+      firstSeenAt: (row.browser_digest ? firstSeen.byBrowser.get(row.browser_digest) : undefined)
+        ?? (row.visitor_digest ? firstSeen.byDigest.get(row.visitor_digest) : firstSeen.byAgent.get(row.user_agent ?? "")) ?? row.occurred_at,
+      device: row.browser_digest ? refs.get(row.browser_digest) ?? null : null,
       ipAddress: row.ip,
       location: { city: row.city, region: row.region, country: row.country },
       network: networkOf(row, row.ip),
       trust: { level: observed?.level ?? "unknown", score: observed?.score ?? 0 },
       riskReasons: reasonsOf(row.visitor_digest),
     };
-  }) });
+  }),
+  // Past the bound the list stops; `others` still counts every other open session.
+  more: total > sessions.length, others: Math.max(0, total - 1) });
 });
 
-interface SignIn { id: string; occurred_at: string; ip: string | null; user_agent: string | null; city: string | null; region: string | null; country: string | null; session_token_hash: string | null; visitor_digest: string | null }
+interface SignIn { id: string; occurred_at: string; ip: string | null; user_agent: string | null; city: string | null; region: string | null; country: string | null; session_token_hash: string | null; visitor_digest: string | null; browser_digest: string | null }
 
-/** Devices that signed in during the last 30 days and have no session any more: the newest sign-in of each. */
+/**
+ * Devices that signed in during the last 30 days and have no session any more: the newest sign-in of each.
+ * A sign-in that knows its browser is that browser, wherever it was, and is hidden only while that browser
+ * is signed in. One from before browsers were told apart is grouped as before (the same browser name and
+ * place, or the same device check) and is never taken for a known browser.
+ */
 function signedOutDevices<Row extends SignIn>(history: readonly Row[], active: ReadonlySet<string>): Row[] {
   const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const keys = (row: Row) => [
+  const legacyKeys = (row: Row) => [
     `${describeDevice(row.user_agent).label}|${[row.city, row.country].filter(Boolean).join(",") || (row.ip ?? "")}`,
     ...(row.visitor_digest ? [`digest:${row.visitor_digest}`] : []),
   ];
-  const known = new Set(history.filter((row) => row.session_token_hash && active.has(row.session_token_hash)).flatMap(keys));
+  const keys = (row: Row) => (row.browser_digest ? [`browser:${row.browser_digest}`] : legacyKeys(row));
+  const signedIn = history.filter((row) => row.session_token_hash && active.has(row.session_token_hash));
+  // What is signed in now also hides the older sign-ins that look like it, as before.
+  const known = new Set([...signedIn.flatMap(keys), ...signedIn.flatMap(legacyKeys)]);
   const gone: Row[] = [];
   for (const row of history) {
     // A sign-in from before sessions were linked says nothing about whether it still lasts.
@@ -200,7 +242,11 @@ async function firstSignIns(env: Env, userId: string) {
     if (row.digest && !byDigest.has(row.digest)) byDigest.set(row.digest, row.at);
     if (row.agent && !byAgent.has(row.agent)) byAgent.set(row.agent, row.at);
   }
-  return { byDigest, byAgent };
+  const browsers = await env.DB.prepare(
+    "SELECT browser_digest AS digest, MIN(occurred_at) AS at FROM login_history WHERE user_id = ? AND browser_digest IS NOT NULL GROUP BY browser_digest",
+  ).bind(userId).all<{ digest: string; at: string }>().catch(() => ({ results: [] as Array<{ digest: string; at: string }> }));
+  const byBrowser = new Map(browsers.results.map((row) => [row.digest, row.at]));
+  return { byDigest, byAgent, byBrowser };
 }
 
 /** The apps each session signed in to. This portal itself is not one of them. */
@@ -287,7 +333,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
   }
   const { event_id: eventId, password, label: requestedLabel } = body as Record<string, unknown>;
   if (
-    typeof eventId !== "string" ||
+    (eventId !== undefined && typeof eventId !== "string") ||
     (password !== undefined && typeof password !== "string") ||
     (requestedLabel !== undefined && typeof requestedLabel !== "string")
   ) {
@@ -311,6 +357,46 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         return {
           response: Response.json({ error: "Device risk policy is disabled" }, { status: 404 }),
           actorUserId: session.user.id,
+        };
+      }
+
+      // Right after the sign-in, the device it checked minutes ago in this very session, from the same address
+      // and browser: no second identification. Otherwise, or later, a new event (src/security/device-check-history.ts).
+      if (eventId === undefined) {
+        const kept = await keptSessionCheck(context.env, { sessionToken: session.session.token, userId: session.user.id, request: context.req.raw });
+        if (!kept) {
+          return {
+            response: Response.json({ error: "event_id is required", code: "device_check_needed" }, { status: 409 }),
+            actorUserId: session.user.id,
+          };
+        }
+        if (kept.verdict === "deny" || showsDeviceRisk(kept.reasons)) {
+          return { response: riskyDevice(), actorUserId: session.user.id, eventContext: { reasons: kept.reasons } };
+        }
+        if (!await confirmation(auth, context.req.raw)) {
+          return {
+            response: Response.json({ error: "Device verification failed" }, { status: 403 }),
+            actorUserId: session.user.id,
+          };
+        }
+        const now = new Date();
+        const createdAt = now.toISOString();
+        const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const deviceId = crypto.randomUUID();
+        await context.env.DB.prepare(
+          `INSERT INTO trusted_devices
+             (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+           ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
+             id = excluded.id, label = excluded.label, created_at = excluded.created_at,
+             last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL`,
+        ).bind(deviceId, session.user.id, kept.visitorDigest, label, createdAt, createdAt, expiresAt).run();
+        await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
+        return {
+          response: Response.json({ device: { id: deviceId, label, createdAt, expiresAt } }, { status: 201 }),
+          actorUserId: session.user.id,
+          targetUserId: session.user.id,
+          eventContext: { fromSignIn: true },
         };
       }
 
@@ -416,6 +502,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         };
       }
 
+      await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
       return {
         response: Response.json(
           { device: { id: deviceId, label, createdAt, expiresAt } },
@@ -455,7 +542,7 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
     return context.json({ error: "추가 인증이 필요합니다.", code: "verification_required" }, 403);
   }
 
-  const sessions = await activeSessions(context.env, session.user.id);
+  const { sessions } = await activeSessions(context.env, session.user.id);
   const target = sessions.find((item) => item.id === sessionId);
   if (!target) return context.json({ error: "Session not found" }, 404);
   const linked = await context.env.DB.prepare(
@@ -487,6 +574,7 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
            id = excluded.id, label = excluded.label, created_at = excluded.created_at,
            last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL`,
       ).bind(deviceId, session.user.id, linked.visitor_digest, label, createdAt, createdAt, expiresAt).run();
+      await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
       return {
         response: Response.json({ device: { id: deviceId, label, createdAt, expiresAt } }, { status: 201 }),
         actorUserId: session.user.id,
@@ -557,6 +645,7 @@ trustedDeviceRoutes.delete("/trusted-devices/user/:userId", async (context) => {
     "/api/security/trusted-devices/user/:userId",
     async () => {
       const revoked = await revokeTrustedDevices(context.env, userId);
+      if (revoked > 0) await notifySecurity(context.env, userId, byAdmin(trustedDevicesRemoved(revoked)));
       return {
         response: Response.json({ status: true, revoked }),
         actorUserId: administrator.userId,
@@ -662,17 +751,19 @@ async function revokeDevices(
       }
 
       const now = new Date().toISOString();
-      const result = deviceId
+      const device = deviceId
         ? await env.DB.prepare(
             `UPDATE trusted_devices SET revoked_at = ?
-             WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+             WHERE id = ? AND user_id = ? AND revoked_at IS NULL RETURNING label`,
           )
             .bind(now, deviceId, userId)
-            .run()
-        : { meta: { changes: await revokeTrustedDevices(env, userId) } };
+            .first<{ label: string | null }>()
+        : null;
+      const revoked = deviceId ? Number(!!device) : await revokeTrustedDevices(env, userId);
+      if (revoked > 0) await notifySecurity(env, userId, trustedDevicesRemoved(revoked, device?.label));
 
       return {
-        response: Response.json({ status: true, revoked: result.meta.changes }),
+        response: Response.json({ status: true, revoked }),
         actorUserId: userId,
         targetUserId: userId,
       };

@@ -7,6 +7,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { startApp } from "../oidc/oidc-harness";
+import { createDeviceGrant, loadDeviceGrantByCode } from "../../src/oauth/device-flow";
 
 const DEVICE = "/api/auth/oauth2/device/authorize";
 
@@ -27,6 +28,78 @@ async function deviceApp() {
 const basic = (id: string, secret: string) => `Basic ${btoa(`${encodeURIComponent(id)}:${encodeURIComponent(secret)}`)}`;
 
 describe("device authorization endpoint", () => {
+  test("discovery leaves out the device endpoint when the feature is off", async () => {
+    const app = await startApp({ ENABLE_DEVICE_FLOW: "false" });
+    const metadata = await app.call("/.well-known/openid-configuration");
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).not.toHaveProperty("device_authorization_endpoint");
+    expect((await app.call(DEVICE, { client_id: "test", scope: "openid" })).status).toBe(404);
+    expect((await app.call("/api/device/flow/verify", { user_code: "ZZZZ-ZZZZ" })).status).toBe(404);
+  });
+
+  test("the admin API accepts a public device-only client, adds offline access for refresh and shows request details", async () => {
+    const app = await startApp({ ENABLE_DEVICE_FLOW: "true" });
+    const cli = await app.makeApp("device-cli", "", {
+      applicationType: "native", grants: ["device_code", "refresh_token"], redirectUris: [], scopes: ["openid", "profile", "email"],
+    }, "Team CLI");
+    expect(cli.clientSecret).toBeUndefined();
+    const start = await app.call(DEVICE, new URLSearchParams({ client_id: cli.clientId, scope: "openid offline_access" }).toString(), {
+      "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "Team CLI/1.0 (Linux)",
+    });
+    expect(start.status).toBe(200);
+    const grant = await start.json() as { user_code: string; expires_in: number; interval: number };
+    expect(grant).toMatchObject({ expires_in: 600, interval: 5 });
+    const details = await app.call("/api/device/flow/verify", { user_code: grant.user_code });
+    expect(details.status).toBe(200);
+    expect(details.headers.get("cache-control")).toBe("no-store");
+    expect(await details.json()).toMatchObject({
+      client_name: "Team CLI", scopes: ["openid", "offline_access"], request_context: { device: "Linux", city: null, country: null },
+    });
+  });
+
+  test("the admin API accepts confidential device and CIBA clients without redirects", async () => {
+    const app = await startApp({ ENABLE_DEVICE_FLOW: "true", ENABLE_CIBA: "true" });
+    for (const grant of ["device_code", "ciba"]) {
+      const response = await app.call("/api/admin/oidc-clients", {
+        name: grant, applicationType: "web", redirectUris: [], scopes: ["openid"], grants: [grant], tokenEndpointAuthMethod: "client_secret_basic",
+      });
+      expect(response.status).toBe(201);
+      const body = await response.json() as { client: object; clientSecret: string };
+      expect(body.client).toMatchObject({ confidential: true, grants: [grant], redirectUris: [], scopes: ["openid"] });
+      expect(Boolean(body.clientSecret)).toBe(true);
+    }
+  });
+
+  test("app place rules refuse both a new device request and approval of an earlier one", async () => {
+    const app = await deviceApp();
+    const pending = await createDeviceGrant(app.env, app.tv.clientId, ["openid"]);
+    app.sqlite.query(`INSERT INTO location_app_rules (subject, place_ids, mode)
+      VALUES (?, '["no-allowed-place"]', 'enforce')`).run(`oidc:${app.tv.clientId}`);
+    const start = await app.authorize({ client_id: app.tv.clientId, scope: "openid" });
+    expect(start.status).toBe(403);
+    expect(await start.json()).toEqual({ error: "access_denied", reason: "location_denied" });
+    const answer = await app.call("/api/device/flow/approve", { user_code: pending.userCode });
+    expect(answer.status).toBe(403);
+    expect(await answer.json()).toEqual({ error: "access_denied", reason: "location_denied" });
+    expect((await loadDeviceGrantByCode(app.env, pending.deviceCode))?.status).toBe("pending");
+  });
+
+  test("browser approval waits for the app-opening risk check", async () => {
+    const app = await deviceApp();
+    app.env.FINGERPRINT_BLOCK_SIGN_IN = "true";
+    app.env.FINGERPRINT_SERVER_API_KEY = "test";
+    app.env.FINGERPRINT_PUBLIC_API_KEY = "test";
+    const grant = await createDeviceGrant(app.env, app.tv.clientId, ["openid"]);
+    const held = await app.call("/api/device/flow/approve", { user_code: grant.userCode }, { "Sec-Fetch-Mode": "cors" });
+    expect(held.status).toBe(428);
+    const { verificationUrl } = await held.json() as { verificationUrl: string };
+    const id = new URL(verificationUrl, app.env.AUTH_BASE_URL).searchParams.get("opening");
+    const refused = await app.call(`/api/security/app-openings/${id}`, { fingerprintEventId: null });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "device_risk_denied" });
+    expect((await loadDeviceGrantByCode(app.env, grant.deviceCode))?.status).toBe("pending");
+  });
+
   test("a confidential client must authenticate like at the token endpoint", async () => {
     const app = await deviceApp();
     expect((await app.authorize({ client_id: app.tv.clientId, scope: "openid" })).status).toBe(200);

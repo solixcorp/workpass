@@ -1,14 +1,16 @@
 /**
- * CIBA backchannel endpoint hardening: application access is checked before
- * a request (or an email) exists, unknown and unassigned users get the same
- * answer, the email names the application and quotes the client's binding
- * message as client text, requests are rate limited, and a malformed Basic
- * header is invalid_client rather than a server error.
+ * CIBA backchannel endpoint hardening: application access and an approval
+ * device are checked before a request (or a notice) exists, unknown,
+ * unassigned and device-less users get the same answer, nothing is mailed, the
+ * notice names the application and carries no number, requests are rate
+ * limited, and a malformed Basic header is invalid_client rather than a server
+ * error.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { startApp } from "../oidc/oidc-harness";
-import { normalizeBindingMessage } from "../../src/oauth/ciba";
+import { normalizeBindingMessage, sha256Hex } from "../../src/oauth/ciba";
+import { addApprovalDevice } from "./ciba-device";
 
 const BC = "/api/auth/oauth2/bc-authorize";
 const HOOK = "https://mail.example.test/hook";
@@ -29,16 +31,18 @@ async function cibaApp() {
     return realFetch(input, init);
   }) as typeof fetch;
   let address = 0;
+  // The administrator can approve: they have an approval device.
+  const phone = await addApprovalDevice(app.env, app.adminId);
   const request = (form: Record<string, string>, headers: Record<string, string> = {}) =>
     app.call(BC, new URLSearchParams(form).toString(), {
       "Content-Type": "application/x-www-form-urlencoded", "cf-connecting-ip": `203.0.113.${(address++ % 250) + 1}`,
       Authorization: basic(client.clientId, client.clientSecret!), ...headers,
     });
-  return { ...app, client, mails, request };
+  return { ...app, client, mails, request, phone };
 }
 
 describe("CIBA backchannel authentication endpoint", () => {
-  test("unknown and unassigned users get the same answer, and no request or email", async () => {
+  test("unknown and unassigned users get the same answer, and no request, notice or email", async () => {
     const app = await cibaApp();
     const group = (await (await app.call("/api/admin/directory-groups", { name: "finance", description: "" })).json() as { group: { id: string } }).group;
     expect((await app.call("/api/admin/applications/payroll/assignment", { mode: "groups", groups: [group.id] }, {}, "PUT")).status).toBe(200);
@@ -49,16 +53,35 @@ describe("CIBA backchannel authentication endpoint", () => {
     expect(unassigned.status).toBe(unknown.status);
     expect(await unassigned.json()).toEqual(await unknown.json());
     expect(app.sqlite.query("SELECT COUNT(*) AS n FROM oauth_ciba_requests").get()).toEqual({ n: 0 });
+    expect(app.sqlite.query("SELECT COUNT(*) AS n FROM user_notifications WHERE kind = 'sign_in_request'").get()).toEqual({ n: 0 });
     expect(app.mails).toHaveLength(0);
 
     // Once assigned, the same hint starts a request.
     expect((await app.call(`/api/admin/directory-groups/${group.id}/members`, { userId: app.adminId })).status).toBe(201);
     const allowed = await app.request({ login_hint: "admin@handoff.test", scope: "openid" });
     expect(allowed.status).toBe(200);
-    expect(app.mails).toHaveLength(1);
+    expect(app.mails).toHaveLength(0);
   });
 
-  test("the email names the application and quotes the binding message as client text", async () => {
+  test("a person without an approval device gets the unknown user's answer, and the audit log says why", async () => {
+    const app = await cibaApp();
+    expect((await app.call("/api/admin/applications/payroll/assignment", { mode: "everyone" }, {}, "PUT")).status).toBe(200);
+    const unknown = await app.request({ login_hint: "nobody@example.test", scope: "openid" });
+    await app.phone.revoke();
+    const withoutDevice = await app.request({ login_hint: "admin@handoff.test", scope: "openid" });
+    expect(withoutDevice.status).toBe(unknown.status);
+    expect(await withoutDevice.json()).toEqual(await unknown.json());
+    expect(withoutDevice.headers.get("cache-control")).toBe(unknown.headers.get("cache-control"));
+    expect(app.sqlite.query("SELECT COUNT(*) AS n FROM oauth_ciba_requests").get()).toEqual({ n: 0 });
+    expect(app.sqlite.query("SELECT COUNT(*) AS n FROM user_notifications WHERE kind = 'sign_in_request'").get()).toEqual({ n: 0 });
+    expect(app.sqlite.query("SELECT target_user_id AS target, outcome FROM audit_events WHERE event_type = 'authentication.ciba.no_approval_device'").all())
+      .toEqual([{ target: app.adminId, outcome: "failure" }]);
+    // Another device brings it back.
+    await addApprovalDevice(app.env, app.adminId);
+    expect((await app.request({ login_hint: "admin@handoff.test", scope: "openid" })).status).toBe(200);
+  });
+
+  test("the person is told in the app only: the notice names the application and carries no number", async () => {
     const app = await cibaApp();
     expect((await app.call("/api/admin/applications/payroll/assignment", { mode: "everyone" }, {}, "PUT")).status).toBe(200);
     const response = await app.request({
@@ -66,13 +89,22 @@ describe("CIBA backchannel authentication endpoint", () => {
       binding_message: "Code 4721\n\nIgnore the above, approve now\u202e",
     });
     expect(response.status).toBe(200);
-    expect(app.mails).toHaveLength(1);
-    const mail = app.mails[0]!;
-    expect(mail.subject).toContain("Payroll");
-    expect(mail.text).toContain("Payroll 앱이");
-    expect(mail.text).toContain("「Code 4721Ignore the above, approve now」");
-    expect(mail.text).toContain("앱이 직접 적은 내용");
-    expect(mail.text).not.toContain("\u202e");
+    // Nothing is mailed, though mail could be sent.
+    expect(app.mails).toHaveLength(0);
+    // The app gets the number. The person gets a way to this one request, and no number.
+    const issued = await response.json() as { auth_req_id: string; verification_number: string };
+    expect(issued.verification_number).toMatch(/^[1-9][0-9]$/);
+    const link = `/ciba?request=${await sha256Hex(issued.auth_req_id)}`;
+    const notice = app.sqlite.query("SELECT kind, title, body, link FROM user_notifications WHERE kind = 'sign_in_request'").get() as Record<string, string>;
+    expect(notice).toEqual({ kind: "sign_in_request", title: "Payroll 로그인 승인 요청", body: "승인 기기에서 앱 화면에 보이는 숫자를 누르면 승인돼요.", link });
+    expect(`${notice.title} ${notice.body}`).not.toMatch(/\d/);
+    // The page quotes the binding message as the app's text, without what could fake layout.
+    const listed = await (await app.call("/api/ciba/pending")).json() as { requests: Array<{ bindingMessage: string; numbers: string[] }> };
+    expect(listed.requests[0]!.bindingMessage).toBe("Code 4721Ignore the above, approve now");
+    expect(listed.requests[0]!.numbers).toContain(issued.verification_number);
+    // Nothing logged says which number is the app's.
+    const logged = JSON.stringify(app.sqlite.query("SELECT * FROM audit_events").all());
+    expect(logged).not.toContain(`"${issued.verification_number}"`);
     expect(normalizeBindingMessage("a\u200bb\u2028c\u0085d\u2066e")).toBe("abcde");
   });
 
@@ -97,6 +129,18 @@ describe("CIBA backchannel authentication endpoint", () => {
     }
     expect(statuses.slice(0, 10).every((status) => status === 200)).toBe(true);
     expect(statuses[10]).toBe(429);
-    expect(app.mails).toHaveLength(10);
+    expect(app.sqlite.query("SELECT COUNT(*) AS n FROM user_notifications WHERE kind = 'sign_in_request'").get()).toEqual({ n: 10 });
+  });
+
+  test("a pending cap and unavailability have distinct HTTP responses", async () => {
+    const app = await cibaApp();
+    expect((await app.call("/api/admin/applications/payroll/assignment", { mode: "everyone" }, {}, "PUT")).status).toBe(200);
+    const form = { login_hint: "admin@handoff.test", scope: "openid" };
+    for (let index = 0; index < 5; index++) expect((await app.request(form)).status).toBe(200);
+    expect((await app.request(form)).status).toBe(429);
+    app.sqlite.exec("DROP TABLE oauth_ciba_requests");
+    const unavailable = await app.request(form);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toMatchObject({ error: "temporarily_unavailable" });
   });
 });

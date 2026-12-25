@@ -1,6 +1,8 @@
 import type { Env } from "../env";
 import { notifySecurityEvent } from "../users/security-notices";
-import { auditRequestContext, reportRequestFailure } from "./request-context";
+import { auditRequestContext, reportRequestFailure, type AuditOrigin, type AuditRequestState } from "./request-context";
+import { signedBrowserDigest } from "../security/browser-device";
+import { hashSessionToken } from "../users/login-history";
 import {
   AuditRangeHasher,
   auditChainKey,
@@ -64,50 +66,53 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** The administrator impersonating through this request's session, looked up once per request. */
-async function requestImpersonator(env: Env): Promise<string | null> {
-  const request = auditRequestContext.getStore();
-  if (!request?.sessionToken) return null;
-  if (request.impersonatedBy !== undefined) return request.impersonatedBy;
-  try {
-    const row = await env.DB.prepare('SELECT "impersonatedBy" AS impersonator FROM "session" WHERE token = ? LIMIT 1')
-      .bind(request.sessionToken).first<{ impersonator: string | null }>();
-    request.impersonatedBy = typeof row?.impersonator === "string" && row.impersonator ? row.impersonator : null;
-  } catch {
-    // A schema without the column (before migration) has no impersonation to name.
-    request.impersonatedBy = null;
-  }
-  return request.impersonatedBy;
-}
-
 type NewAuditEvent = Pick<AuditEvent, "id" | "actor_user_id" | "target_user_id" | "event_type" | "outcome" | "request_path"> &
-  Partial<Pick<AuditEvent, "client_ip" | "event_context">>;
+  Partial<Pick<AuditEvent, "client_ip" | "event_context">> & { origin?: AuditOrigin };
+type AuditInsertCondition = { sql: string; params?: (string | number | null)[] };
+
+async function auditAttribution(env: Env, request: AuditRequestState | undefined, event: Pick<NewAuditEvent, "actor_user_id" | "target_user_id" | "request_path" | "origin">) {
+  if (event.origin || request?.clientOrigin) return { origin: event.origin ?? request?.clientOrigin };
+  if (!request) return { origin: { kind: "system" } };
+  const actor = event.actor_user_id;
+  const checkId = actor && request.deviceCheck?.userId === actor ? request.deviceCheck.id : null;
+  const session = request.session;
+  if (request.beforeSession && !session?.issued || !session) {
+    return { origin: { kind: request.beforeSession || !actor ? "anonymous" : "unknown" }, ...(checkId ? { auditLink: { checkId } } : {}) };
+  }
+  if (actor && actor !== session.userId && actor !== session.impersonatedBy) return { origin: { kind: "unknown" } };
+  if (session.impersonatedBy) return { origin: { kind: "impersonation", id: session.impersonatedBy }, impersonatedBy: session.impersonatedBy };
+  const admin = (request.administrator || (session.privileged && /^\/api\/(?:auth\/)?admin(?:\/|$)/.test(event.request_path))) &&
+    (event.target_user_id !== session.userId || !event.target_user_id);
+  const origin = { kind: admin ? "admin" : "person" };
+  if (actor !== session.userId) return { origin };
+  request.sessionLink ??= Promise.all([
+    hashSessionToken(session.token),
+    request.request ? signedBrowserDigest(env, actor, request.request).catch(() => null) : null,
+  ]).then(([sessionHash, browserDigest]) => ({ sessionHash, browserDigest }));
+  const { sessionHash, browserDigest } = await request.sessionLink;
+  return { origin, auditLink: { sessionHash, ...(browserDigest ? { browserDigest } : {}), ...(session.issued ? { issued: true } : {}), ...(checkId ? { checkId } : {}) } };
+}
 
 export function insertAuditEvent(env: Env, event: NewAuditEvent): Promise<void>;
 /** Commit a terminal audit event in the same transaction as the operation it records. */
-export function insertAuditEvent<T>(env: Env, event: NewAuditEvent, statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
+export function insertAuditEvent<T>(env: Env, event: NewAuditEvent, statements: D1PreparedStatement[], condition?: AuditInsertCondition): Promise<D1Result<T>[]>;
 export async function insertAuditEvent<T>(
   env: Env,
   event: NewAuditEvent,
   statements?: D1PreparedStatement[],
+  condition?: AuditInsertCondition,
 ): Promise<D1Result<T>[] | void> {
   const occurredAt = new Date().toISOString();
   const request = auditRequestContext.getStore();
   const clientIp = event.client_ip === undefined ? request?.ip ?? null : event.client_ip;
-  // Anything done during an impersonated session names the administrator
-  // behind it, whichever route wrote the event.
-  const impersonatedBy = event.event_context?.impersonatedBy === undefined
-    ? await requestImpersonator(env)
-    : null;
-  const eventContext = request?.traceId || request?.geo || request?.device || impersonatedBy
-    ? {
-      ...event.event_context,
-      ...(impersonatedBy ? { impersonatedBy } : {}),
-      ...(request?.geo ? { geo: request.geo } : {}),
-      ...(request?.device ? { device: request.device } : {}),
-      ...(request?.traceId ? { traceId: request.traceId } : {}),
-    }
-    : event.event_context ?? undefined;
+  const eventContext = {
+    ...event.event_context,
+    ...(request?.geo ? { geo: request.geo } : {}),
+    ...(request?.device ? { device: request.device } : {}),
+    ...(request?.client ? { client: request.client } : {}),
+    ...(request?.traceId ? { traceId: request.traceId } : {}),
+    ...await auditAttribution(env, request, event),
+  };
   const contentHash = await auditContentHash({ ...event, occurred_at: occurredAt, client_ip: clientIp, event_context: eventContext }, 2);
   // Single statement: the log position is assigned inside SQL so concurrent
   // inserts cannot claim the same position.
@@ -115,7 +120,8 @@ export async function insertAuditEvent<T>(
     `INSERT INTO audit_events
       (id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path,
        client_ip, event_context, hash_version, log_pos, content_hash)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, (SELECT COALESCE(MAX(log_pos), 0) + 1 FROM audit_events), ?`,
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, (SELECT COALESCE(MAX(log_pos), 0) + 1 FROM audit_events), ?
+     ${condition ? `WHERE ${condition.sql}` : ""}`,
   )
     .bind(
       event.id,
@@ -128,9 +134,11 @@ export async function insertAuditEvent<T>(
       clientIp,
       eventContext === undefined ? null : JSON.stringify(eventContext),
       contentHash,
+      ...(condition?.params ?? []),
     );
   const results = statements ? await env.DB.batch<T>([...statements, statement]) : undefined;
   if (!statements) await statement.run();
+  if (condition && results?.at(-1)?.meta.changes === 0) return results;
   // Notification rules evaluate best-effort: enqueue failures must never
   // break the audit write (the deferred import avoids a module cycle).
   try {
@@ -153,7 +161,7 @@ export async function insertAuditEvent<T>(
       // Optional table or workflow failures must never break audit writes.
     }
   }
-  if (event.outcome === "success") await notifySecurityEvent(env, event.event_type, event.target_user_id ?? event.actor_user_id);
+  if (event.outcome === "success") await notifySecurityEvent(env, event.event_type, event.target_user_id ?? event.actor_user_id, eventContext);
   return results;
 }
 
@@ -170,9 +178,14 @@ export async function updateAuditEvent(
   if (!row) throw new Error("Audit event is missing");
   const eventContext = row.event_context === null ? null : JSON.parse(row.event_context) as Record<string, unknown>;
   const traceId = eventContext?.traceId;
-  const mergedContext = update.event_context
-    ? { ...eventContext, ...update.event_context, ...(traceId ? { traceId } : {}) }
+  const request = auditRequestContext.getStore();
+  const attribution = traceId && traceId === request?.traceId
+    ? await auditAttribution(env, request, { ...update, request_path: row.request_path })
+    : null;
+  const mergedContext = update.event_context || attribution
+    ? { ...eventContext, ...update.event_context, ...(traceId ? { traceId } : {}), ...attribution }
     : eventContext;
+  if (attribution && mergedContext && !("auditLink" in attribution)) delete mergedContext.auditLink;
   const contentHash = await auditContentHash({
     ...row,
     event_context: mergedContext,
@@ -203,7 +216,7 @@ export async function updateAuditEvent(
   } catch {
     // Optional table or workflow failures must never break audit writes.
   }
-  if (update.outcome === "success") await notifySecurityEvent(env, row.event_type, update.target_user_id ?? update.actor_user_id);
+  if (update.outcome === "success") await notifySecurityEvent(env, row.event_type, update.target_user_id ?? update.actor_user_id, mergedContext);
 }
 
 export interface AuditChainVerification {

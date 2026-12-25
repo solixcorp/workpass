@@ -1,6 +1,7 @@
 import { UploadIcon } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
+import { FilePicker } from '@/components/file-picker'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -41,7 +42,7 @@ export function SamlFields({
   editing?: boolean
   problems?: Problems
 }) {
-  const fileInput = useRef<HTMLInputElement>(null)
+  const [picked, setPicked] = useState<string | null>(null)
   const [xml, setXml] = useState('')
   const disabled = pending || importing
 
@@ -70,19 +71,6 @@ export function SamlFields({
   return (
     <>
       <SettingRow title="메타데이터로 채우기" description="앱에서 받은 SP 메타데이터 XML이 있으면 아래 값을 한 번에 채워요. 없으면 직접 입력하세요.">
-        <input
-          ref={fileInput}
-          type="file"
-          accept=".xml,application/xml,text/xml"
-          hidden
-          aria-label="SP 메타데이터 XML 파일"
-          disabled={disabled}
-          onChange={(event) => {
-            const file = event.target.files?.[0]
-            event.target.value = ''
-            if (file) void importMetadata(file)
-          }}
-        />
         <Textarea
           aria-label="SP 메타데이터 XML"
           rows={2}
@@ -94,11 +82,29 @@ export function SamlFields({
           onChange={(event) => setXml(event.target.value)}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => fileInput.current?.click()}>
-            <UploadIcon data-icon="inline-start" />
-            XML 파일 선택
-          </Button>
-          <Button type="button" variant="outline" size="sm" disabled={disabled || !xml.trim()} onClick={() => importMetadata(xml)}>
+          <FilePicker
+            className="max-w-full"
+            action={
+              <>
+                <span className="sr-only">SP 메타데이터 </span>XML 파일 고르기
+              </>
+            }
+            icon={<UploadIcon data-icon="inline-start" />}
+            accept=".xml,application/xml,text/xml"
+            fileName={picked}
+            disabled={disabled}
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (!file) return
+              setPicked(file.name)
+              void importMetadata(file)
+            }}
+          />
+          <Button type="button" variant="outline" size="sm" className="min-h-10" disabled={disabled || !xml.trim()} onClick={() => {
+            setPicked(null)
+            void importMetadata(xml)
+          }}>
             붙여 넣은 XML 불러오기
           </Button>
           {importing ? <Spinner /> : null}

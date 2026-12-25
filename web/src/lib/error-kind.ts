@@ -21,6 +21,11 @@ export const ERROR_KINDS = {
     title: '일시적인 문제가 생겼어요',
     text: '잠시 후 다시 시도해 주세요. 계속되면 관리자에게 아래 추적 코드를 알려 주세요.',
   },
+  // A sign-in from a client that does not say which browser it is (src/security/unidentified-client.ts).
+  client_unidentified: {
+    title: '이 브라우저로는 로그인할 수 없어요',
+    text: '이 브라우저를 알아볼 수 없어서 로그인할 수 없어요. Chrome, Edge, Safari 같은 최신 브라우저로 다시 시도하세요.',
+  },
 } as const
 
 export type ErrorKind = keyof typeof ERROR_KINDS

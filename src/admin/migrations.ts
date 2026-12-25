@@ -7,6 +7,7 @@ import { ensureApplicationTables } from "../db/schema";
 import { ensureWorkPassApplication, ensureWorkPassClient } from "../auth/workpass";
 import { installOidcOffboardingGuards } from "../db/oidc-offboarding";
 import { insertAuditEvent } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import { ensureLoginDetails } from "../users/login-history";
 
 export const migrationRoutes = new Hono<{ Bindings: Env }>();
@@ -14,6 +15,7 @@ export const migrationRoutes = new Hono<{ Bindings: Env }>();
 migrationRoutes.post("/migrate", async (context) => {
   const denied = await rejectUnlessMigrationAuthorized(context);
   if (denied) return denied;
+  noteAuditClient("migration", "마이그레이션 도구");
 
   // The migration mutates the schema and creates the audit table itself, so a
   // first-run migration cannot have a preceding audit row; the completed event

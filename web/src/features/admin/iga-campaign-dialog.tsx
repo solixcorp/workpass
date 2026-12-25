@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { DateSelect } from '@/components/date-select'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -136,7 +137,7 @@ function CampaignForm({ onClose }: { onClose: () => void }) {
           </Field>
           <Field>
             <FieldLabel htmlFor="iga-campaign-due">마감일</FieldLabel>
-            <Input id="iga-campaign-due" type="date" className="w-44" value={dueOn} onChange={(event) => setDueOn(event.target.value)} />
+            <DateSelect id="iga-campaign-due" label="마감일" value={dueOn} onChange={setDueOn} />
             <FieldDescription>마감이 지나도 저절로 끝나거나 회수되지 않아요. 검토자가 모두 정하거나 관리자가 끝내면 끝나요.</FieldDescription>
           </Field>
           {failure ? <FieldError>{failure}</FieldError> : null}

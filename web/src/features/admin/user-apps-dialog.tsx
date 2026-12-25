@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Flagged } from '@/components/country-flag'
+import { countryName } from '@/features/security/sessions'
 import { Badge } from '@/components/ui/badge'
 import {
   Dialog,
@@ -60,7 +62,7 @@ function Scopes({ scopes }: { scopes: string[] }) {
   return (
     <div className="flex max-w-xs flex-wrap gap-1">
       {scopes.slice(0, SCOPES_SHOWN).map((scope) => (
-        <Badge key={scope} variant="secondary" className="max-w-40 truncate" title={scope}>
+        <Badge key={scope} variant="secondary" className="h-auto max-w-full text-left break-all whitespace-normal" title={scope}>
           {label(scope)}
         </Badge>
       ))}
@@ -183,7 +185,7 @@ function Body({ userId }: { userId: string }) {
                 <TableCell>
                   <RiskCell risk={event.risk} />
                 </TableCell>
-                <TableCell className="whitespace-nowrap text-ink-2">{event.country ?? '—'}</TableCell>
+                <TableCell className="whitespace-nowrap text-ink-2">{event.country ? <Flagged code={event.country}>{countryName(event.country)}</Flagged> : '—'}</TableCell>
               </TableRow>
             ))}
           </TableBody>

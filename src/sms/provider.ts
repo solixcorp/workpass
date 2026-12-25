@@ -6,8 +6,10 @@
 
 import { assertOutboundHttpsUrl } from "../delivery/outbound";
 import type { Env } from "../env";
+import { sendKoreaAiTelMessage } from "./koreaaitel";
+import { SMS_MAX_BYTES, smsBytes } from "./texts";
 
-export const SMS_PROVIDER_IDS = ["twilio", "solapi", "webhook"] as const;
+export const SMS_PROVIDER_IDS = ["koreaaitel", "twilio", "solapi", "webhook"] as const;
 export type SmsProviderId = (typeof SMS_PROVIDER_IDS)[number];
 
 export function selectedSmsProvider(env: Env): SmsProviderId | null {
@@ -19,20 +21,12 @@ export function selectedSmsProvider(env: Env): SmsProviderId | null {
 /** Are the selected provider's credentials all present? */
 export function smsAvailable(env: Env): boolean {
   switch (selectedSmsProvider(env)) {
+    case "koreaaitel": return Boolean(env.KAT_API_KEY?.trim() && env.KAT_ACCOUNT_ID && env.SMS_FROM);
     case "twilio": return Boolean(env.SMS_TWILIO_ACCOUNT_SID && env.SMS_TWILIO_AUTH_TOKEN && env.SMS_FROM);
     case "solapi": return Boolean(env.SMS_SOLAPI_API_KEY && env.SMS_SOLAPI_API_SECRET && env.SMS_FROM);
     case "webhook": return Boolean(env.MFA_SMS_WEBHOOK_URL);
     default: return false;
   }
-}
-
-async function failure(prefix: string, response: Response): Promise<Error> {
-  let detail = "";
-  try {
-    const text = await response.text();
-    detail = text.length > 300 ? `${text.slice(0, 300)}…` : text;
-  } catch { /* the status alone is still useful */ }
-  return new Error(detail ? `${prefix}: ${response.status} — ${detail}` : `${prefix}: ${response.status}`);
 }
 
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -49,7 +43,8 @@ async function sendTwilio(env: Env, to: string, text: string): Promise<void> {
     headers: { Authorization: `Basic ${btoa(`${sid}:${env.SMS_TWILIO_AUTH_TOKEN}`)}`, "Content-Type": "application/x-www-form-urlencoded" },
     body,
   });
-  if (!response.ok) throw await failure("Twilio SMS delivery failed", response);
+  // Provider errors can echo the recipient. Only log the HTTP status.
+  if (!response.ok) throw new Error(`Twilio SMS delivery failed: ${response.status}`);
 }
 
 async function sendSolapi(env: Env, to: string, text: string): Promise<void> {
@@ -64,8 +59,7 @@ async function sendSolapi(env: Env, to: string, text: string): Promise<void> {
   // https://solapi.com/developers/api/messages-sms — SMS holds 90 bytes (Korean
   // counts 2 each); anything longer goes as LMS. The type is stated outright
   // so the provider does not pick one for us.
-  const bytes = [...text].reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? 1 : 2), 0);
-  const type = bytes <= 90 ? "SMS" : "LMS";
+  const type = smsBytes(text) <= SMS_MAX_BYTES ? "SMS" : "LMS";
   const response = await fetch("https://api.solapi.com/messages/v4/send-many/detail", {
     method: "POST",
     headers: {
@@ -74,11 +68,10 @@ async function sendSolapi(env: Env, to: string, text: string): Promise<void> {
     },
     body: JSON.stringify({ messages: [{ to: local, from: env.SMS_FROM, text, type, autoTypeDetect: false, country: "82" }] }),
   });
-  if (!response.ok) throw await failure("Solapi SMS delivery failed", response);
+  if (!response.ok) throw new Error(`Solapi SMS delivery failed: ${response.status}`);
   // A 200 can still carry messages that were not accepted.
-  const result = (await response.json().catch(() => null)) as { failedMessageList?: Array<{ statusCode?: string; statusMessage?: string }> } | null;
-  const failed = result?.failedMessageList?.[0];
-  if (failed) throw new Error(`Solapi SMS delivery failed: ${failed.statusCode ?? ""} ${failed.statusMessage ?? ""}`.trim());
+  const result = (await response.json().catch(() => null)) as { failedMessageList?: unknown[] } | null;
+  if (result?.failedMessageList?.[0]) throw new Error("Solapi did not accept the SMS message");
 }
 
 async function sendWebhook(env: Env, to: string, text: string, code: string | null): Promise<void> {
@@ -100,6 +93,7 @@ export async function sendSms(env: Env, input: { to: string; text: string; code?
   const provider = selectedSmsProvider(env);
   try {
     switch (provider) {
+      case "koreaaitel": return await sendKoreaAiTelMessage(env, input.to, input.text);
       case "twilio": return await sendTwilio(env, input.to, input.text);
       case "solapi": return await sendSolapi(env, input.to, input.text);
       default: return await sendWebhook(env, input.to, input.text, input.code ?? null);

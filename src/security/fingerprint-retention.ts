@@ -1,4 +1,8 @@
 import type { Env } from "../env";
+import { historyCleanup } from "./device-check-history";
+import { usageCleanup } from "./device-check-usage";
+
+export const loginHistoryCutoff = (now: Date) => new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000).toISOString();
 
 /**
  * Apply the initial Fingerprint retention windows. Raw provider IPs and event
@@ -20,7 +24,9 @@ export async function cleanupFingerprintData(env: Env, now = new Date()): Promis
        'phone_verifications',
        'location_proofs',
        'location_proof_challenges',
-       'user_notifications'
+       'user_notifications',
+       'device_check_signals',
+       'device_check_seen_events'
      )`,
   ).all<{ name: string }>();
   const tables = new Set(existingTables.results.map((table) => table.name));
@@ -55,7 +61,7 @@ export async function cleanupFingerprintData(env: Env, now = new Date()): Promis
   // Sign-in history for 180 days; read notifications for 90.
   if (tables.has("login_history")) {
     statements.push(env.DB.prepare("DELETE FROM login_history WHERE occurred_at < ?")
-      .bind(new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000).toISOString()));
+      .bind(loginHistoryCutoff(now)));
   }
   // A location proof lives minutes; a day of history is plenty for the rate limit.
   if (tables.has("location_proofs")) {
@@ -75,5 +81,8 @@ export async function cleanupFingerprintData(env: Env, now = new Date()): Promis
   if (tables.has("fingerprint_lookup_limits")) {
     statements.push(env.DB.prepare("DELETE FROM fingerprint_lookup_limits WHERE window_start < ?").bind(lookupsBefore));
   }
+  // Our own record of the device checks: as long as the sign-in history.
+  if (tables.has("device_check_signals")) statements.push(historyCleanup(env, now));
+  if (tables.has("device_check_seen_events")) statements.push(usageCleanup(env, now));
   if (statements.length > 0) await env.DB.batch(statements);
 }

@@ -217,6 +217,20 @@ export function proofTokenFromRequest(request: Request): string | null {
   return null;
 }
 
+/**
+ * The registered place to name for this connection, for display only: a
+ * company network (address range or ASN), else a position the browser proved.
+ * The edge's own position is left out, being too coarse: a whole city would
+ * read as being at the office.
+ */
+export async function currentPlaceName(env: Env, request: Request, userId: string): Promise<string | null> {
+  const network = await matchCorporateNetwork(env, { request });
+  if (network.matched) return network.placeName;
+  const token = proofTokenFromRequest(request);
+  const proof = token ? await validProof(env, token, request, userId) : null;
+  return proof?.placeName ?? null;
+}
+
 async function validProof(
   env: Env,
   token: string,

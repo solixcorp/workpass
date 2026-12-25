@@ -56,7 +56,7 @@ export async function issueSamlSessionIndex(
 
 export async function matchesSamlSession(
   env: Env, provider: SamlServiceProvider, request: ReturnType<typeof parseSamlLogoutRequest>,
-  session: { session: { id: string }; user: { id: string; email: string } },
+  session: { session: { id: string; token?: string }; user: { id: string; email: string } },
 ) {
   const format = provider.nameIdFormat ?? "emailAddress";
   if (request.format !== undefined && request.format !== NAME_ID_FORMATS[format]) return false;
@@ -67,5 +67,13 @@ export async function matchesSamlSession(
       WHERE provider_id = ? AND request_id = ? AND expires_at > ?`)
       .bind(provider.id, `transient:${index}`, new Date().toISOString()).first();
   }
-  return request.nameId === (format === "persistent" ? session.user.id : session.user.email);
+  if (format === "persistent") return request.nameId === session.user.id;
+  if (request.nameId === session.user.email) return true;
+  if (!session.session.token) return false;
+  // A service provider can still log out an assertion issued before an email
+  // change. Match the original NameID against this user's exact SP session.
+  return !!await env.DB.prepare(`SELECT 1 FROM saml_active_sessions WHERE sp_id = ? AND user_id = ? AND session_token = ?
+    AND name_id = ? AND name_id_format = ? AND session_index = ? AND logged_out_at IS NULL AND expires_at > ?`)
+    .bind(provider.id, session.user.id, await hashSessionToken(session.session.token), request.nameId, NAME_ID_FORMATS[format], index, new Date().toISOString())
+    .first().catch(() => null);
 }

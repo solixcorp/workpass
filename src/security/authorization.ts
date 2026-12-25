@@ -17,6 +17,7 @@ import { LEGACY_WORKPASS_CLIENT_ID } from "../auth/workpass";
 import { userIsActive } from "./issuance-guard";
 import { enforceAuthenticatedSessionGeoBinding } from "./session-geo-binding";
 import { canAccessAdminSurface, enforceDelegatedTargetGuard, parseAdminRoles } from "./delegated-rbac";
+import { noteAuditAdministrator, noteAuditSession } from "../audit/request-context";
 
 export function requireSameOrigin(context: Context<{ Bindings: Env }>): Response | null {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
@@ -51,7 +52,7 @@ export async function administratorMfaAllowed(env: Env, session: MfaCheckedSessi
  */
 export async function requireAdministrator(
   context: Context<{ Bindings: Env }>,
-): Promise<{ userId: string } | Response> {
+): Promise<{ userId: string; roles: string[] } | Response> {
   return requireAdminRole(context, false);
 }
 
@@ -61,7 +62,7 @@ export async function requireSuperAdministrator(
   return requireAdminRole(context, true);
 }
 
-async function requireAdminRole(context: Context<{ Bindings: Env }>, superOnly: boolean): Promise<{ userId: string } | Response> {
+async function requireAdminRole(context: Context<{ Bindings: Env }>, superOnly: boolean): Promise<{ userId: string; roles: string[] } | Response> {
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
   // A deactivated account is treated as signed out even if a session row
   // survived the ban (defence in depth behind the ban trigger).
@@ -90,5 +91,7 @@ async function requireAdminRole(context: Context<{ Bindings: Env }>, superOnly: 
     const rejection = await enforceDelegatedTargetGuard(context, roles);
     if (rejection) return rejection;
   }
-  return { userId: session.user.id };
+  noteAuditSession({ id: session.user.id, role }, session.session);
+  noteAuditAdministrator();
+  return { userId: session.user.id, roles };
 }

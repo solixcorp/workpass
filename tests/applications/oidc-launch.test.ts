@@ -68,7 +68,7 @@ describe("OIDC application launch", () => {
     expect([...url.searchParams.entries()]).toEqual([["iss", issuer]]);
 
     for (const [slug, launchUrl] of [
-      ["bookmark-app", "https://bookmark.example.test"],
+      ["bookmark-app", "/api/applications/bookmark-app/open"],
       ["saml-app", "https://saml.example.test/login"],
       ["wsfed-app", "https://wsfed.example.test/login"],
       ["swa-app", "https://swa.example.test/login"],

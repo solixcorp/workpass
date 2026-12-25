@@ -6,6 +6,10 @@
  */
 
 import { Hono } from "hono";
+import { gateAppOpening, sessionSatisfiesAppMfa } from "../access/app-opening";
+import { getApplication } from "../applications/store";
+import { recordAppActivity } from "../applications/activity-store";
+import { redirectToSignIn } from "../pages/sso-login";
 import type { Context } from "hono";
 import { requireAdministrator } from "../security/authorization";
 import type { Env } from "../env";
@@ -18,11 +22,11 @@ import {
   policyTtlSeconds,
 } from "../access/policies";
 import { auditStandaloneOperation } from "../audit/store";
-import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
 import { issuanceAllowed } from "../security/issuance-guard";
 import { usableSecondFactors } from "../security/step-up";
-import { locationGate } from "../security/location-gate";
+import { locationForApp } from "../security/location-gate";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import {
   createSwaApplication,
@@ -169,55 +173,75 @@ swaAdminRoutes.post("/swa-revocations", async (context) => {
   });
 });
 
-swaUserRoutes.post("/api/swa/grants", async (context) => {
+async function grantForApp(context: Context<{ Bindings: Env }>, launch: boolean): Promise<Response> {
   const baseOrigin = new URL(context.env.AUTH_BASE_URL).origin;
-  if (context.req.header("origin") !== baseOrigin) {
+  if (!launch && context.req.header("origin") !== baseOrigin) {
     return context.json({ error: GENERIC_REJECTION }, 403);
   }
   const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
-  if (!session) return context.json({ error: GENERIC_REJECTION }, 401);
-  const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
-  if (binding) return binding;
-  let body: unknown;
-  try { body = await context.req.json(); } catch { return context.json({ error: GENERIC_REJECTION }, 400); }
-  const value = (body ?? {}) as Record<string, unknown>;
-  const origin = typeof value.origin === "string" ? value.origin : "";
+  if (!session) return launch ? redirectToSignIn(context) : context.json({ error: GENERIC_REJECTION }, 401);
+  let body: string | undefined;
+  let origin: string;
+  let destination: URL | null = null;
+  if (launch) {
+    const app = await getApplication(context.env, context.req.param("slug") ?? "");
+    if (!app?.enabled || app.protocol !== "swa" || !app.binding || !app.launchUrl) return context.notFound();
+    destination = URL.parse(app.launchUrl);
+    if (!destination || destination.origin !== app.binding || destination.username || destination.password) return context.notFound();
+    origin = app.binding;
+  } else {
+    try {
+      body = await context.req.text();
+      const value = JSON.parse(body) as { origin?: unknown } | null;
+      origin = typeof value?.origin === "string" ? value.origin : "";
+    } catch { return context.json({ error: GENERIC_REJECTION }, 400); }
+  }
   // Only the exact registered origin of an enabled application may grant.
   const application = await getEnabledSwaApplicationByOrigin(context.env, origin);
   if (!application) {
     console.error("SWA grant rejected", { stage: "unregistered-origin" });
     return context.json({ error: GENERIC_REJECTION }, 401);
   }
+  const policySubject = `swa:${application.origin}`;
+  const check = await gateAppOpening(context.env, context.req.raw, session, policySubject, {
+    required: launch, body, delivery: launch ? "navigate" : "json",
+  });
+  if (check) return check;
+  const refuse = (reason: string, response: Response = context.json({ error: GENERIC_REJECTION }, 403)) => {
+    recordAppActivity(context.env, { subject: policySubject, userId: session.user.id, kind: "authorization", method: "swa", reason });
+    return response;
+  };
+  const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
+  if (binding) return refuse("session-location-changed", binding);
   // Deactivated accounts and sessions with an open step-up challenge get no grant.
   if (!(await issuanceAllowed(context.env, session))) {
     console.error("SWA grant rejected", { stage: "step-up-or-inactive" });
-    return context.json({ error: GENERIC_REJECTION }, 403);
+    return refuse("step-up-or-inactive");
   }
   // The per-application access policy gates grant issuance.
   // A factor the person enrolled themselves counts here as it does for every other kind of app.
   const holdsFactor = heldSecondFactors(await usableSecondFactors(context.env, session.user.id)).length > 0;
   if ((holdsFactor || userMustUseMfa(context.env, session.user as { role?: unknown })) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
     console.error("SWA grant rejected", { stage: "mfa-required" });
-    return context.json({ error: GENERIC_REJECTION }, 403);
+    return refuse("mfa-required");
   }
-  const policySubject = `swa:${application.origin}`;
-  if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return context.json({ error: GENERIC_REJECTION }, 403);
-  const location = await locationGate(context.env, {
+  if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) return refuse("external-organization-restricted");
+  const location = await locationForApp(context.env, {
     request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject,
   });
-  if (!location.allowed) return context.json({ error: GENERIC_REJECTION }, 403);
+  if (!location.allowed) return refuse("location-denied");
   const policy = await loadAppAccessPolicy(context.env, policySubject);
   if (policy) {
     // requireMfa honors session-bound proofs, not enrollment.
-    if (policy.requireMfa && !(await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods))) {
+    if (!await sessionSatisfiesAppMfa(context.env, session, policySubject, policy, context.req.raw)) {
       console.error("SWA grant rejected", { stage: "mfa-required" });
       if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
-      return context.json({ error: GENERIC_REJECTION }, 403);
+      return refuse("mfa-required");
     }
     const evaluation = await evaluateAppAccess(context.env, policy, session.user.id);
     if (!evaluation.allowed) {
       console.error("SWA grant rejected", { stage: "app-policy-denied" });
-      return context.json({ error: GENERIC_REJECTION }, 403);
+      return refuse("app-policy-denied");
     }
     // Prior-success bypass: a recent attestation for this origin/user skips
     // the fresh-grant friction by allowing the exchange flow directly.
@@ -228,7 +252,7 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
   const grantTtl = policy && policy.sessionTtlSeconds !== null
     ? policyTtlSeconds(policy, 5 * 60)
     : 5 * 60;
-  return auditStandaloneOperation(context.env, "swa.grant.issue", `${SWA_PREFIX}/grants`, async () => {
+  const response = await auditStandaloneOperation(context.env, "swa.grant.issue", `${SWA_PREFIX}/grants`, async () => {
     const grant = await issueSwaGrant(context.env, {
       applicationId: application.id,
       userId: session.user.id,
@@ -243,13 +267,21 @@ swaUserRoutes.post("/api/swa/grants", async (context) => {
         policy.enforcementMode,
       );
     }
+    if (destination) destination.hash = `wp_swa_grant=${encodeURIComponent(grant.nonce)}`;
     return {
-      response: Response.json(grant, { status: 201 }),
+      response: destination ? new Response(null, { status: 303, headers: { Location: destination.href, "Cache-Control": "no-store" } }) : Response.json(grant, { status: 201 }),
       actorUserId: session.user.id,
       targetUserId: application.id,
     };
   });
-});
+  if (response.ok || response.status === 303) {
+    recordAppActivity(context.env, { subject: policySubject, userId: session.user.id, kind: "authorization", method: "swa" });
+  }
+  return response;
+}
+
+swaUserRoutes.get("/api/swa/launch/:slug", (context) => grantForApp(context, true));
+swaUserRoutes.post("/api/swa/grants", (context) => grantForApp(context, false));
 
 swaUserRoutes.post("/api/swa/exchange", async (context) => {
   const baseOrigin = new URL(context.env.AUTH_BASE_URL).origin;

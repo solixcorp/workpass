@@ -1,4 +1,5 @@
 import { ChevronRightIcon, CircleAlertIcon, RotateCwIcon, WifiOffIcon } from 'lucide-react'
+import { useId } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from 'cn'
 import { CopyButton } from '@/components/copy-button'
@@ -99,6 +100,7 @@ export function ActionButton({
 
 /** A sign-in method as the list shows it. */
 export type Method = { id: string; icon: ReactNode; label: string; description?: string; proceed: string; onPress: () => void }
+type MethodRow = Omit<Method, 'proceed'> & { unavailable?: string }
 
 /** The name a method's control has on the clock; the status area knows from it that the control speaks for itself. */
 export const methodName = (id: string) => `method:${id}`
@@ -167,39 +169,63 @@ function RecommendedMethod({ state, attempts, method, marked }: Omit<ControlProp
   )
 }
 
-function CompactMethod({ state, attempts, method }: Omit<ControlProps, 'name'> & { method: Method }) {
+export function MethodRows({ state, attempts, methods }: Omit<ControlProps, 'name'> & { methods: MethodRow[] }) {
+  return (
+    <div data-slot="auth-methods">
+      <ul aria-label="인증 방법" className="rounded-[16px] border">
+        {methods.map((method) => (
+          <li key={method.id} className="not-first:border-t first:[&>button]:rounded-t-[15px] last:[&>button]:rounded-b-[15px]">
+            <CompactMethod state={state} attempts={attempts} method={method} describe />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function CompactMethod({ state, attempts, method, describe }: Omit<ControlProps, 'name'> & { method: MethodRow; describe?: boolean }) {
+  const labelId = useId()
+  const descriptionId = useId()
   const name = methodName(method.id)
   const mode = modeOf(state, name)
-  const { trouble, line } = methodLine(state, mode)
+  const unavailable = method.unavailable !== undefined
+  const { trouble, line } = unavailable ? { trouble: null, line: null } : methodLine(state, mode)
+  const text = method.unavailable ?? line ?? (describe ? method.description : undefined)
+  const label = !unavailable && mode.again ? AGAIN : method.label
   return (
     <button
       type="button"
       data-slot="auth-method"
       data-control={name}
       data-failed={trouble ? true : undefined}
-      data-hot={mode.hot || undefined}
-      aria-disabled={mode.locked || undefined}
-      className="group/method flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left transition-colors duration-(--dur-fast) ease-noon outline-none hover:bg-tint focus-visible:shadow-[inset_0_0_0_2px_var(--ring-color)]"
-      onClick={() => attempts.press(name, method.onPress)}
+      data-hot={(!unavailable && mode.hot) || undefined}
+      disabled={unavailable}
+      aria-disabled={unavailable || mode.locked || undefined}
+      aria-labelledby={describe ? labelId : undefined}
+      aria-describedby={describe && text ? descriptionId : undefined}
+      className="group/method flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left transition-colors duration-(--dur-fast) ease-noon outline-none enabled:hover:bg-tint focus-visible:shadow-[inset_0_0_0_2px_var(--ring-color)]"
+      onClick={() => {
+        if (!unavailable) attempts.press(name, method.onPress)
+      }}
     >
-      <span aria-hidden="true" className={cn('flex size-5 shrink-0 items-center justify-center [&_svg]:size-4.5', trouble ? 'text-danger-text' : 'text-ink')}>
-        {trouble ? TROUBLE[trouble].icon : mode.waiting ? <AgainIcon turning /> : method.icon}
+      <span aria-hidden="true" className={cn('flex size-5 shrink-0 items-center justify-center [&_svg]:size-4.5', trouble && 'text-danger-text', unavailable && 'text-ink-3')}>
+        {trouble ? TROUBLE[trouble].icon : !unavailable && mode.waiting ? <AgainIcon turning /> : method.icon}
       </span>
-      <span className={cn('min-w-0 flex-1', trouble ? 'text-danger-text' : 'text-ink')}>
-        <span className="block text-sm leading-[1.4] font-medium break-keep">{mode.again ? AGAIN : method.label}</span>
-        {line ? <span className={cn('block text-[13px] leading-[1.45] break-keep', !trouble && 'text-ink-2')}>{line}</span> : null}
+      <span className={cn('min-w-0 flex-1', trouble ? 'text-danger-text' : unavailable ? 'text-ink-2' : 'text-ink')}>
+        <span id={labelId} className="block text-sm leading-[1.4] font-medium break-keep">{label}</span>
+        {text ? <span id={descriptionId} className={cn('block text-[13px] leading-[1.45] break-keep', !trouble && 'text-ink-2')}>{text}</span> : null}
       </span>
-      {mode.hot ? (
+      {unavailable ? null : mode.hot ? (
         <Spinner />
       ) : mode.again ? null : (
-        <ChevronRightIcon className="size-4 shrink-0 text-ink-3 transition-[color,translate] duration-(--dur-fast) ease-noon group-hover/method:translate-x-0.5 group-hover/method:text-ink" />
+        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3 transition-[color,translate] duration-(--dur-fast) ease-noon group-hover/method:translate-x-0.5 group-hover/method:text-ink" />
       )}
     </button>
   )
 }
 
 /** The last screen: the server has said yes, and the browser is on its way to the application. */
-export const ENTERING = { title: '기기를 인증하고 있어요', description: '잠시만 기다려 주세요' }
+export const ENTERING = { title: '기기를 인증하는 중이에요', description: '잠시만 기다려 주세요' }
 
 export function EnteringSpinner() {
   return (

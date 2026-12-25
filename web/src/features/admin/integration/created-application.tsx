@@ -5,9 +5,10 @@ import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
-import { appCapabilities } from '@/lib/integrations'
+import { appCapabilities, isApprovalMethod, protocolForMethod } from '@/lib/integrations'
 import type { CreatedApplication } from '@/lib/new-application'
 import { WorkpassAddresses } from './addresses'
+import { CreatedApprovalSetup } from './approval-setup'
 import type { AppTab } from './application-page'
 import { CopyField, Section, SettingRow } from './parts'
 
@@ -15,8 +16,7 @@ type Step = { tab: AppTab; title: string; description: string }
 
 /** What is left to do for this app, only what the server can do for its kind. */
 function nextSteps({ method, clientType, enabled, logoutSet }: CreatedApplication): Step[] {
-  const protocol = method === 'api' ? 'oidc' : method
-  const can = appCapabilities(protocol, method === 'api' ? 'service' : clientType)
+  const can = appCapabilities(protocolForMethod(method), clientType)
   return [
     ...(enabled ? [] : [{ tab: 'assignments' as const, title: '사용할 사람 정하고 켜기', description: '지금은 꺼져 있어요. 할당을 정한 뒤 위쪽 스위치로 켜세요.' }]),
     ...(method === 'swa' ? [{ tab: 'sign-on' as const, title: '공유 계정 등록', description: '함께 쓰는 계정이 있으면 등록하세요. 없으면 각자 자기 계정을 등록해서 써요.' }] : []),
@@ -49,6 +49,7 @@ export function CreatedApplicationPage({ app }: { app: CreatedApplication }) {
     heading.current?.focus({ preventScroll: true })
   }, [])
   const steps = nextSteps(app)
+  const approval = isApprovalMethod(app.method) ? app.method : null
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       <div ref={heading} tabIndex={-1} className="outline-none">
@@ -69,11 +70,11 @@ export function CreatedApplicationPage({ app }: { app: CreatedApplication }) {
           <AlertDescription>로고는 올리지 못했어요. 앱을 연 뒤 ‘정보 편집’에서 다시 올리세요.</AlertDescription>
         </Alert>
       ) : null}
-      {app.clientId ? (
+      {app.clientId && (!approval || app.clientSecret) ? (
         <Section title="클라이언트 자격 증명">
-          <SettingRow title="클라이언트 ID" description="앱 설정에 넣는 값이에요. 언제든 다시 볼 수 있어요.">
+          {approval ? null : <SettingRow title="클라이언트 ID" description="앱 설정에 넣는 값이에요. 언제든 다시 볼 수 있어요.">
             <CopyField label="클라이언트 ID" value={app.clientId} />
-          </SettingRow>
+          </SettingRow>}
           {app.clientSecret ? (
             <SettingRow title="클라이언트 비밀키" description="지금만 볼 수 있어요. 이 화면을 떠나기 전에 앱의 설정에 넣어 두세요. 잃어버리면 새로 발급해야 해요.">
               <CopyField label="클라이언트 비밀키" value={app.clientSecret} />
@@ -85,7 +86,7 @@ export function CreatedApplicationPage({ app }: { app: CreatedApplication }) {
           )}
         </Section>
       ) : null}
-      <WorkpassAddresses slug={app.slug} protocol={app.method === 'api' ? 'oidc' : app.method} service={app.method === 'api'} />
+      {approval ? <CreatedApprovalSetup slug={app.slug} method={approval} /> : <WorkpassAddresses slug={app.slug} protocol={protocolForMethod(app.method)} service={app.method === 'api'} />}
       {steps.length ? (
         <section className="flex flex-col gap-3">
           <h2 className="text-md font-semibold tracking-[-0.01em] text-ink">이어서 할 수 있어요</h2>

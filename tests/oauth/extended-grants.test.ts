@@ -6,6 +6,7 @@ import { createDeviceGrant, decideDeviceGrant } from "../../src/oauth/device-flo
 import { createCibaRequest, decideCibaRequest, sha256Hex } from "../../src/oauth/ciba";
 import { ensureApplicationTables } from "../../src/db/schema";
 import { createTestD1 } from "../test-d1";
+import { addApprovalDevice } from "./ciba-device";
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 const CIBA_GRANT_TYPE = "urn:openid:params:grant-type:ciba";
@@ -26,6 +27,7 @@ async function fixture(options: { deviceFlow: boolean; ciba: boolean }) {
   ).run();
   await env.DB.prepare('INSERT INTO "user" (id, banned) VALUES (\'u1\', 0)').run();
   await env.DB.prepare('INSERT INTO "user" (id, banned) VALUES (\'u2\', 0)').run();
+  await addApprovalDevice(env, "u1", "phone-u1");
   await env.DB.prepare('CREATE TABLE "session" (id TEXT PRIMARY KEY, token TEXT, "userId" TEXT, "expiresAt" INTEGER)').run();
   for (const id of ["sess-1", "sess-7", "sess-9"]) {
     await env.DB.prepare('INSERT INTO "session" VALUES (?, ?, ?, ?)').bind(id, `token-${id}`, "u1", Date.now() + 600_000).run();
@@ -141,8 +143,8 @@ describe("ciba token grant", () => {
   test("issues once after approval; confidential clients only", async () => {
     const f = await fixture({ deviceFlow: true, ciba: true });
     const request = await createCibaRequest(f.env, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "cli login" });
-    const approved = await decideCibaRequest(f.env, await sha256Hex(request.authReqId), "u1", true, "sess-7");
-    expect(approved).toBe(true);
+    const approved = await decideCibaRequest(f.env, await sha256Hex(request.authReqId), "u1", { number: request.verificationNumber, deviceId: "phone-u1", sessionToken: "token-sess-7", answering: "phone" }, "sess-7");
+    expect(approved).toBe("approved");
     f.setClient({ clientId: "cli-1", grantTypes: [CIBA_GRANT_TYPE], tokenEndpointAuthMethod: "client_secret_basic" });
     const result = await handleCibaGrant(f.env, f.makeArgs({ grant_type: CIBA_GRANT_TYPE, auth_req_id: request.authReqId })) as unknown as { sessionId: string };
     expect(result.sessionId).toBe("sess-7");
@@ -178,7 +180,47 @@ describe("ciba token grant", () => {
   });
 });
 
+test("a device grant's bound push proof can redeem under a push policy", async () => {
+  const f = await fixture({ deviceFlow: true, ciba: false });
+  await f.env.DB.prepare(`INSERT INTO app_access_policies
+    (subject, require_mfa, mfa_methods, mfa_max_age_seconds, updated_by, updated_at)
+    VALUES ('oidc:cli-1', 1, 'totp', 0, 'test', 'test')`).run();
+  const grant = await createDeviceGrant(f.env, "cli-1", ["openid"]);
+  expect(await decideDeviceGrant(f.env, grant.userCode, true, "u1", "sess-1", "push")).toBe(true);
+  const redeem = () => handleDeviceCodeGrant(f.env, f.makeArgs({ grant_type: DEVICE_GRANT, device_code: grant.deviceCode, client_id: "cli-1" }));
+  expect(await rejectsError(redeem())).toBe("access_denied");
+  await f.env.DB.prepare("UPDATE app_access_policies SET mfa_methods = 'push' WHERE subject = 'oidc:cli-1'").run();
+  await f.elapsePollInterval();
+  expect(await redeem()).toMatchObject({ sessionId: "sess-1" });
+  expect(f.issued()).toBe(1);
+});
+
 for (const kind of ["device", "ciba"] as const) {
+  test(`${kind} polling uses only the factor attached to an every-opening approval`, async () => {
+    for (const approvalMfaMethod of [null, "hotp"]) {
+      const f = await fixture({ deviceFlow: true, ciba: true });
+      await f.env.DB.prepare(`INSERT INTO app_access_policies
+        (subject, require_mfa, mfa_methods, mfa_max_age_seconds, updated_by, updated_at)
+        VALUES ('oidc:cli-1', 1, 'hotp', 0, 'test', 'test')`).run();
+      await f.env.DB.prepare("INSERT INTO session_mfa_proofs (session_token, user_id, verified_at, methods) VALUES (?, ?, ?, ?)")
+        .bind("token-sess-1", "u1", new Date().toISOString(), "hotp").run();
+      let poll: Promise<unknown>;
+      if (kind === "device") {
+        const grant = await createDeviceGrant(f.env, "cli-1", ["openid"]);
+        await decideDeviceGrant(f.env, grant.userCode, true, "u1", "sess-1", approvalMfaMethod);
+        poll = handleDeviceCodeGrant(f.env, f.makeArgs({ grant_type: DEVICE_GRANT, device_code: grant.deviceCode, client_id: "cli-1" }));
+      } else {
+        f.setClient({ clientId: "cli-1", grantTypes: [CIBA_GRANT_TYPE], tokenEndpointAuthMethod: "client_secret_basic" });
+        const request = await createCibaRequest(f.env, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
+        await decideCibaRequest(f.env, await sha256Hex(request.authReqId), "u1", { number: request.verificationNumber, deviceId: "phone-u1", sessionToken: "token-sess-1", answering: "phone" }, "sess-1", approvalMfaMethod);
+        poll = handleCibaGrant(f.env, f.makeArgs({ grant_type: CIBA_GRANT_TYPE, auth_req_id: request.authReqId }));
+      }
+      if (approvalMfaMethod) expect(await poll).toMatchObject({ sessionId: "sess-1" });
+      else expect(await rejectsError(poll)).toBe("access_denied");
+      expect(f.issued()).toBe(approvalMfaMethod ? 1 : 0);
+    }
+  });
+
   test(`${kind} rechecks session MFA at redemption`, async () => {
     for (const proof of [false, true]) {
       const f = await fixture({ deviceFlow: true, ciba: true });
@@ -194,7 +236,7 @@ for (const kind of ["device", "ciba"] as const) {
       } else {
         f.setClient({ clientId: "cli-1", grantTypes: [CIBA_GRANT_TYPE], tokenEndpointAuthMethod: "client_secret_basic" });
         const grant = await createCibaRequest(f.env, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
-        await decideCibaRequest(f.env, await sha256Hex(grant.authReqId), "u1", true, "sess-1");
+        await decideCibaRequest(f.env, await sha256Hex(grant.authReqId), "u1", { number: grant.verificationNumber, deviceId: "phone-u1", sessionToken: "token-sess-1", answering: "phone" }, "sess-1");
         run = handleCibaGrant(f.env, f.makeArgs({ grant_type: CIBA_GRANT_TYPE, auth_req_id: grant.authReqId }));
       }
       if (proof) await run;
@@ -216,7 +258,7 @@ for (const kind of ["device", "ciba"] as const) {
     } else {
       f.setClient({ clientId: "cli-1", grantTypes: [CIBA_GRANT_TYPE], tokenEndpointAuthMethod: "client_secret_basic" });
       const grant = await createCibaRequest(f.env, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
-      await decideCibaRequest(f.env, await sha256Hex(grant.authReqId), "u1", true, "sess-1");
+      await decideCibaRequest(f.env, await sha256Hex(grant.authReqId), "u1", { number: grant.verificationNumber, deviceId: "phone-u1", sessionToken: "token-sess-1", answering: "phone" }, "sess-1");
       args = f.makeArgs({ grant_type: CIBA_GRANT_TYPE, auth_req_id: grant.authReqId });
     }
     await f.env.DB.prepare("DROP TABLE app_access_policies").run();

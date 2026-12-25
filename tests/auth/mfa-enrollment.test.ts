@@ -242,7 +242,7 @@ describe("second-factor enrollment", () => {
     expect((await call("/api/auth/two-factor/disable", { method: "POST", body: {} })).status).toBe(403);
 
     const status = await (await call(`/api/admin/users/${me.user.id}/mfa`)).json() as any;
-    expect(status).toMatchObject({ required: true, enrolled: true, authenticatorApp: true });
+    expect(status).toMatchObject({ required: true, requiredBy: "admins", enrolled: true, authenticatorApp: true, approvalDevices: [] });
 
     expect((await call(`/api/admin/users/${me.user.id}/mfa/reset`, { method: "POST", body: {} })).status).toBe(200);
     // Reset revokes the acting session's proof, so admin routes remain closed
@@ -385,6 +385,14 @@ describe("second-factor enrollment", () => {
     const ok = await call(`/api/admin/users/${targetId}/mfa/hotp`, { method: "POST", body: { label: "YubiKey", secretBase32: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" } });
     expect(ok.status).toBe(201);
     const status = await (await call(`/api/admin/users/${targetId}/mfa`)).json() as any;
-    expect(status.hotpTokens).toHaveLength(1);
+    // Not told apart: an unconfirmed token would read as a factor the person has.
+    expect(status.hotpTokens).toMatchObject([{ label: "YubiKey", verified: true }]);
+    await db.prepare("UPDATE mfa_hotp_tokens SET verified = 0 WHERE user_id = ?").bind(targetId).run();
+    expect(await (await call(`/api/admin/users/${targetId}/mfa`)).json()).toMatchObject({ enrolled: false, hotpTokens: [{ verified: false }] });
+    // Approval devices are listed; a computer enrolled before the phone-only rule approves nothing.
+    for (const [id, label, kind] of [["phone-1", "내 iPhone", "phone"], ["laptop-1", "회사 노트북", null]] as const) {
+      await db.prepare("INSERT INTO mfa_push_devices (id, user_id, label, public_key_jwk, key_thumbprint, device_kind, created_at) VALUES (?1, ?2, ?3, '{}', ?1, ?4, ?5)").bind(id, targetId, label, kind, `2026-01-0${id === "phone-1" ? 1 : 2}T00:00:00.000Z`).run();
+    }
+    expect(((await (await call(`/api/admin/users/${targetId}/mfa`)).json()) as any).approvalDevices).toMatchObject([{ label: "내 iPhone", usable: true }, { label: "회사 노트북", usable: false }]);
   });
 });

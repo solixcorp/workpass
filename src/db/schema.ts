@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { ensureExternalAccountTables } from "../accounts/external-access";
 import { ensureAccountDisplayNames } from "../accounts/schema";
 import { ensureAccountLifecycleGuards } from "./account-lifecycle";
+import { ensureProfileChangeSchema } from "../users/profile-change-schema";
 import { ensureScimGroupSyncSchema } from "../scim/group-sync";
 import { ensureFederationSchema } from "../federation/schema";
 import { AUDIT_TRACE_SQL } from "../audit/trace-code";
@@ -19,6 +20,7 @@ import { ensureOppSchema } from "../opp/schema";
 import { ensureGroupRulesSchema } from "../groups/rules-schema";
 import { ensureIgaSchema } from "../iga/schema";
 import { ensureDevicePostureSchema } from "../posture/schema";
+import { ensureAppOpeningSchema } from "../access/app-opening-store";
 import { ensureDbscSchema } from "../security/dbsc";
 import { ensureLocationProofChallengeSchema } from "../security/location-envelope";
 import { ensureRegistrationSchema } from "../registration/schema";
@@ -27,6 +29,10 @@ import { ensureHooksWorkflowsSchema } from "../hooks/schema";
 import { ensureSiemSchema } from "../siem/schema";
 import { ensureAccessGatewaySchema } from "../gateway/schema";
 import { ensurePamSchema } from "../pam/schema";
+import { ensureIpIntelSchema } from "../network/ip-intel-store";
+import { ensureAppActivitySchema } from "../applications/activity-schema";
+import { ensureOAuth1Tables } from "../oauth1/store";
+import { ensureDeviceCheckTables } from "../security/device-check-schema";
 
 // Only a concurrent migration adding the same column is safe to ignore.
 async function addColumns(env: Env, table: string, ...definitions: string[]): Promise<void> {
@@ -98,6 +104,10 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       expires_at TEXT NOT NULL
     )`,
   ).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS opaque_registration_identities (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    credential_identifier TEXT NOT NULL
+  )`).run();
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS opaque_password_change_transcripts (
       id TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, session_digest TEXT NOT NULL,
@@ -113,6 +123,78 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   // Fingerprint event ids travel through the two-phase login on the
   // transcript row (added in place for existing databases).
   await addColumns(env, "opaque_login_transcripts", "fingerprint_event_id TEXT", "authenticator INTEGER NOT NULL DEFAULT 0");
+  // The record a sign-in started with (its digest) must still be the account's
+  // at finish; the blinded password is what name records are made from after it.
+  await addColumns(env, "opaque_login_transcripts", "record_digest TEXT", "credential_request TEXT");
+  // One OPAQUE record per further sign-in name (a login name, or a new address
+  // before it is confirmed), evaluated under that name only, so the answers for
+  // two names of one account cannot be linked (src/auth/opaque-names.ts). The
+  // account's own row in opaque_credential_records stays the password itself.
+  // A name record counts only while main_digest names that row as it is now,
+  // so replacing or removing the password (by any release) ends them all
+  // without a trigger on the password row.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS opaque_name_records (
+      user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+      credential_identifier TEXT NOT NULL,
+      record TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      main_digest TEXT,
+      PRIMARY KEY (user_id, credential_identifier)
+    )`,
+  ).run();
+  await addColumns(env, "opaque_name_records", "main_digest TEXT");
+  if (["id", "email", "username"].every((name) => userColumns.results.some((column) => column.name === name))) {
+    // A name's record leaves with the name, whoever writes the account: from
+    // the account that gives it up, and from every other account once one takes it.
+    await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS opaque_name_records_follow_names
+      AFTER UPDATE OF email, username ON "user" BEGIN
+        DELETE FROM opaque_name_records WHERE user_id = NEW.id
+          AND credential_identifier IN (lower(OLD.email), lower(OLD.username))
+          AND credential_identifier IS NOT lower(NEW.email) AND credential_identifier IS NOT lower(NEW.username);
+      END`).run();
+    await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS opaque_name_records_taken_update
+      AFTER UPDATE OF email, username ON "user" BEGIN
+        DELETE FROM opaque_name_records WHERE user_id != NEW.id
+          AND credential_identifier IN (lower(NEW.email), lower(NEW.username));
+      END`).run();
+    await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS opaque_name_records_taken_insert
+      AFTER INSERT ON "user" BEGIN
+        DELETE FROM opaque_name_records WHERE user_id != NEW.id
+          AND credential_identifier IN (lower(NEW.email), lower(NEW.username));
+      END`).run();
+  }
+  // Single-use permission, handed only to a client that has just proved the
+  // password (and owes no second factor), to add the records of names that
+  // have none yet: made from the blinded password of that proof, and counted
+  // only once an exchange showed each opens (`staged` until then).
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS opaque_name_tickets (
+      ticket_digest TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      session_digest TEXT NOT NULL,
+      names TEXT NOT NULL,
+      record_snapshot TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      pending TEXT,
+      blinded TEXT,
+      staged TEXT
+    )`,
+  ).run();
+  await addColumns(env, "opaque_name_tickets", "pending TEXT", "blinded TEXT", "staged TEXT");
+  // A password sign-in that still owes its second factor: what an offer needs
+  // once the factor is in (POST /api/opaque/names/offer). One per session.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS opaque_name_waits (
+      session_digest TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      blinded TEXT NOT NULL,
+      record_digest TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )`,
+  ).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS opaque_name_tickets_expiry_idx ON opaque_name_tickets (expires_at)").run();
   // Codes that sign somebody in without a password (src/auth/login-codes.ts).
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS login_codes (
@@ -223,6 +305,9 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     "CREATE INDEX IF NOT EXISTS audit_events_actor_idx ON audit_events (actor_user_id, occurred_at)",
   ).run();
   await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS audit_events_target_idx ON audit_events (target_user_id, occurred_at)",
+  ).run();
+  await env.DB.prepare(
     `CREATE INDEX IF NOT EXISTS audit_events_trace_idx ON audit_events (${AUDIT_TRACE_SQL}) WHERE ${AUDIT_TRACE_SQL} IS NOT NULL`,
   ).run();
   await env.DB.prepare(
@@ -328,6 +413,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   if (!decisionColumns.results.some((column) => column.name === "subject")) {
     await env.DB.prepare("ALTER TABLE fingerprint_risk_decisions ADD COLUMN subject TEXT").run();
   }
+  await ensureDeviceCheckTables(env);
   // What a user allowed or signed in to, with the device-risk verdict that was
   // current at that moment (a copy, so it outlives the decision's retention).
   await env.DB.prepare(
@@ -351,6 +437,16 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   ).run();
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS app_grant_events_time_idx ON app_grant_events (occurred_at)",
+  ).run();
+  await addColumns(env, "app_grant_events", "authorization_only INTEGER NOT NULL DEFAULT 0");
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS first_app_access (
+      user_id TEXT NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
+      subject TEXT NOT NULL,
+      event_id TEXT,
+      observed_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, subject)
+    )`,
   ).run();
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS fingerprint_lookup_limits (
@@ -521,6 +617,9 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       code_expires_at INTEGER
     )`,
   ).run();
+  // The sign-in name a self-service change is waiting on: the next password
+  // proof of the session also registers it (src/users/profile-identity-routes.ts).
+  await addColumns(env, "mfa_enroll_gates", "sign_in_name TEXT", "sign_in_name_at INTEGER");
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS mfa_gate_transcripts (
       id TEXT PRIMARY KEY NOT NULL,
@@ -530,6 +629,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       expires_at INTEGER NOT NULL
     )`,
   ).run();
+  // As for sign-in: the password record the proof started with, and its blinded password.
+  await addColumns(env, "mfa_gate_transcripts", "record_digest TEXT", "credential_request TEXT");
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS wsfed_relying_parties (
       id TEXT PRIMARY KEY NOT NULL,
@@ -671,6 +772,13 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   if (!appMfaColumns.results.some((column) => column.name === "mfa_methods")) {
     await env.DB.prepare("ALTER TABLE app_access_policies ADD COLUMN mfa_methods TEXT NOT NULL DEFAULT ''").run();
   }
+  await addColumns(env, "app_access_policies", `mfa_max_age_seconds INTEGER
+      CHECK (mfa_max_age_seconds IS NULL OR mfa_max_age_seconds = 0 OR
+        (typeof(mfa_max_age_seconds) = 'integer' AND mfa_max_age_seconds BETWEEN 60 AND 86400))`);
+  await ensureAppOpeningSchema(env);
+  await addColumns(env, "app_openings", "body_sealed INTEGER NOT NULL DEFAULT 0", "offered_methods TEXT NOT NULL DEFAULT ''",
+    "factor_use TEXT", "factor_use_until INTEGER");
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS app_openings_factor_use_idx ON app_openings (factor_use) WHERE factor_use IS NOT NULL").run();
   const proofMethodColumns = await env.DB.prepare("PRAGMA table_info(session_mfa_proofs)").all<{ name: string }>();
   if (!proofMethodColumns.results.some((column) => column.name === "methods")) {
     await env.DB.prepare("ALTER TABLE session_mfa_proofs ADD COLUMN methods TEXT NOT NULL DEFAULT 'unknown'").run();
@@ -1120,6 +1228,7 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS oauth_device_grants_expiry_idx ON oauth_device_grants (expires_at)",
   ).run();
+  await addColumns(env, "oauth_device_grants", "approval_mfa_method TEXT", "request_context TEXT");
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS oauth_ciba_requests (
       auth_req_id_hash TEXT PRIMARY KEY NOT NULL,
@@ -1135,6 +1244,11 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       expires_at INTEGER NOT NULL
     )`,
   ).run();
+  // The number the app shows; the three the approval page offers (it and two decoys, unmarked, in the order
+  // shown); the approval device that approved. A request without the number or the choices cannot be approved.
+  // Nullable, so that a release that does not know them keeps writing rows.
+  // deliveries: which approval devices were told, and how (src/mfa/approval-delivery.ts); for the owner's page only.
+  await addColumns(env, "oauth_ciba_requests", "verification_number TEXT", "approval_mfa_method TEXT", "number_options TEXT", "approved_device_id TEXT", "deliveries TEXT", "approval_verified_at INTEGER", "opening_mfa_method TEXT");
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS oauth_ciba_requests_expiry_idx ON oauth_ciba_requests (expires_at)",
   ).run();
@@ -1179,6 +1293,24 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   ).run();
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS account_activation_tokens_user_idx ON account_activation_tokens (user_id)",
+  ).run();
+  // "Sign out everywhere" links in risky sign-in alerts (src/security/sign-out-link.ts). Only digests are stored.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS sign_out_links (
+      token_digest TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT
+    )`,
+  ).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS sign_out_links_expiry_idx ON sign_out_links (expires_at)",
+  ).run();
+  // The text message's short code for the same incident, as a keyed digest. Null for a mail-only link.
+  await addColumns(env, "sign_out_links", "short_digest TEXT");
+  await env.DB.prepare(
+    "CREATE UNIQUE INDEX IF NOT EXISTS sign_out_links_short_idx ON sign_out_links (short_digest)",
   ).run();
   // Administrator-kept profile fields (title, department, ...), as one JSON object.
   await env.DB.prepare(
@@ -1233,6 +1365,19 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     "CREATE INDEX IF NOT EXISTS login_history_user_idx ON login_history (user_id, occurred_at)",
   ).run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS login_history_occurred_idx ON login_history (occurred_at)").run();
+  // The browser a sign-in came from, as a digest scoped to the account (src/security/browser-device.ts),
+  // beside the sign-in and its session. Nullable: an earlier release keeps writing both without it.
+  await addColumns(env, "login_history", "browser_digest TEXT");
+  await env.DB.batch([
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS login_history_actor_session_idx ON login_history (user_id, session_token_hash, occurred_at) WHERE session_token_hash IS NOT NULL"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS login_history_actor_browser_idx ON login_history (user_id, browser_digest, occurred_at) WHERE browser_digest IS NOT NULL"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS login_history_actor_ip_idx ON login_history (user_id, ip, occurred_at) WHERE ip IS NOT NULL"),
+  ]);
+  const sessionTable = await env.DB.prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'session'`).first();
+  if (sessionTable) {
+    await addColumns(env, '"session"', "browserDigest TEXT");
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS session_browser_idx ON "session" ("userId", "browserDigest")').run();
+  }
   // "I do not recognise this sign-in": a user's report to the administrators.
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS suspicious_reports (
@@ -1352,6 +1497,13 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await env.DB.prepare("SELECT sync_groups FROM app_provisioning_targets LIMIT 0").all();
   await ensureFederationSchema(env);
   await ensurePushMfaSchema(env);
+  await addColumns(env, "mfa_push_challenges", "app_opening_id TEXT", "deliveries TEXT");
+  // How an approval device is told (src/mfa/approval-delivery.ts). push_endpoint is from the first version of the
+  // table; the subscription's keys and the kind of device come with it. All nullable: older code leaves them unset.
+  // device_os/device_browser/device_standalone: where its key lives, so a page that cannot approve says where to open.
+  await addColumns(env, "mfa_push_devices", "push_endpoint TEXT", "push_p256dh TEXT", "push_auth TEXT", "push_saved_at TEXT",
+    "device_kind TEXT CHECK (device_kind IS NULL OR device_kind IN ('phone', 'tablet', 'computer'))",
+    "device_os TEXT", "device_browser TEXT", "device_standalone INTEGER");
   await ensureX509Schema(env);
   await ensureAdvancedOidcSchema(env);
   await ensureJwtBearerSchema(env);
@@ -1371,7 +1523,16 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await ensureHooksWorkflowsSchema(env);
   await ensureSiemSchema(env);
   await ensureAccessGatewaySchema(env);
+  await addColumns(env, "access_gateway_apps", "mfa_methods TEXT NOT NULL DEFAULT ''", `mfa_max_age_seconds INTEGER
+    CHECK (mfa_max_age_seconds IS NULL OR mfa_max_age_seconds = 0 OR
+      (typeof(mfa_max_age_seconds) = 'integer' AND mfa_max_age_seconds BETWEEN 60 AND 86400))`);
   await ensurePamSchema(env);
+  // What the outside IP information service said about sign-in addresses (src/network/ip-intel.ts).
+  await ensureIpIntelSchema(env);
+  await ensureOAuth1Tables(env.DB);
+  await ensureAppActivitySchema(env);
   // Last: the ban triggers name tables created above.
   await ensureAccountLifecycleGuards(env);
+  await addColumns(env, "phone_verifications", "change_session TEXT", "previous_phone TEXT", "previous_verified INTEGER");
+  await ensureProfileChangeSchema(env);
 }

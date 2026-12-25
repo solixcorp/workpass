@@ -1,12 +1,12 @@
 import { useMutation } from '@tanstack/react-query'
-import { CopyIcon, Share2Icon } from 'lucide-react'
+import { Share2Icon } from 'lucide-react'
 import { useId, useState } from 'react'
 import { toast } from 'sonner'
+import { CopyValue } from '@/components/copy-value'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
@@ -60,16 +60,6 @@ function ActivationLinkResult({ state }: { state: ActivationLinkState }) {
   const { email, outcome } = state
   const url = outcome.activationUrl
 
-  async function copy() {
-    if (!url) return
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success('링크를 복사했어요.')
-    } catch {
-      toast.error('복사하지 못했어요. 링크를 선택해 직접 복사해 주세요.')
-    }
-  }
-
   async function share() {
     if (!url) return
     try {
@@ -95,17 +85,14 @@ function ActivationLinkResult({ state }: { state: ActivationLinkState }) {
       ) : null}
       {url ? (
         <div className="flex flex-col gap-2">
-          <Input readOnly aria-label="비밀번호 설정 링크" value={url} onFocus={(event) => event.target.select()} />
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => void copy()}>
-              <CopyIcon data-icon="inline-start" />링크 복사
-            </Button>
-            {typeof navigator.share === 'function' ? (
+          <CopyValue label="비밀번호 설정 링크" value={url} />
+          {typeof navigator.share === 'function' ? (
+            <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" onClick={() => void share()}>
                 <Share2Icon data-icon="inline-start" />공유
               </Button>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
       <p className="text-[13px] text-ink-2 tabular-nums">

@@ -3,11 +3,14 @@ import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
+import { recordSessionMfaProof } from "../../src/mfa/second-factor";
 import { notifySecurity } from "../../src/users/notifications";
-import { recordLogin } from "../../src/users/login-history";
+import { hashSessionToken, recordLogin } from "../../src/users/login-history";
 import { enforceLocationAfterPasskeyLogin } from "../../src/security/location-gate";
 import { saveLocationPolicy, DEFAULT_LOCATION_POLICY } from "../../src/security/location-policy";
 import { insertAuditEvent } from "../../src/audit/store";
+import { base32Decode, hotpCode } from "../../src/mfa/hotp";
+import { PHONE_UA } from "../oauth/ciba-device";
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from "@cloudflare/opaque-ts";
 
 const ORIGIN = "http://127.0.0.1:8787";
@@ -175,7 +178,12 @@ describe("security notifications", () => {
     await grantEnrollGate(db);
     const response = await call("/api/mfa/hotp/enroll", { method: "POST", body: { label: "내 토큰" } });
     expect(response.status).toBe(201);
-    const token = await response.json() as { tokenId: string };
+    const token = await response.json() as { tokenId: string; secretBase32: string };
+    expect(await notices(userId, "security_mfa")).toEqual([]);
+    const pending = await (await call("/api/mfa/hotp/enroll", { method: "POST", body: { label: "설정 중" } })).json() as { tokenId: string };
+    expect((await call(`/api/mfa/hotp/${pending.tokenId}`, { method: "DELETE" })).status).toBe(200);
+    expect(await notices(userId, "security_mfa")).toEqual([]);
+    expect((await call("/api/mfa/hotp/verify", { method: "POST", body: { tokenId: token.tokenId, code: await hotpCode(base32Decode(token.secretBase32), 0) } })).status).toBe(200);
     expect((await call(`/api/mfa/hotp/${token.tokenId}`, { method: "DELETE" })).status).toBe(200);
     expect(await notices(userId, "security_mfa")).toEqual(expect.arrayContaining([mfaNotice("2차 인증 수단이 등록되었습니다"), mfaNotice("2차 인증 수단이 삭제되었습니다")]));
   });
@@ -183,6 +191,7 @@ describe("security notifications", () => {
     const created = await call("/api/admin/users", { method: "POST", body: { email: "target@security.test", name: "Target", sendEmail: false } });
     expect(created.status).toBe(201);
     const target = ((await created.json()) as any).user.id as string;
+    expect((await call("/api/auth/admin/update-user", { method: "POST", body: { userId: target, data: { name: "Changed" } } })).status).toBe(404);
     for (const [path, body] of [
       ["set-user-password", { userId: target, newPassword: "Changed-7d9Kpw9zL2xQ" }],
       ["set-role", { userId: target, role: "admin" }],
@@ -190,7 +199,22 @@ describe("security notifications", () => {
       ["unban-user", { userId: target }],
       ["revoke-user-sessions", { userId: target }],
     ] as const) expect((await call(`/api/auth/admin/${path}`, { method: "POST", body })).status).toBe(200);
-    expect((await call(`/api/security/trusted-devices/user/${target}`, { method: "DELETE" })).status).toBe(200);
+    const revoke = `/api/security/trusted-devices/user/${target}`;
+    expect((await call(revoke, { method: "DELETE" })).status).toBe(200);
+    expect((await notices(target)).some((notice) => notice.title === "신뢰 기기가 해제되었습니다")).toBe(false);
+    const timestamp = new Date().toISOString();
+    await db.prepare("INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at) VALUES ('target-device', ?, 'target-digest', '회사 노트북', ?, ?, '2999-01-01')")
+      .bind(target, timestamp, timestamp).run();
+    const sent: string[] = [];
+    const mail = { MAIL_PROVIDER: "cloudflare", MAIL_FROM: "noreply@security.test", EMAIL: { async send(message: { subject: string }) { sent.push(message.subject); return { messageId: "m" }; } } };
+    Object.assign(env, mail);
+    try {
+      expect((await call(revoke, { method: "DELETE" })).status).toBe(200);
+      expect((await call(revoke, { method: "DELETE" })).status).toBe(200);
+      expect(sent).toEqual(["기기 신뢰를 해제했어요: 기기 1대"]);
+    } finally {
+      for (const key of Object.keys(mail)) delete (env as unknown as Record<string, unknown>)[key];
+    }
     const attach = await call(`/api/admin/users/${target}/mfa/hotp`, { method: "POST", body: { label: "token", secretBase32: "JBSWY3DPEHPK3PXP" } });
     expect(attach.status).toBe(201);
     expect(await notices(target, "security_mfa")).toEqual([mfaNotice("2차 인증 수단이 등록되었습니다")]);
@@ -198,6 +222,9 @@ describe("security notifications", () => {
     expect((await call(`/api/admin/users/${target}/mfa/hotp/${token}`, { method: "DELETE" })).status).toBe(200);
     expect(await notices(target, "security_mfa")).toEqual(expect.arrayContaining([mfaNotice("2차 인증 수단이 삭제되었습니다")]));
     await db.prepare("DELETE FROM user_notifications WHERE user_id = ? AND kind = 'security_mfa' AND title = ?").bind(target, "2차 인증 수단이 삭제되었습니다").run();
+    expect((await call(`/api/admin/users/${target}/mfa/reset`, { method: "POST" })).status).toBe(200);
+    expect(await notices(target, "security_mfa")).toEqual([mfaNotice("2차 인증 수단이 등록되었습니다")]);
+    await call(`/api/admin/users/${target}/mfa/hotp`, { method: "POST", body: { label: "token-reset", secretBase32: "JBSWY3DPEHPK3PXP" } });
     expect((await call(`/api/admin/users/${target}/mfa/reset`, { method: "POST" })).status).toBe(200);
     expect(await notices(target)).toEqual(expect.arrayContaining([
       ...["계정 역할이 변경되었습니다", "계정이 비활성화되었습니다", "계정이 활성화되었습니다", "모든 세션이 해제되었습니다", "신뢰 기기가 해제되었습니다"].map(accountNotice),
@@ -244,6 +271,61 @@ describe("security notifications", () => {
     expect(await denied?.json()).toMatchObject({ code: "location_denied" });
     expect(await db.prepare('SELECT token FROM "session" WHERE token = ?').bind(row!.token).first()).toBeNull();
     expect(await notices(userId, "security_location")).toEqual([locationNotice]);
+  });
+  test("each factor changed over HTTP is mailed by name, with the network and the registered device", async () => {
+    const sent: string[] = [];
+    const mail = { MAIL_PROVIDER: "cloudflare", MAIL_FROM: "noreply@security.test", EMAIL: { async send(message: { text: string }) { sent.push(message.text); return { messageId: "m" }; } } };
+    const fact = (label: string) => sent.splice(0).map((text) => text.match(new RegExp(`^${label}: (.+)$`, "m"))?.[1]);
+    const change = async (path: string, init: { method: string; body?: unknown }) => {
+      await grantEnrollGate(db);
+      return call(path, { ...init, headers: { "cf-connecting-ip": "203.0.113.24", "user-agent": "Macintosh Chrome/1" }, cf: { country: "KR", city: "Seoul", asn: 4766, asOrganization: "Korea Telecom" } });
+    };
+    const enrollApp = async () => {
+      const { totpURI } = await (await change("/api/auth/two-factor/enable", { method: "POST", body: { method: "totp", password: PASSWORD } })).json() as { totpURI: string };
+      expect((await change("/api/auth/two-factor/verify-totp", { method: "POST", body: { code: await totp(new URL(totpURI).searchParams.get("secret")!) } })).status).toBe(200);
+    };
+    expect((await call("/api/auth/sign-in/username", { method: "POST", body: { username: "securityadmin", password: PASSWORD } })).status).toBe(200);
+    const token = decodeURIComponent([...jar].find(([name]) => name.endsWith("session_token"))![1]).split(".")[0]!;
+    const now = new Date().toISOString();
+    await db.prepare("INSERT INTO login_history (id, user_id, occurred_at, session_token_hash, visitor_digest) VALUES ('mail-login', ?, ?, ?, 'mail-digest')").bind(userId, now, await hashSessionToken(token)).run();
+    await db.prepare("INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at) VALUES ('mail-device', ?, 'mail-digest', '회사 노트북', ?, ?, '2999-01-01')").bind(userId, now, now).run();
+    // Codes were on already: the app that is added to them must not pass unseen.
+    await db.prepare('UPDATE "user" SET "twoFactorEnabled" = 1 WHERE id = ?').bind(userId).run();
+    expect(await recordSessionMfaProof(env, token, userId, "email")).toBeTrue();
+    Object.assign(env, mail);
+    try {
+      await enrollApp();
+      expect(sent).toHaveLength(1);
+      for (const line of ["인증 수단: 인증 앱", "IP: 203.0.113.24 (AS4766, Korea Telecom)", "위치: Seoul, Korea", "기기: 등록된 기기 · 회사 노트북"]) expect(sent[0]).toContain(line);
+      fact("인증 수단");
+
+      const { publicKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+      // Only a phone or tablet becomes an approval device (src/mfa/device-kind.ts).
+      const enroll = () => crypto.subtle.exportKey("jwk", publicKey).then(async (publicKeyJwk) => {
+        await grantEnrollGate(db);
+        return call("/api/mfa/push/devices", { method: "POST", body: { label: "내 휴대폰", publicKeyJwk }, headers: { "cf-connecting-ip": "203.0.113.24", "user-agent": PHONE_UA }, cf: { country: "KR", city: "Seoul", asn: 4766, asOrganization: "Korea Telecom" } });
+      });
+      const enrolled = await enroll();
+      expect(enrolled.status).toBe(201);
+      expect((await enroll()).status).toBe(409);
+      const { device } = await enrolled.json() as { device: { id: string } };
+      expect((await change(`/api/mfa/push/devices/${device.id}`, { method: "DELETE" })).status).toBe(200);
+      expect((await change(`/api/mfa/push/devices/${device.id}`, { method: "DELETE" })).status).toBe(404);
+      expect(fact("인증 수단")).toEqual(["승인 기기 · 내 휴대폰", "승인 기기 · 내 휴대폰"]);
+
+      expect((await change("/api/auth/two-factor/generate-backup-codes", { method: "POST", body: { password: PASSWORD } })).status).toBe(200);
+      expect((await change("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(200);
+      expect(fact("인증 수단")).toEqual(["백업 코드", "인증 앱"]);
+      expect((await change("/api/auth/two-factor/disable", { method: "POST", body: { password: PASSWORD } })).status).toBe(200);
+      expect(sent).toEqual([]);
+      const revoke = { method: "DELETE", body: { password: PASSWORD } };
+      const trusted = "/api/security/trusted-devices/mail-device";
+      expect((await change(trusted, revoke)).status).toBe(200);
+      expect((await change(trusted, revoke)).status).toBe(200);
+      expect(fact("해제한 기기")).toEqual(["회사 노트북"]);
+    } finally {
+      for (const key of Object.keys(mail)) delete (env as unknown as Record<string, unknown>)[key];
+    }
   });
   test("a notification storage failure never breaks the underlying action", async () => {
     await saveLocationPolicy(env, { ...DEFAULT_LOCATION_POLICY, mode: "off" }, userId);

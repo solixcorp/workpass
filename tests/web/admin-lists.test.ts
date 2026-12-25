@@ -14,7 +14,7 @@ import {
   waitingFirst,
   withoutPasswordPath,
 } from '../../web/src/features/admin/list-logic'
-import { resourceText } from '../../web/src/features/audit/types'
+import { auditSummary, resourceText, type AuditEvent } from '../../web/src/features/audit/types'
 import { eventLabel } from '../../web/src/lib/audit-labels'
 
 const types = ['authentication', 'app']
@@ -46,13 +46,14 @@ describe('the audit log filters', () => {
   })
 
   test('the address holds only what differs, and reads back the same', () => {
-    const filters = { ...NO_AUDIT_FILTERS, type: 'app', result: 'failure', user: 'u1', role: 'actor', reads: true }
+    const filters = { ...NO_AUDIT_FILTERS, type: 'app', result: 'failure', user: 'u1', role: 'actor', reads: true, origin: 'impersonation' }
     expect(auditFiltersFrom(auditSearch(filters), types)).toEqual(filters)
     expect(Object.values(auditSearch(NO_AUDIT_FILTERS)).every((value) => value === undefined)).toBe(true)
+    expect(params({ origin: 'impersonation' }).get('origin')).toBe('impersonation')
   })
 
   test('an address saying something unknown gives the defaults', () => {
-    expect(auditFiltersFrom({ type: 'nope', result: 3, range: 'year', role: 'x', reads: 'yes' }, types)).toEqual(NO_AUDIT_FILTERS)
+    expect(auditFiltersFrom({ type: 'nope', result: 3, range: 'year', role: 'x', reads: 'yes', origin: 'browser' }, types)).toEqual(NO_AUDIT_FILTERS)
   })
 
   test("each signal of the overview opens a log the server can answer", () => {
@@ -102,6 +103,16 @@ describe('the other lists', () => {
 })
 
 describe('what the second round shows', () => {
+  test('the summary describes the recorded action and never assigns an old event a new origin', () => {
+    const event: AuditEvent = {
+      id: 'event-25', occurred_at: '2026-12-25T00:00:00.000Z', event_type: 'app.access_granted', outcome: 'success', request_path: '/app',
+      actor_user_id: 'u1', actor: { name: 'Avery Stone', email: 'avery@example.test' }, target_user_id: null, target: null, client_ip: null, event_context: null,
+      resource: { id: 'deleted-app', kind: 'app', name: '계산대 (테스트)' }, client: { label: 'Linux Chrome', browser: 'Chrome', os: 'Linux', kind: 'computer' },
+    }
+    expect(auditSummary(event, '수원시, 대한민국')).toBe('Avery Stone 님의 계정으로 Chrome에서 ‘계산대 (테스트)’ 앱 접근이 처음 허용됐어요 · 수원시, 대한민국')
+    expect(auditSummary({ ...event, event_type: 'authentication.opaque.login', resource: null }, null)).toMatch(/로그인했어요\.$/)
+    expect(auditSummary({ ...event, origin: { kind: 'client', name: '동기화' } }, null)).toStartWith('앱 동기화의 요청으로')
+  })
   test('a thing is said by name, and by kind and short id once the name is gone', () => {
     expect(resourceText({ kind: 'group', id: 'f689e01a-a31b-4493-88e5-14b5c6e266d2', name: 'Sales' })).toBe('Sales')
     expect(resourceText({ kind: 'group', id: 'f689e01a-a31b-4493-88e5-14b5c6e266d2', name: null })).toBe('그룹 f689e01a')

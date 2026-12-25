@@ -5,8 +5,10 @@ import { ensureAccountLifecycleGuards } from "../../src/db/account-lifecycle";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
 import { recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { createTestD1 } from "../test-d1";
+import { addApprovalDevice } from "../oauth/ciba-device";
 import { buildCertificateDer, derToPem, fromBase64Url } from "./saml-x509";
 import { createIdp } from "./signature-verifier";
+import { openDisclosure, type DisclosureChannel } from "../../src/applications/disclosures";
 
 /**
  * Issuance hardening shared by SAML, WS-Federation and SWA: the POST pages
@@ -36,7 +38,7 @@ const jars: Record<Jar, Map<string, string>> = { admin: new Map(), user: new Map
 let spKey: CryptoKeyPair;
 let userId = "";
 
-async function call(path: string, init: { method?: string; body?: BodyInit | object; as?: Jar; headers?: Record<string, string> } = {}): Promise<Response> {
+async function call(path: string, init: { method?: string; body?: BodyInit | object; as?: Jar; headers?: Record<string, string>; waitForWork?: boolean } = {}): Promise<Response> {
   const jar = jars[init.as ?? "user"];
   const headers: Record<string, string> = { ...(init.headers ?? {}) };
   if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
@@ -44,8 +46,10 @@ async function call(path: string, init: { method?: string; body?: BodyInit | obj
   let body: BodyInit | undefined;
   if (init.body instanceof URLSearchParams || typeof init.body === "string") body = init.body;
   else if (init.body !== undefined) { body = JSON.stringify(init.body); headers["Content-Type"] = "application/json"; }
+  const pending: Promise<unknown>[] = [];
   const response = await worker.fetch(new Request(`${ORIGIN}${path}`, { method: init.method ?? "GET", headers, body, redirect: "manual" }),
-    env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
+    env, { waitUntil: (work: Promise<unknown>) => { if (init.waitForWork) pending.push(work); }, passThroughOnException: () => {} } as unknown as ExecutionContext);
+  for (const work of pending) await work;
   for (const cookie of response.headers.getSetCookie()) {
     const pair = cookie.split(";")[0]!; const at = pair.indexOf("=");
     if (at <= 0) continue;
@@ -55,8 +59,12 @@ async function call(path: string, init: { method?: string; body?: BodyInit | obj
   return response;
 }
 
-async function ssoPath(): Promise<string> {
-  const xml = `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_g-${crypto.randomUUID()}" Version="2.0" IssueInstant="${new Date().toISOString()}" Destination="${ORIGIN}/saml/sso" AssertionConsumerServiceURL="${SP.acs}"><saml:Issuer>${SP.entity}</saml:Issuer></samlp:AuthnRequest>`;
+function authnRequest(passive = false): string {
+  return `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_g-${crypto.randomUUID()}" Version="2.0" IssueInstant="${new Date().toISOString()}" Destination="${ORIGIN}/saml/sso" AssertionConsumerServiceURL="${SP.acs}"${passive ? ' IsPassive="true"' : ""}><saml:Issuer>${SP.entity}</saml:Issuer></samlp:AuthnRequest>`;
+}
+
+async function ssoPath(passive = false): Promise<string> {
+  const xml = authnRequest(passive);
   const compressed = new Uint8Array(await new Response(new Blob([xml]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
   const signed = `SAMLRequest=${encodeURIComponent(btoa(String.fromCharCode(...compressed)))}&SigAlg=${encodeURIComponent("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256")}`;
   const signature = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", spKey.privateKey, new TextEncoder().encode(signed)));
@@ -65,6 +73,18 @@ async function ssoPath(): Promise<string> {
 const wsfedPath = (wctx?: string) =>
   `/wsfed/signin?wa=wsignin1.0&wtrealm=${encodeURIComponent(REALM)}${wctx === undefined ? "" : `&wctx=${encodeURIComponent(wctx)}`}`;
 const swaGrant = () => call("/api/swa/grants", { method: "POST", body: { origin: SWA_ORIGIN } });
+const documentHeaders = { Accept: "text/html", "Sec-Fetch-Mode": "navigate" };
+
+function openingPath(response: Response): string {
+  expect(response.status).toBe(303);
+  const target = new URL(response.headers.get("location")!, ORIGIN);
+  expect(target.pathname).toBe("/verify-device");
+  expect([...target.searchParams.keys()]).toEqual(["opening"]);
+  return `/api/security/app-openings/${target.searchParams.get("opening")}`;
+}
+
+const checkOpening = (path: string) => call(path, { method: "POST", body: {} });
+const resumeOpening = (path: string) => call(`${path}/resume`, { headers: documentHeaders });
 async function userSessionToken(): Promise<string> {
   return (await db.prepare('SELECT token FROM "session" WHERE "userId" = ? ORDER BY "createdAt" DESC LIMIT 1').bind(userId).first<{ token: string }>())!.token;
 }
@@ -108,19 +128,30 @@ beforeAll(async () => {
   await signInUser();
 });
 
+async function releasedFields(subject: string, channel: DisclosureChannel) {
+  const row = await db.prepare(`SELECT subject, user_id AS userId, channel, digest, sealed_values AS sealedValues
+    FROM app_disclosures WHERE subject = ? AND user_id = ? AND channel = ?`).bind(subject, userId, channel)
+    .first<Parameters<typeof openDisclosure>[1]>();
+  expect(row).not.toBeNull();
+  return openDisclosure(env, row!);
+}
+
 describe("POST binding pages", () => {
   test("SAML runs only a nonce'd prototype submit", async () => {
-    const response = await call(await ssoPath());
+    const response = await call(await ssoPath(), { waitForWork: true });
     expect(response.status).toBe(200);
     const nonce = nonceOf(response);
     const html = await response.text();
     expect(html).toContain(`<script nonce="${nonce}">HTMLFormElement.prototype.submit.call(document.forms[0]);</script>`);
     expect(html).not.toContain("onload");
+    const assertion = atob(/name="SAMLResponse" value="([^"]+)"/.exec(html)![1]!);
+    const nameId = /<saml:NameID[^>]*>([^<]+)<\/saml:NameID>/.exec(assertion)![1];
+    expect(await releasedFields(`saml:${SP.entity}`, "saml")).toEqual({ NameID: nameId });
   });
 
   test("WS-Fed escapes wctx for the attribute and cannot be shadowed by an injected control", async () => {
     const wctx = `x" id="submit" autofocus onfocus="alert(1)`;
-    const response = await call(wsfedPath(wctx));
+    const response = await call(wsfedPath(wctx), { waitForWork: true });
     expect(response.status).toBe(200);
     const nonce = nonceOf(response);
     const html = await response.text();
@@ -128,10 +159,253 @@ describe("POST binding pages", () => {
     expect(html).not.toContain('id="submit"');
     expect(html).not.toContain("onload");
     expect(html).toContain(`<script nonce="${nonce}">HTMLFormElement.prototype.submit.call(document.forms[0]);</script>`);
+    const nameId = /&lt;saml:NameIdentifier[^&]*(?:&quot;[^&]*)*&gt;([^&]+)&lt;\/saml:NameIdentifier&gt;/.exec(html)?.[1];
+    expect(nameId).toBe("ana@guard.test");
+    expect(await releasedFields(`wsfed:${REALM}`, "wsfed")).toEqual({ NameIdentifier: nameId });
+  });
+});
+
+describe("browser application openings", () => {
+  test("SAML signed Redirect and IdP menus go through the check while IsPassive does not", async () => {
+    await db.prepare(`INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at)
+      VALUES ('checked-saml', 'checked-saml', 'Checked SAML', 'saml', ?, 1, 'test', 'test', 'test')`).bind(SP.entity).run();
+    const signed = await ssoPath();
+    for (const target of [signed, "/saml/login/checked-saml"]) {
+      const path = openingPath(await call(target, { headers: documentHeaders }));
+      expect((await resumeOpening(path)).status).toBe(409);
+      expect((await call(path, { as: "admin" })).status).toBe(410);
+      expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+      const issued = await resumeOpening(path);
+      expect(issued.status).toBe(200);
+      expect(await issued.text()).toContain('name="SAMLResponse"');
+      expect((await resumeOpening(path)).status).toBe(410);
+    }
+    const passive = await ssoPath(true);
+    expect((await call(passive, { headers: documentHeaders })).status).toBe(200);
+    const anonymous = await call(await ssoPath(true), { headers: documentHeaders, as: "anon" });
+    expect(anonymous.status).toBe(400);
+    expect(anonymous.headers.has("location")).toBe(false);
+  });
+
+  test("a recent authenticator answer allows a signed passive SAML request under Fingerprint enforcement", async () => {
+    const token = await userSessionToken();
+    env.FINGERPRINT_SERVER_API_KEY = "test";
+    env.FINGERPRINT_BLOCK_SIGN_IN = "true";
+    try {
+      const refused = await call(await ssoPath(true), { headers: documentHeaders });
+      expect(refused.status).toBe(403);
+      expect(refused.headers.has("location")).toBe(false);
+      expect(await recordSessionMfaProof(env, token, userId, "totp")).toBe(true);
+      const accepted = await call(await ssoPath(true), { headers: documentHeaders });
+      expect(accepted.status).toBe(200);
+      expect(await accepted.text()).toContain('name="SAMLResponse"');
+    } finally {
+      delete env.FINGERPRINT_SERVER_API_KEY;
+      delete env.FINGERPRINT_BLOCK_SIGN_IN;
+      await db.batch([
+        db.prepare("DELETE FROM session_mfa_proofs WHERE session_token = ?").bind(token),
+        db.prepare("DELETE FROM session_mfa_method_proofs WHERE session_token = ?").bind(token),
+      ]);
+    }
+  });
+
+  test("a cross-site SAML POST survives sign-in, device verification and resumption with the original RelayState", async () => {
+    await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 0 WHERE id = ?").bind(SP.id).run();
+    try {
+      const fields = { SAMLRequest: btoa(authnRequest()), RelayState: "space + /" };
+      const body = new URLSearchParams({ ...fields, ignored: "ignored input" });
+      const response = await call("/saml/sso?extra=ignored", { method: "POST", body, as: "anon", headers: documentHeaders });
+      expect(response.status).toBe(303);
+      const signIn = new URL(response.headers.get("location")!, ORIGIN);
+      const returnTo = signIn.searchParams.get("redirect")!;
+      expect(signIn.pathname).toBe("/auth/login");
+      const id = returnTo.split("/")[4]!;
+      expect(await db.prepare("SELECT COUNT(*) AS n FROM app_openings WHERE id = ?").bind(id).first()).toEqual({ n: 0 });
+      const handoff = [...jars.anon].filter(([name]) => name.startsWith(`workpass_saml_${id}_`));
+      expect(handoff.map(([name]) => name)).toEqual([`workpass_saml_${id}_0`]);
+      expect(handoff[0]![1]).not.toContain("space");
+      expect(response.headers.getSetCookie()[0]).toContain(`Path=${returnTo}; Max-Age=300; SameSite=Lax; HttpOnly`);
+      expect((await call(returnTo, { headers: documentHeaders })).status).toBe(410);
+      for (const [name, value] of handoff) jars.user.set(name, value);
+      const taken = await call(returnTo, { headers: documentHeaders });
+      expect(taken.headers.getSetCookie()).toContain(`workpass_saml_${id}_0=; Path=${returnTo}; Max-Age=0; SameSite=Lax; HttpOnly`);
+      const path = openingPath(taken);
+      // The handoff is spent: the same cookies a second time open nothing.
+      for (const [name, value] of handoff) jars.user.set(name, value);
+      expect((await call(returnTo, { headers: documentHeaders })).status).toBe(410);
+      expect(jars.user.has(`workpass_saml_${id}_0`)).toBe(false);
+      expect((await resumeOpening(path)).status).toBe(409);
+      expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+      const issued = await resumeOpening(path);
+      expect(issued.status).toBe(200);
+      expect(await issued.text()).toContain('name="RelayState" value="space + /"');
+      expect((await resumeOpening(path)).status).toBe(410);
+    } finally {
+      await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 1 WHERE id = ?").bind(SP.id).run();
+      jars.anon.clear();
+    }
+  });
+
+  test("anonymous SAML handoffs enforce the form and IPv6 prefix limits and store nothing", async () => {
+    await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 0 WHERE id = ?").bind(SP.id).run();
+    const post = (ip: string, extra = "") => call("/saml/sso", {
+      method: "POST", as: "anon", headers: { ...documentHeaders, "CF-Connecting-IP": ip },
+      body: new URLSearchParams({ SAMLRequest: btoa(authnRequest()), extra }),
+    });
+    try {
+      const before = await db.prepare("SELECT COUNT(*) AS n FROM app_openings").first<{ n: number }>();
+      expect((await post("2001:db8:1::1", "a".repeat(16 * 1024))).status).toBe(400);
+      expect((await post("2001:db8:1::1")).status).toBe(303);
+      await db.prepare("UPDATE fingerprint_lookup_limits SET request_count = 30 WHERE budget_key LIKE 'saml_signin_handoff:%/64'").run();
+      const prefixLimited = await post("2001:0db8:0001:0000::2");
+      expect(prefixLimited.status).toBe(429);
+      expect(Number(prefixLimited.headers.get("Retry-After"))).toBeGreaterThan(0);
+      // Busy networks never use up anything shared: other addresses still get through.
+      for (let network = 2; network < 12; network += 1) {
+        for (let index = 0; index < 30; index += 1) expect((await post(`2001:db8:${network}::1`)).status).toBe(303);
+        expect((await post(`2001:db8:${network}::2`)).status).toBe(429);
+      }
+      expect((await post("203.0.113.50")).status).toBe(303);
+      expect(await db.prepare("SELECT COUNT(*) AS n FROM app_openings").first()).toEqual(before);
+    } finally {
+      await db.prepare("DELETE FROM fingerprint_lookup_limits WHERE budget_key LIKE 'saml_signin_handoff:%'").run();
+      await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 1 WHERE id = ?").bind(SP.id).run();
+      jars.anon.clear();
+    }
+  });
+
+  test("a SAML handoff cookie opens only its own, untampered, unexpired handoff", async () => {
+    await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 0 WHERE id = ?").bind(SP.id).run();
+    const hold = async () => {
+      jars.anon.clear();
+      const response = await call("/saml/sso", { method: "POST", as: "anon", headers: documentHeaders, body: new URLSearchParams({ SAMLRequest: btoa(authnRequest()) }) });
+      const returnTo = new URL(response.headers.get("location")!, ORIGIN).searchParams.get("redirect")!;
+      const id = returnTo.split("/")[4]!;
+      return { returnTo, id, value: jars.anon.get(`workpass_saml_${id}_0`)! };
+    };
+    const attempt = async (returnTo: string, cookies: Record<string, string>) => {
+      for (const [name, value] of Object.entries(cookies)) jars.user.set(name, value);
+      const response = await call(returnTo, { headers: documentHeaders });
+      for (const name of Object.keys(cookies)) jars.user.delete(name);
+      return response.status;
+    };
+    try {
+      const first = await hold();
+      const second = await hold();
+      // Another handoff's cookie, renamed for this one, does not open.
+      expect(await attempt(first.returnTo, { [`workpass_saml_${first.id}_0`]: second.value })).toBe(410);
+      const flipped = first.value.slice(0, -2) + (first.value.at(-2) === "A" ? "B" : "A") + first.value.at(-1);
+      expect(await attempt(first.returnTo, { [`workpass_saml_${first.id}_0`]: flipped })).toBe(410);
+      expect(await attempt(first.returnTo, { [`workpass_saml_${first.id}_0`]: first.value.slice(0, 200) })).toBe(410);
+      const realNow = Date.now;
+      Date.now = () => realNow() + 301_000;
+      try {
+        expect(await attempt(second.returnTo, { [`workpass_saml_${second.id}_0`]: second.value })).toBe(410);
+      } finally {
+        Date.now = realNow;
+      }
+      expect(await attempt(first.returnTo, { [`workpass_saml_${first.id}_0`]: first.value })).toBe(303);
+    } finally {
+      await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 1 WHERE id = ?").bind(SP.id).run();
+      jars.anon.clear();
+    }
+  });
+
+  test("a large SAML POST is split over several sealed cookies and comes back whole", async () => {
+    await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 0 WHERE id = ?").bind(SP.id).run();
+    try {
+      jars.anon.clear();
+      // Like a signed request carrying its certificate: random base64 that hardly compresses.
+      const blob = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(8000))));
+      const xml = authnRequest().replace("</samlp:AuthnRequest>", `<samlp:Extensions>${blob.match(/.{1,4000}/g)!.map((part) => `<x:Blob xmlns:x="urn:test:blob">${part}</x:Blob>`).join("")}</samlp:Extensions></samlp:AuthnRequest>`);
+      const relayState = "large request + /";
+      const body = new URLSearchParams({ SAMLRequest: btoa(xml), RelayState: relayState });
+      expect(body.toString().length).toBeGreaterThan(14_000);
+      expect(body.toString().length).toBeLessThan(16 * 1024);
+      const response = await call("/saml/sso", { method: "POST", as: "anon", headers: documentHeaders, body });
+      expect(response.status).toBe(303);
+      const returnTo = new URL(response.headers.get("location")!, ORIGIN).searchParams.get("redirect")!;
+      const handoff = [...jars.anon].filter(([name]) => name.startsWith("workpass_saml_"));
+      expect(handoff.length).toBeGreaterThan(1);
+      for (const [name, value] of handoff) {
+        expect(name.length + value.length).toBeLessThan(4096);
+        jars.user.set(name, value);
+      }
+      const path = openingPath(await call(returnTo, { headers: documentHeaders }));
+      expect(handoff.every(([name]) => !jars.user.has(name))).toBe(true);
+      expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+      const issued = await resumeOpening(path);
+      expect(issued.status).toBe(200);
+      expect(await issued.text()).toContain('name="RelayState" value="large request + /"');
+    } finally {
+      await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 1 WHERE id = ?").bind(SP.id).run();
+      jars.anon.clear();
+    }
+  });
+
+  test("WS-Fed and SWA issue only after their own opening has been checked", async () => {
+    const federated = openingPath(await call(wsfedPath("round trip"), { headers: documentHeaders }));
+    expect((await resumeOpening(federated)).status).toBe(409);
+    expect(await (await checkOpening(federated)).json()).toMatchObject({ state: "ready" });
+    expect(await (await resumeOpening(federated)).text()).toContain('name="wctx" value="round trip"');
+    expect((await resumeOpening(federated)).status).toBe(410);
+
+    await db.prepare(`INSERT INTO applications (id, slug, name, protocol, binding, launch_url, enabled, created_by, created_at, updated_at)
+      VALUES ('checked-swa', 'checked-swa', 'Checked SWA', 'swa', ?, ?, 1, 'test', 'test', 'test')`)
+      .bind(SWA_ORIGIN, `${SWA_ORIGIN}/login`).run();
+    const swa = openingPath(await call("/api/swa/launch/checked-swa", { headers: documentHeaders }));
+    expect((await resumeOpening(swa)).status).toBe(409);
+    expect(await (await checkOpening(swa)).json()).toMatchObject({ state: "ready" });
+    const issued = await resumeOpening(swa);
+    expect(issued.status).toBe(303);
+    expect(issued.headers.get("location")).toStartWith(`${SWA_ORIGIN}/login#wp_swa_grant=`);
+    expect((await resumeOpening(swa)).status).toBe(410);
   });
 });
 
 describe("issuance withheld", () => {
+  test("SAML, WS-Fed and SWA offer push under the same three freshness settings", async () => {
+    const token = await userSessionToken();
+    const device = await addApprovalDevice(env, userId);
+    const doors = [
+      { subject: `saml:${SP.entity}`, open: async () => openingPath(await call(await ssoPath(), { headers: documentHeaders })) },
+      { subject: `wsfed:${REALM}`, open: async () => openingPath(await call(wsfedPath(), { headers: documentHeaders })) },
+      { subject: `swa:${SWA_ORIGIN}`, open: async () => {
+        const response = await call("/api/swa/grants", { method: "POST", body: { origin: SWA_ORIGIN }, headers: { "Sec-Fetch-Mode": "cors" } });
+        expect(response.status).toBe(428);
+        const { openingId } = await response.json() as { openingId: string };
+        return `/api/security/app-openings/${openingId}`;
+      } },
+    ];
+    const clearProof = () => db.batch([
+      db.prepare("DELETE FROM session_mfa_proofs WHERE session_token = ?").bind(token),
+      db.prepare("DELETE FROM session_mfa_method_proofs WHERE session_token = ?").bind(token),
+    ]);
+    try {
+      for (const { subject, open } of doors) {
+        for (const age of [null, 0, 120]) {
+          await clearProof();
+          await db.prepare(`INSERT INTO app_access_policies (subject, require_mfa, mfa_methods, mfa_max_age_seconds, updated_by, updated_at)
+            VALUES (?, 1, 'push', ?, 'test', 'test') ON CONFLICT(subject) DO UPDATE SET mfa_max_age_seconds = excluded.mfa_max_age_seconds`)
+            .bind(subject, age).run();
+          expect(await recordSessionMfaProof(env, token, userId, "totp")).toBe(true);
+          const path = await open();
+          expect(await (await checkOpening(path)).json()).toMatchObject({ state: "mfa_required", methods: ["push"], bindFactor: age === 0 });
+          await recordSessionMfaProof(env, token, userId, "push");
+          if (age === 0) {
+            expect(await (await call(path)).json()).toMatchObject({ state: "mfa_required" });
+            await db.prepare("UPDATE app_openings SET verified_method = 'push' WHERE id = ?").bind(path.split("/").at(-1)).run();
+          }
+          expect(await (await call(path)).json()).toMatchObject({ state: "ready" });
+        }
+      }
+    } finally {
+      await clearProof();
+      await device.revoke();
+      for (const { subject } of doors) await db.prepare("DELETE FROM app_access_policies WHERE subject = ?").bind(subject).run();
+    }
+  });
+
   test("SWA waits for a factor the person holds, or for what takes its place", async () => {
     await db.prepare("INSERT INTO mfa_hotp_tokens (id, user_id, label, secret_base32, verified, created_at) VALUES ('guard', ?, 'key', 'x', 1, 'x')").bind(userId).run();
     const token = await userSessionToken();
@@ -156,9 +430,8 @@ describe("issuance withheld", () => {
     try {
       // The first visit finds no challenge yet, the second one an open one.
       for (const path of [await ssoPath(), wsfedPath("ctx"), await ssoPath(), wsfedPath()]) {
-        const asked = await call(path, { headers: page });
-        const to = new URL(asked.headers.get("location")!, ORIGIN);
-        expect([asked.status, to.pathname, to.searchParams.get("redirect")]).toEqual([302, "/auth/login", path]);
+        const asked = openingPath(await call(path, { headers: page }));
+        expect(await (await checkOpening(asked)).json()).toMatchObject({ state: "mfa_required", methods: ["hotp"], bindFactor: false });
         expect((await call(path)).status).toBeGreaterThanOrEqual(400);
       }
       const authorize = await call((await call("/auth/login?redirect=%2F")).headers.get("location")!.slice(ORIGIN.length), { headers: page });

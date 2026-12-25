@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -22,13 +23,16 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { assignmentKey } from '@/lib/integrations'
 import {
   appAccessQuery,
-  FALLBACK_MFA_METHODS,
   rulesApart,
   subjectsOf,
   tightens,
   type AccessPolicy,
+  type MfaMethod,
   type PolicyApp,
 } from './app-access'
+import { frequencyOf, secondsOf } from './mfa-frequency'
+import { MfaFrequencyField } from './mfa-frequency-field'
+import { MfaMethodsField } from './mfa-methods-field'
 
 const METHODS = [
   { key: 'password', label: '비밀번호' },
@@ -43,9 +47,24 @@ const DEFAULT_POLICY = (subject: string): AccessPolicy => ({
   enforcementMode: 'enforce',
   requireMfa: false,
   mfaMethods: [],
+  mfaMaxAgeSeconds: null,
   groups: [],
   requiredAccount: null,
 })
+
+/**
+ * What the form starts from. Only one of the two copies may be there, and what is enforced is what the gate reads.
+ * Who may use the app is not in the form, so a limit that only one of them has is kept.
+ */
+function startOf(subject: string, inPortal: AccessPolicy | null, atGate: AccessPolicy | null): AccessPolicy {
+  const base = atGate ?? inPortal ?? DEFAULT_POLICY(subject)
+  return {
+    ...base,
+    subject,
+    groups: base.groups.length ? base.groups : (inPortal?.groups ?? []),
+    requiredAccount: base.requiredAccount ?? inPortal?.requiredAccount ?? null,
+  }
+}
 
 /** A yes-or-no of the form: its name and one line on the left, the switch on the right. */
 function Toggle({ id, label, hint, checked, onChange }: { id: string; label: string; hint: string; checked: boolean; onChange: (on: boolean) => void }) {
@@ -64,28 +83,11 @@ function Toggle({ id, label, hint, checked, onChange }: { id: string; label: str
 export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClose: () => void }) {
   const queryClient = useQueryClient()
   const { portal: subject, connection, gate } = app ? subjectsOf(app) : { portal: '', connection: null, gate: null }
-  const [draft, setDraft] = useState<AccessPolicy | null>(null)
   const [asking, setAsking] = useState<AccessPolicy | null>(null)
-  const [ttlMinutes, setTtlMinutes] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
   const [clearing, setClearing] = useState(false)
 
   const stored = useQuery({ ...appAccessQuery(app ?? { slug: '', name: '', protocol: 'bookmark' }), enabled: app !== null })
-
-  useEffect(() => {
-    // Without the stored policy the form would start from the defaults and save them over it.
-    if (!app || !stored.data) {
-      setDraft(null)
-      return
-    }
-    // Only one of the two may be there; what is enforced today must not vanish from the form.
-    const base = { ...(stored.data.policy ?? stored.data.atGate ?? DEFAULT_POLICY(subject)), subject }
-    setDraft(base)
-    setTtlMinutes(base.sessionTtlSeconds ? String(Math.round(base.sessionTtlSeconds / 60)) : '')
-    setFailure(null)
-  }, [app, subject, stored.data])
-
-  const mfaMethods = stored.data?.methods ?? FALLBACK_MFA_METHODS
 
   // Groups are part of these rules: the row that says who may use the app reads them too.
   const refresh = () =>
@@ -102,7 +104,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       setAsking(null)
       toast.success('로그인 조건을 저장했어요.')
       await refresh()
-      onClose()
+      close()
     },
     onError: (cause: unknown) => {
       setAsking(null)
@@ -121,7 +123,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       setClearing(false)
       toast.success('조건을 모두 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
       await refresh()
-      onClose()
+      close()
     },
     onError: () => {
       setClearing(false)
@@ -129,43 +131,17 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
     },
   })
 
-  function update(patch: Partial<AccessPolicy>) {
-    setDraft((current) => (current ? { ...current, ...patch } : current))
-  }
-
-  function toggleMethod(key: string, on: boolean) {
-    if (!draft) return
-    const current = new Set(draft.allowedMethods.split(',').filter(Boolean))
-    if (on) current.add(key)
-    else current.delete(key)
-    update({ allowedMethods: [...current].join(',') })
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault()
-    if (!draft) return
+  function submit(next: AccessPolicy) {
     setFailure(null)
-    const minutes = ttlMinutes.trim()
-    let sessionTtlSeconds: number | null = null
-    if (minutes) {
-      const value = Number(minutes)
-      if (!Number.isInteger(value) || value < 1 || value > 720) {
-        setFailure('세션 시간은 1분에서 720분(12시간) 사이의 정수로 입력하세요.')
-        return
-      }
-      sessionTtlSeconds = value * 60
-    }
-    if (!draft.allowedMethods) {
-      setFailure('로그인 방식을 하나 이상 허용하세요.')
-      return
-    }
-    const next = { ...draft, sessionTtlSeconds }
-    const before = stored.data?.atGate ?? stored.data?.policy ?? null
-    if (tightens(before, next)) setAsking(next)
+    if (tightens(stored.data?.atGate ?? stored.data?.policy ?? null, next)) setAsking(next)
     else save.mutate(next)
   }
 
-  const methods = new Set(draft?.allowedMethods.split(',').filter(Boolean))
+  function close() {
+    setFailure(null)
+    onClose()
+  }
+
   const busy = save.isPending || clear.isPending
   const { policy: inPortal = null, atGate = null } = stored.data ?? {}
   const apart = app !== null && rulesApart(app, inPortal, atGate)
@@ -178,9 +154,9 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         : null
 
   return (
-    <Dialog open={app !== null} onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+    <Dialog open={app !== null} onOpenChange={(open) => !open && !busy && close()}>
+      <DialogContent className="sm:max-w-lg max-sm:[&_[data-slot=dialog-close]]:hidden">
+        <DialogHeader className="max-sm:pr-5">
           <DialogTitle>{app?.name} 로그인 조건</DialogTitle>
           <DialogDescription>이 앱을 열 때 어떻게 로그인해 있어야 하는지 정해요.</DialogDescription>
         </DialogHeader>
@@ -189,94 +165,20 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
           <Alert variant="destructive">
             <AlertDescription>조건을 불러오지 못했어요.</AlertDescription>
           </Alert>
-        ) : !draft ? (
+        ) : !stored.data ? (
           <Skeleton className="h-48 rounded-lg" />
         ) : (
-          <form id="app-policy" onSubmit={submit} noValidate>
-            <FieldGroup>
-              {note ? (
-                <Alert>
-                  <AlertDescription>{note}</AlertDescription>
-                </Alert>
-              ) : null}
-              <FieldSet className="gap-3">
-                <FieldLegend variant="label">허용할 로그인 방식</FieldLegend>
-                <div className="flex flex-wrap gap-x-6 gap-y-3">
-                  {METHODS.map((method) => (
-                    <Field key={method.key} orientation="horizontal" className="w-auto">
-                      <Checkbox id={`method-${method.key}`} checked={methods.has(method.key)} onCheckedChange={(on) => toggleMethod(method.key, on === true)} />
-                      <FieldLabel htmlFor={`method-${method.key}`}>{method.label}</FieldLabel>
-                    </Field>
-                  ))}
-                </div>
-              </FieldSet>
-
-              <Toggle id="require-mfa" label="2차 인증 필수" hint="2차 인증을 마친 사람만 열 수 있어요." checked={draft.requireMfa} onChange={(on) => update({ requireMfa: on })} />
-
-              {draft.requireMfa ? (
-                <FieldSet>
-                  <FieldLegend variant="label">인정할 2차 인증 방식</FieldLegend>
-                  <FieldDescription>
-                    고른 방식 중 하나로 확인한 세션만 이 앱을 열 수 있어요. 하나도 고르지 않으면 사용자가 가진 어떤 방식이든 돼요. 사용자가 고른 방식을 하나도 갖고 있지 않으면 이 앱을 열 수 없으니, 먼저 보안 설정에서 등록하게 안내하세요.
-                  </FieldDescription>
-                  <FieldGroup className="gap-3">
-                    {mfaMethods.map((method) => (
-                      <Field key={method.id} orientation="horizontal">
-                        <Checkbox
-                          id={`mfa-method-${method.id}`}
-                          disabled={!method.enabledGlobally}
-                          checked={(draft.mfaMethods ?? []).includes(method.id)}
-                          onCheckedChange={(on) =>
-                            setDraft((current) => {
-                              if (!current) return current
-                              const rest = (current.mfaMethods ?? []).filter((id) => id !== method.id)
-                              return { ...current, mfaMethods: on === true ? [...rest, method.id] : rest }
-                            })
-                          }
-                        />
-                        <FieldLabel htmlFor={`mfa-method-${method.id}`}>
-                          {method.label}
-                          {!method.enabledGlobally ? <span className="ml-2 text-xs font-normal text-ink-3">조직 설정에서 꺼져 있음</span> : null}
-                        </FieldLabel>
-                      </Field>
-                    ))}
-                  </FieldGroup>
-                </FieldSet>
-              ) : null}
-
-              <details open={draft.enforcementMode === 'observe' || Boolean(ttlMinutes)}>
-                <summary className="cursor-pointer py-1 text-[13px] text-ink-2">고급 설정</summary>
-                <FieldGroup className="pt-3">
-                  <Toggle
-                    id="observe"
-                    label="기록만 하기"
-                    hint="조건에 맞지 않아도 막지 않고 기록만 남겨요."
-                    checked={draft.enforcementMode === 'observe'}
-                    onChange={(on) => update({ enforcementMode: on ? 'observe' : 'enforce' })}
-                  />
-              <Field data-invalid={failure ? true : undefined}>
-                <FieldLabel htmlFor="policy-ttl">세션 시간 제한</FieldLabel>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="policy-ttl"
-                    type="number"
-                    inputMode="numeric"
-                    className="w-32"
-                    min={1}
-                    max={720}
-                    placeholder="제한 없음"
-                    value={ttlMinutes}
-                    onChange={(event) => setTtlMinutes(event.target.value)}
-                  />
-                  <span className="text-sm text-ink-2">분</span>
-                </div>
-                <FieldDescription>비워 두면 제한하지 않아요. 최대 720분이에요.</FieldDescription>
-              </Field>
-                </FieldGroup>
-              </details>
-              <div aria-live="polite">{failure ? <FieldError>{failure}</FieldError> : null}</div>
-            </FieldGroup>
-          </form>
+          // Read again, it starts again: the form must never save an older copy over what is stored now.
+          <PolicyForm
+            key={`${subject}:${stored.dataUpdatedAt}`}
+            initial={startOf(subject, inPortal, atGate)}
+            methods={stored.data.methods}
+            // Without a sign-in of its own there is no moment at which the app could ask.
+            asks={gate !== null}
+            note={note}
+            failure={failure}
+            onSubmit={submit}
+          />
         )}
 
         <DialogFooter className="sm:justify-between">
@@ -288,10 +190,10 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
             <span />
           )}
           <div className="flex gap-2">
-            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>
               취소
             </Button>
-            <Button type="submit" form="app-policy" disabled={busy || !draft}>
+            <Button type="submit" form="app-policy" disabled={busy || !stored.data}>
               {save.isPending ? <Spinner data-icon="inline-start" /> : null}
               저장
             </Button>
@@ -317,5 +219,134 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         />
       </DialogContent>
     </Dialog>
+  )
+}
+
+function PolicyForm({ initial, methods: mfaMethods, asks, note, failure, onSubmit }: {
+  initial: AccessPolicy
+  methods: MfaMethod[]
+  asks: boolean
+  note: string | null
+  failure: string | null
+  onSubmit: (policy: AccessPolicy) => void
+}) {
+  const [draft, setDraft] = useState(initial)
+  const storedMinutes = initial.sessionTtlSeconds ? String(Math.round(initial.sessionTtlSeconds / 60)) : ''
+  const [ttlMinutes, setTtlMinutes] = useState(storedMinutes)
+  const [frequency, setFrequency] = useState(() => frequencyOf(initial.mfaMaxAgeSeconds))
+  const [problem, setProblem] = useState<{ about: 'methods' | 'frequency' | 'ttl'; text: string } | null>(null)
+  const methods = new Set(draft.allowedMethods.split(',').filter(Boolean))
+  const says = (about: NonNullable<typeof problem>['about']) => (problem?.about === about ? problem.text : null)
+
+  function update(patch: Partial<AccessPolicy>) {
+    setDraft((current) => ({ ...current, ...patch }))
+  }
+
+  function toggleMethod(key: string, on: boolean) {
+    const next = new Set(methods)
+    if (on) next.add(key)
+    else next.delete(key)
+    update({ allowedMethods: [...next].join(',') })
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    setProblem(null)
+    if (!draft.allowedMethods) return setProblem({ about: 'methods', text: '로그인 방식을 하나 이상 허용하세요.' })
+    let { mfaMaxAgeSeconds = null } = draft
+    if (draft.requireMfa && asks) {
+      const chosen = secondsOf(frequency, initial.mfaMaxAgeSeconds)
+      if ('problem' in chosen) {
+        document.getElementById('mfa-every-amount')?.focus()
+        return setProblem({ about: 'frequency', text: chosen.problem })
+      }
+      mfaMaxAgeSeconds = chosen.seconds
+    }
+    const minutes = ttlMinutes.trim()
+    // Untouched, it stays as it is stored, to the second.
+    let sessionTtlSeconds = minutes === storedMinutes ? initial.sessionTtlSeconds : null
+    if (minutes && minutes !== storedMinutes) {
+      const value = Number(minutes)
+      if (!Number.isInteger(value) || value < 1 || value > 720) {
+        document.getElementById('policy-ttl')?.focus()
+        return setProblem({ about: 'ttl', text: '세션 시간은 1분에서 720분(12시간) 사이의 정수로 입력하세요.' })
+      }
+      sessionTtlSeconds = value * 60
+    }
+    onSubmit({ ...draft, sessionTtlSeconds, mfaMaxAgeSeconds })
+  }
+
+  return (
+    <form id="app-policy" onSubmit={submit} noValidate>
+      <FieldGroup>
+        {note ? (
+          <Alert>
+            <AlertDescription>{note}</AlertDescription>
+          </Alert>
+        ) : null}
+        <FieldSet className="gap-3">
+          <FieldLegend variant="label">허용할 로그인 방식</FieldLegend>
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            {METHODS.map((method) => (
+              <Field key={method.key} orientation="horizontal" className="w-auto">
+                <Checkbox id={`method-${method.key}`} checked={methods.has(method.key)} onCheckedChange={(on) => toggleMethod(method.key, on === true)} />
+                <FieldLabel htmlFor={`method-${method.key}`}>{method.label}</FieldLabel>
+              </Field>
+            ))}
+          </div>
+          {says('methods') ? <FieldError>{says('methods')}</FieldError> : null}
+        </FieldSet>
+
+        <Toggle id="require-mfa" label="2차 인증 필수" hint="2차 인증을 마친 사람만 열 수 있어요." checked={draft.requireMfa} onChange={(on) => update({ requireMfa: on })} />
+
+        {draft.requireMfa && asks ? (
+          <MfaFrequencyField
+            value={frequency}
+            problem={says('frequency')}
+            onChange={(next) => {
+              setFrequency(next)
+              if (problem?.about === 'frequency') setProblem(null)
+            }}
+          />
+        ) : null}
+
+        {draft.requireMfa ? (
+          <MfaMethodsField methods={mfaMethods} value={draft.mfaMethods} onChange={(methods) => update({ mfaMethods: methods })} />
+        ) : null}
+
+        <details open={draft.enforcementMode === 'observe' || Boolean(ttlMinutes)}>
+          <DisclosureSummary className="py-1 text-[13px] text-ink-2">고급 설정</DisclosureSummary>
+          <FieldGroup className="pt-3">
+            <Toggle
+              id="observe"
+              label="기록만 하기"
+              hint="조건에 맞지 않아도 막지 않고 기록만 남겨요."
+              checked={draft.enforcementMode === 'observe'}
+              onChange={(on) => update({ enforcementMode: on ? 'observe' : 'enforce' })}
+            />
+            <Field data-invalid={says('ttl') ? true : undefined}>
+              <FieldLabel htmlFor="policy-ttl">세션 시간 제한</FieldLabel>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="policy-ttl"
+                  type="number"
+                  inputMode="numeric"
+                  className="w-32"
+                  min={1}
+                  max={720}
+                  placeholder="제한 없음"
+                  aria-invalid={says('ttl') ? true : undefined}
+                  value={ttlMinutes}
+                  onChange={(event) => setTtlMinutes(event.target.value)}
+                />
+                <span className="text-sm text-ink-2">분</span>
+              </div>
+              {says('ttl') ? <FieldError>{says('ttl')}</FieldError> : <FieldDescription>비워 두면 제한하지 않아요. 최대 720분이에요.</FieldDescription>}
+            </Field>
+          </FieldGroup>
+        </details>
+        <div aria-live="polite">{failure ? <FieldError>{failure}</FieldError> : null}</div>
+      </FieldGroup>
+    </form>
   )
 }

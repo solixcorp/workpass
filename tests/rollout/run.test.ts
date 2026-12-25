@@ -210,7 +210,7 @@ describe("whether a migration is needed is computed", () => {
 
   test("objects only production has are ignored when this tree's code or the acknowledged list knows them", async () => {
     const s = await make();
-    s.fake.schema.tables.oauth1_access_tokens = ["token", "consumer_key"];
+    s.fake.schema.tables.ssf_inbox = ["stream_id", "issuer", "jti", "token_hash", "token", "state", "received_at"];
     expect(await s.run(["plan"])).toBe(0);
     expect(s.out.join("\n")).toContain("migration not needed");
   });

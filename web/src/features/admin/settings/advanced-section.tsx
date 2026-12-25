@@ -8,12 +8,18 @@ import { loginConfigQuery } from '@/lib/fingerprint'
 import { formatDateTime, formatDay } from '@/lib/format'
 import { SettingConfirm, ValueSetting } from './setting-controls'
 import { useSetting } from './use-settings'
+import { DeviceCheckUsageSettings } from '../device-check-usage'
+import { deviceCheckUsageQuery } from '@/lib/device-checks'
 
 export function AdvancedSection({ settings }: { settings: ReadonlyMap<string, SettingEntry> }) {
   const { data: config } = useQuery(loginConfigQuery)
   const pick = (keys: readonly string[]) => keys.flatMap((key) => settings.get(key) ?? [])
-  const device = pick(['fingerprint.min_confidence', 'fingerprint.max_event_age_seconds'])
+  // Read from the User-Agent alone, so it applies whether or not the Fingerprint check is on.
+  const client = pick(['login.block_unidentified_client'])
+  const device = pick(['fingerprint.min_confidence', 'fingerprint.max_event_age_seconds', 'fingerprint.monthly_limit', 'fingerprint.billing_day'])
+  const usage = useQuery(deviceCheckUsageQuery)
   const times = pick(['step_up.challenge_ttl_seconds', 'activation.token_ttl_minutes'])
+  const addresses = pick(['network.ip_lookup'])
   // A setting the server has and this page has no place for yet.
   const others = [...settings.values()].filter((entry) => !sectionOf(entry.key))
   const changed = [...settings.values()].filter((entry) => entry.source === 'admin')
@@ -28,14 +34,31 @@ export function AdvancedSection({ settings }: { settings: ReadonlyMap<string, Se
       </SettingSection>
       <SettingSection
         title="로그인할 때 기기 확인"
-        description={config && !config.fingerprint ? '지금은 서버에서 기기 확인이 꺼져 있어서, 켜진 뒤부터 적용돼요.' : undefined}
+        description={config && !config.fingerprint ? '지금은 서버에서 기기 확인이 꺼져 있어서, 확인 결과를 쓰는 설정은 켜진 뒤부터 적용돼요.' : undefined}
       >
+        {client.length ? (
+          <SettingCard>
+            {client.map((entry) => (
+              <ValueSetting key={entry.key} entry={entry} />
+            ))}
+          </SettingCard>
+        ) : null}
+        {usage.data?.configured ? <DeviceCheckUsageSettings usage={usage.data} /> : null}
         <SettingCard fields>
           {device.map((entry) => (
             <ValueSetting key={entry.key} entry={entry} />
           ))}
         </SettingCard>
       </SettingSection>
+      {addresses.length ? (
+        <SettingSection title="IP 주소 정보">
+          <SettingCard>
+            {addresses.map((entry) => (
+              <ValueSetting key={entry.key} entry={entry} />
+            ))}
+          </SettingCard>
+        </SettingSection>
+      ) : null}
       {others.length ? (
         <SettingSection title="그 밖의 설정">
           <SettingCard fields>

@@ -125,6 +125,25 @@
         height: 16px;
         stroke-width: 1.75;
     }
+    /* The browser's own extras in fields: the blue × of a search field becomes a quiet one in the text's
+       colour, and number fields lose their stepper arrows (the arrow keys still step). */
+    input[type='search']::-webkit-search-cancel-button {
+        appearance: none;
+        width: 14px;
+        height: 14px;
+        margin-left: 6px;
+        background: var(--text-3);
+        cursor: pointer;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    input[type='number'] {
+        appearance: textfield;
+    }
+    input[type='number']::-webkit-inner-spin-button,
+    input[type='number']::-webkit-outer-spin-button {
+        appearance: none;
+        margin: 0;
+    }
 }
 
 /* The sign-in screens (src/components/auth-shell.tsx): one card on a barely tinted page. Light tints the page
@@ -244,6 +263,7 @@
     animation-duration: var(--dur-mid);
     animation-delay: calc(var(--row) * 30ms);
 }
+.auth-step[data-motion='none'] > * { animation: none; }
 .auth-step[data-motion='forward'] > * { animation-name: auth-from-right; }
 .auth-step[data-motion='back'] > * { animation-name: auth-from-left; }
 

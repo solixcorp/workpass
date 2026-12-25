@@ -25,7 +25,8 @@ E-mail: Resend, SMTP, Cloudflare Email Sending, Maileroo, Amazon SES (the provid
 e-mail configuration also replaces the development mailbox webhooks
 (`INVITATION_EMAIL_WEBHOOK_URL`, `MFA_OTP_EMAIL_WEBHOOK_URL`) and the per-purpose sender addresses.
 
-SMS (`src/sms/provider.ts`): Solapi (domestic +82 numbers only; HMAC-SHA256 request signing), Twilio, and a
+SMS (`src/sms/provider.ts`): KoreaAI Tel ([messages](https://platform.koreaaitel.com/docs/api/messages/sendMessage);
+API key, account ID and an approved sender number), Solapi (domestic +82 numbers only; HMAC-SHA256 request signing), Twilio, and a
 generic webhook (`{ to, code, text, sentAt }`, optional bearer token). `SMS_PROVIDER`, `SMS_FROM` and the
 `SMS_*` credentials are the deployment-variable equivalents; a deployment with only
 `MFA_SMS_WEBHOOK_URL` keeps working as a webhook. Other gateways (for example NHN Cloud or Naver Cloud SENS)
@@ -34,8 +35,9 @@ are added as one function in `sendSms` and one entry in `src/delivery/catalog.ts
 ## Verification messages
 
 The deployment selects `SMS_OTP_PROVIDER=koreaaitel` for phone ownership, MFA enrollment checks,
-sign-in and step-up. The console shows this selection read-only. Changing the general SMS provider or
-sending a test message leaves Verify untouched. See [deployment settings](../operations/bootstrap.md#sms-verification).
+sign-in and step-up. The console shows this selection read-only. Changing the general SMS provider to
+another service or sending a test message leaves Verify untouched. Choosing KoreaAI Tel in the console also
+gives Verify that API key, in place of `KAT_API_KEY`; `SMS_OTP_PROVIDER=delivery` keeps codes on the general provider. See [deployment settings](../operations/bootstrap.md#sms-verification).
 
 WorkPass requests a six-digit SMS from [KoreaAI Tel Verify v2](https://platform.koreaaitel.com/docs/api/verifications/createVerification).
 It sends the saved mobile number and the organization name as `서비스명`. The provider generates the

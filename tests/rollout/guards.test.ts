@@ -311,3 +311,16 @@ describe("before any write", () => {
     expect(readdirSync(join(s.cwd, ".rollout")).some((name) => name.startsWith("before-"))).toBe(true);
   });
 });
+
+describe("optional secrets that work only together", () => {
+  test("half of the notification pair live refuses the rollout; neither, or both, pass", async () => {
+    const s = await make();
+    expect(await s.run(["plan"])).toBe(0);
+    s.fake.secrets.add("WEB_PUSH_VAPID_PUBLIC_KEY");
+    s.out.length = 0;
+    await expectRefused(s, ["plan"], "secret WEB_PUSH_VAPID_PRIVATE_KEY is missing: WEB_PUSH_VAPID_PUBLIC_KEY and WEB_PUSH_VAPID_PRIVATE_KEY work only together");
+    s.fake.secrets.add("WEB_PUSH_VAPID_PRIVATE_KEY");
+    s.out.length = 0;
+    expect(await s.run(["plan"])).toBe(0);
+  });
+});

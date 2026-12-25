@@ -8,6 +8,7 @@ import {
 import { createAuth } from "../../src/auth/config";
 import worker from "../../src/index";
 import { createCibaRequest, cibaPollIntervalViolated, loadCibaRequest, sha256Hex } from "../../src/oauth/ciba";
+import { addApprovalDevice, PHONE } from "../oauth/ciba-device";
 import { createDeviceGrant, deviceGrantPollIntervalViolated, loadDeviceGrantByCode } from "../../src/oauth/device-flow";
 import { createConsumer, issueTemporaryToken } from "../../src/oauth1/store";
 import { DEFAULT_LOCATION_POLICY, saveLocationPolicy } from "../../src/security/location-policy";
@@ -156,12 +157,13 @@ test("Device, CIBA and OAuth 1.0 decisions require the portal origin", async () 
   const device = await createDeviceGrant(app.env, clientId, ["openid"]);
   const otherDevice = await createDeviceGrant(app.env, clientId, ["openid"]);
   const ciba = await createCibaRequest(app.env, { clientId, userId: app.adminId, scopes: ["openid"], bindingMessage: "" });
+  const phone = await addApprovalDevice(app.env, app.adminId);
   const consumer = await createConsumer(app.env, "legacy");
   const temporary = await issueTemporaryToken(app.env, consumer.consumerKey, "oob");
   const decisions = [
     ["/api/device/flow/approve", { user_code: device.userCode }],
     ["/api/device/flow/deny", { user_code: otherDevice.userCode }],
-    ["/api/ciba/decide", { request: await sha256Hex(ciba.authReqId), decision: "approve" }],
+    ["/api/ciba/decide", await phone.approve(await sha256Hex(ciba.authReqId), ciba.verificationNumber)],
     ["/api/oauth1/authorize/approve", { oauth_token: temporary.token, decision: "approve" }],
   ] as const;
   for (const [path, body] of decisions) {
@@ -171,7 +173,8 @@ test("Device, CIBA and OAuth 1.0 decisions require the portal origin", async () 
   for (const [path, body] of decisions) {
     const response = path === "/api/oauth1/authorize/approve"
       ? await browserPost(app, path, new URLSearchParams(body), ORIGIN)
-      : await app.call(path, body);
+      // Approving happens on a phone (src/mfa/device-kind.ts); the other decisions do not ask.
+      : await app.call(path, body, PHONE);
     expect(response.status).toBe(200);
   }
 });

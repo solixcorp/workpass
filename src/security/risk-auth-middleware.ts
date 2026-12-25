@@ -1,13 +1,13 @@
 import type { Env } from "../env";
 import type { AuthInstance } from "../auth/config";
 import { updateAuditEvent, insertAuditEvent } from "../audit/store";
-import { reportRequestFailure } from "../audit/request-context";
+import { noteAuditSession, reportRequestFailure } from "../audit/request-context";
 import { getSessionMfaProof } from "../mfa/second-factor";
 import { loginRequiresSecondFactor } from "../mfa/policy";
 import { stepUpUiFor } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
 import { bindSessionNetwork } from "./session-geo-binding";
-import { alertRiskyLogin, isBlockingRisk } from "./risky-login-alert";
+import { alertRiskyLogin } from "./risky-login-alert";
 import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, loadUserHasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "./pre-auth-network-gate";
 import { evaluateLoginSurface, loginRuntimeFromRequest, policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
@@ -30,6 +30,9 @@ import {
   recordFingerprintObservation,
   verifyFingerprintEvent,
 } from "./fingerprint";
+import { evaluateFallbackRisk, openIdDigest, readOpenId } from "./device-check-fallback";
+import { recordDeviceCheck } from "./device-check-history";
+import { fallbackState } from "./device-check-usage";
 
 const PASSKEY_LOGIN_PATH = "/api/auth/passkey/verify-authentication";
 
@@ -128,6 +131,7 @@ async function stepUpChallengeResponseForSession(input: {
 async function annotateStepUpChallenge(
   env: Env,
   userId: string,
+  sessionToken: string | null,
   response: Response,
   annotation: { methods: string[]; expiresAt: string | null },
 ): Promise<Response> {
@@ -136,10 +140,13 @@ async function annotateStepUpChallenge(
     if (!body || typeof body !== "object" || Array.isArray(body)) return response;
     const headers = new Headers(response.headers);
     headers.delete("content-length");
+    headers.set("Cache-Control", "no-store");
     return new Response(
       JSON.stringify({
         ...(body as Record<string, unknown>),
-        stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods) },
+        stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods, [], {
+          phoneHintForSession: response.ok ? sessionToken ?? undefined : undefined,
+        }) },
       }),
       { status: response.status, statusText: response.statusText, headers },
     );
@@ -188,157 +195,23 @@ export function deviceCheckRedirect(env: Env, request: Request, challenge = fals
   return new Response(null, { status: 302, headers: { Location: target.toString(), "Cache-Control": "no-store" } });
 }
 
-export function isInteractiveAuthorization(path: string): boolean {
-  return path === "/api/auth/oauth2/authorize";
-}
-
-export async function handleFingerprintRiskAuthorization(input: {
-  request: Request;
-  env: Env;
-  auth: AuthInstance;
-}): Promise<Response | null> {
-  // Verdicts no longer stop an authorization; see fingerprintBlocksSignIn.
-  if (!fingerprintBlocksSignIn(input.env)) return null;
-
-  try {
-    return await handleFingerprintRiskAuthorizationEnabled(input);
-  } catch (error) {
-    reportRequestFailure(error, "device_risk_unavailable");
-    return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
-  }
-}
-
 /** How long an authenticator code goes on answering for the device it was typed on. */
 const AUTHENTICATOR_ANSWER_MS = 24 * 60 * 60 * 1000;
 
-async function answeredWithAuthenticator(env: Env, session: ActingSession): Promise<boolean> {
+export async function answeredWithAuthenticator(env: Env, session: ActingSession): Promise<boolean> {
   const token = actingSessionToken(session);
-  const proof = token ? await getSessionMfaProof(env, token).catch(() => null) : null;
-  return proof !== null && proof.userId === session.user.id && proof.methods.includes("totp")
-    && Date.now() - Date.parse(proof.verifiedAt) < AUTHENTICATOR_ANSWER_MS;
-}
-
-async function handleFingerprintRiskAuthorizationEnabled(
-  input: { request: Request; env: Env; auth: AuthInstance },
-): Promise<Response | null> {
-
-  let session: Awaited<ReturnType<typeof input.auth.api.getSession>>;
-  try {
-    session = await input.auth.api.getSession({ headers: input.request.headers });
-  } catch (error) {
-    reportRequestFailure(error, "device_risk_unavailable");
-    return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
-  }
-  if (!session) return null;
-
-  // The authenticator app answered for this device at sign-in, together with the password, so a verdict
-  // about the device is written down here but no longer stops the sign-in it already let through.
-  const answered = await answeredWithAuthenticator(input.env, session);
-  const url = new URL(input.request.url);
-  const eventId = url.searchParams.get("fingerprint_event_id");
-  if (!eventId) {
-    const redirect = deviceCheckRedirect(input.env, input.request);
-    if (redirect) return redirect;
-  }
-  const requestedClient = url.searchParams.get("client_id");
-  const appSubject = requestedClient ? `oidc:${requestedClient.slice(0, 200)}` : null;
-  let withinBudget = false;
-  try {
-    withinBudget = await consumeFingerprintLookupBudget({
-      env: input.env,
-      request: input.request,
-      limit: 20,
-    });
-  } catch {
-    withinBudget = false;
-  }
-
-  const verification = withinBudget
-    ? await verifyFingerprintEvent({ env: input.env, request: input.request, eventId })
-    : { event: null, error: "provider_unavailable" as const };
-  if (!verification.event) {
-    const recorded = await writeRiskDecision(
-      input.env,
-      session.user.id,
-      eventId,
-      answered ? "observe" : "deny",
-      [verification.error ?? "lookup_rate_limited"],
-      url.pathname,
-      appSubject,
-    );
-    if (!recorded) {
-      return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
-    }
-    if (answered) return null;
-    return Response.json({ error: "Additional device verification is required" }, { status: 403 });
-  }
-
-  const claimed = await claimAndConsumeFingerprintEvent({
-    env: input.env,
-    eventId: verification.event.eventId,
-    userId: session.user.id,
-    context: url.pathname,
+  if (!token) return false;
+  const proof = await getSessionMfaProof(env, token).catch(() => null);
+  if (!proof || proof.userId !== session.user.id) return false;
+  const answered = ["totp", "push"].filter((method) => proof.methods.includes(method));
+  if (!answered.length) return false;
+  const { results } = await env.DB.prepare(`SELECT method, verified_at FROM session_mfa_method_proofs
+    WHERE session_token = ? AND user_id = ? AND method IN ('totp', 'push')`).bind(token, session.user.id).all<{ method: string; verified_at: number }>();
+  return answered.some((method) => {
+    const at = results.find((row) => row.method === method)?.verified_at;
+    const age = Date.now() - (at ?? (method === "totp" ? Date.parse(proof.verifiedAt) : NaN));
+    return age >= 0 && age < AUTHENTICATOR_ANSWER_MS;
   });
-  if (!claimed) {
-    const recorded = await writeRiskDecision(
-      input.env,
-      session.user.id,
-      eventId,
-      answered ? "observe" : "deny",
-      ["replayed_event"],
-      url.pathname,
-      appSubject,
-    );
-    if (!recorded) {
-      return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
-    }
-    if (answered) return null;
-    return Response.json({ error: "Additional device verification is required" }, { status: 403 });
-  }
-
-  const risk = await evaluateFingerprintRisk({
-    env: input.env,
-    userId: session.user.id,
-    event: verification.event,
-    request: input.request,
-    isPrivilegedUser: await loadUserHasPrivilegedMfaRole(input.env, session.user.id),
-  });
-  const effectiveAction = answered && risk.action !== "allow" ? "observe" : risk.action;
-  const recorded = await writeRiskDecision(
-    input.env,
-    session.user.id,
-    verification.event.eventId,
-    effectiveAction,
-    risk.reasons,
-    url.pathname,
-    appSubject,
-  );
-  if (!recorded) {
-    return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
-  }
-  if (effectiveAction !== "allow" && effectiveAction !== "observe") {
-    if (effectiveAction === "deny") {
-      return Response.json({ error: "Authentication could not be completed" }, { status: 403 });
-    }
-    // step_up: the session continues after a second factor is verified; SSO
-    // issuance stays withheld until then.
-    if (isNewDeviceOnly(risk.reasons) && (await usableSecondFactors(input.env, session.user.id)).length === 0) return null;
-    const gate = await evaluateStepUpGate(input.env, session);
-    if (gate.action === "allow") return null;
-    const challengeResponse = await stepUpChallengeResponseForSession({
-      env: input.env,
-      session,
-      reasons: risk.reasons,
-      requestPath: url.pathname,
-      gate,
-    });
-    if (gate.action === "challenge" && challengeResponse.status === 403) {
-      const redirect = deviceCheckRedirect(input.env, input.request, true);
-      if (redirect) return redirect;
-    }
-    return challengeResponse;
-  }
-  return null;
 }
 
 export async function handleFingerprintRiskLogin(
@@ -346,7 +219,7 @@ export async function handleFingerprintRiskLogin(
   env: Env,
   auth: AuthInstance,
   eventType: string,
-  onVisitorDigest?: (digest: string | null) => void,
+  onDevice?: (seen: { visitorDigest: string | null; told: boolean; deviceCheckId?: string | null; owesFactor?: boolean }) => void,
   rememberMe = false,
 ): Promise<Response> {
   if (sentByAnotherSite(env, request.headers)) return Response.json({ error: "Invalid origin" }, { status: 403 });
@@ -376,13 +249,15 @@ export async function handleFingerprintRiskLogin(
     return Response.json({ error: "Authentication could not be completed" }, { status: 403 });
   }
   let eventId: string | null = null;
+  let browserId: unknown;
   try {
     const body = (await request.clone().json()) as {
-      fingerprint?: { event_id?: unknown; sealed_result?: unknown };
+      fingerprint?: { event_id?: unknown; sealed_result?: unknown; browser_id?: unknown };
     } | null;
     const fingerprint = body?.fingerprint;
     if (fingerprint && typeof fingerprint === "object") {
       if (typeof fingerprint.event_id === "string") eventId = fingerprint.event_id;
+      browserId = fingerprint.browser_id;
       if (fingerprint.sealed_result !== undefined) {
         await finalizeAudit(env, auditId, null, null, "failure");
         return Response.json(
@@ -401,7 +276,23 @@ export async function handleFingerprintRiskLogin(
   // Step-up challenge opened in enforce mode for this login, annotated onto
   // the final response when the audit finalizes successfully.
   let pendingStepUpAnnotation: { methods: string[]; expiresAt: string | null } | null = null;
-  if (mode !== "disabled") {
+  // The month's Fingerprint allowance is used up (the server's own count): a sign-in without an event is checked
+  // with the open-source id instead, under the same rules (src/security/device-check-fallback.ts).
+  let openDigest: string | null = null;
+  const fallback = mode !== "disabled" && !eventId && await fallbackState(env).then((state) => state.active, () => false);
+  if (fallback) {
+    const open = readOpenId(browserId);
+    if ("id" in open) openDigest = await openIdDigest(env, open.id);
+    else signalError = open.reason;
+    if (enforcing && !openDigest) {
+      await finalizeAudit(env, auditId, null, null, "failure");
+      const decisionRecorded = await writeRiskDecision(env, null, null, "deny", [signalError ?? "open_id_missing"], path);
+      if (!decisionRecorded) {
+        return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
+      }
+      return Response.json({ error: "Additional device verification is required" }, { status: 403 });
+    }
+  } else if (mode !== "disabled") {
     let withinBudget = false;
     try {
       withinBudget = await consumeFingerprintLookupBudget({ env, request, limit: 10 });
@@ -581,18 +472,21 @@ export async function handleFingerprintRiskLogin(
   }
 
   let evaluatedRisk: FingerprintRisk | null = null;
-  if (verifiedEvent && eventClaimed && userId) {
+  let deviceCheckId: string | null = null;
+  if (((verifiedEvent && eventClaimed) || openDigest) && userId) {
     try {
-      const risk = await evaluateFingerprintRisk({ env, userId, event: verifiedEvent, request,
-        isPrivilegedUser: await loadUserHasPrivilegedMfaRole(env, userId) });
+      const isPrivilegedUser = await loadUserHasPrivilegedMfaRole(env, userId);
+      const risk = verifiedEvent && eventClaimed
+        ? await evaluateFingerprintRisk({ env, userId, event: verifiedEvent, request, isPrivilegedUser })
+        : await evaluateFallbackRisk({ env, userId, openDigest: openDigest!, request, isPrivilegedUser });
       evaluatedRisk = risk;
-      onVisitorDigest?.(risk.visitorDigest);
+      onDevice?.({ visitorDigest: risk.visitorDigest, told: false });
       const effectiveAction = risk.action;
       let decisionRecorded = true;
       decisionRecorded = await writeRiskDecision(
         env,
         userId,
-        verifiedEvent.eventId,
+        verifiedEvent?.eventId ?? null,
         effectiveAction,
         risk.reasons,
         path,
@@ -604,11 +498,9 @@ export async function handleFingerprintRiskLogin(
         return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
       }
 
-      if (effectiveAction === "deny" && isBlockingRisk(risk.reasons)) {
-        await alertRiskyLogin(env, { userId, request, reasons: risk.reasons, blocked: enforcing }).catch(() => {});
-      }
       if (enforcing && effectiveAction === "deny") {
         if (sessionToken) await revokeNewSession(env, sessionToken);
+        await alertRiskyLogin(env, { userId, from: request, reasons: risk.reasons, outcome: "blocked", visitorDigest: risk.visitorDigest, proof: path === PASSKEY_LOGIN_PATH ? "passkey" : "password" });
         await finalizeAudit(env, auditId, userId, null, "failure");
         return Response.json({ error: "Authentication could not be completed" }, { status: 403 });
       }
@@ -620,6 +512,8 @@ export async function handleFingerprintRiskLogin(
         const methods = own.length > 0 ? own : isNewDeviceOnly(risk.reasons) ? null : await riskSecondFactors(env, userId!);
         if (methods?.length === 0) {
           await revokeNewSession(env, sessionToken);
+          await alertRiskyLogin(env, { userId, from: request, reasons: risk.reasons, outcome: "blocked", riskDetected: true,
+            visitorDigest: risk.visitorDigest, proof: path === PASSKEY_LOGIN_PATH ? "passkey" : "password" });
           await finalizeAudit(env, auditId, userId, null, "failure");
           return Response.json({ error: "Additional verification is required before signing in" }, { status: 403 });
         }
@@ -640,8 +534,12 @@ export async function handleFingerprintRiskLogin(
           pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt };
         }
       }
-      await recordFingerprintObservation({ env, userId, event: verifiedEvent, risk });
-      await bindFingerprintEventUser(env, verifiedEvent.eventId, userId);
+      if (verifiedEvent) {
+        await recordFingerprintObservation({ env, userId, event: verifiedEvent, risk });
+        await bindFingerprintEventUser(env, verifiedEvent.eventId, userId);
+      }
+      deviceCheckId = await recordDeviceCheck(env, { userId, action: path === PASSKEY_LOGIN_PATH ? "login.passkey" : "login.password",
+        request, risk, event: verifiedEvent, openDigest, sessionToken });
     } catch (error) {
       signalError = "risk_evaluation_unavailable";
       if (enforcing) {
@@ -652,7 +550,7 @@ export async function handleFingerprintRiskLogin(
       }
     }
   } else if (mode !== "disabled") {
-    if (verifiedEvent && enforcing) {
+    if ((verifiedEvent || openDigest) && enforcing) {
       if (sessionToken) await revokeNewSession(env, sessionToken);
       await finalizeAudit(env, auditId, userId, null, "failure");
       return Response.json({ error: "Device risk verification is unavailable" }, { status: 503 });
@@ -672,6 +570,7 @@ export async function handleFingerprintRiskLogin(
     }
   }
 
+  if (userId && sessionToken) noteAuditSession({ id: userId }, { token: sessionToken }, true);
   const auditFinalized = await finalizeAudit(env, auditId, userId, null, "success", { rememberMe });
   if (!auditFinalized) {
     if (sessionToken) await revokeNewSession(env, sessionToken);
@@ -680,8 +579,15 @@ export async function handleFingerprintRiskLogin(
   if (path === PASSKEY_LOGIN_PATH && userId) {
     await recordReputationOutcome(env, policyClientIp(request), userId, true).catch(() => undefined);
   }
+  // The session stays, but it might still owe a second factor.
+  if (userId && sessionToken && evaluatedRisk) {
+    const told = await alertRiskyLogin(env, { userId, from: request, reasons: evaluatedRisk.reasons,
+      outcome: pendingStepUpAnnotation ? "waiting" : "signed_in", riskDetected: evaluatedRisk.action === "step_up" || evaluatedRisk.action === "deny",
+      visitorDigest: evaluatedRisk.visitorDigest, proof: path === PASSKEY_LOGIN_PATH ? "passkey" : "password" });
+    onDevice?.({ visitorDigest: evaluatedRisk.visitorDigest, told, deviceCheckId, owesFactor: pendingStepUpAnnotation !== null });
+  }
   if (pendingStepUpAnnotation) {
-    return annotateStepUpChallenge(env, userId!, authResponse, pendingStepUpAnnotation);
+    return annotateStepUpChallenge(env, userId!, sessionToken, authResponse, pendingStepUpAnnotation);
   }
   if (sessionToken && userId) {
     const visitorDigest = evaluatedRisk?.visitorDigest;

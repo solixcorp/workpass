@@ -10,7 +10,11 @@ export const locationQuery = queryOptions({
 
 export function useRefreshLocation() {
   const queryClient = useQueryClient()
-  return () => queryClient.invalidateQueries({ queryKey: locationQuery.queryKey })
+  return () => {
+    // The sidebar names the place this browser is at.
+    void queryClient.invalidateQueries({ queryKey: ['me', 'place'] })
+    return queryClient.invalidateQueries({ queryKey: locationQuery.queryKey })
+  }
 }
 
 /** Changes to the policy. The server takes the whole of it, so a change is laid over the newest one known here. */

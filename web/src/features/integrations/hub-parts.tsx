@@ -1,14 +1,14 @@
 import { Trash2Icon } from 'lucide-react'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { DisclosureSummary } from '@/components/disclosure-summary'
+import { Address } from '@/components/copy-value'
 import { PageHeader } from '@/components/page'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { CopyField } from '@/features/admin/integration/parts'
 
 /** What a section is for, with its main action on the right. `page` when the section is the page, so this is its title. */
 export function SectionHeading({ title, description, action, page = false }: { title: string; description: ReactNode; action?: ReactNode; page?: boolean }) {
@@ -80,7 +80,7 @@ export function ListState({
 export function SetupFold({ title, open, children }: { title: string; open: boolean; children: ReactNode }) {
   return (
     <details open={open}>
-      <summary className="w-fit cursor-pointer rounded-md py-2 text-[13px] font-medium text-ink outline-none focus-visible:shadow-(--focus-ring)">{title}</summary>
+      <DisclosureSummary className="rounded-md py-2 text-[13px] font-medium text-ink">{title}</DisclosureSummary>
       <div className="flex flex-col gap-3 pt-2">{children}</div>
     </details>
   )
@@ -155,13 +155,7 @@ export function ConnectDialog({
         </DialogHeader>
         <div className="flex min-w-0 flex-col gap-4">
           {fields.map((field) => (
-            <Field key={field.label}>
-              <FieldLabel asChild>
-                <span>{field.label}</span>
-              </FieldLabel>
-              <CopyField label={field.label} value={field.value} />
-              {field.hint ? <FieldDescription>{field.hint}</FieldDescription> : null}
-            </Field>
+            <Address key={field.label} label={field.label} value={field.value} hint={field.hint} />
           ))}
           {children}
         </div>

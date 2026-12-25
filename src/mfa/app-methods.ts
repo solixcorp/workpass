@@ -3,8 +3,13 @@ import { mfaPolicy, passkeyAllowed } from "./policy";
 import { otpEmailAvailable } from "../mail/send";
 import { smsOtpAvailable } from "../sms/verification";
 
-export const APP_MFA_METHODS = ["totp", "hotp", "duo", "passkey", "email", "sms"] as const;
+export const APP_MFA_METHODS = ["totp", "push", "hotp", "duo", "passkey", "email", "sms"] as const;
 export type AppMfaMethod = typeof APP_MFA_METHODS[number];
+
+export const APPROVAL_DEVICE_REQUIRED = {
+  code: "approval_device_required",
+  message: "이 앱은 휴대폰 승인이 필요해요. 휴대폰에서 WorkPass를 열고 보안에서 승인 기기로 등록하세요.",
+} as const;
 
 export async function availableAppMfaMethods(env: Env) {
   const allow = mfaPolicy(env).allow;
@@ -14,6 +19,7 @@ export async function availableAppMfaMethods(env: Env) {
   const passkeyEnabled = passkeyAllowed(env) && (workpass?.allowedMethods ?? "password,passkey").split(",").some((method) => method.trim() === "passkey");
   return [
     { id: "totp", label: "인증 앱(TOTP)", enabledGlobally: allow.totp },
+    { id: "push", label: "휴대폰 승인", enabledGlobally: true },
     { id: "hotp", label: "보안 토큰(HOTP)", enabledGlobally: allow.hotp },
     { id: "duo", label: "Duo", enabledGlobally: allow.duo },
     { id: "passkey", label: "패스키", enabledGlobally: passkeyEnabled },

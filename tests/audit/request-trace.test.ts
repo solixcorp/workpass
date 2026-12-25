@@ -120,7 +120,7 @@ describe("Worker request tracing", () => {
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({ traceId: trace, event_type: "system.request.failed", request_path: "/api/config/login", outcome: "failure" });
       const details = { traceId: trace, status: 500, method: "GET", errorName: "Error", reason: "sqlite_schema", cfRay: "91fdc24730d2a101-ICN" };
-      expect(JSON.parse(events[0]!.event_context)).toEqual(details);
+      expect(JSON.parse(events[0]!.event_context)).toEqual({ ...details, origin: { kind: "anonymous" } });
       expect(log.mock.calls).toEqual([["Worker request failed", { ...details, path: "/api/config/login", stack: expect.any(Array) }]]);
       const { stack } = log.mock.calls[0]![1] as { stack: string[] };
       expect(stack.length).toBeGreaterThan(0);

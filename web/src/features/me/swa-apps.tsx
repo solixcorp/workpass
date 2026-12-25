@@ -12,11 +12,11 @@ const EXTENSION_FILES = ['manifest.json', 'content-script.js'] as const
 /** Sites WorkPass fills the sign-in page of. Not there at all for a person who has none. */
 export function SwaApps() {
   const { data } = useQuery(applicationsQuery)
-  const [editing, setEditing] = useState<{ name: string; site: string } | null>(null)
+  const [editing, setEditing] = useState<{ name: string; site: string; applicationId?: string } | null>(null)
   const [installing, setInstalling] = useState(false)
   const apps = (data ?? []).flatMap((app) => {
     const site = swaSite(app)
-    return site ? [{ slug: app.slug, name: app.name, site }] : []
+    return site ? [{ slug: app.slug, name: app.name, site, applicationId: app.swaApplicationId }] : []
   })
   if (apps.length === 0) return null
 
@@ -45,7 +45,7 @@ export function SwaApps() {
           </Button>
         </div>
       </div>
-      {editing ? <SwaVaultDialog name={editing.name} site={editing.site} onClose={() => setEditing(null)} /> : null}
+      {editing ? <SwaVaultDialog name={editing.name} site={editing.site} applicationId={editing.applicationId} onClose={() => setEditing(null)} /> : null}
       <InstallDialog open={installing} onOpenChange={setInstalling} />
     </section>
   )

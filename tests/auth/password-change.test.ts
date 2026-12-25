@@ -55,7 +55,8 @@ describe("OPAQUE self-service password change", () => {
     expect(migrate.status).toBe(200);
     const boot = await mod.fetch(new Request(`${origin}/api/admin/bootstrap`, { method: "POST", headers: { Authorization: `Bearer ${env.ADMIN_BOOTSTRAP_TOKEN}`, Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ email: "admin@change.test", username: "changeadmin", name: "Admin", password }) }), env, {} as ExecutionContext);
     expect(boot.status).toBe(201); userId = (await body(boot)).user.id;
-    const login = () => call("/api/auth/sign-in/username", { username: "changeadmin", password });
+    // Two browsers: the second sends none of the first one's cookies, so it is not the same browser signing in again.
+    const login = () => call("/api/auth/sign-in/username", { username: "changeadmin", password }, { cookie: "" });
     let response = await login(); expect(response.status).toBe(200); cookie = cookieOf(response);
     response = await login(); expect(response.status).toBe(200); otherCookie = cookieOf(response);
     const client = await call("/api/admin/oidc-clients", { name: "Change test", applicationType: "web", redirectUris: ["https://rp.example.test/callback"] });

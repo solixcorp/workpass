@@ -1,3 +1,6 @@
+import { CheckIcon, XIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { cn } from 'cn'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge, type BadgeVariant } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -6,10 +9,8 @@ import type { Mark } from './activity'
 /** What the list, an activity's own page and the security page show alike. */
 
 const MARKS: Record<Mark, { label: string; variant: BadgeVariant }> = {
-  failed: { label: '실패', variant: 'destructive' },
-  here: { label: '이 기기', variant: 'secondary' },
-  new: { label: '새 기기', variant: 'info' },
-  reported: { label: '신고함', variant: 'outline' },
+  failed: { label: '실패', variant: 'warning' },
+  reported: { label: '신고함', variant: 'destructive' },
   confirmed: { label: '확인함', variant: 'outline' },
 }
 
@@ -31,5 +32,18 @@ export function ActivityError({ query }: { query: { isFetching: boolean; refetch
         </Button>
       </AlertDescription>
     </Alert>
+  )
+}
+
+/** Their recorded answer, in the colour and with the sign of the button that gave it. */
+export function Answer({ yes, children }: { yes: boolean; children: ReactNode }) {
+  const Icon = yes ? CheckIcon : XIcon
+  return (
+    <p className="flex items-start gap-2.5 text-sm leading-6 font-medium break-keep text-ink">
+      <span aria-hidden="true" className={cn('flex size-6 shrink-0 items-center justify-center rounded-full', yes ? 'bg-ok-soft text-ok-text' : 'bg-danger-soft text-danger-text')}>
+        <Icon className="size-3.5" />
+      </span>
+      {children}
+    </p>
   )
 }

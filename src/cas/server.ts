@@ -12,6 +12,9 @@ import { requireAdministrator } from "../security/authorization";
 import { issuanceAllowed, userIsActive } from "../security/issuance-guard";
 import { usableSecondFactors } from "../security/step-up";
 import { constantTimeTokenMatches } from "../security/tokens";
+import { recordFirstAppAccess } from "../security/first-app-access";
+import { disclose } from "../applications/disclosures";
+import { recordAppActivity } from "../applications/activity-store";
 
 type Bindings = { Bindings: Env };
 type CasContext = Context<Bindings>;
@@ -474,16 +477,18 @@ async function authorize(c: CasContext, server: ServerRow): Promise<Response> {
   // WorkPass's own sign-in: it asks for what is missing, a second factor too, and comes back here.
   const signIn = () => c.redirect(`/auth/login?${new URLSearchParams({ redirect: returnTo })}`, 302);
   if (!session || !await userIsActive(c.env, session.user.id)) return prompt === "none" ? reject("login_required") : signIn();
-  const refused = await enforceAppAuthorization(c.req.raw, c.env, auth, clientId, session);
+  const refused = await enforceAppAuthorization(c.req.raw, c.env, clientId, session);
   if (refused) {
     if (refused.status === 401) return prompt === "none" ? reject("login_required") : refused;
     if (refused.status >= 500) return reject("temporarily_unavailable");
     if (refused.status < 400) return prompt === "none" ? reject("interaction_required") : refused;
-    const { reason } = await refused.json<{ reason?: unknown }>().catch(() => ({ reason: undefined }));
+    const { reason, error } = await refused.json<{ reason?: unknown; error?: unknown }>().catch(() => ({ reason: undefined, error: undefined }));
+    if (prompt === "none" && error === "interaction_required") return reject("interaction_required");
     // Someone with no factor to show would only come round again: WorkPass lets them in to set one up.
     if (reason === "step_up_required" || (reason === "mfa_required" && (await usableSecondFactors(c.env, session.user.id)).length > 0)) {
       return prompt === "none" ? reject("interaction_required") : signIn();
     }
+    recordAppActivity(c.env, { subject: `oidc:${clientId}`, userId: session.user.id, kind: "authorization", method: "oidc", reason: "app-policy-denied" });
     return reject("access_denied");
   }
   if (!await issuanceAllowed(c.env, session)) return reject("access_denied");
@@ -497,6 +502,7 @@ async function authorize(c: CasContext, server: ServerRow): Promise<Response> {
     .bind(await hashCode(code), clientId, session.user.id, redirectUri, scopes.join(" "), audience, challenge,
       params.get("nonce"), expiresAt, server.id, server.updated_at, server.id, clientId, "authorization_code", session.user.id).run();
   if (!inserted.meta.changes) return reject("access_denied");
+  recordAppActivity(c.env, { subject: `oidc:${clientId}`, userId: session.user.id, kind: "authorization", method: "oidc" });
   return authorizationRedirect(c, target, server, state, { code });
 }
 
@@ -522,6 +528,7 @@ async function userClaims(env: Env, server: ServerRow, userId: string, scopes: s
 }
 
 async function token(c: CasContext, server: ServerRow): Promise<Response> {
+  const startedAt = Date.now();
   const params = await formParams(c);
   if (!params) return c.json({ error: "invalid_request" }, 400);
   const grant = params.get("grant_type");
@@ -573,16 +580,19 @@ async function token(c: CasContext, server: ServerRow): Promise<Response> {
     iss: issuer(c.env, server.slug), sub: code?.user_id ?? client.clientId, iat: now,
     exp: now + server.access_token_ttl_seconds,
   };
-  const accessToken = await jwt(key, server.signing_kid, "at+jwt", {
+  const accessClaims = {
     ...user?.custom, ...common, aud: audience, jti: crypto.randomUUID(), client_id: client.clientId, scp: scopes, gty: grant,
-  });
+  };
+  const accessToken = await jwt(key, server.signing_kid, "at+jwt", accessClaims);
   const response: JsonObject = { access_token: accessToken, token_type: "Bearer", expires_in: server.access_token_ttl_seconds, scope: scopes.join(" ") };
+  let idClaims: JsonObject | undefined;
   if (code && scopes.includes("openid")) {
     const accessDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(accessToken)));
-    response.id_token = await jwt(key, server.signing_kid, "JWT", {
+    idClaims = {
       ...user?.custom, ...user?.profile, ...common, aud: client.clientId,
       ...(code.nonce === null ? {} : { nonce: code.nonce }), at_hash: base64Url(accessDigest.subarray(0, 16)),
-    });
+    };
+    response.id_token = await jwt(key, server.signing_kid, "JWT", idClaims);
   }
 
   if (code) {
@@ -596,6 +606,12 @@ async function token(c: CasContext, server: ServerRow): Promise<Response> {
       .bind(consumedAt, codeHash, server.id, client.clientId, consumedAt, server.id, server.signing_kid, server.updated_at,
         client.clientId, code.user_id, server.id, client.clientId, grant, code.user_id).run();
     if (!redeemed.meta.changes) return invalidGrant();
+    await recordFirstAppAccess(c.env, { userId: code.user_id, protocol: "oidc", binding: client.clientId,
+      path: c.req.path, startedAt, serverRequest: true });
+    const subject = `oidc:${client.clientId}`;
+    disclose(c.env, subject, code.user_id, "access_token", accessClaims);
+    if (idClaims) disclose(c.env, subject, code.user_id, "id_token", idClaims);
+    recordAppActivity(c.env, { subject, userId: code.user_id, kind: "issuance", method: "authorization_code", serverRequest: true });
   } else {
     const current = await c.env.DB.prepare(`SELECT 1 FROM custom_authorization_servers
       WHERE id = ? AND enabled = 1 AND signing_kid = ? AND updated_at = ?
@@ -631,10 +647,14 @@ async function verifiedAccessClaims(env: Env, server: ServerRow, token: string):
 async function introspect(c: CasContext, server: ServerRow): Promise<Response> {
   const params = await formParams(c);
   if (!params || !params.has("token")) return c.json({ error: "invalid_request" }, 400);
-  if (!await tokenClient(c, params, false)) return invalidClient(c);
+  const recipient = await tokenClient(c, params, false);
+  if (!recipient) return invalidClient(c);
   const claims = await verifiedAccessClaims(c.env, server, params.get("token")!);
   if (!claims || typeof claims.client_id !== "string" || !(await clientRegistration(c.env, claims.client_id))) return c.json({ active: false });
-  if (claims.gty === "authorization_code" && !await userIsActive(c.env, claims.sub as string)) return c.json({ active: false });
+  if (claims.gty === "authorization_code" && typeof claims.sub === "string") {
+    if (!await userIsActive(c.env, claims.sub)) return c.json({ active: false });
+    disclose(c.env, `oidc:${recipient.clientId}`, claims.sub, "introspection", claims);
+  }
   return c.json({ ...claims, active: true });
 }
 

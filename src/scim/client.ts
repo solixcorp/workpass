@@ -10,6 +10,8 @@ export interface ScimTarget {
    * Never honored for any other host, and production deployments leave this off.
    */
   allowLoopbackHttp?: boolean;
+  /** Called when a server returned an HTTP response to the person payload. */
+  observeUserFields?: (fields: Record<string, unknown>) => void;
 }
 
 export interface ScimUserInput {
@@ -114,21 +116,29 @@ async function send(
   }
 }
 
+function observeUserFields(target: ScimTarget, result: ScimResult<Response>, fields: Record<string, unknown>) {
+  if (result.ok || result.status !== undefined) {
+    try { target.observeUserFields?.(fields); } catch { /* A journal failure cannot change delivery. */ }
+  }
+}
+
 /** Create requests are deliberately not retried: an uncertain response needs reconciliation. */
 export async function createScimUser(target: ScimTarget, user: ScimUserInput): Promise<ScimResult<ScimUserReference>> {
   const url = resourceUrl(target, "Users");
   if (!url || !user.externalId || !user.userName) return { ok: false, kind: "invalid_configuration" };
-  const response = await send(target, url, "POST", {
-    schemas: [USER_SCHEMA, ...(user.customAttributes && Object.keys(user.customAttributes).length > 0 ? [CUSTOM_ATTRIBUTES_URN] : [])],
+  const custom = user.customAttributes && Object.keys(user.customAttributes).length ? user.customAttributes : undefined;
+  const fields = {
     externalId: user.externalId,
     userName: user.userName,
     ...(user.displayName !== undefined ? { displayName: user.displayName } : {}),
     ...(user.email !== undefined ? { emails: [{ value: user.email, primary: true }] } : {}),
-    ...(user.customAttributes && Object.keys(user.customAttributes).length > 0
-      ? { [CUSTOM_ATTRIBUTES_URN]: user.customAttributes }
-      : {}),
     active: user.active,
+  };
+  const response = await send(target, url, "POST", {
+    schemas: [USER_SCHEMA, ...(custom ? [CUSTOM_ATTRIBUTES_URN] : [])], ...fields,
+    ...(custom ? { [CUSTOM_ATTRIBUTES_URN]: custom } : {}),
   });
+  observeUserFields(target, response, { ...fields, ...scimExtensionFields(custom) });
   if (!response.ok) return response;
   if (response.value.status !== 201) return { ok: false, kind: "invalid_response", status: response.value.status };
   try {
@@ -179,11 +189,16 @@ export async function patchScimUser(
     schemas: [PATCH_SCHEMA],
     Operations: operations,
   });
+  observeUserFields(target, response, { id: externalUserId, ...value, ...scimExtensionFields(changes.customAttributes) });
   if (!response.ok) return response;
   if (response.value.status !== 200 && response.value.status !== 204) {
     return { ok: false, kind: "invalid_response", status: response.value.status };
   }
   return { ok: true, value: undefined };
+}
+
+function scimExtensionFields(attributes: Record<string, unknown> | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(attributes ?? {}).map(([name, value]) => [`${CUSTOM_ATTRIBUTES_URN}:${name}`, value]));
 }
 
 /** Replace a mapped group, creating it if the downstream group is missing. */

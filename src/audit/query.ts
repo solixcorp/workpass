@@ -1,14 +1,22 @@
 import { akqlParse } from "../policies/akql";
 import { AUDIT_TRACE_SQL, INVALID_TRACE_ID, normalizeTraceId } from "./trace-code";
+import { AUDIT_NETWORK_SQL } from "./network-query";
 
 const ordinary = ["=", "==", "!=", "<", "<=", ">", ">=", "~", "!~", "in", "not in", "startswith", "not startswith", "endswith", "not endswith"];
 const personOps = ["=", "==", "!=", "~", "!~", "in", "not in", "startswith", "not startswith", "endswith", "not endswith"];
 const field = (name: string, aliases: string[], description: string, operators = ordinary, examples: string[] = []) => ({ name, aliases, description, operators, examples });
+const contextField = (path: string) => `CASE WHEN json_valid(audit_events.event_context) THEN CAST(json_extract(audit_events.event_context, '$.${path}') AS TEXT) END`;
+export const ORIGIN_SQL = `COALESCE(${contextField("origin.kind")}, 'unknown')`;
 export const auditQueryFields = [
   field("id", [], "감사 이벤트 ID", ordinary, ['id = "event-id"']),
   field("trace", [], "요청 추적 코드", ["=", "==", "!=", "in", "not in"], ['trace = "WP-0123-4567-89AB"']),
   field("event_type", ["type"], "이벤트 유형", ordinary, ['type startswith "admin."']),
   field("outcome", [], "처리 결과", ordinary, ['outcome = "failure"']),
+  field("origin", [], "요청한 쪽 (본인, 관리자, 대리 접속, 앱, 자동 처리, 로그인 전)", ordinary, ['origin = "client"']),
+  field("browser", [], "브라우저", ordinary, ['browser = "Chrome"']),
+  field("os", [], "운영체제", ordinary, ['os = "Android"']),
+  field("device_kind", ["kind"], "기기 종류 (휴대폰, 태블릿, 컴퓨터)", ordinary, ['device_kind = "phone"']),
+  field("network", [], "회사 네트워크 또는 외부", ["=", "==", "!=", "in", "not in"], ['network = "company"', 'network = "outside"']),
   field("client_ip", ["ip"], "클라이언트 IP 주소", ordinary, ['ip startswith "203.0.113."']),
   field("request_path", ["path"], "요청 경로", ordinary, ['path ~ "/admin/"']),
   field("time", ["occurred_at"], "발생 시각 (ISO 또는 상대 시간)", ["=", "==", "!=", "<", "<=", ">", ">=", "in", "not in"], ['time >= "-24h"']),
@@ -101,9 +109,10 @@ export function compileAuditQuery(input: string, now = new Date()): { sql: strin
   const params: (string | number)[] = [];
   let count = 0;
   const bind = (v: string | number) => { if (params.length >= 50) fail("검색식이 너무 복잡합니다.", null, "maximum parameters exceeded"); params.push(v); return "?"; };
-  const columns: Record<string, string> = { id: "id", trace: AUDIT_TRACE_SQL, event_type: "event_type", outcome: "outcome", client_ip: "client_ip", request_path: "request_path", time: "occurred_at", context: "event_context" };
-  for (const n of ["country", "region", "city", "asn"]) columns[n] = `CASE WHEN json_valid(audit_events.event_context) THEN CAST(json_extract(audit_events.event_context, '$.geo.${n}') AS TEXT) END`;
-  const col = (name: string) => columns[name]!.startsWith("CASE") ? columns[name]! : `audit_events.${columns[name]}`;
+  const columns: Record<string, string> = { id: "id", event_type: "event_type", outcome: "outcome", client_ip: "client_ip", request_path: "request_path", time: "occurred_at", context: "event_context" };
+  const expressions: Record<string, string> = { trace: AUDIT_TRACE_SQL, origin: ORIGIN_SQL, browser: contextField("client.browser"), os: contextField("client.os"), device_kind: contextField("client.kind"), network: AUDIT_NETWORK_SQL };
+  for (const n of ["country", "region", "city", "asn"]) expressions[n] = contextField(`geo.${n}`);
+  const col = (name: string) => expressions[name] ?? `audit_events.${columns[name]}`;
   const compile = (node: typeof root, depth: number): string => {
     if (++count > 50 || depth > 50) fail("검색식이 너무 복잡합니다.", null, "maximum AST complexity exceeded");
     if (node.kind !== "comparison") return `(${compile(node.left!, depth + 1)} ${node.kind.toUpperCase()} ${compile(node.right!, depth + 1)})`;

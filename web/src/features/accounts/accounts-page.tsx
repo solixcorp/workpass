@@ -13,6 +13,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { apiFetch } from '@/lib/api'
 import { membershipsQuery, ORGANIZATION_KIND_LABELS, ROLE_LABELS } from '@/lib/accounts'
 import { formatDateTime } from '@/lib/format'
+import { dropInvite, heldInvite } from '@/lib/invite'
 
 export function AccountsPage() {
   const queryClient = useQueryClient()
@@ -31,6 +32,8 @@ export function AccountsPage() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="조직" description="일할 조직을 바꾸거나 초대 코드로 새 조직에 참여해요." />
+
+      <InvitationSection />
 
       <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
@@ -79,32 +82,79 @@ export function AccountsPage() {
   )
 }
 
-function JoinSection() {
+function useJoin(done: () => void, failed: () => void) {
   const queryClient = useQueryClient()
-  const [token, setToken] = useState('')
-  const [failure, setFailure] = useState<string | null>(null)
-
-  const join = useMutation({
-    mutationFn: () =>
+  return useMutation({
+    mutationFn: (token: string) =>
       apiFetch<{ account: { displayName: string } }>('/api/accounts/join', {
         method: 'POST',
-        body: JSON.stringify({ token: token.trim() }),
+        body: JSON.stringify({ token }),
       }),
     onSuccess: async (result) => {
       toast.success(`${result.account.displayName} 조직에 참여했어요.`)
-      setToken('')
-      setFailure(null)
+      done()
       await queryClient.invalidateQueries({ queryKey: membershipsQuery.queryKey })
     },
-    // The server answers every bad code the same way; so does the screen.
-    onError: () => setFailure('초대 코드를 사용할 수 없어요. 코드를 확인하거나 새 초대를 요청하세요.'),
+    onError: failed,
   })
+}
+
+/** Opened from the button of an invitation mail. */
+function InvitationSection() {
+  const [token, setToken] = useState(heldInvite)
+  const [failed, setFailed] = useState(false)
+  const close = () => {
+    dropInvite()
+    setToken(null)
+  }
+  const join = useJoin(close, () => {
+    dropInvite()
+    setFailed(true)
+  })
+  if (!token) return null
+  if (failed) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>초대를 수락하지 못했어요. 기한이 지났거나 이미 쓴 초대일 수 있어요. 관리자에게 새 초대를 요청하세요.</AlertDescription>
+      </Alert>
+    )
+  }
+  return (
+    <Item variant="outline">
+      <ItemContent className="min-w-0">
+        <ItemTitle>초대받은 조직에 참여할까요?</ItemTitle>
+        <ItemDescription>수락하면 내 조직에 바로 추가돼요.</ItemDescription>
+      </ItemContent>
+      <ItemActions>
+        <Button variant="ghost" className="max-md:min-h-10" disabled={join.isPending} onClick={close}>
+          나중에
+        </Button>
+        <Button className="max-md:min-h-10" disabled={join.isPending} onClick={() => join.mutate(token)}>
+          {join.isPending ? <Spinner data-icon="inline-start" /> : null}
+          초대 수락하기
+        </Button>
+      </ItemActions>
+    </Item>
+  )
+}
+
+function JoinSection() {
+  const [token, setToken] = useState('')
+  const [failure, setFailure] = useState<string | null>(null)
+  const join = useJoin(
+    () => {
+      setToken('')
+      setFailure(null)
+    },
+    // The server answers every bad code the same way; so does the screen.
+    () => setFailure('초대 코드를 사용할 수 없어요. 코드를 확인하거나 새 초대를 요청하세요.'),
+  )
 
   function submit(event: FormEvent) {
     event.preventDefault()
     if (!token.trim()) return setFailure('초대 코드를 입력하세요.')
     setFailure(null)
-    join.mutate()
+    join.mutate(token.trim())
   }
 
   return (

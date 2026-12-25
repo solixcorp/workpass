@@ -137,10 +137,16 @@ describe("OAuth 1.0a server end to end", () => {
 
     // 3. Access token exchange (verifier single use, in the OAuth header).
     const tokenRequest = await signedRequest("POST", "/api/oauth1/token", { key: consumerKey, secret: consumerSecret, token: temp.oauth_token, tokenSecret: temp.oauth_token_secret }, { oauth_verifier: verifier });
-    const exchanged = await mod.fetch(tokenRequest, env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
+    const pending: Promise<unknown>[] = [];
+    const exchanged = await mod.fetch(tokenRequest, env, { waitUntil: (work: Promise<unknown>) => { pending.push(work); }, passThroughOnException: () => {} } as unknown as ExecutionContext);
+    for (const work of pending) await work;
     expect(exchanged.status).toBe(200);
     const access = Object.fromEntries(new URLSearchParams(await exchanged.text()));
     expect(access.oauth_token?.startsWith("oac_")).toBeTrue();
+    const subject = `oauth1:${consumerKey}`;
+    expect(sqlite.query("SELECT kind, method, reason FROM app_activity_events WHERE subject = ?").all(subject))
+      .toContainEqual({ kind: "issuance", method: "oauth1", reason: null });
+    expect(sqlite.query("SELECT fields FROM app_disclosures WHERE subject = ?").all(subject)).toEqual([]);
 
     // The temporary token is consumed: replaying the exchange fails.
     const replay = await mod.fetch(await signedRequest("POST", "/api/oauth1/token", { key: consumerKey, secret: consumerSecret, token: temp.oauth_token, tokenSecret: temp.oauth_token_secret }, { oauth_verifier: verifier }), env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);

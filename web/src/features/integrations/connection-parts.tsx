@@ -277,6 +277,16 @@ export function TextField({
   ...input
 }: FieldShell & { value: string; onChange: (value: string) => void } & Omit<ComponentProps<typeof Input>, 'id' | 'value' | 'onChange'>) {
   const message = useFieldMessage(failure, id, value)
+  // A value that is fixed (the identifier of a saved connection) is shown whole, not in an input that hides its end.
+  if (input.readOnly) {
+    return (
+      <Shell id={id} label={label} description={description} message={message}>
+        <div id={id} role="textbox" aria-readonly="true" aria-label={label} aria-describedby={description ? `${id}-note` : undefined} className="min-h-9 rounded-md border bg-tint px-3 py-2 text-sm leading-5 break-all text-ink">
+          {value}
+        </div>
+      </Shell>
+    )
+  }
   return (
     <Shell id={id} label={label} description={description} message={message}>
       <Input

@@ -27,7 +27,7 @@ export interface MailMessage {
   to: string;
   subject: string;
   text: string;
-  /** Optional HTML alternative body (no call site uses it yet). */
+  /** The same message as HTML (src/mail/template.ts). */
   html?: string;
   /** Sender mailbox (envelope and header). Required; delivery fails closed. */
   from: string;

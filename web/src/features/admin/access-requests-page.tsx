@@ -245,7 +245,7 @@ function RequestsSection() {
               const cells = (
                 <>
                   {/* Narrow screens have no room for columns: who, which app and why stack under the name. */}
-                  <TableCell className="min-w-40 align-top whitespace-normal max-xl:w-full">
+                  <TableCell className="min-w-40 whitespace-normal max-xl:w-full">
                     <div className="flex flex-col">
                       <span className="font-medium text-ink">{who.name}</span>
                       {who.email ? <span className="text-xs break-all text-ink-3 xl:break-normal">{who.email}</span> : null}
@@ -257,14 +257,14 @@ function RequestsSection() {
                       <div className="sm:hidden">{state}</div>
                     </div>
                   </TableCell>
-                  <TableCell className="align-top font-medium max-xl:hidden">{appName(request)}</TableCell>
-                  <TableCell className="w-full min-w-56 align-top whitespace-normal text-ink-2 max-xl:hidden">{reason}</TableCell>
-                  <TableCell className="align-top max-sm:hidden">{state}</TableCell>
-                  <TableCell className="align-top text-ink-2 max-xl:hidden">
+                  <TableCell className="font-medium max-xl:hidden">{appName(request)}</TableCell>
+                  <TableCell className="w-full min-w-56 whitespace-normal text-ink-2 max-xl:hidden">{reason}</TableCell>
+                  <TableCell className="max-sm:hidden">{state}</TableCell>
+                  <TableCell className="text-ink-2 max-xl:hidden">
                     <Day value={request.createdAt} />
                   </TableCell>
                   {revokes ? (
-                    <TableCell className="w-px align-top">
+                    <TableCell className="w-px">
                       {revocable(request) ? (
                         <ConfirmAction
                           title="승인한 접근을 회수할까요?"

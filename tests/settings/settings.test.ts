@@ -209,6 +209,7 @@ describe("admin settings", () => {
     expect(ttl).toMatchObject({ value: "900", source: "default", unit: "초", min: 300, max: 3600 });
     const confidence = body.settings.find((s: any) => s.key === "fingerprint.min_confidence");
     expect(confidence.step).toBe(0.05);
+    expect(confidence.options.map((o: any) => o.value)).toEqual(["0.95", "0.7", "0.5"]);
   });
 
   test("a stored value overrides the default, is audited, and can be reset", async () => {
@@ -245,7 +246,7 @@ describe("admin settings", () => {
     expect({ ...(await applySettings(env)) }).toEqual(before);
     const listed = await (await call("/api/admin/settings")).json() as any;
     expect(listed.settings.map((s: any) => s.key)).not.toContain(key);
-    expect(await selfEditLocks(env)).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: false });
+    expect(await selfEditLocks(env)).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: false, email: true, username: true });
     expect((await call(`/api/admin/settings/${key}`, { method: "PUT", body: { value: "on" } })).status).toBe(404);
     expect((await call(`/api/admin/settings/${key}`, { method: "DELETE" })).status).toBe(404);
     expect(await db.prepare("SELECT value FROM app_settings WHERE key = ?").bind(key).first()).toEqual({ value: "off" });

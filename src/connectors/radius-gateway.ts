@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../env';
 import { auditStandaloneOperation } from '../audit/store';
+import { noteAuditClient } from '../audit/request-context';
 import { sealString, unsealString } from '../crypto/sealed';
 import { authenticatorCodeValid } from '../mfa/authenticator-code';
 import { hotpVerify } from '../mfa/hotp';
@@ -131,6 +132,7 @@ radiusAuthRoutes.post('/api/radius/authenticate', async c => {
   const expected = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`${ts}.${nonce}.${rawBody}`)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
   if (!constantTimeEqual(expected.toLowerCase(), signature.toLowerCase())) return reject();
   try { await c.env.DB.prepare('INSERT INTO radius_request_nonces (nas_identifier,nonce,expires_at) VALUES (?,?,?)').bind(nas, nonce, new Date(Date.now() + 60_000).toISOString()).run(); } catch { return reject(); }
+  noteAuditClient(row.id, row.name);
   const parse = () => { try { return JSON.parse(rawBody) as { username?: unknown; passcode?: unknown } | null; } catch { return null; } };
   const { username, passcode } = parse() ?? {};
   if (typeof username !== 'string' || username.length > 320 || typeof passcode !== 'string' || passcode.length > 512) return c.json({ error: 'Invalid request' }, 400);

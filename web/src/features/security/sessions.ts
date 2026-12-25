@@ -3,7 +3,7 @@ import type { DeviceSession, SignedOutDevice } from './lists'
 /** How the devices of an account are ordered, grouped and worded. */
 
 export type SessionGroup = {
-  /** Stays the same while the same browser and place are signed in, so picks survive a refetch. */
+  /** Stays the same while the same browser is signed in (and, for a sign-in from before browsers were told apart, at the same place), so picks survive a refetch. */
   key: string
   current: boolean
   name: string
@@ -32,13 +32,19 @@ export function countryName(code: string): string {
   }
 }
 
-/** "Goyang-si, 대한민국": the city and the country, without the region between them. */
+/** The country a place written as "Suwon-si, Gyeonggi-do, KR" ends with. */
+export const countryOf = (place: string | null | undefined): string | null => /(?:^|, )([A-Z]{2})$/.exec(place ?? '')?.[1] ?? null
+
+/** "Suwon-si, Gyeonggi-do, KR" with the country by its name. */
+export const namedPlace = (place: string): string => place.replace(/(^|, )([A-Z]{2})$/, (_, before: string, code: string) => before + countryName(code))
+
+/** "Suwon-si, 대한민국": the city and the country, without the region between them. */
 export function shortPlace(location: DeviceSession['location']): string {
   if (!location) return ''
   return [location.city ?? location.region, location.country && countryName(location.country)].filter(Boolean).join(', ')
 }
 
-/** "Goyang-si, Gyeonggi-do, 대한민국": all that is known of the place, a city named like its region once. */
+/** "Suwon-si, Gyeonggi-do, 대한민국": all that is known of the place, a city named like its region once. */
 export function fullPlace(location: DeviceSession['location']): string {
   if (!location) return ''
   return [...new Set([location.city, location.region, location.country && countryName(location.country)])].filter(Boolean).join(', ')
@@ -49,19 +55,30 @@ export const riskOf = ({ trust }: { trust: Pick<DeviceSession['trust'], 'level'>
 /** What a sign-out leaves behind, and where that is ended. */
 export const APPS_STAY = '앱에 이미 연결해 둔 로그인은 남을 수 있어요. 의심스러우면 보안의 ‘연결된 앱’에서 연결을 해제하세요.'
 
+const worse = (a: SessionGroup['risk'], b: SessionGroup['risk']) => (a === 'risky' || b === 'risky' ? 'risky' : (a ?? b))
+
 /**
- * This device first, on its own; then the other sign-ins by last activity. Sign-ins of the same browser
- * from the same place are one row, unless one has a warning or a trust the others do not.
+ * This device first; then the other devices by last activity. The sign-ins of one browser are one device
+ * wherever they were made: it shows its newest place and the worst warning of any of them. A sign-in from
+ * before browsers were told apart (no `device`) is grouped as before, by browser name and place unless one
+ * has a warning or a trust the others do not, and never with a known browser.
  */
 export function groupSessions(sessions: readonly DeviceSession[]): SessionGroup[] {
   const groups = new Map<string, SessionGroup>()
   const sorted = [...sessions].sort((a, b) => Number(b.current) - Number(a.current) || Date.parse(activeAt(b)) - Date.parse(activeAt(a)))
   for (const session of sorted) {
     const place = shortPlace(session.location) || session.ipAddress || ''
-    const key = session.current ? `current:${session.id}` : [session.label, place, riskOf(session) ?? '', session.trust.trusted ? 'trusted' : ''].join('|')
+    const key = session.device
+      ? `device:${session.device}`
+      : session.current
+        ? `current:${session.id}`
+        : [session.label, place, riskOf(session) ?? '', session.trust.trusted ? 'trusted' : ''].join('|')
     const group = groups.get(key)
     if (group) {
       group.sessions.push(session)
+      group.current ||= session.current
+      group.risk = worse(group.risk, riskOf(session))
+      group.trusted ||= session.trust.trusted
       if (!group.trustable && session.trust.canTrust) group.trustable = session
       continue
     }
@@ -107,11 +124,13 @@ export type Device = {
   group: SessionGroup | null
   /** The sign-in its address, network and risk are read from. */
   newest: DeviceSession | SignedOutDevice
+  /** Another device in the list has the same name and place: its row says more to tell them apart. */
+  twin: boolean
 }
 
 /** Every device, signed in first; both parts keep the order of their last activity. */
 export function devicesOf({ sessions, signedOut }: { sessions: readonly DeviceSession[]; signedOut: readonly SignedOutDevice[] }): Device[] {
-  return [
+  const devices: Device[] = [
     ...groupSessions(sessions).map((group): Device => {
       const newest = group.sessions[0]!
       return {
@@ -127,6 +146,7 @@ export function devicesOf({ sessions, signedOut }: { sessions: readonly DeviceSe
         apps: [...new Set(group.sessions.flatMap((session) => session.apps))].sort((a, b) => a.localeCompare(b, 'ko')),
         group,
         newest,
+        twin: false,
       }
     }),
     ...signedOut.map(
@@ -143,9 +163,15 @@ export function devicesOf({ sessions, signedOut }: { sessions: readonly DeviceSe
         apps: [],
         group: null,
         newest: entry,
+        twin: false,
       }),
     ),
   ]
+  const named = (device: Device) => `${device.name}|${device.place}`
+  const seen = new Map<string, number>()
+  for (const device of devices) seen.set(named(device), (seen.get(named(device)) ?? 0) + 1)
+  for (const device of devices) device.twin = (seen.get(named(device)) ?? 0) > 1
+  return devices
 }
 
 /** The device a page was opened for, by any of its sign-ins. */

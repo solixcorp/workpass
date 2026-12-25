@@ -3,6 +3,7 @@ import type { Env } from '../env';
 import { requireAdministrator } from '../security/authorization';
 import { constantTimeTokenMatches } from '../security/tokens';
 import { auditStandaloneOperation, insertAuditEvent } from '../audit/store';
+import { noteAuditClient } from '../audit/request-context';
 import { ensureOppSchema } from './schema';
 
 export const oppAdminRoutes = new Hono<{ Bindings: Env }>();
@@ -57,6 +58,7 @@ oppAgentPollRoutes.post('/poll', async (c) => {
 });
 oppAgentPollRoutes.post('/jobs/:id/ack', async (c) => {
   const agent = await authenticate(c.env, c.req.header('Authorization')); if (!agent) return c.json({ error: 'Unauthorized' }, 401);
+  noteAuditClient(agent.id, '프로비저닝 에이전트');
   const body = await c.req.json().catch(() => null) as { leaseId?: unknown; success?: unknown; externalId?: unknown; error?: unknown } | null;
   if (typeof body?.leaseId !== 'string' || typeof body.success !== 'boolean' || (body.externalId != null && (typeof body.externalId !== 'string' || body.externalId.length > 512)) || (body.error != null && (typeof body.error !== 'string' || body.error.length > 1024))) return c.json({ error: 'Invalid acknowledgement' }, 400);
   const now = new Date().toISOString(); const jobId = c.req.param('id');

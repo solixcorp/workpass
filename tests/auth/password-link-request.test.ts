@@ -199,9 +199,9 @@ describe("password link request", () => {
     expect(sent.length - before).toBe(2);
     for (const message of sent.slice(before)) {
       expect(message.to === "active@link.test" || message.to === "invited@link.test").toBeTrue();
-      expect(message.subject).toContain("WorkPass 비밀번호");
-      expect(message.text).toContain("로그인 화면에서 요청하신");
-      expect(message.text).toContain("요청하지 않으셨다면 이 메일을 무시");
+      expect(message.subject).toContain("비밀번호를 다시 설정하세요");
+      expect(message.text).toContain("로그인 화면에서 요청한");
+      expect(message.text).toContain("요청하지 않았다면 이 메일은 무시");
       expect(message.text).toContain(`${ORIGIN}/activate#`);
     }
     for (const userId of [active.userId, invited.userId]) {

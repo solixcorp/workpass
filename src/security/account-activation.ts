@@ -44,6 +44,9 @@ export function activationUrl(env: Env, token: string): string {
   return `${new URL(env.AUTH_BASE_URL).origin}/activate#${token}`;
 }
 
+/** Minutes a link just issued still works, for the mail that carries it. */
+export const linkMinutes = (link: ActivationLink): number => Math.round((Date.parse(link.expiresAt) - Date.now()) / 60_000);
+
 /** Issue a link, replacing any still-open link for the same user. */
 export async function issueActivationLink(input: {
   env: Env;
@@ -56,19 +59,21 @@ export async function issueActivationLink(input: {
   const expiresAt = new Date(now + ttl * 60_000).toISOString();
   const token = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const digest = await digestVisitorId(input.env, `${ACTIVATION_PURPOSE}:${token}`);
-  await input.env.DB.batch([
+  const [, issued] = await input.env.DB.batch([
     input.env.DB.prepare(
-      "UPDATE account_activation_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
-    ).bind(new Date(now).toISOString(), input.userId),
+      `UPDATE account_activation_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL
+       AND EXISTS (SELECT 1 FROM "user" WHERE id = ? AND (? IS NULL OR email = ?))`,
+    ).bind(new Date(now).toISOString(), input.userId, input.userId, input.deliveredTo ?? null, input.deliveredTo ?? null),
     input.env.DB.prepare(
       `INSERT INTO account_activation_tokens
          (id, user_id, token_digest, created_by, created_at, expires_at, used_at, delivered_to, delivered_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
+       SELECT ?, ?, ?, ?, ?, ?, NULL, ?, NULL FROM "user" WHERE id = ? AND (? IS NULL OR email = ?)`,
     ).bind(
       crypto.randomUUID(), input.userId, digest, input.actorUserId,
-      new Date(now).toISOString(), expiresAt, input.deliveredTo ?? null,
+      new Date(now).toISOString(), expiresAt, input.deliveredTo ?? null, input.userId, input.deliveredTo ?? null, input.deliveredTo ?? null,
     ),
   ]);
+  if (issued?.meta.changes !== 1) throw new Error("Activation address changed");
   return { token, expiresAt };
 }
 
@@ -99,30 +104,20 @@ export async function findOpenActivation(env: Env, token: unknown): Promise<Open
      FROM account_activation_tokens t JOIN "user" u ON u.id = t.user_id
      WHERE t.token_digest = ? AND t.used_at IS NULL AND t.expires_at > ?
        AND COALESCE(u.banned, 0) = 0
+       AND (t.delivered_to IS NULL OR t.delivered_to = u.email)
        AND NOT EXISTS (SELECT 1 FROM account_lockdowns l WHERE l.user_id = t.user_id AND l.lifted_at IS NULL)
      LIMIT 1`,
   ).bind(digest, new Date().toISOString()).first<OpenActivation>();
   return row ?? null;
 }
 
-/**
- * Consume the link and revoke what the old credential could still reach.
- * Returns false when the link was already used or expired in the meantime.
- */
-export async function consumeActivation(env: Env, link: OpenActivation): Promise<boolean> {
-  const now = new Date().toISOString();
-  // Re-checked at consumption: a ban or lockdown may land between inspect and finish.
-  const consumed = await env.DB.prepare(
+/** Claim the live link in the same D1 batch that stores its password credential. */
+export function consumeActivationStatement(env: Env, link: OpenActivation, now: string): D1PreparedStatement {
+  return env.DB.prepare(
     `UPDATE account_activation_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
-       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id = account_activation_tokens.user_id AND COALESCE(u.banned, 0) = 0)
+       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id = account_activation_tokens.user_id AND u.email = ? AND COALESCE(u.banned, 0) = 0)
        AND NOT EXISTS (SELECT 1 FROM account_lockdowns l WHERE l.user_id = account_activation_tokens.user_id AND l.lifted_at IS NULL)`,
-  ).bind(now, link.id, now).run();
-  if (consumed.meta.changes !== 1) return false;
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM "session" WHERE "userId" = ?').bind(link.userId),
-    env.DB.prepare("UPDATE trusted_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(now, link.userId),
-  ]);
-  return true;
+  ).bind(now, link.id, now, link.email);
 }
 
 export async function cleanupActivationTokens(env: Env, now: Date): Promise<void> {

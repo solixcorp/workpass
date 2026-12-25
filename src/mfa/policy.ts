@@ -137,6 +137,16 @@ export async function workpassMfaRequired(env: Env, user: { role?: unknown }): P
   return policy?.requireMfa === true;
 }
 
+/** What makes a second factor compulsory for an account, in the order an administrator would look for it. */
+export type MfaRequiredBy = "everyone" | "admins" | "app_policy";
+
+/** Which rule requires it; null when none does. The same decision as `workpassMfaRequired`, with its reason. */
+export async function mfaRequiredBy(env: Env, user: { role?: unknown }): Promise<MfaRequiredBy | null> {
+  if (!await workpassMfaRequired(env, user)) return null;
+  if (!userMustUseMfa(env, user)) return "app_policy";
+  return mfaPolicy(env).require === "everyone" ? "everyone" : "admins";
+}
+
 /**
  * Factors the person set up themselves, out of the usable ones. Duo is
  * excluded: it is listed whenever the deployment has it configured, which says

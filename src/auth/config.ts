@@ -1,7 +1,7 @@
 import { betterAuth } from "better-auth";
-import { createAuthEndpoint, isAPIError } from "better-auth/api";
+import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from "better-auth/api";
 import { deleteSessionCookie } from "better-auth/cookies";
-import { jwt, phoneNumber, twoFactor, username } from "better-auth/plugins";
+import { jwt, twoFactor, username } from "better-auth/plugins";
 import { createJwk, type Jwk } from "better-auth/plugins/jwt";
 import { admin } from "better-auth/plugins/admin";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
@@ -24,10 +24,27 @@ import { jwtPayloadRelease } from "../claims/protocol-claims";
 import { claimReleaseExtension } from "../claims/extension";
 import { STANDARD_SCOPES, WORKPASS_SCOPES } from "./workpass";
 import { OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
-import { auditRequestContext, reportRequestFailure } from "../audit/request-context";
+import { auditRequestContext, noteAuditClient, noteAuditSession, reportRequestFailure } from "../audit/request-context";
+import { insertAuditEvent } from "../audit/store";
 import { isPlaintextLogin, isSessionRotation, isShortSession, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, shortSessionExpiry } from "./login-session";
 
 export type AuthInstance = ReturnType<typeof createAuth>;
+
+/**
+ * Better Auth compares identifiers exactly, but legacy rows can keep their
+ * capitalization and the database refuses case variants. Answer that as a
+ * conflict instead of letting the refused INSERT surface as a server error.
+ */
+async function refuseTakenIdentifiers(env: Env, user: { email?: unknown; username?: unknown }): Promise<void> {
+  const email = typeof user.email === "string" ? user.email.toLowerCase() : null;
+  const username = typeof user.username === "string" ? user.username.toLowerCase() : null;
+  if (email && await env.DB.prepare('SELECT 1 AS taken FROM "user" WHERE lower(email) = ? LIMIT 1').bind(email).first()) {
+    throw new APIError("CONFLICT", { message: "User already exists. Use another email.", code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" });
+  }
+  if (username && await env.DB.prepare('SELECT 1 AS taken FROM "user" WHERE lower(username) = ? LIMIT 1').bind(username).first()) {
+    throw new APIError("CONFLICT", { message: "Username is already taken. Please try another.", code: "USERNAME_IS_ALREADY_TAKEN" });
+  }
+}
 
 export function oidcIssuer(env: Env): string {
   return `${new URL(env.AUTH_BASE_URL).origin}/api/auth`;
@@ -82,6 +99,11 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
     disabledPaths: [
       "/token",
       "/update-user",
+      "/is-username-available",
+      "/admin/update-user",
+      "/change-email",
+      "/verify-email",
+      "/send-verification-email",
       "/oauth2/create-client",
       "/oauth2/update-client",
       "/oauth2/delete-client",
@@ -93,10 +115,24 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         ? []
         : ["/sign-in/email", "/sign-in/username"]),
     ],
+    user: {
+      additionalFields: {
+        phoneNumber: { type: "string", required: false, unique: true, sortable: true, input: false },
+        phoneNumberVerified: { type: "boolean", required: false, input: false },
+      },
+    },
     // Session network/GeoIP binding: every freshly created session is bound to
     // the edge-derived network/location it was created in (best-effort; see
     // src/security/session-geo-binding.ts). Rotation on 2FA verification re-binds.
     databaseHooks: {
+      user: {
+        create: { before: async (user) => {
+          await refuseTakenIdentifiers(env, user);
+          if (user.phoneNumber !== undefined || user.phoneNumberVerified !== undefined) {
+            return { data: { ...user, phoneNumberVerified: false } };
+          }
+        } },
+      },
       session: {
         create: {
           before: async (session, context) => {
@@ -192,10 +228,12 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
       revokeSessionsOnPasswordReset: true,
       onPasswordReset: async ({ user }) => {
         await revokeTrustedDevices(env, user.id);
+        await insertAuditEvent(env, { id: crypto.randomUUID(), actor_user_id: user.id, target_user_id: user.id,
+          event_type: "identity.user.password_reset", outcome: "success", request_path: "/api/auth/reset-password" });
       },
     },
     plugins: [
-      username(),
+      username({ maxUsernameLength: 32, usernameValidator: (value) => /^[a-zA-Z0-9._-]+$/.test(value) }),
       admin({
         adminRoles: ["admin"],
         roles: { admin: adminAc, user: userAc },
@@ -227,6 +265,18 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
       }),
       {
         id: "workpass-logout",
+        hooks: {
+          after: [{
+            matcher: (ctx: { path?: string }) => ctx.path === "/get-session",
+            handler: createAuthMiddleware(async (ctx) => {
+              const current = ctx.context.session;
+              const returned = ctx.context.returned;
+              if (current && returned && typeof returned === "object" && "session" in returned) {
+                noteAuditSession(current.user, current.session);
+              }
+            }),
+          }],
+        },
         endpoints: {
           // Before Better Auth issues a session the signed continuation is
           // the only trusted way to identify whose MFA allowance applies.
@@ -253,11 +303,6 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         },
       },
       passkey({ rpID: authBaseUrl.hostname, rpName: "Internal Auth", advanced: { webAuthnChallengeCookie: PASSKEY_CHALLENGE_COOKIE }, authenticatorSelection: { userVerification: "required" } }),
-      phoneNumber({
-        // Only the schema is used. /api/me/phone/* requires a signed-in user.
-        sendOTP: async () => { throw new Error("Phone-only sign-in is disabled"); },
-        phoneNumberValidator: (phoneNumber) => /^010\d{8}$/.test(phoneNumber.trim()),
-      }),
       twoFactor({
         issuer: authBaseUrl.hostname,
         // Accounts sign in with OPAQUE and hold no server-side password, so the
@@ -303,6 +348,7 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
           ) {
             return false;
           }
+          noteAuditClient("oauth-registration", "앱 등록 서비스");
           return { referenceId: "operator-provisioned" };
         },
         resources: parseResourceSeed(env.OAUTH_RESOURCES),

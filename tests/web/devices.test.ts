@@ -12,6 +12,7 @@ const session = (id: string, over: Partial<DeviceSession> = {}, trust: Partial<D
   network: null,
   riskReasons: [],
   firstSeenAt: '2026-12-01T00:00:00Z',
+  device: null,
   apps: [],
   createdAt: '2026-12-01T00:00:00Z',
   updatedAt: '2026-12-20T00:00:00Z',
@@ -31,6 +32,7 @@ const gone = (id: string, over: Partial<SignedOutDevice> = {}): SignedOutDevice 
   label: 'iOS Safari',
   lastAt: '2026-12-10T00:00:00Z',
   firstSeenAt: '2026-12-02T00:00:00Z',
+  device: null,
   ipAddress: '198.51.100.1',
   location: { city: null, region: null, country: null },
   network: null,
@@ -40,6 +42,24 @@ const gone = (id: string, over: Partial<SignedOutDevice> = {}): SignedOutDevice 
 })
 
 describe('the devices of an account', () => {
+  test('a known browser is one device with this one, and a sign-in from before browsers were told apart stays on its own', () => {
+    const devices = devicesOf({
+      sessions: [
+        session('here', { device: 'b1', current: true, updatedAt: '2026-12-21T00:00:00Z' }),
+        session('here-earlier', { device: 'b1', location: { city: 'Busan', region: null, country: 'KR' } }, { level: 'review' }),
+        session('other-pc', { device: 'b2' }),
+        session('legacy', { device: null }),
+      ],
+      signedOut: [],
+    })
+    expect(devices.map((device) => [device.id, device.group?.sessions.map((entry) => entry.id), device.current, device.risk, device.twin])).toEqual([
+      ['here', ['here', 'here-earlier'], true, 'review', true],
+      ['other-pc', ['other-pc'], false, null, true],
+      ['legacy', ['legacy'], false, null, true],
+    ])
+    expect(devices[0]!.place).toBe('Seoul, 대한민국')
+  })
+
   test('several sign-ins of one browser and place are one device, found by any of them', () => {
     const devices = devicesOf({
       sessions: [session('old', { updatedAt: '2026-12-11T00:00:00Z', firstSeenAt: '2026-11-01T00:00:00Z', apps: ['Wiki', 'Mail'] }), session('new', { apps: ['Mail'] })],
@@ -93,7 +113,16 @@ describe('the devices of an account', () => {
     expect(firstFew([1, 2, 3, 4, 5], 4)).toHaveLength(5)
     expect(firstFew([1, 2, 3, 4, 5, 6], 4)).toHaveLength(4)
     expect(fullPlace(SEOUL)).toBe('Seoul, 대한민국')
-    expect(fullPlace({ city: 'Goyang-si', region: 'Gyeonggi-do', country: 'KR' })).toBe('Goyang-si, Gyeonggi-do, 대한민국')
+    expect(fullPlace({ city: 'Suwon-si', region: 'Gyeonggi-do', country: 'KR' })).toBe('Suwon-si, Gyeonggi-do, 대한민국')
     expect(fullPlace(null)).toBe('')
   })
 })
+
+test("a country is read from the end of a place, and only there", async () => {
+  const { countryOf, namedPlace } = await import("../../web/src/features/security/sessions");
+  expect(countryOf("Suwon-si, Gyeonggi-do, KR")).toBe("KR");
+  expect(countryOf("KR")).toBe("KR");
+  for (const place of [null, "", "203.0.113.4", "서울", "KR, Seoul", "Paris, France"]) expect(countryOf(place)).toBeNull();
+  expect(namedPlace("Suwon-si, KR")).toBe("Suwon-si, 대한민국");
+  expect(namedPlace("203.0.113.4")).toBe("203.0.113.4");
+});

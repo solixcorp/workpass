@@ -16,6 +16,8 @@ async function seededEnv(): Promise<Env & { spEntityId: string; slugs: Record<st
   const testD1 = createTestD1();
   const env = { DB: testD1.db } as unknown as Env & { slugs: Record<string, string> };
   env.slugs = {};
+  // Deleting an application also deletes its records, which refer to people.
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY NOT NULL)').run();
   await ensureApplicationTables(env);
   await env.DB.prepare(
     `INSERT INTO saml_service_providers (id, entity_id, acs_url, signing_certificate, enabled)

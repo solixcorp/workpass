@@ -62,7 +62,7 @@ describe("signed-in devices", () => {
   });
 
   test("a place reads as city and country", () => {
-    expect(shortPlace({ city: "Goyang-si", region: "Gyeonggi-do", country: "KR" })).toBe("Goyang-si, 대한민국");
+    expect(shortPlace({ city: "Suwon-si", region: "Gyeonggi-do", country: "KR" })).toBe("Suwon-si, 대한민국");
     expect(shortPlace({ city: null, region: null, country: "DE" })).toBe("독일");
     expect(shortPlace(null)).toBe("");
   });

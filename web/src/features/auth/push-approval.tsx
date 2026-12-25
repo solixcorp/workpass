@@ -1,4 +1,4 @@
-import { CircleAlertIcon, TimerOffIcon } from 'lucide-react'
+import { CircleAlertIcon, SmartphoneIcon, TabletIcon, TimerOffIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -15,10 +15,25 @@ import {
   type PushChallenge,
   type PushStatus,
 } from '@/lib/push-challenge'
+import { viaText, type Delivery } from '@/lib/deliveries'
+import { localDeviceIds } from '@/lib/push-device'
 import type { StepUpMethodUi } from '@/lib/step-up'
 import { ActionButton } from './attempt-controls'
 
 type Sent = PushChallenge & { lifetime: number }
+
+function sendError(cause: unknown): string {
+  if (cause instanceof ApiError && cause.status === 409) {
+    const reason = (cause.body as { reason?: string } | null)?.reason
+    if (reason === 'same_approval_device' || reason === 'approval_device_required') return cause.message
+    return '요청이 끝났어요. 앱을 다시 열어 주세요.'
+  }
+  if (cause instanceof ApiError && cause.status === 429) {
+    const minutes = Math.max(1, Math.ceil((cause.retryAfter ?? 60) / 60))
+    return `요청을 너무 많이 보냈어요. ${minutes}분 뒤에 다시 보내거나 다른 방법으로 확인하세요.`
+  }
+  return '승인 요청을 보내지 못했어요. 다른 방법으로 확인하세요.'
+}
 
 /**
  * Shows a number here that is pressed on another device. Sending the request is an attempt on the form's clock.
@@ -30,6 +45,7 @@ export function PushApproval({
   attempts,
   name,
   method,
+  appOpening,
   refuse,
   onApproved,
 }: {
@@ -38,10 +54,12 @@ export function PushApproval({
   /** The name under which what follows the approval runs. */
   name: string
   method: StepUpMethodUi
+  appOpening?: string
   refuse: (cause: unknown, message: string) => never
   onApproved: () => void
 }) {
   const [sent, setSent] = useState<Sent | null>(null)
+  const [deliveries, setDeliveries] = useState<Delivery[]>([])
   const [status, setStatus] = useState<PushStatus>('pending')
   const [trouble, setTrouble] = useState(false)
   const panel = useRef<HTMLDivElement>(null)
@@ -53,7 +71,12 @@ export function PushApproval({
     // The button that was pressed is gone.
     panel.current?.focus()
     return watchPush({
-      poll: (signal) => pollPush(sent.challengeId, signal),
+      poll: async (signal) => {
+        const answer = await pollPush(sent.challengeId, signal)
+        // A text or notification the provider did not take is no longer claimed.
+        if (answer.deliveries) setDeliveries(answer.deliveries)
+        return answer
+      },
       lifetime: sent.lifetime,
       onEnd: setStatus,
       onTrouble: setTrouble,
@@ -69,14 +92,14 @@ export function PushApproval({
 
   function send() {
     attempts.start(`${name}:send`, async (attempt) => {
+      const here = await localDeviceIds()
       const challenge = await attempt
-        .request((signal) => requestPush(browserLabel(navigator.userAgent), signal))
-        .catch((cause: unknown) =>
-          refuse(cause, cause instanceof ApiError && cause.status === 409 ? '승인할 수 있는 기기가 없어요. 다른 방법으로 확인하세요.' : '승인 요청을 보내지 못했어요. 다른 방법으로 확인하세요.'),
-        )
+        .request((signal) => requestPush(browserLabel(navigator.userAgent), signal, appOpening, here))
+        .catch((cause: unknown) => refuse(cause, sendError(cause)))
       await attempt.answered()
       setStatus('pending')
       setTrouble(false)
+      setDeliveries(challenge.deliveries ?? [])
       setSent({ ...challenge, lifetime: lifetimeOf(challenge.expiresAt, Date.now()) })
     })
   }
@@ -104,11 +127,26 @@ export function PushApproval({
             <span className="text-[56px] leading-[1.15] font-semibold tracking-[0.02em] text-ink tabular-nums">{sent.number}</span>
             <TimeLeft key={sent.challengeId} lifetime={sent.lifetime} />
           </div>
-          <p className="text-[13px] leading-[1.55] text-ink-2 break-keep">
-            {trouble
-              ? '연결이 고르지 않아서 승인됐는지 계속 확인하고 있어요. 요청은 그대로 있어요.'
-              : '승인 기기로 등록한 기기에서 WorkPass를 열고 보안 메뉴로 가면 요청이 보여요.'}
-          </p>
+          {trouble ? (
+            <p className="text-[13px] leading-[1.55] text-ink-2 break-keep">연결이 고르지 않아서 승인됐는지 계속 확인하고 있어요. 요청은 그대로 있어요.</p>
+          ) : deliveries.length ? (
+            <section aria-label="승인 요청을 받을 기기" className="flex flex-col gap-1.5">
+              <h3 className="text-[13px] font-medium text-ink-2">승인 요청을 받을 기기</h3>
+              <ul className="flex flex-col divide-y rounded-lg border">
+                {deliveries.map((delivery, index) => (
+                  <li key={index} className="flex min-h-10 items-center gap-2.5 px-3 py-2 text-[13px]">
+                    {delivery.kind === 'tablet' ? <TabletIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2" /> : <SmartphoneIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2" />}
+                    <span className="min-w-0 flex-1 break-keep">
+                      <span className="font-medium wrap-anywhere text-ink">{delivery.label}</span>
+                      <span className="text-ink-2"> · {viaText(delivery)}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : (
+            <p className="text-[13px] leading-[1.55] text-ink-2 break-keep">승인 기기로 등록한 휴대폰이나 태블릿에서 WorkPass를 열면 요청이 보여요.</p>
+          )}
           <Button type="button" variant="outline" size="lg" className="w-full" onClick={() => setSent(null)}>
             취소
           </Button>

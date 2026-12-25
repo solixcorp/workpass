@@ -39,7 +39,7 @@ settingsRoutes.get("/settings", async (context) => {
       label: definition.label,
       description: definition.description,
       type: definition.type,
-      options: definition.type === "enum" ? definition.options : undefined,
+      options: definition.type === "enum" || definition.type === "number" ? definition.options : undefined,
       min: definition.type === "int" || definition.type === "number" ? definition.min : undefined,
       max: definition.type === "int" || definition.type === "number" ? definition.max : undefined,
       maxLength: definition.type === "text" ? definition.maxLength : undefined,

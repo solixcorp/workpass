@@ -1,7 +1,9 @@
 import { decodeBasicCredentials } from "better-auth/oauth2";
 import { Hono, type Context, type Handler } from "hono";
+import { recordFirstAppAccess } from "../security/first-app-access";
 import { userMayUseOidcClient } from "../access/policies";
 import { insertAuditEvent } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import { oidcIssuer } from "../auth/config";
 import { sealString, unsealString } from "../crypto/sealed";
 import type { Env } from "../env";
@@ -9,6 +11,8 @@ import { authenticateClientSecret, loadRegisteredClient, type ClientCredentials 
 import { requireAdministrator } from "../security/authorization";
 import { userIsActive } from "../security/issuance-guard";
 import { ACCESS_TOKEN_TYPE } from "./exchange-authorization";
+import { disclose } from "../applications/disclosures";
+import { recordAppActivity } from "../applications/activity-store";
 
 export const JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 export const ID_JAG_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id-jag";
@@ -233,6 +237,7 @@ async function readTokenForm(request: Request): Promise<URLSearchParams> {
 }
 
 export async function handleJwtBearerGrantRequest(request: Request, env: Env): Promise<Response> {
+  const startedAt = Date.now();
   let form: URLSearchParams;
   try {
     form = await readTokenForm(request);
@@ -301,6 +306,7 @@ export async function handleJwtBearerGrantRequest(request: Request, env: Env): P
     const verified = candidates.results.filter((_, index) => signatures[index]);
     const grant = verified[0];
     if (!grant || verified.length !== 1) return tokenError("invalid_grant");
+    noteAuditClient(clientId, client?.name);
 
     const resources = strings(JSON.parse(grant.allowed_resources));
     const resource = form.get("resource") ?? (resources.length === 1 ? resources[0] : undefined);
@@ -329,11 +335,12 @@ export async function handleJwtBearerGrantRequest(request: Request, env: Env): P
     if (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_TTL) return tokenError("server_error", 500);
     const now = Math.floor(Date.now() / 1000);
     const idJag = tokenType === ID_JAG_TOKEN_TYPE;
-    const token = await signToken(env, idJag ? "oauth-id-jag+jwt" : "at+jwt", {
+    const claims = {
       iss: oidcIssuer(env), sub: assertion.sub, aud: resource, client_id: clientId, scope,
       iat: now, exp: now + ttl, jti: crypto.randomUUID(),
       ...(idJag || delegated ? { act: { sub: clientId } } : {}),
-    });
+    };
+    const token = await signToken(env, idJag ? "oauth-id-jag+jwt" : "at+jwt", claims);
 
     // Reserve the assertion only if its authorization still holds at commit.
     // Keep the reservation through the full acceptance window, including skew.
@@ -356,6 +363,16 @@ export async function handleJwtBearerGrantRequest(request: Request, env: Env): P
       event_type: "oauth.jwt_bearer.issue", outcome: "success", request_path: TOKEN_PATH,
       event_context: { grantId: grant.id, clientId, resource, scope, issuedTokenType: tokenType },
     });
+    if (delegated) {
+      await recordFirstAppAccess(env, { userId: assertion.sub, protocol: "oidc", binding: clientId,
+        path: TOKEN_PATH, startedAt, serverRequest: true });
+      // The main OAuth endpoint observes issuance after its own token response checks.
+      if (new URL(request.url).pathname === TOKEN_PATH) {
+        const subject = `oidc:${clientId}`;
+        disclose(env, subject, assertion.sub, "access_token", claims);
+        recordAppActivity(env, { subject, userId: assertion.sub, kind: "issuance", method: JWT_BEARER_GRANT, serverRequest: true });
+      }
+    }
     return Response.json({ access_token: token, issued_token_type: tokenType, token_type: "Bearer", expires_in: ttl, scope }, { headers: TOKEN_HEADERS });
   } catch (error) {
     console.error("JWT bearer issuance failed", { name: error instanceof Error ? error.name : "UnknownError" });

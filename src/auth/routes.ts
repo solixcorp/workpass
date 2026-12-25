@@ -9,14 +9,21 @@ import { advertisedMetadata, createAuth, oidcIssuer, type AuthInstance } from ".
 import { auditAuthRequest } from "../audit/auth-middleware";
 import { logoutScreenRedirect } from "./logout-pages";
 import { userMayUseOidcClient } from "../access/policies";
+import { isAppOpeningResume } from "../access/app-opening";
 import { insertAuditEvent } from "../audit/store";
 import { authorizeAnswerFor, errorKind, errorPageRedirect, isBrowserNavigation } from "../pages/sign-in";
-import { reportRequestFailure } from "../audit/request-context";
+import { afterResponse, reportRequestFailure } from "../audit/request-context";
 import { loadOidcSecurityProfile } from "../oauth/advanced-oidc-schema";
 import { maybeEncryptTokenResponseIdToken } from "../oauth/id-token-jwe";
 import { bindAccessTokenToCertIfConfigured, enforceCertBoundAccessToken, verifyMtlsClientAuth } from "../oauth/mtls";
 import { expandOrEnforceParRequest } from "../oauth/par";
 import { handleJwtBearerGrantRequest, JWT_BEARER_GRANT } from "../token/jwt-bearer-jag";
+import { recordFirstAppAccess } from "../security/first-app-access";
+import { CIBA_GRANT } from "../oauth/ciba";
+import { DEVICE_CODE_GRANT } from "../oauth/device-flow";
+import { TOKEN_EXCHANGE_GRANT } from "../token/grant";
+import { recordAppActivity } from "../applications/activity-store";
+import { recordDisclosure } from "../applications/disclosures";
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -94,7 +101,7 @@ export function rebuildRequest(original: Request, url: URL | string, init: Reque
 /** Prevent the provider's pre-validation hook from starting an internal authorize. */
 export async function stripUntrustedOAuthQuery(request: Request): Promise<Request> {
   const url = new URL(request.url);
-  if (["/api/auth/oauth2/authorize", "/api/auth/oauth2/consent", "/api/auth/oauth2/continue"].includes(url.pathname)) return request;
+  if (["/api/auth/oauth2/authorize", "/api/auth/oauth2/consent", "/api/auth/oauth2/continue"].includes(url.pathname.replace(/\/+$/, ""))) return request;
   url.searchParams.delete("oauth_query");
   if (request.method === "GET" || request.method === "HEAD") return rebuildRequest(request, url, request as unknown as RequestInit);
   const type = (request.headers.get("content-type") ?? "").toLowerCase();
@@ -320,6 +327,71 @@ function jwtPayload(token: unknown): Record<string, unknown> | null {
   }
 }
 
+const userTokenGrants = new Set<unknown>(["authorization_code", DEVICE_CODE_GRANT, CIBA_GRANT, TOKEN_EXCHANGE_GRANT]);
+
+async function recordTokenAccess(env: Env, response: Response, startedAt: number, path: string): Promise<void> {
+  try {
+    const { access_token: token } = await response.clone().json<Record<string, unknown>>();
+    if (typeof token !== "string") return;
+    const owner = await tokenOwner(env, token);
+    if (typeof owner?.userId !== "string" || typeof owner.clientId !== "string") return;
+    await recordFirstAppAccess(env, { userId: owner.userId, protocol: "oidc", binding: owner.clientId, path, startedAt, serverRequest: true });
+  } catch (error) {
+    console.error("OAuth access activity could not be recorded", error instanceof Error ? error.name : "UnknownError");
+  }
+}
+
+async function tokenOwner(env: Env, token: string, introspect = false) {
+  const claims = jwtPayload(token);
+  if (typeof claims?.sub === "string" && typeof claims.client_id === "string") {
+    return { userId: claims.sub, clientId: claims.client_id };
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+  const hash = btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  const access = await env.DB.prepare('SELECT userId, clientId FROM "oauthAccessToken" WHERE token = ?').bind(hash)
+    .first<{ userId: string | null; clientId: string }>();
+  return access ?? (introspect ? await env.DB.prepare('SELECT userId, clientId FROM "oauthRefreshToken" WHERE token = ?').bind(hash)
+    .first<{ userId: string | null; clientId: string }>() : null);
+}
+
+function observeTokenResponse(env: Env, response: Response, grant: unknown, at: number): void {
+  if (!/^application\/json\b/i.test(response.headers.get("Content-Type") ?? "")) return;
+  let copy: Response;
+  try { copy = response.clone(); } catch { return; }
+  void afterResponse(async () => {
+    const { access_token: token, id_token: idToken } = await copy.json<Record<string, unknown>>();
+    if (typeof token !== "string") return;
+    const owner = await tokenOwner(env, token);
+    if (!owner?.userId) return;
+    const subject = `oidc:${owner.clientId}`;
+    const userId = owner.userId;
+    if (typeof grant === "string" && (userTokenGrants.has(grant) || grant === JWT_BEARER_GRANT)) {
+      recordAppActivity(env, { subject, userId, kind: "issuance", method: grant, serverRequest: true });
+    }
+    const access = jwtPayload(token);
+    const identity = jwtPayload(idToken);
+    await Promise.all([
+      ...(access ? [recordDisclosure(env, { subject, userId, channel: "access_token" }, access, at)] : []),
+      ...(identity ? [recordDisclosure(env, { subject, userId, channel: "id_token" }, identity, at)] : []),
+    ]);
+  });
+}
+
+function observeOidcLookup(env: Env, response: Response, token: string, channel: "userinfo" | "introspection", recipient?: string) {
+  if (!response.ok || !/^application\/json\b/i.test(response.headers.get("Content-Type") ?? "")) return;
+  let copy: Response;
+  try { copy = response.clone(); } catch { return; }
+  const at = Date.now();
+  void afterResponse(async () => {
+    const fields = await copy.json<Record<string, unknown>>();
+    if (channel === "introspection" && fields.active !== true) return;
+    const owner = await tokenOwner(env, token, channel === "introspection");
+    if (!owner?.userId) return;
+    if (channel === "introspection") delete fields.active;
+    await recordDisclosure(env, { subject: `oidc:${recipient ?? owner.clientId}`, userId: owner.userId, channel }, fields, at);
+  });
+}
+
 async function secureTokenResponse(request: Request, env: Env, fields: Record<string, unknown>, response: Response) {
   if (!response.ok || !/^application\/json\b/i.test(response.headers.get("Content-Type") ?? "")) return response;
   const body = await response.clone().json<Record<string, unknown>>();
@@ -350,8 +422,8 @@ async function secureTokenResponse(request: Request, env: Env, fields: Record<st
   return maybeEncryptTokenResponseIdToken(response, clientId, env);
 }
 
-async function authProtocolResponse(request: Request, env: Env, path: string): Promise<Response> {
-  if (path === "/api/auth/oauth2/authorize" && request.method === "GET") {
+export async function authProtocolResponse(request: Request, env: Env, path: string): Promise<Response> {
+  if (path === "/api/auth/oauth2/authorize" && request.method === "GET" && !isAppOpeningResume(request)) {
     const expanded = await expandOrEnforceParRequest(request, env).catch((error: unknown) => {
       if (!(error instanceof Error) || !/no such table: (oauth_par_requests|oauth_client_security_profiles)\b/i.test(error.message)) throw error;
       return new URL(request.url).searchParams.has("request_uri")
@@ -371,14 +443,35 @@ async function authProtocolResponse(request: Request, env: Env, path: string): P
         throw error;
       });
       if (!result.ok) return result.response;
+      const response = await auditAuthRequest(await stripUntrustedOAuthQuery(request), env);
+      observeOidcLookup(env, response, token, "userinfo");
+      return response;
     }
   }
   if (path === "/api/auth/oauth2/token" && request.method === "POST") {
+    const startedAt = Date.now();
     const fields = await readOAuthRequestFields(request);
     const response = fields.grant_type === JWT_BEARER_GRANT
       ? await handleJwtBearerGrantRequest(request, env)
       : await enforceRefreshEntitlement(request, env) ?? await auditAuthRequest(await stripUntrustedOAuthQuery(request), env);
-    return secureTokenResponse(request, env, fields, response);
+    const secured = await secureTokenResponse(request, env, fields, response);
+    if (secured.ok && userTokenGrants.has(fields.grant_type)) await recordTokenAccess(env, response, startedAt, path);
+    // The delivered claim set is the JSON response before transport encryption wraps the ID token.
+    if (secured.ok && response.ok) observeTokenResponse(env, response, fields.grant_type, startedAt);
+    return secured;
+  }
+  if (path === "/api/auth/oauth2/introspect" && request.method === "POST") {
+    const fields = await readOAuthRequestFields(request);
+    const response = await auditAuthRequest(await stripUntrustedOAuthQuery(request), env);
+    const authorization = request.headers.get("Authorization");
+    if (response.ok && typeof fields.token === "string") {
+      try {
+        const recipient = authorization && /^Basic\s/i.test(authorization)
+          ? decodeBasicCredentials(authorization).clientId : fields.client_id ?? jwtPayload(fields.client_assertion)?.sub;
+        if (typeof recipient === "string") observeOidcLookup(env, response, fields.token.replace(/^(?:Bearer|DPoP)\s+/i, ""), "introspection", recipient);
+      } catch { /* Observational only. */ }
+    }
+    return response;
   }
   return auditAuthRequest(await stripUntrustedOAuthQuery(request), env);
 }

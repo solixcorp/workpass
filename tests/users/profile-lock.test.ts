@@ -19,7 +19,7 @@ type Field = keyof typeof KEYS;
 const FIELDS = Object.keys(KEYS) as Field[];
 const LOCKED_MESSAGE = {
   name: "이름은 관리자가 관리하므로 직접 바꿀 수 없습니다.",
-  phoneNumber: "휴대전화 번호는 관리자가 관리하므로 직접 바꿀 수 없습니다.",
+  phoneNumber: "휴대폰 번호는 관리자가 관리하므로 직접 바꿀 수 없습니다.",
   telegramUsername: "텔레그램 사용자 이름은 관리자가 관리하므로 직접 바꿀 수 없습니다.",
 };
 const UNAVAILABLE = "설정을 확인하지 못했습니다. 잠시 후 다시 시도하세요.";
@@ -113,7 +113,7 @@ describe("self-service profile lock", () => {
   beforeAll(async () => { await h.bootstrap(); });
 
   test("11. each field, closed in turn, rejects a change with 403 field_locked and stays as it was", async () => {
-    const changes: Record<Field, unknown> = { name: "Ana Renamed", phoneNumber: "01022223333", telegramUsername: "ana_new" };
+    const changes: Record<Field, unknown> = { name: "Ana Renamed", phoneNumber: null, telegramUsername: "ana_new" };
     for (const field of FIELDS) {
       await openAll();
       await reset({ name: "Ana", phone: "01011112222", telegram: "ana_tg" });
@@ -129,7 +129,7 @@ describe("self-service profile lock", () => {
       expect(ok.status).toBe(200);
       for (const other of others) {
         const column = other === "telegramUsername" ? "telegram" : other;
-        expect((await stored(ids.ana))![column as "name"]).toBe(changes[other] as string);
+        expect((await stored(ids.ana))![column as "name"]).toBe(changes[other]);
       }
     }
     await openAll();
@@ -256,15 +256,15 @@ describe("self-service profile lock", () => {
   test("17. editable mirrors the settings, and is true for all three with nothing stored or set", async () => {
     await openAll();
     const view = await json(await h.ana("/api/me/profile"));
-    expect(view.editable).toEqual({ name: true, phoneNumber: true, telegramUsername: true, picture: true });
+    expect(view.editable).toEqual({ name: true, phoneNumber: true, telegramUsername: true, picture: true, email: false, username: false });
     expect(Object.keys(view).sort()).toEqual(["editable", "email", "fields", "login", "name", "phoneNumber", "phoneVerified", "picture", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
     await setting(KEYS.phoneNumber, "off");
-    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: true, phoneNumber: false, telegramUsername: true, picture: true });
+    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: true, phoneNumber: false, telegramUsername: true, picture: true, email: false, username: false });
     await setting(KEYS.name, "off");
     await setting(KEYS.telegramUsername, "off");
-    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: true });
+    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: true, email: false, username: false });
     await setting(KEYS.phoneNumber, "on");
-    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: false, phoneNumber: true, telegramUsername: false, picture: true });
+    expect((await json(await h.ana("/api/me/profile"))).editable).toEqual({ name: false, phoneNumber: true, telegramUsername: false, picture: true, email: false, username: false });
     await openAll();
   });
 
@@ -347,7 +347,7 @@ describe("self-service profile lock", () => {
 
   test("a self PUT cannot reach the administrator-only fields or other columns", async () => {
     await reset({ name: "Ana", phone: null, telegram: null });
-    expect((await selfPut({ fields: { title: "Boss" }, role: "admin", email: "x@y.test" })).status).toBe(200);
+    expect((await selfPut({ fields: { title: "Boss" }, role: "admin", email: "x@y.test" })).status).toBe(403);
     expect(await json(await adminGetProfile())).toMatchObject({ name: "Ana", email: "ana@lock.test", fields: {} });
     expect(await db.prepare('SELECT role FROM "user" WHERE id = ?').bind(ids.ana).first()).toMatchObject({ role: "user" });
   });
@@ -402,7 +402,7 @@ describe("how the lock reads settings", () => {
       const response = await h.selfPut({ name: "Ana Env" });
       expect(response.status).toBe(403);
       expect(await h.json(response)).toMatchObject({ reason: "field_locked", field: "name" });
-      expect((await h.json(await h.ana("/api/me/profile"))).editable).toEqual({ name: false, phoneNumber: true, telegramUsername: true, picture: true });
+      expect((await h.json(await h.ana("/api/me/profile"))).editable).toEqual({ name: false, phoneNumber: true, telegramUsername: true, picture: true, email: false, username: false });
       expect((await h.selfPut({ telegramUsername: "env_tg_ok" })).status).toBe(200);
       // A stored row wins over the Env value, in both directions.
       expect((await h.setting(KEYS.name, "on")).status).toBe(200);
@@ -423,7 +423,7 @@ describe("how the lock reads settings", () => {
       delete env.PROFILE_SELF_EDIT_PHONE_NUMBER;
       await h.openAll();
     }
-    expect((await h.selfPut({ name: "Ana Open Again", phoneNumber: "01012123434" })).status).toBe(200);
+    expect((await h.selfPut({ name: "Ana Open Again" })).status).toBe(200);
   });
 
   test("a reset cannot be hidden by a stale overlay of the stored value", async () => {
@@ -433,11 +433,11 @@ describe("how the lock reads settings", () => {
     expect((overlay as unknown as Record<string, string>).PROFILE_SELF_EDIT_NAME).toBe("off");
     expect((await selfEditLocks(overlay)).name).toBe(true);
     await db.prepare("DELETE FROM app_settings WHERE key = ?").bind(KEYS.name).run();
-    expect(await selfEditLocks(overlay)).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: false });
+    expect(await selfEditLocks(overlay)).toEqual({ name: false, phoneNumber: false, telegramUsername: false, picture: false, email: true, username: true });
     // The deployment's own value still applies underneath.
     (h.env as unknown as Record<string, string>).PROFILE_SELF_EDIT_TELEGRAM_USERNAME = "no";
     try {
-      expect(await selfEditLocks(overlay)).toEqual({ name: false, phoneNumber: false, telegramUsername: true, picture: false });
+      expect(await selfEditLocks(overlay)).toEqual({ name: false, phoneNumber: false, telegramUsername: true, picture: false, email: true, username: true });
     } finally {
       delete (h.env as unknown as Record<string, string>).PROFILE_SELF_EDIT_TELEGRAM_USERNAME;
     }

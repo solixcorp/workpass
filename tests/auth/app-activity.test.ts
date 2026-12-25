@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
+import { recordFirstAppAccess } from "../../src/security/first-app-access";
+import { workpassClientId } from "../../src/auth/workpass";
 
 /** An administrator reads what a user allowed, when, and the device verdict at that moment. */
 
@@ -21,6 +23,7 @@ describe("app activity of a user", () => {
   const jar = new Map<string, string>();
   let adminId = "";
   let clientId = "";
+  const appEvents = async () => (await json(await call("/api/me/activity"))).events.filter((event: { category: string }) => event.category === "app_access_granted");
 
   async function call(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string> }) {
     const headers: Record<string, string> = { ...(init?.headers ?? {}) };
@@ -74,6 +77,7 @@ describe("app activity of a user", () => {
       oauth_query: consentUrl.search.slice(1), accept: true, scopes: ["openid", "profile", "email"],
     } });
     expect(consent.status).toBe(200);
+    expect(await appEvents()).toEqual([expect.objectContaining({ category: "app_access_granted", appName: "Wiki", clientId, type: "app.access_granted" })]);
 
     let view = await json(await call(`/api/admin/users/${adminId}/app-activity`));
     expect(view.events).toHaveLength(1);
@@ -102,11 +106,61 @@ describe("app activity of a user", () => {
     expect(again2.pathname).toBe("/consent");
     await call("/api/auth/oauth2/consent", { method: "POST", body: { oauth_query: again2.search.slice(1), accept: false } });
     expect((await json(await call(`/api/admin/users/${adminId}/app-activity`))).events).toHaveLength(2);
+    expect(await appEvents()).toHaveLength(1);
+  });
+
+  test("a first issuance records a single audit event under concurrency and old grants stay hidden", async () => {
+    const access = (binding: string, protocol: "saml" | "oidc" = "saml") =>
+      recordFirstAppAccess(env, { userId: adminId, protocol, binding, path: "/test" });
+    const binding = "https://docs.example.test/saml";
+    await Promise.all(Array.from({ length: 8 }, () => access(binding)));
+    expect((await appEvents()).filter((event: { appName: string }) => event.appName === binding))
+      .toEqual([expect.objectContaining({ clientId: null })]);
+
+    await db.prepare(`INSERT INTO app_issuance_history (subject, user_id, issued_at, enforcement_mode, method)
+      VALUES ('saml:previous-app', ?, '2025-01-01T00:00:00.000Z', 'enforce', 'saml')`).bind(adminId).run();
+    await access("previous-app");
+    await db.prepare(`INSERT INTO "oauthConsent" (id, clientId, userId, scopes, createdAt, updatedAt)
+      VALUES ('previous-consent', ?, ?, '["openid"]', 1700000000000, 1700000000000)`).bind(clientId, adminId).run();
+    await db.prepare("DELETE FROM first_app_access WHERE user_id = ? AND subject = ?").bind(adminId, `oidc:${clientId}`).run();
+    await db.prepare("DELETE FROM app_grant_events WHERE user_id = ? AND subject = ?").bind(adminId, `oidc:${clientId}`).run();
+    await access(clientId, "oidc");
+    expect(await db.prepare("SELECT event_id FROM first_app_access WHERE user_id = ? AND subject = ?")
+      .bind(adminId, `oidc:${clientId}`).first()).toEqual({ event_id: null });
+    await access(await workpassClientId(env), "oidc");
+    expect(await appEvents()).toHaveLength(2);
   });
 
   test("only administrators can read it, and an unknown user is a 404", async () => {
     expect((await call("/api/admin/users/nobody/app-activity")).status).toBe(404);
     const anonymous = await mod.fetch(new Request(`${ORIGIN}/api/admin/users/${adminId}/app-activity`), env, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
     expect(anonymous.status).toBe(401);
+  });
+
+  test("an app that skips consent is listed only when it redeems its first code", async () => {
+    const created = await json(await call("/api/admin/oidc-clients", { method: "POST", body: {
+      name: "Calendar", applicationType: "web", redirectUris: [CALLBACK],
+    } }));
+    const id = created.client.clientId as string;
+    await db.prepare('UPDATE "oauthClient" SET skipConsent = 1 WHERE clientId = ?').bind(id).run();
+    expect((await call("/api/admin/applications", { method: "POST", body: { slug: "calendar", name: "Calendar", protocol: "oidc", binding: id } })).status).toBe(201);
+    expect((await call("/api/admin/applications/calendar/enable", { method: "POST" })).status).toBe(200);
+    const verifier = "calendar-authorize-testing-pkce-verifier-value";
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const challenge = btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const subjectEvents = async () => (await appEvents()).filter((event: { appName: string }) => event.appName === "Calendar");
+    for (let n = 0; n < 2; n++) {
+      const params = new URLSearchParams({ client_id: id, redirect_uri: CALLBACK, response_type: "code", scope: "openid", state: "s", code_challenge: challenge, code_challenge_method: "S256" });
+      const authorization = await call(`/api/auth/oauth2/authorize?${params}`);
+      const code = new URL(authorization.headers.get("location")!, ORIGIN).searchParams.get("code");
+      expect(code).toBeTruthy();
+      expect(await subjectEvents()).toHaveLength(n === 0 ? 0 : 1);
+      const token = await mod.fetch(new Request(`${ORIGIN}/api/auth/oauth2/token`, {
+        method: "POST", headers: { Authorization: `Basic ${btoa(`${id}:${created.clientSecret}`)}` },
+        body: new URLSearchParams({ grant_type: "authorization_code", code: code!, redirect_uri: CALLBACK, code_verifier: verifier }),
+      }), env);
+      expect(token.status).toBe(200);
+      expect(await subjectEvents()).toHaveLength(1);
+    }
   });
 });

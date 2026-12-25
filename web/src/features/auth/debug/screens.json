@@ -25,8 +25,8 @@
         "fields": [
           {
             "name": "identifier",
-            "kind": "email",
-            "label": "이메일",
+            "kind": "identifier",
+            "label": "이메일 또는 로그인 이름",
             "autocomplete": "username webauthn",
             "required": true
           }
@@ -41,7 +41,7 @@
             "variant": "outline"
           }
         ],
-        "title": "이메일을 입력하세요",
+        "title": "이메일 또는 로그인 이름을 입력하세요",
         "action": "identify",
         "submit": {
           "label": "다음"
@@ -407,7 +407,7 @@
     }
   },
   "second": {
-    "title": "추가 인증",
+    "title": "2단계 인증",
     "description": "관리자가 이 계정에 2차 인증을 필수로 정했어요. 인증을 마치면 계속할 수 있어요.",
     "submit": {
       "label": "확인"
@@ -430,7 +430,7 @@
       {
         "key": "sms",
         "label": "휴대폰으로 코드 받기",
-        "description": "등록된 번호로 문자를 보내요.",
+        "description": "문자로 6자리 코드를 보내요.",
         "fieldLabel": "문자로 받은 6자리 코드",
         "input": "otp6",
         "send": {
@@ -496,7 +496,7 @@
       "description": "관리자가 2차 인증을 필수로 정했어요. 앱을 열기 전에 인증을 마치세요.",
       "expiredDescription": "추가 인증 기한이 지났어요. 다시 로그인하세요.",
       "action": "인증하기",
-      "dialogTitle": "추가 인증",
+      "dialogTitle": "2단계 인증",
       "dialogDescription": "등록한 인증 수단으로 본인을 확인하세요."
     },
     "messages": {
@@ -534,7 +534,7 @@
           "description": "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 한 번 더 인증하세요.",
           "expiredDescription": "추가 인증 기한이 지났어요. 다시 로그인하세요.",
           "action": "인증하기",
-          "dialogTitle": "추가 인증",
+          "dialogTitle": "2단계 인증",
           "dialogDescription": "등록한 인증 수단으로 본인을 확인하세요."
         },
         "messages": {
@@ -641,7 +641,7 @@
       "hotpName": "토큰 이름",
       "hotpSecret": "토큰 키 (Base32)",
       "hotpVerify": "토큰을 눌러 나온 6자리 코드",
-      "otpDestination": "인증된 휴대전화",
+      "otpDestination": "인증된 휴대폰",
       "otpEnabled": "일회용 코드를 켰습니다."
     }
   }

@@ -7,6 +7,7 @@ import { BackLink } from '@/components/back-link'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
 import { runBulk } from '@/components/selection-bar'
+import { Flagged } from '@/components/country-flag'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -18,7 +19,7 @@ import { Facts, networkText, RiskValue } from './facts'
 import { devicesQuery, endIfThere, TRUST_NOTE, trustedDevicesQuery, type DeviceSession } from './lists'
 import { useReverification } from './reverify'
 import { ROW_BUTTON, Rows } from './row'
-import { activeAt, APPS_STAY, devicesOf, findDevice, firstFew, fullPlace, trustBlockedReason, unusedDays, type Device, type SessionGroup } from './sessions'
+import { activeAt, APPS_STAY, devicesOf, findDevice, firstFew, fullPlace, shortPlace, trustBlockedReason, unusedDays, type Device, type SessionGroup } from './sessions'
 
 /** How many of a device's sign-ins show before "더 보기". */
 const SHOWN = 5
@@ -76,10 +77,10 @@ function Known({ device, id }: { device: Device; id: string | null }) {
       title={device.name}
       description={
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {device.current ? <Badge variant="secondary">이 기기</Badge> : null}
+          {device.current ? <Badge variant="success">지금 쓰는 기기</Badge> : null}
           {device.trusted ? <Badge variant="outline">신뢰함</Badge> : null}
           {group ? null : <Badge variant="outline">로그아웃됨</Badge>}
-          <span>{device.current ? '지금 사용 중' : `${group ? '마지막 활동' : '마지막 로그인'} ${formatDateTime(device.lastAt)}`}</span>
+          <span>{device.current ? '접속 중' : `${group ? '마지막 활동' : '마지막 로그인'} ${formatDateTime(device.lastAt)}`}</span>
         </span>
       }
     >
@@ -106,7 +107,7 @@ function Known({ device, id }: { device: Device; id: string | null }) {
           <Facts
             items={[
               { label: 'IP', value: newest.ipAddress },
-              { label: '대략적인 위치', value: fullPlace(newest.location) },
+              { label: '대략적인 위치', value: newest.location ? <Flagged code={newest.location.country}>{fullPlace(newest.location)}</Flagged> : null },
               { label: '통신망', value: networkText(newest.network) },
               { label: '기기 위험도', value: <RiskValue risk={{ level: newest.trust.level, score: newest.trust.score, reasons: newest.riskReasons }} /> },
               { label: '첫 로그인', value: formatDateTime(device.firstSeenAt) },
@@ -122,7 +123,13 @@ function Known({ device, id }: { device: Device; id: string | null }) {
               <li key={session.id} className="flex items-center gap-3 px-4 py-2">
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="text-sm text-ink">{formatDateTime(activeAt(session))}</span>
-                  <span className="text-[13px] wrap-anywhere text-ink-2">{session.ipAddress ?? 'IP 기록이 없어요'}</span>
+                  <span className="text-[13px] wrap-anywhere text-ink-2">{session.ipAddress ?? 'IP 기록이 없어요'}
+                    {shortPlace(session.location) ? (
+                      <>
+                        {' · '}
+                        <Flagged code={session.location?.country}>{shortPlace(session.location)}</Flagged>
+                      </>
+                    ) : null}</span>
                 </span>
                 <Button variant="ghost" size="sm" className={ROW_BUTTON} disabled={signOut.pending} aria-label={`${formatDateTime(activeAt(session))} 로그인 종료`} onClick={() => signOut.ask([session])}>
                   로그아웃
@@ -276,7 +283,7 @@ function TrustButton({ group, trusted }: { group: SessionGroup; trusted: boolean
           target
             ? [
                 { label: '기기', value: group.name },
-                { label: '위치', value: fullPlace(target.location) || '알 수 없음' },
+                { label: '위치', value: <Flagged code={target.location?.country}>{fullPlace(target.location) || '알 수 없음'}</Flagged> },
                 { label: 'IP', value: target.ipAddress ?? '알 수 없음' },
               ]
             : []

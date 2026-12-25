@@ -16,7 +16,7 @@ import { signInBrandForClient } from "../applications/sign-in-brand";
 export const oidcSignInRoutes = new Hono<{ Bindings: Env }>();
 
 /** The things the public error page (web, /error) can say. */
-export type ErrorKind = "invalid_request" | "request_expired" | "app_misconfigured" | "access_denied" | "server_error";
+export type ErrorKind = "invalid_request" | "request_expired" | "app_misconfigured" | "access_denied" | "server_error" | "client_unidentified";
 
 /**
  * The provider's error codes behind each kind. An unknown client and an
@@ -73,6 +73,7 @@ export function errorPageRedirect(env: Env, kind: ErrorKind): Response {
  */
 export async function authorizeAnswerFor(request: Request, env: Env, response: Response): Promise<Response> {
   if (request.method !== "GET" || response.status < 400 || !isBrowserNavigation(request)) return response;
+  if (new URL(request.url).searchParams.get("prompt")?.split(/\s+/).includes("none")) return response;
   if (!/^application\/json\b/i.test(response.headers.get("Content-Type") ?? "")) return response;
   const body = await response.clone().json<{ required?: unknown; requiredMethods?: unknown } | null>().catch(() => null);
   if (body?.required || body?.requiredMethods) return response;

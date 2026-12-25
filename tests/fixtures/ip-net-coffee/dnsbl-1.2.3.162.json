@@ -1,0 +1,123 @@
+{
+ "ip": "1.2.3.162",
+ "supported": true,
+ "results": [
+  {
+   "engine": "Spamhaus ZEN",
+   "zone": "zen.spamhaus.org",
+   "category": "Spam",
+   "listed": true,
+   "codes": [
+    "127.0.0.11"
+   ],
+   "ms": 211,
+   "status": "ok"
+  },
+  {
+   "engine": "SpamCop BL",
+   "zone": "bl.spamcop.net",
+   "category": "Spam",
+   "listed": false,
+   "codes": [],
+   "ms": 0,
+   "status": "rcode2"
+  },
+  {
+   "engine": "Barracuda BRBL",
+   "zone": "b.barracudacentral.org",
+   "category": "Reputation",
+   "listed": false,
+   "codes": [],
+   "ms": 390,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "DroneBL",
+   "zone": "dnsbl.dronebl.org",
+   "category": "Botnet",
+   "listed": false,
+   "codes": [],
+   "ms": 314,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "Surriel PSBL",
+   "zone": "psbl.surriel.com",
+   "category": "Spam",
+   "listed": false,
+   "codes": [],
+   "ms": 326,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "Blocklist.de",
+   "zone": "bl.blocklist.de",
+   "category": "Botnet",
+   "listed": false,
+   "codes": [],
+   "ms": 414,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "WPBL",
+   "zone": "db.wpbl.info",
+   "category": "Malware",
+   "listed": false,
+   "codes": [],
+   "ms": 0,
+   "status": "rcode2"
+  },
+  {
+   "engine": "GBUdb Truncate",
+   "zone": "truncate.gbudb.net",
+   "category": "Reputation",
+   "listed": false,
+   "codes": [],
+   "ms": 492,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "Tornevall",
+   "zone": "opm.tornevall.org",
+   "category": "Proxy/Tor",
+   "listed": false,
+   "codes": [],
+   "ms": 913,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "JunkEmailFilter",
+   "zone": "hostkarma.junkemailfilter.com",
+   "category": "Reputation",
+   "listed": false,
+   "codes": [],
+   "ms": 249,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "S5h All",
+   "zone": "all.s5h.net",
+   "category": "Spam",
+   "listed": false,
+   "codes": [],
+   "ms": 134,
+   "status": "nxdomain"
+  },
+  {
+   "engine": "Manitu ixHash",
+   "zone": "ix.manitu.net",
+   "category": "Spam",
+   "listed": false,
+   "codes": [],
+   "ms": 1,
+   "status": "nxdomain"
+  }
+ ],
+ "listed": 1,
+ "checked": 12,
+ "elapsed_ms": 918,
+ "ts": 1798189829,
+ "ok": true,
+ "fetched_at": 1798189828,
+ "cached": true
+}

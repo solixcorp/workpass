@@ -18,7 +18,9 @@
  */
 
 import type { Env } from "../env";
+import { writeMfaMethodProof } from "../access/app-opening-store";
 import { userHasHotpToken } from "./hotp";
+import { APP_MFA_METHODS } from "./app-methods";
 import { hasAdaptiveMfaExemption, hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 
 /** Minimal structural view of a Better Auth getSession result. */
@@ -40,8 +42,10 @@ function proofSessionToken(session: MfaCheckedSession): string | null {
 export async function recordSessionMfaProof(env: Env, sessionToken: string, userId: string, method?: string): Promise<boolean> {
   if (!sessionToken || sessionToken.length > PROOF_TOKEN_MAX_LENGTH || !userId) return false;
   // A second code to a mailbox or a phone adds nothing to a sign-in that rests on one.
-  if (!["totp", "hotp", "duo", "passkey"].includes(method ?? "") && method !== undefined && await sessionOpenedByCode(env, sessionToken)) return false;
+  if (!["totp", "push", "hotp", "duo", "passkey"].includes(method ?? "") && method !== undefined && await sessionOpenedByCode(env, sessionToken)) return false;
   try {
+    const now = Date.now();
+    const recordedMethod = (APP_MFA_METHODS as readonly string[]).includes(method ?? "") ? method! : "unknown";
     await env.DB.prepare(
       `INSERT INTO session_mfa_proofs (session_token, user_id, verified_at, methods)
        VALUES (?, ?, ?, ?)
@@ -51,7 +55,10 @@ export async function recordSessionMfaProof(env: Env, sessionToken: string, user
            ELSE session_mfa_proofs.methods || ',' || excluded.methods END,
          user_id = excluded.user_id,
          verified_at = excluded.verified_at`,
-    ).bind(sessionToken, userId, new Date().toISOString(), ["totp", "hotp", "duo", "passkey", "email", "sms"].includes(method ?? "") ? method : "unknown").run();
+    ).bind(sessionToken, userId, new Date(now).toISOString(), recordedMethod).run();
+    await writeMfaMethodProof(env, sessionToken, userId, recordedMethod, now).run().catch((error: unknown) => {
+      if (!(error instanceof Error) || !/no such table: session_mfa_method_proofs\b/i.test(error.message)) throw error;
+    });
     // Never satisfy another independent session's challenge.
     try {
       const { satisfyPendingStepUpChallenges } = await import("../security/step-up");

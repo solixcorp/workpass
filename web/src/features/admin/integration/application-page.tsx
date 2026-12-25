@@ -19,6 +19,7 @@ import { useAdminAccess } from '@/lib/use-admin-access'
 import { ApplicationEditDialog, type EditableApplication } from '../application-edit-dialog'
 import { RowMenu } from '@/features/security/row'
 import { AppBasics } from './app-basics'
+import { AppUsagePanel } from './app-usage-panel'
 import { EntitlementsPanel } from './entitlements-panel'
 import { ProvisioningPanel } from './provisioning-panel'
 import { SignOnPanel } from './sign-on-panel'
@@ -31,11 +32,11 @@ type AdminApplication = EditableApplication & {
   hideFromDashboard?: boolean
 }
 
-const TABS = ['sign-on', 'entitlements', 'provisioning'] as const
+const TABS = ['usage', 'sign-on', 'entitlements', 'provisioning'] as const
 /** `assignments` is where links of older screens point: who may use the app is at the top of the page. */
 export type AppTab = (typeof TABS)[number] | 'assignments'
 
-const TAB_LABELS = { 'sign-on': '연동 설정', entitlements: '앱 안의 권한', provisioning: '계정 자동 생성' } as const
+const TAB_LABELS = { usage: '사용 기록', 'sign-on': '연동 설정', entitlements: '앱 안의 권한', provisioning: '계정 자동 생성' } as const
 
 /** One app: what one usually changes on top, its connection below. The open tab is in the address (`#provisioning`). */
 export function ApplicationPage() {
@@ -46,7 +47,6 @@ export function ApplicationPage() {
   const { can } = useAdminAccess()
   const [editing, setEditing] = useState<EditableApplication | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [unfolded, setUnfolded] = useState(false)
 
   const key = ['admin', 'application', slug] as const
   const { data, isPending, error } = useQuery({
@@ -107,7 +107,9 @@ export function ApplicationPage() {
   // A link has nothing to connect: its address is above.
   const link = app.protocol === 'bookmark'
   const shown = TABS.filter((entry) => (entry === 'entitlements' ? capable.entitlements : entry === 'sign-on' ? !link : true))
-  const tab = shown.find((entry) => entry === hash) ?? shown[0]!
+  const tab = shown.find((entry) => entry === (hash === 'assignments' ? 'sign-on' : hash)) ?? 'usage'
+  const linkedPerson = hash.startsWith('usage/') ? hash.slice('usage/'.length) : undefined
+  const showTab = (value: string) => void navigate({ to: '/admin/applications/$slug', params: { slug }, hash: value === 'usage' ? '' : value, replace: true, resetScroll: false })
   const editable = can('PATCH', `/api/admin/applications/${app.slug}`)
 
   return (
@@ -162,11 +164,11 @@ export function ApplicationPage() {
 
       <Tabs
         value={tab}
-        onValueChange={(value) => void navigate({ to: '/admin/applications/$slug', params: { slug }, hash: value === shown[0] ? '' : value, replace: true, resetScroll: false })}
+        onValueChange={showTab}
         className="gap-4"
       >
         {shown.length > 1 ? (
-          <TabsList>
+          <TabsList className="h-auto max-w-full flex-wrap">
             {shown.map((entry) => (
               <TabsTrigger key={entry} value={entry}>
                 {TAB_LABELS[entry]}
@@ -174,25 +176,18 @@ export function ApplicationPage() {
             ))}
           </TabsList>
         ) : null}
-        {link ? (
-          // The one other thing a link can have is rare: it stays folded away.
-          <details open={unfolded || hash === 'provisioning'} onToggle={(event) => setUnfolded(event.currentTarget.open)}>
-            <summary className="cursor-pointer py-2 text-sm text-ink-2">{TAB_LABELS.provisioning}</summary>
-            <div className="pt-2">{unfolded || hash === 'provisioning' ? <ProvisioningPanel slug={app.slug} /> : null}</div>
-          </details>
-        ) : (
-          <>
-            <TabsContent value="sign-on">
-              <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />
-            </TabsContent>
-            <TabsContent value="entitlements">
-              <EntitlementsPanel slug={app.slug} />
-            </TabsContent>
-            <TabsContent value="provisioning">
-              <ProvisioningPanel slug={app.slug} />
-            </TabsContent>
-          </>
-        )}
+        <TabsContent value="usage">
+          <AppUsagePanel key={app.slug} slug={app.slug} bookmark={link} linkedPerson={linkedPerson} clearLinkedPerson={() => showTab('usage')} />
+        </TabsContent>
+        <TabsContent value="sign-on">
+          <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />
+        </TabsContent>
+        <TabsContent value="entitlements">
+          <EntitlementsPanel slug={app.slug} />
+        </TabsContent>
+        <TabsContent value="provisioning">
+          <ProvisioningPanel slug={app.slug} />
+        </TabsContent>
       </Tabs>
 
       <ApplicationEditDialog app={editing} onClose={() => { setEditing(null); void refresh() }} />

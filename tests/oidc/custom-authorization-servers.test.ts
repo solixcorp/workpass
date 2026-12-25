@@ -6,6 +6,8 @@ import { customAuthServerAdminRoutes, customAuthServerPublicRoutes } from "../..
 import type { Env } from "../../src/env";
 import { generatePKCEPair, jwtVerify } from "./oidc-crypto";
 import { ORIGIN, PASSWORD, startApp } from "./oidc-harness";
+import { auditRequestContext } from "../../src/audit/request-context";
+import { openDisclosure } from "../../src/applications/disclosures";
 
 const router = new Hono<{ Bindings: Env }>();
 router.route("/api/admin", customAuthServerAdminRoutes);
@@ -188,7 +190,10 @@ describe("custom authorization servers", () => {
       removeMember();
       expect((await form(`${payments}/token`, fields)).status).toBe(400);
       addMember();
-      const attempts = await Promise.all([form(`${payments}/token`, fields), form(`${payments}/token`, fields)]);
+      const pending: Promise<unknown>[] = [];
+      const attempts = await auditRequestContext.run({ ip: null, geo: null, waitUntil: (work) => { pending.push(work); } },
+        () => Promise.all([form(`${payments}/token`, fields), form(`${payments}/token`, fields)]));
+      for (const work of pending) await work;
       expect(attempts.map(({ status }) => status).sort()).toEqual([200, 400]);
       const response = attempts.find(({ status }) => status === 200)!;
       expect(response.headers.get("cache-control")).toBe("no-store");
@@ -197,6 +202,11 @@ describe("custom authorization servers", () => {
       expect(claims(result.access_token, 0)).toMatchObject({ typ: "at+jwt", alg: "ES256" });
       expect(await jwtVerify(result.access_token, keys)).toMatchObject({ iss: `${ORIGIN}${payments}`, aud: audience, sub: fixture.adminId });
       expect(claims(result.access_token)).toMatchObject({ scp: ["openid", "email", "payments:read"], login_email: "admin@handoff.test", display_name: "Admin", teams: ["Payments team"], department: "finance" });
+      const row = fixture.sqlite.query(`SELECT subject, user_id AS userId, channel, digest, sealed_values AS sealedValues
+        FROM app_disclosures WHERE subject = ? AND channel = 'access_token'`)
+        .get(`oidc:${browserClient.clientId}`) as Parameters<typeof openDisclosure>[1];
+      const { sub, login_email, display_name, teams, department } = claims(result.access_token);
+      expect(await openDisclosure(fixture.env, row)).toEqual({ sub, login_email, display_name, teams, department });
       expect(await jwtVerify(result.id_token!, keys)).toMatchObject({ aud: browserClient.clientId, nonce: "client-nonce" });
       expect(claims(result.id_token!)).toMatchObject({ email: "admin@handoff.test", department: "finance", at_hash: expect.any(String) });
       expect(await json(await form(`${payments}/introspect`, { token: result.access_token }, service))).toMatchObject({ active: true, sub: fixture.adminId });

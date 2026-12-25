@@ -10,7 +10,7 @@ address a person who still has to set up a second factor may open.
 | `GET /api/me/activity/:id` | `{ method, network: { asn, organization } \| null, risk: { level, score, reasons } \| null }` of one of them; `method` is what a sign-in started with (`password`, `passkey`, `email`, `sms`) |
 | `POST /api/me/activity/:id/confirm` | keeps "that was me"; same origin, and refused while the session owes a second factor |
 | `GET /api/me/security-state` | `{ confirmedActivity, passwordChangedAt }` |
-| `GET /api/security/sessions/overview` | `sessions` (signed in) and `signedOut` (the last 30 days), each with network, risk reasons, first sign-in, and for a session the apps opened with it |
+| `GET /api/security/sessions/overview` | `sessions` (signed in, at most 1000; `more` and `others` say what is past that) and `signedOut` (the last 30 days), each with network, risk reasons, first sign-in, the browser it came from (`device`, see [Browsers and devices](../api/backend-api-v1.md#browsers-and-devices)), and for a session the apps opened with it |
 
 - **Network.** `login_history` keeps `asn` and `as_organization` from Cloudflare's `request.cf`; audited requests keep
   the same in `event_context.geo`. A record from before that finds the network of its address in the person's own

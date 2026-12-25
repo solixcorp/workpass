@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { ChevronLeftIcon, ImageIcon, UploadIcon } from 'lucide-react'
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
+import { FilePicker } from '@/components/file-picker'
 import { PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -13,7 +14,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { byField, focusField, marked, type Problems } from '@/lib/field-problems'
-import { CLIENT_TYPES, groupsQuery, METHODS, parseClientType, parseMethod, slugify, type ClientType, type FieldProblem, type Method } from '@/lib/integrations'
+import { approvalMethodStatus, CLIENT_TYPES, discoveryQuery, groupsQuery, isApprovalMethod, METHODS, parseClientType, parseMethod, protocolForMethod, slugify, type ClientType, type FieldProblem, type Method } from '@/lib/integrations'
 import {
   applicationProblems,
   clientTypeOf,
@@ -32,6 +33,11 @@ import { AssignmentChooser, MoreSettings, Section, SettingRow } from './parts'
 import { SamlFields } from './saml-fields'
 
 const ICON_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml'
+
+const DEVICE_CLIENT_TYPES = [
+  { value: 'native', label: '비밀키 없이 연결', description: '사람들이 설치하는 프로그램이나 TV 앱에 적합해요.' },
+  { value: 'web', label: '서버에 비밀키 보관', description: '내가 관리하는 서버가 로그인 요청과 토큰 발급을 처리해요.' },
+]
 
 /** Shown to an administrator who may look at apps but not add one, when they follow a link here. */
 function CreateNotAllowed() {
@@ -55,8 +61,22 @@ export function NewIntegrationPage() {
   const { can } = useAdminAccess()
   const search = useSearch({ strict: false }) as { method?: string; type?: string }
   const method = parseMethod(search.method)
-  if (!can('POST', '/api/admin/applications')) return <CreateNotAllowed />
-  if (method) return <CreateForm key={method} method={method} type={parseClientType(search.type)} />
+  const mayCreate = can('POST', '/api/admin/applications')
+  const discovery = useQuery({ ...discoveryQuery, enabled: mayCreate && (!method || isApprovalMethod(method)) })
+  if (!mayCreate) return <CreateNotAllowed />
+  if (isApprovalMethod(method)) {
+    const unavailable = approvalMethodStatus(method, discovery.data, discovery.isError)
+    if (unavailable) return (
+      <Empty className="mx-auto w-full max-w-3xl">
+        <EmptyHeader>
+          <EmptyTitle>{METHODS.find((entry) => entry.value === method)?.title}</EmptyTitle>
+          <EmptyDescription>{unavailable}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent><Button asChild variant="outline"><Link to="/admin/applications/new">다른 방법 고르기</Link></Button></EmptyContent>
+      </Empty>
+    )
+  }
+  if (method) return <CreateForm key={method} method={method} type={method === 'device_code' && search.type !== 'web' ? 'native' : parseClientType(search.type)} />
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
       <div className="flex flex-col pt-3">
@@ -67,12 +87,12 @@ export function NewIntegrationPage() {
         </Button>
         <PageHeader className="pt-1" title="앱 연동 만들기" description="무엇을 연결할지 고르세요. 만든 뒤에는 방식을 바꿀 수 없어요." />
       </div>
-      <MethodStep />
+      <MethodStep discovery={discovery.data} failed={discovery.isError} />
     </div>
   )
 }
 
-function CreateForm({ method, type }: { method: Method; type: Exclude<ClientType, 'service'> }) {
+function CreateForm({ method, type }: { method: Method; type?: Exclude<ClientType, 'service'> }) {
   const { can } = useAdminAccess()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -81,7 +101,7 @@ function CreateForm({ method, type }: { method: Method; type: Exclude<ClientType
   const clientType = clientTypeOf(method, type)
   const { title, protocol } = METHODS.find((entry) => entry.value === method)!
 
-  const [draft, setDraft] = useState<NewApplication>(() => emptyApplication(clientType))
+  const [draft, setDraft] = useState<NewApplication>(() => emptyApplication(clientType, method))
   const [slugTouched, setSlugTouched] = useState(false)
   const [importing, setImporting] = useState(false)
   const [pending, setPending] = useState(false)
@@ -219,18 +239,18 @@ function CreateForm({ method, type }: { method: Method; type: Exclude<ClientType
 
         {method === 'bookmark' ? null : (
           <Section title="연결 설정">
-            {method === 'oidc' ? (
+            {method === 'oidc' || method === 'device_code' ? (
               <SettingRow title="앱 유형" description="만든 뒤에는 바꿀 수 없어요.">
                 <RadioGroup
                   aria-label="앱 유형"
-                  value={type}
+                  value={clientType}
                   onValueChange={(value) => {
                     const next = parseClientType(value)
                     patch({ oidc: retypeOidcDraft(draft.oidc, next) })
                     void navigate({ to: '/admin/applications/new', search: { method, type: next }, replace: true, resetScroll: false })
                   }}
                 >
-                  {CLIENT_TYPES.map((entry) => (
+                  {(method === 'device_code' ? DEVICE_CLIENT_TYPES : CLIENT_TYPES).map((entry) => (
                     <Field key={entry.value} orientation="horizontal">
                       <RadioGroupItem id={`client-type-${entry.value}`} value={entry.value} />
                       <FieldContent>
@@ -242,7 +262,12 @@ function CreateForm({ method, type }: { method: Method; type: Exclude<ClientType
                 </RadioGroup>
               </SettingRow>
             ) : null}
-            {method === 'oidc' || method === 'api' ? <OidcFields type={clientType} draft={draft.oidc} onChange={(oidc) => patch({ oidc })} problems={problems} /> : null}
+            {method === 'ciba' ? (
+              <SettingRow title="서버에 비밀키 보관">
+                <p className="text-sm text-ink-2">로그인 요청은 서버에서 보내세요. 받은 확인 숫자는 매장 단말기나 직원이 쓰는 앱 화면에 보여 주세요.</p>
+              </SettingRow>
+            ) : null}
+            {protocolForMethod(method) === 'oidc' ? <OidcFields type={clientType} draft={draft.oidc} onChange={(oidc) => patch({ oidc })} problems={problems} approval={isApprovalMethod(method) ? method : undefined} /> : null}
             {method === 'saml' ? (
               <SamlFields draft={draft.saml} setDraft={(saml) => patch({ saml })} pending={pending} importing={importing} setImporting={setImporting} problems={problems} />
             ) : null}
@@ -357,7 +382,6 @@ function LaunchUrlRow({ method, draft, patch, problems }: { method: Method; draf
 }
 
 function LogoField({ icon, onChange }: { icon: File | null; onChange: (icon: File | null) => void }) {
-  const input = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const pick = (file: File | null) => {
@@ -371,12 +395,14 @@ function LogoField({ icon, onChange }: { icon: File | null; onChange: (icon: Fil
         <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-card">
           {preview ? <img src={preview} alt="" className="size-full object-contain p-1" /> : <ImageIcon className="text-ink-3" />}
         </div>
-        <input
-          ref={input}
-          type="file"
-          hidden
+        <FilePicker
+          className="max-w-fit flex-1 basis-56"
+          action={icon ? '다른 이미지 고르기' : '이미지 고르기'}
+          icon={<UploadIcon data-icon="inline-start" />}
           accept={ICON_TYPES}
-          aria-label="로고 파일"
+          fileName={icon?.name}
+          invalid={Boolean(refused)}
+          describedBy={refused ? 'new-app-logo-refused' : undefined}
           onChange={(event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
@@ -386,17 +412,13 @@ function LogoField({ icon, onChange }: { icon: File | null; onChange: (icon: Fil
             if (!problem) pick(file)
           }}
         />
-        <Button type="button" variant="outline" size="sm" onClick={() => input.current?.click()}>
-          <UploadIcon data-icon="inline-start" />
-          {icon ? '다른 이미지 고르기' : '이미지 고르기'}
-        </Button>
         {icon ? (
-          <Button type="button" variant="outline" size="sm" onClick={() => pick(null)}>
+          <Button type="button" variant="outline" size="sm" className="min-h-10" onClick={() => pick(null)}>
             지우기
           </Button>
         ) : null}
       </div>
-      {refused ? <p role="alert" className="text-xs text-danger-text">{refused}</p> : null}
+      {refused ? <p id="new-app-logo-refused" role="alert" className="text-xs text-danger-text">{refused}</p> : null}
     </>
   )
 }

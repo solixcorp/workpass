@@ -1,5 +1,6 @@
 import { apiFetch } from '@/lib/api'
 import type { StepUpRequirement } from '@/lib/opaque'
+import type { DeviceProof } from '@/lib/fingerprint'
 
 /**
  * What the server says the sign-in screen is. The client renders this and owns
@@ -11,7 +12,7 @@ export type IdxIcon = 'password' | 'passkey' | 'sms' | 'email'
 export type IdxUiField = {
   name: string
   /** code: six digits; last4: the last four digits of a phone number. */
-  kind: 'email' | 'password' | 'code' | 'last4'
+  kind: 'email' | 'identifier' | 'password' | 'code' | 'last4'
   label: string
   hint?: string
   autocomplete: string
@@ -136,7 +137,7 @@ export async function idxSendCode(handle: string, to: { channel: IdxIcon; last4?
 export async function idxVerifyCode(
   handle: string,
   code: string,
-  { fingerprintEventId, rememberMe, signal }: { fingerprintEventId?: string | null; rememberMe?: boolean; signal?: AbortSignal },
+  { fingerprint, rememberMe, signal }: { fingerprint?: DeviceProof | null; rememberMe?: boolean; signal?: AbortSignal },
 ): Promise<StepUpRequirement | null> {
   const body = await apiFetch<{ stepUpChallenge?: StepUpRequirement } | null>('/idp/idx/code/verify', {
     method: 'POST',
@@ -144,7 +145,7 @@ export async function idxVerifyCode(
     body: JSON.stringify({
       stateHandle: handle,
       code,
-      ...(fingerprintEventId ? { fingerprint: { event_id: fingerprintEventId } } : {}),
+      ...(fingerprint ? { fingerprint } : {}),
       ...(rememberMe === undefined ? {} : { rememberMe }),
     }),
   })

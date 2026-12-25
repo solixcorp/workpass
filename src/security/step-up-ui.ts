@@ -6,14 +6,14 @@
 
 import type { Env } from "../env";
 import type { OwedFactorReason } from "../mfa/policy";
-import { otpChannels } from "../mfa/otp-destination";
+import { otpChannels, otpPhoneHint } from "../mfa/otp-destination";
 
 export interface StepUpMethodUi {
-  key: "totp" | "sms" | "email" | "backup_code" | "hotp" | "duo_push" | "passkey";
+  key: "totp" | "sms" | "email" | "backup_code" | "hotp" | "duo_push" | "passkey" | "workpass_push";
   label: string;
   fieldLabel: string;
   /** otp6: six one-time digits; text: free-form code; push: approve on a device. */
-  input: "otp6" | "text" | "push" | "passkey";
+  input: "otp6" | "text" | "push" | "passkey" | "number";
   description?: string;
   /** Present when the code must be requested before it can be entered. */
   send?: {
@@ -27,6 +27,7 @@ export interface StepUpMethodUi {
 }
 
 export interface StepUpUi {
+  push?: boolean;
   title: string;
   description: string;
   submit: { label: string };
@@ -50,10 +51,15 @@ export interface StepUpUi {
 
 const METHOD_UI: Record<StepUpMethodUi["key"], StepUpMethodUi> = {
   totp: { key: "totp", label: "인증 앱", description: "인증 앱의 6자리 코드로 확인해요.", fieldLabel: "6자리 코드", input: "otp6" },
+  workpass_push: {
+    key: "workpass_push", label: "휴대폰 승인", description: "등록한 휴대폰이나 태블릿에서 숫자를 골라 승인해요.",
+    fieldLabel: "", input: "number",
+    send: { label: "승인 요청 보내기", hint: "이 화면에 나오는 숫자를 다른 승인 기기에서 누르세요." },
+  },
   sms: {
     key: "sms",
     label: "휴대폰으로 코드 받기",
-    description: "등록된 번호로 문자를 보내요.",
+    description: "문자로 6자리 코드를 보내요.",
     fieldLabel: "문자로 받은 6자리 코드",
     input: "otp6",
     send: {
@@ -96,9 +102,25 @@ const OWED: Record<OwedFactorReason, { screen: string; banner: string }> = {
 };
 
 /** The screen for one account: "otp" becomes the channels a code can really reach it by. */
-export async function stepUpUiFor(env: Env, userId: string, methods: string[], reasons: string[] = []): Promise<StepUpUi> {
+export async function stepUpUiFor(
+  env: Env,
+  userId: string,
+  methods: string[],
+  reasons: string[] = [],
+  { phoneHintForSession, allowBackup }: { phoneHintForSession?: string; allowBackup?: boolean } = {},
+): Promise<StepUpUi> {
   const channels = methods.includes("otp") ? await otpChannels(env, userId) : [];
-  return stepUpUi(methods.flatMap((method) => (method === "otp" ? channels : [method])), reasons);
+  const ui = stepUpUi(methods.flatMap((method) => (method === "otp" ? channels : [method])), reasons, allowBackup);
+  // Only successful second-factor screen responses opt in. Errors and previews use generic wording.
+  if (!phoneHintForSession || !ui.methods.some((method) => method.key === "sms")) return ui;
+  const last2 = await otpPhoneHint(env, userId, phoneHintForSession);
+  if (!last2) return ui;
+  ui.methods = ui.methods.map((method) => method.key === "sms" && method.send ? {
+    ...method,
+    label: `(•••) ••••-••${last2}번으로 인증 코드 받기`,
+    send: { ...method.send, hint: `${last2}로 끝나는 번호의 뒷자리 4자리를 입력하세요.` },
+  } : method);
+  return ui;
 }
 
 export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup = true): StepUpUi {
@@ -107,7 +129,7 @@ export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup 
   // Backup codes ride on the authenticator-app enrollment.
   if (allowBackup && offered.includes("totp") && !offered.includes("backup_code")) offered.push("backup_code");
   return {
-    title: "추가 인증",
+    title: "2단계 인증",
     description: owed
       ? `${owed.screen} 인증을 마치면 계속할 수 있어요.`
       : "새로운 기기나 위치에서 로그인했어요. 한 번 더 인증하면 계속할 수 있어요.",
@@ -121,7 +143,7 @@ export function stepUpUi(methods: string[], reasons: string[] = [], allowBackup 
         : "새로운 위치나 기기에서 로그인했어요. 앱을 열기 전에 한 번 더 인증하세요.",
       expiredDescription: "추가 인증 기한이 지났어요. 다시 로그인하세요.",
       action: "인증하기",
-      dialogTitle: "추가 인증",
+      dialogTitle: "2단계 인증",
       dialogDescription: "등록한 인증 수단으로 본인을 확인하세요.",
     },
     messages: {

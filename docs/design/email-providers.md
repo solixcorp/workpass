@@ -30,7 +30,17 @@ ignores other providers saved in the console, including scheduled jobs.
 Sender identity: `MAIL_FROM` / `MAIL_FROM_NAME` / `MAIL_REPLY_TO` are the
 generic defaults. Purpose-specific variables win above them:
 `INVITATION_EMAIL_FROM` for invitations, `MFA_OTP_EMAIL_FROM` for OTP. A
-missing sender address fails closed even with provider credentials.
+missing sender address fails closed even with provider credentials. Without a
+display name the sender is `WorkPass`.
+
+## Content
+
+`src/mail/messages.ts` holds the words of every mail and `src/mail/template.ts` the
+one layout, rendered as HTML and as plain text. Values are escaped there. The logo
+is `web/public/mail-logo.png`, loaded from the deployment's own origin, because mail
+programs drop SVG. A policy's own mail (`ak_send_email`) gets the same frame around
+its unchanged text. An invitation links to `/accounts#invite=<code>`; the console
+takes the code out of the address before sign-in and offers to accept it.
 
 The binding receives `from` as an address or `{ email, name }`, plus `to`, `subject`,
 `text`, optional `html` and `replyTo`. A nonempty `messageId` confirms acceptance.

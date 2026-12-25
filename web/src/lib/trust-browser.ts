@@ -1,4 +1,4 @@
-import { apiFetch } from '@/lib/api'
+import { ApiError, apiFetch } from '@/lib/api'
 import type { LoginConfig } from '@/lib/fingerprint'
 import { opaqueConfirmPassword } from '@/lib/opaque'
 
@@ -23,8 +23,9 @@ export function mayOfferTrust({
   /** Never let off the second factor. Not known counts as no. */
   administrator: boolean
 }): boolean {
-  // Without an endpoint of its own the device check cannot run, and the server asks for its answer.
-  if (!passwordHeld || administrator || !fingerprint?.endpoint) return false
+  // Without an endpoint of its own the device check cannot run, and the server asks for its answer. In the
+  // fallback there is no verified device to trust.
+  if (!passwordHeld || administrator || !fingerprint?.endpoint || fingerprint.fallback) return false
   return Boolean(reasons?.length) && reasons!.every((reason) => ORDINARY.has(reason))
 }
 
@@ -46,7 +47,10 @@ export async function trustThisBrowser({
   limit = TRUST_LIMIT,
 }: {
   password: string
-  /** A new event of the device check; the server takes each one once. */
+  /**
+   * A new event of the device check; the server takes each one once. Asked for only when the server has no
+   * check of this sign-in to go by (it answers 409 `device_check_needed`).
+   */
   eventId: () => Promise<string | null>
   signal: AbortSignal
   limit?: number
@@ -59,17 +63,26 @@ export async function trustThisBrowser({
   const over = new Promise<false>((resolve) => controller.signal.addEventListener('abort', () => resolve(false), { once: true }))
 
   const register = async () => {
-    const [confirmed, event, label] = await Promise.all([
+    const [confirmed, label] = await Promise.all([
       opaqueConfirmPassword(password, controller.signal),
-      eventId(),
       deviceLabel(controller.signal).catch(() => undefined),
     ])
-    if (confirmed !== 'ok' || !event || controller.signal.aborted) return false
-    await apiFetch('/api/security/trusted-devices', {
-      method: 'POST',
-      signal: controller.signal,
-      body: JSON.stringify({ event_id: event, ...(label ? { label } : {}) }),
-    })
+    if (confirmed !== 'ok' || controller.signal.aborted) return false
+    const send = (event?: string) =>
+      apiFetch('/api/security/trusted-devices', {
+        method: 'POST',
+        signal: controller.signal,
+        body: JSON.stringify({ ...(event ? { event_id: event } : {}), ...(label ? { label } : {}) }),
+      })
+    // The sign-in's own check of this browser, minutes ago, is what the server trusts; a new one only when it has none.
+    try {
+      await send()
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409 || (error.body as { code?: unknown } | null)?.code !== 'device_check_needed') throw error
+      const event = await eventId()
+      if (!event || controller.signal.aborted) return false
+      await send(event)
+    }
     return true
   }
   try {

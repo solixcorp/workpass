@@ -42,6 +42,12 @@ export async function locationGate(
   return verdict;
 }
 
+export async function locationForApp(env: Env, input: { request: Request; userId: string; path: string; subject: string }): Promise<LocationVerdict> {
+  const { subject, ...session } = input;
+  const verdict = await locationGate(env, session);
+  return verdict.allowed ? locationGate(env, { ...session, subject }) : verdict;
+}
+
 export async function notifyLocationDenied(env: Env, userId: string): Promise<void> {
   await notifySecurity(env, userId, { kind: "security_location", title: "허용되지 않은 위치에서 로그인이 시도되었습니다", body: "로그인 활동을 확인하세요.", link: "/activity" });
 }

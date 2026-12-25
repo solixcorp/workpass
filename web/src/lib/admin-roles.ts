@@ -14,9 +14,9 @@ export const ADMIN_ROLE_LABELS: Record<string, string> = { admin: '최고 관리
 /** What each role may do, as the server's rules have it (`canCallAdminApi` below). */
 export const ADMIN_ROLE_DESCRIPTIONS: Record<'admin' | DelegatedRole, string> = {
   admin: '모든 관리 기능을 쓰고, 다른 사람에게 관리자 역할을 줄 수 있어요.',
-  auditor: '사용자, 그룹, 앱, 정책, 접근 요청, 감사 로그를 볼 수 있어요. 아무것도 바꿀 수 없어요.',
+  auditor: '사용자, 그룹, 앱, 정책, 접근 요청, 감사 로그를 볼 수 있어요. 앱이 받은 항목의 이름을 볼 수 있어요. 아무것도 바꿀 수 없어요.',
   helpdesk: '일반 사용자에게 비밀번호 설정 링크를 보내고, 2차 인증을 초기화하고, 세션을 끝낼 수 있어요. 관리자 계정은 바꿀 수 없어요.',
-  app_admin: '앱을 등록하고, 앱의 로그인 연동과 앱에 보내는 사용자 정보를 관리할 수 있어요. 사용자 계정은 볼 수 없어요.',
+  app_admin: '앱을 등록하고, 로그인 연동과 앱에 보내는 항목을 관리할 수 있어요. 앱 사용 집계와 전달한 항목 이름을 볼 수 있어요. 사용자 계정은 볼 수 없어요.',
 }
 
 export function parseRoles(role: unknown): string[] {
@@ -40,8 +40,8 @@ export function canViewAdminNavPath(session: Session, path: string): boolean {
   if (roles.includes('admin')) return true
   const matches = (base: string) => path === base || path.startsWith(`${base}/`)
   if (path === '/admin') return canOpenAdminConsole(session)
-  if (roles.includes('auditor') && ['/admin/users', '/admin/groups', '/admin/applications', '/admin/access-requests', '/admin/audit', '/admin/policies', '/admin/integrations'].some(matches)) return true
-  if (roles.includes('helpdesk') && ['/admin/users', '/admin/groups', '/admin/access-requests'].some(matches)) return true
+  if (roles.includes('auditor') && ['/admin/users', '/admin/groups', '/admin/applications', '/admin/access-requests', '/admin/audit', '/admin/policies', '/admin/integrations', '/admin/network'].some(matches)) return true
+  if (roles.includes('helpdesk') && ['/admin/users', '/admin/groups', '/admin/access-requests', '/admin/network'].some(matches)) return true
   return roles.includes('app_admin') && ['/admin/groups', '/admin/applications', '/admin/integrations'].some(matches)
 }
 
@@ -57,9 +57,13 @@ export function canCallAdminApi(session: Session, method: string, path: string):
   const roles = sessionRoles(session)
   if (roles.includes('admin')) return true
   const read = READ.includes(method)
-  if (roles.includes('auditor') && read && under(path, ['audit', 'audit-events', 'usage', 'usage-snapshot', 'overview', 'users', 'directory-groups', 'applications', 'policies', 'integrations/status', 'access-requests', 'admin-roles'])) return true
+  if (/^\/api\/admin\/applications\/[^/]+\/(?:usage|disclosures)\/?$/.test(path)) {
+    return read && (roles.includes('auditor') || roles.includes('app_admin'))
+  }
+  if (roles.includes('auditor') && read && under(path, ['audit', 'audit-events', 'usage', 'usage-snapshot', 'overview', 'users', 'directory-groups', 'applications', 'policies', 'integrations/status', 'access-requests', 'admin-roles', 'network'])) return true
   if (roles.includes('helpdesk')) {
-    if (read && under(path, ['overview', 'users', 'directory-groups', 'access-requests'])) return true
+    if (read && under(path, ['overview', 'users', 'directory-groups', 'access-requests', 'network'])) return true
+    if (method === 'POST' && /^\/api\/admin\/network\/[^/]+\/(?:refresh|ping)$/.test(path)) return true
     if (method === 'POST' && /^\/api\/admin\/users\/[^/]+\/(activation-link|unban|mfa\/[^/]+(?:\/[^/]+)*)$/.test(path)) return true
     if (method === 'DELETE' && /^\/api\/admin\/users\/[^/]+\/(?:mfa\/[^/]+(?:\/[^/]+)*|sessions(?:\/[^/]+)?)$/.test(path)) return true
   }

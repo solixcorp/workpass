@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { planEnv, workerNames } from "../scripts/env";
-import { needed } from "../scripts/rollout/secrets";
+import { halfPairs, needed } from "../scripts/rollout/secrets";
+import { vapidKeys } from "../src/mfa/web-push";
 
 const known = workerNames(readFileSync("src/env.ts", "utf8"));
 const vars = { SMS_OTP_PROVIDER: "koreaaitel", SMS_PROVIDER: "solapi", MAIL_PROVIDER: "cloudflare" };
@@ -30,6 +31,31 @@ describe("the file of production secrets", () => {
     expect(needed({ ...vars, MAIL_PROVIDER: "resend" })).toContain("MAIL_RESEND_API_KEY");
     expect(needed({ ...vars, ENABLE_SSF_SENDER: "true", ENABLE_SSF_RECEIVER: "true" }).filter((name) => name === "SSF_MANAGEMENT_TOKEN")).toHaveLength(1);
     expect(needed({ ...vars, ENABLE_OAUTH1: "false" })).not.toContain("OAUTH1_MANAGEMENT_TOKEN");
+  });
+
+  test("the notification pair: optional, both or neither, and a live pair is kept", () => {
+    const pair = "WEB_PUSH_VAPID_PUBLIC_KEY=pub\nWEB_PUSH_VAPID_PRIVATE_KEY=priv\n";
+    expect(needed({ ...vars })).not.toContain("WEB_PUSH_VAPID_PUBLIC_KEY");
+    expect(plan("")).toMatchObject({ problems: [] });
+    expect(plan(pair).send).toMatchObject({ WEB_PUSH_VAPID_PUBLIC_KEY: "pub", WEB_PUSH_VAPID_PRIVATE_KEY: "priv" });
+    // Every browser's notifications are tied to the live key: a new pair would turn them all off.
+    expect(plan(pair, ["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"])).toMatchObject({ send: {}, kept: ["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"] });
+    // Half of an old pair is not kept beside half of a new one.
+    expect(plan(pair, ["WEB_PUSH_VAPID_PUBLIC_KEY"]).send).toMatchObject({ WEB_PUSH_VAPID_PUBLIC_KEY: "pub", WEB_PUSH_VAPID_PRIVATE_KEY: "priv" });
+    expect(plan("WEB_PUSH_VAPID_PUBLIC_KEY=pub\n").problems).toEqual([expect.stringContaining("WEB_PUSH_VAPID_PRIVATE_KEY is missing")]);
+    expect(plan("", ["WEB_PUSH_VAPID_PRIVATE_KEY"]).problems).toEqual([expect.stringContaining("WEB_PUSH_VAPID_PUBLIC_KEY is missing")]);
+    expect(halfPairs((name) => name === "WEB_PUSH_VAPID_PUBLIC_KEY")).toHaveLength(1);
+    expect(halfPairs(() => false)).toEqual([]);
+  });
+
+  test("bun run webpush:keygen prints a pair that passes the Worker's check, and nothing else", async () => {
+    const child = Bun.spawn(["bun", "run", "scripts/generate-vapid-keys.ts"], { stdout: "pipe", stderr: "pipe" });
+    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+    expect(code).toBe(0);
+    const lines = out.trim().split("\n");
+    expect(lines.map((line) => line.split("=")[0])).toEqual(["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"]);
+    const env = Object.fromEntries(lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+    expect(await vapidKeys(env)).not.toBeNull();
   });
 
   test("the example names only what the Worker reads, without values", () => {

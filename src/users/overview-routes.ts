@@ -9,6 +9,7 @@ import type { Env } from "../env";
 import { requireAdministrator, requireSuperAdministrator } from "../security/authorization";
 import { fingerprintMode } from "../security/fingerprint";
 import { smsOtpAvailable, usesKoreaAiTel } from "../sms/verification";
+import { describeDevice } from "./device";
 import { notifyUser } from "./notifications";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
@@ -128,16 +129,48 @@ overviewRoutes.get("/users-without-password", async (context) => {
   return context.json({ users: rows.results.map((user) => ({ ...user, banned: user.banned === 1 })), total: total?.n ?? 0 });
 });
 
+const REPORT_COLUMNS = `r.id, r.user_id AS userId, u.name, u.email, r.summary, r.created_at AS createdAt, r.status, r.handled_at AS handledAt, h.name AS handledBy
+     FROM suspicious_reports r LEFT JOIN "user" u ON u.id = r.user_id LEFT JOIN "user" h ON h.id = r.handled_by`;
+
 overviewRoutes.get("/suspicious-reports", async (context) => {
   const admin = await requireAdministrator(context);
   if (admin instanceof Response) return admin;
   context.header("Cache-Control", "no-store");
   const status = new URL(context.req.url).searchParams.get("status") === "closed" ? "closed" : "open";
   const reports = await context.env.DB.prepare(
-    `SELECT r.id, r.user_id AS userId, u.name, u.email, r.summary, r.created_at AS createdAt, r.status, r.handled_at AS handledAt
-     FROM suspicious_reports r LEFT JOIN "user" u ON u.id = r.user_id WHERE r.status = ? ORDER BY r.created_at DESC LIMIT 100`,
+    `SELECT ${REPORT_COLUMNS} WHERE r.status = ? ORDER BY r.created_at DESC LIMIT 100`,
   ).bind(status).all().then((r) => r.results).catch(() => []);
   return context.json({ reports });
+});
+
+/** One report with what it is about: the reported event of the audit log, or the sign-in when no event of it is left. */
+overviewRoutes.get("/suspicious-reports/:id", async (context) => {
+  const admin = await requireAdministrator(context);
+  if (admin instanceof Response) return admin;
+  context.header("Cache-Control", "no-store");
+  const db = context.env.DB;
+  const found = await db.prepare(`SELECT r.login_id AS subject, ${REPORT_COLUMNS} WHERE r.id = ?`)
+    .bind(context.req.param("id")).first<{ subject: string | null; userId: string } & Record<string, unknown>>();
+  if (!found) return context.json({ error: "신고를 찾을 수 없습니다." }, 404);
+  const { subject, ...report } = found;
+  // `login_id` holds a sign-in or an audit event of this person (src/users/me-routes.ts).
+  const login = subject ? await db.prepare(
+    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, city, region, country, method FROM login_history WHERE id = ? AND user_id = ?`,
+  ).bind(subject, found.userId).first<{ id: string; at: string; ip: string | null; userAgent: string | null; city: string | null; region: string | null; country: string | null; method: string | null }>() : null;
+  if (login) {
+    const at = Date.parse(login.at);
+    // The two records of one sign-in are written moments apart, from the same address.
+    const event = await db.prepare(
+      `SELECT id FROM audit_events WHERE occurred_at BETWEEN ? AND ? AND (actor_user_id = ? OR target_user_id = ?) AND event_type LIKE 'authentication.%'
+         AND outcome = 'success' AND client_ip IS ? ORDER BY ABS(julianday(occurred_at) - julianday(?)) LIMIT 1`,
+    ).bind(new Date(at - 10_000).toISOString(), new Date(at + 10_000).toISOString(), found.userId, found.userId, login.ip, login.at).first<{ id: string }>();
+    return context.json({
+      report, at: login.at, eventId: event?.id ?? null,
+      signIn: { ip: login.ip, device: describeDevice(login.userAgent).label, location: [login.city, login.region, login.country].filter(Boolean).join(", ") || null, method: login.method },
+    });
+  }
+  const event = subject ? await db.prepare("SELECT id, occurred_at AS at FROM audit_events WHERE id = ?").bind(subject).first<{ id: string; at: string }>() : null;
+  return context.json({ report, at: event?.at ?? null, eventId: event?.id ?? null, signIn: null });
 });
 
 overviewRoutes.post("/suspicious-reports/:id/close", async (context) => {

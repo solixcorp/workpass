@@ -311,8 +311,8 @@ function PersonLine({ name, email, children }: { name: string; email: string; ch
   return (
     <li className="flex items-center justify-between gap-3 py-1.5 pr-1.5 pl-3.5">
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm font-medium text-ink">{name}</span>
-        <span className="truncate text-xs text-ink-3">{email}</span>
+        <span className="text-sm font-medium wrap-anywhere text-ink">{name}</span>
+        <span className="text-xs wrap-anywhere text-ink-3">{email}</span>
       </span>
       {children}
     </li>

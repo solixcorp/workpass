@@ -138,7 +138,8 @@ describe("keep me signed in", () => {
       for (const cookie of [TOKEN_COOKIE, MARKER_COOKIE, "better-auth.session_data", ...(path === PASSKEY_FINISH ? [CHALLENGE_COOKIE] : [])]) {
         expect(signOut.headers.getSetCookie().some((line) => line.startsWith(`${cookie}=;`) && /; Max-Age=0/i.test(line))).toBe(true);
       }
-      expect(browser.jar.size).toBe(0);
+      // Only the browser id stays: it outlives sign-out so the next sign-in is the same device.
+      expect([...browser.jar.keys()]).toEqual(["workpass-browser"]);
       expect(await session(token)).toBeNull();
     });
 

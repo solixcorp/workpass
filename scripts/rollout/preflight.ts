@@ -12,7 +12,7 @@ import type { Context } from "./context";
 import { flagAnswer } from "./flag";
 import { MARK_PATTERN, resolveLineage, type Lineage, type VersionFacts } from "./lineage";
 import { buildSourceIndex, describeUnknown, findUnknownLiveData, parseAcknowledged, type UnknownLiveData } from "./live-data";
-import { needed } from "./secrets";
+import { halfPairs, needed } from "./secrets";
 import { DEFINITIONS_SQL, hasGaps, schemaGaps, type SchemaGaps } from "./schema";
 import { rolloutDirectory, snapshotFileName, takeSnapshot, writeSnapshot } from "./snapshot";
 import type { Snapshot } from "./types";
@@ -128,6 +128,8 @@ export async function assess(ctx: Context, options: AssessOptions): Promise<Asse
   }
   const liveSecrets = new Set(snapshot.secrets);
   for (const name of needed(config.vars)) if (!liveSecrets.has(name)) reasons.push(`secret ${name} is missing in production and wrangler.jsonc needs it (bun run env:push)`);
+  // Optional, but half a pair means someone meant to turn it on and it stays off.
+  for (const problem of halfPairs((name) => liveSecrets.has(name))) reasons.push(`secret ${problem}`);
   if (snapshot.active.versions.length !== 1 || snapshot.active.versions[0]!.percentage !== 100) {
     reasons.push("the active deployment is split between versions (gradual rollout in progress)");
   }

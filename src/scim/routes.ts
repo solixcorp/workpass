@@ -6,6 +6,7 @@ import { createScimUser, patchScimUser, validScimTargetUrl } from "./client";
 import { getScimUserMapping } from "./mappings";
 import { claimScimOperation, completeScimCreate, createScimOperation, finishScimOperation, getScimOperation, type ScimOperationType } from "./operations";
 import { getObjectAttributes } from "../objects/attributes";
+import { disclose } from "../applications/disclosures";
 
 /** Attribute push is a deliberate operator decision; fail closed when unset. */
 export async function scimAttributeReleaseEnabled(env: Env): Promise<boolean> {
@@ -72,7 +73,8 @@ scimAdminRoutes.post("/scim-operations", async (context) => {
         await finishScimOperation(context.env, opId, "failed");
         return { response: Response.json({ error: "SCIM mapping conflict", operationId: opId }, { status: 409 }), actorUserId: adminSession.userId, targetUserId: userId };
       }
-      const target = { baseUrl, bearerToken, allowLoopbackHttp };
+      const target = { baseUrl, bearerToken, allowLoopbackHttp,
+        observeUserFields: (fields: Record<string, unknown>) => disclose(context.env, `scim:${targetId}`, userId, "scim", fields) };
       // Attribute release rides on create/update only: deactivation never
       // carries profile data, and the flag gates the whole extension.
       const customAttributes = operation === "deactivate" || !(await scimAttributeReleaseEnabled(context.env))

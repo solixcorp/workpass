@@ -7,16 +7,19 @@
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
+import { noteAuditSession } from "../audit/request-context";
 import { heldSecondFactors, loginRequiresSecondFactor, owedFactorReason, workpassMfaRequired } from "../mfa/policy";
 import { recordSessionFirstFactor, recordSessionMfaProof } from "../mfa/second-factor";
 import { policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { deviceRiskReasons, evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
+import { alertRiskyLogin, type RiskyLogin } from "../security/risky-login-alert";
 import { bindSessionNetwork } from "../security/session-geo-binding";
 import { getStepUpChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
 import { recordLogin } from "../users/login-history";
+import { linkDeviceCheck } from "../security/device-check-history";
 import { createAuth } from "./config";
 import { opaqueLoginCookies, rememberLogin, shortSessionExpiry } from "./login-session";
 import type { OpaqueLoginDecision } from "./opaque-login";
@@ -61,17 +64,24 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     outcome, request_path: requestPath, client_ip: ipOf(context), ...extra,
   });
 
+  // A bot, Tor or a blocklisted address that came this far: the owner hears how it ended.
+  const alert = (outcome: RiskyLogin["outcome"], locationDenied = false) => alertRiskyLogin(env, { userId, from: context.req.raw, outcome,
+    reasons: locationDenied ? ["location_denied"] : gate.unchecked ? ["device_unchecked"] : gate.reasons, visitorDigest: gate.visitorDigest ?? null,
+    proof: login.method, riskDetected: locationDenied || gate.action === "step_up" || deviceRiskReasons(gate.reasons).length > 0,
+    ...(login.authenticator ? { second: "인증 앱" } : {}) });
+
   // Where the sign-in comes from: after the proof succeeded, so the reason may be named.
   const place = await locationGate(env, { request: context.req.raw, userId, path: requestPath });
   if (!place.allowed) {
     await notifyLocationDenied(env, userId);
+    await alert("blocked", true);
     return context.json({ error: "Sign-in is not allowed from this location", code: "location_denied" }, 403);
   }
 
   const risky = gate.action === "step_up";
   // Why the factor is owed comes first, it words the screen. What the device check found stands beside
   // it also where it blocks nothing: the screen offers to trust the browser only when there is nothing.
-  const askedBecause = async () => [await owedFactorReason(env, userId), ...deviceRiskReasons(gate.reasons)].slice(0, 5);
+  const askedBecause = async () => [await owedFactorReason(env, userId), ...deviceRiskReasons(gate.reasons)];
   let owed: { reasons: string[]; methods: string[] } | null = null;
   let exempt: HeldExemption | null = null;
   if (login.method !== "password") {
@@ -79,9 +89,10 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     if (!second) return login.unavailable();
     if (second.owed && second.methods.length === 0) {
       await audit("failure").catch(() => undefined);
+      await alert("blocked");
       return context.json({ error: "이 계정은 코드만으로 로그인할 수 없어요. 비밀번호로 로그인하세요.", code: "code_not_enough" }, 403);
     }
-    if (second.owed) owed = { reasons: risky ? gate.reasons.slice(0, 5) : await askedBecause(), methods: second.methods };
+    if (second.owed) owed = { reasons: risky ? gate.reasons : await askedBecause(), methods: second.methods };
   } else if (!login.authenticator) {
     // A required second factor the account already has is asked for right here.
     // Only here can the company network or a trusted device stand in for it: a
@@ -98,7 +109,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
       }
     }
     if (risky || required) {
-      owed = { reasons: required ? await askedBecause() : gate.reasons.slice(0, 5), methods: await (required ? usableSecondFactors : riskSecondFactors)(env, userId).catch(() => [] as string[]) };
+      owed = { reasons: required ? await askedBecause() : gate.reasons, methods: await (required ? usableSecondFactors : riskSecondFactors)(env, userId).catch(() => [] as string[]) };
     }
   }
 
@@ -132,6 +143,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   if (!recorded) {
     await env.DB.prepare('DELETE FROM "session" WHERE token = ?').bind(session.token).run().catch(() => {});
     await audit("failure").catch(() => undefined);
+    if (risky && owed?.methods.length === 0) await alert("blocked");
     return login.unavailable();
   }
 
@@ -140,14 +152,20 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   if (exempt) await recordAdaptiveMfaExemption(env, session.token, userId, exempt);
 
   const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, !rememberMe);
+  noteAuditSession(user, session, true);
   await audit("success", { event_context: { rememberMe, ...(login.method === "password" ? {} : { method: login.method }), ...(login.authenticator ? { authenticator: true } : {}) } });
-  await recordLogin(env, context.req.raw, userId, login.method, session.token, gate.visitorDigest);
+  // Before the sign-in is recorded: a risky one is not told a second time as a new device.
+  const told = await alert(stepUp ? "waiting" : "signed_in");
+  const loginId = await recordLogin(env, context.req.raw, userId, login.method, session.token, gate.visitorDigest, told);
+  const annotation = stepUp as { methods: string[]; expiresAt: string | null; reasons: string[] } | null;
+  await linkDeviceCheck(env, gate.deviceCheckId, loginId, session.token, annotation !== null);
   await recordReputationOutcome(env, policyClientIp(context.req.raw), userId, true).catch(() => undefined);
   const headers = new Headers({ "Cache-Control": "no-store", "Content-Type": "application/json" });
   for (const cookie of cookies.getSetCookie()) headers.append("Set-Cookie", cookie);
-  const annotation = stepUp as { methods: string[]; expiresAt: string | null; reasons: string[] } | null;
   return new Response(JSON.stringify({
     token: session.token,
-    ...(annotation ? { stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods, annotation.reasons) } } : {}),
+    ...(annotation ? { stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods, annotation.reasons, {
+      phoneHintForSession: login.method === "password" ? session.token : undefined,
+    }) } } : {}),
   }), { status: 200, headers });
 }

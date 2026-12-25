@@ -120,6 +120,9 @@ export type GatewayApp = {
   upstream_origin: string
   allowed_group_ids: string[]
   require_mfa: boolean
+  mfaMethods?: string[]
+  /** How often it is asked for (features/admin/mfa-frequency.ts). */
+  mfaMaxAgeSeconds?: number | null
   enabled: boolean
   header_user: string
   header_email: string
@@ -139,6 +142,9 @@ export type GatewayDraft = {
   access: 'everyone' | 'groups'
   groups: string[]
   requireMfa: boolean
+  mfaMethods?: string[]
+  /** Left out, the server keeps what it has. */
+  mfaMaxAgeSeconds?: number | null
   secret: string
   headers: Record<(typeof GATEWAY_HEADERS)[number]['key'], string>
 }
@@ -177,6 +183,8 @@ export function prepareGateway(draft: GatewayDraft, stored: GatewayApp | null, t
       upstream_origin: origin,
       allowed_group_ids: draft.access === 'groups' ? draft.groups : [],
       require_mfa: draft.requireMfa,
+      ...(draft.mfaMethods === undefined ? {} : { mfaMethods: draft.mfaMethods }),
+      ...(draft.mfaMaxAgeSeconds === undefined ? {} : { mfaMaxAgeSeconds: draft.mfaMaxAgeSeconds }),
       ...Object.fromEntries(GATEWAY_HEADERS.map((header, index) => [header.key, headers[index]])),
       ...(draft.secret ? { secret: draft.secret } : {}),
     },

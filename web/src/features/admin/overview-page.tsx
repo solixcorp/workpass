@@ -7,12 +7,14 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { apiFetch } from '@/lib/api'
-import { canViewAdminNavPath, isSuperAdmin } from '@/lib/admin-roles'
+import { canCallAdminApi, canViewAdminNavPath, isSuperAdmin } from '@/lib/admin-roles'
+import { DEVICE_CHECK_USAGE, deviceCheckUsageQuery } from '@/lib/device-checks'
 import { eventLabel } from '@/lib/audit-labels'
 import { formatDateTime, formatWhen } from '@/lib/format'
 import { sessionQuery } from '@/lib/queries'
 import { RESOURCE_KIND_LABELS, resourceText, type AuditResource } from '@/features/audit/types'
 import { THREAT_SEARCH, type Threat } from './list-logic'
+import { DeviceCheckMeter } from './device-check-usage'
 
 type Overview = {
   counts: { users: number; activeUsers: number; groups: number; apps: number; enabledApps: number }
@@ -98,6 +100,8 @@ export function AdminOverviewPage() {
     queryKey: ['admin', 'overview'],
     queryFn: () => apiFetch<Overview>('/api/admin/overview'),
   })
+  // This month's device checks, for the roles that may read the count; nothing without a Fingerprint key.
+  const usage = useQuery({ ...deviceCheckUsageQuery, enabled: canCallAdminApi(session, 'GET', DEVICE_CHECK_USAGE) })
   // What waits on this person, which the organization's own to-dos do not say.
   const reviews = useQuery({
     queryKey: ['access', 'reviews'],
@@ -218,26 +222,43 @@ export function AdminOverviewPage() {
             </div>
           </Card>
 
-          <Card title="상태">
-            <ul className="flex flex-col gap-3">
-              {services.map((service) => (
-                <li key={service.name} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="flex items-center gap-2 text-ink">
-                    <span className={`size-1.5 shrink-0 rounded-full ${service.state === 'ok' ? 'bg-ok' : 'bg-ink-4'}`} aria-hidden />
-                    {service.name}
-                  </span>
-                  {/* Mail and text messages are set up on the delivery page. */}
-                  {service.state === 'off' && delivery && /메일|SMS/.test(service.name) ? (
-                    <Link to={delivery} className="text-right text-xs text-ink-2 underline underline-offset-4 hover:text-ink max-md:-my-3 max-md:py-3">
-                      {service.note}
+          <div className="flex flex-col gap-4">
+            <Card title="상태">
+              <ul className="flex flex-col gap-3">
+                {services.map((service) => (
+                  <li key={service.name} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="flex items-center gap-2 text-ink">
+                      <span className={`size-1.5 shrink-0 rounded-full ${service.state === 'ok' ? 'bg-ok' : 'bg-ink-4'}`} aria-hidden />
+                      {service.name}
+                    </span>
+                    {/* Mail and text messages are set up on the delivery page. */}
+                    {service.state === 'off' && delivery && /메일|SMS/.test(service.name) ? (
+                      <Link to={delivery} className="text-right text-xs text-ink-2 underline underline-offset-4 hover:text-ink max-md:-my-3 max-md:py-3">
+                        {service.note}
+                      </Link>
+                    ) : (
+                      <span className="text-right text-xs text-ink-3">{service.note}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+            {usage.data?.configured ? (
+              <Card
+                title="기기 확인"
+                more={
+                  isSuperAdmin(session) ? (
+                    <Link to="/admin/settings" search={{ section: 'advanced' }} className={MORE}>
+                      설정
+                      <ChevronRightIcon className="size-3.5" />
                     </Link>
-                  ) : (
-                    <span className="text-right text-xs text-ink-3">{service.note}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </Card>
+                  ) : null
+                }
+              >
+                <DeviceCheckMeter usage={usage.data} />
+              </Card>
+            ) : null}
+          </div>
 
           <Card
             title="최근 변경"

@@ -12,12 +12,15 @@ import { signInRefused, type LoginRedirectError } from '@/lib/federation'
 import { enrollmentQuery } from '@/lib/mfa'
 import { GroupsPage } from '@/features/admin/groups-page'
 import { LoadingScreen } from '@/components/loading-screen'
+import { RouteError } from '@/components/route-error'
 import { AccessRequestsAdminPage } from '@/features/admin/access-requests-page'
 import { AccountsAdminPage } from '@/features/admin/accounts-admin-page'
 import { AccountsPage } from '@/features/accounts/accounts-page'
 import { ApplicationsPage } from '@/features/admin/applications-page'
 import { ApplicationPage } from '@/features/admin/integration/application-page'
 import { IntegrationWizardPage } from '@/features/admin/integration/integration-wizard-page'
+import { cibaSearch } from '@/features/approvals/ciba'
+import { ApprovalsPage } from '@/features/approvals/approvals-page'
 import { CibaPage } from '@/features/approvals/ciba-page'
 import { ConsentPage } from '@/features/approvals/consent-page'
 import { DevicePage } from '@/features/approvals/device-page'
@@ -29,8 +32,12 @@ import { LocationsPage } from '@/features/location/locations-page'
 import { ReportsPage } from '@/features/admin/reports-page'
 import { NotificationsPage } from '@/features/notifications/notifications-page'
 import { ActivityPage } from '@/features/me/activity-page'
+import { activitySearch } from '@/features/me/activity-period'
 import { MyAccountPage } from '@/features/me/my-account-page'
+import { MyDetailsPage } from '@/features/me/my-details-page'
 import { UserDetailPage } from '@/features/admin/user-detail-page'
+import { SignInPage } from '@/features/admin/user-detail/sign-in-page'
+import { AddressPage } from '@/features/network/address-page'
 import { NewIntegrationPage } from '@/features/admin/integration/new-integration-page'
 import { AuditPage } from '@/features/admin/audit-page'
 import { PoliciesPage } from '@/features/admin/policies-page'
@@ -40,6 +47,8 @@ import { AdminOverviewPage } from '@/features/admin/overview-page'
 import { UsersPage } from '@/features/admin/users-page'
 import { ActivationPage } from '@/features/auth/activation-page'
 import { LoggedOutPage, LogoutConfirmPage } from '@/features/auth/logout-pages'
+import { ShortSignOutPage } from '@/features/auth/short-sign-out-page'
+import { SignOutPage } from '@/features/auth/sign-out-page'
 import { ErrorPage } from '@/features/auth/error-page'
 import { NotFoundInConsole, NotFoundPage } from '@/features/auth/not-found-page'
 import { errorKind, type ErrorKind } from '@/lib/error-kind'
@@ -59,6 +68,7 @@ import {
 } from '@/lib/authorize-url'
 import { sessionQuery } from '@/lib/queries'
 import { traceFrom } from '@/lib/trace'
+import { keepInvite } from '@/lib/invite'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -168,7 +178,8 @@ const errorRoute = createRoute({
 const verifyDeviceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/verify-device',
-  validateSearch: (search: Record<string, unknown>): { next?: string; challenge?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { next?: string; challenge?: string; opening?: string } => ({
+    ...(typeof search.opening === 'string' && /^[0-9a-f-]{36}$/.test(search.opening) ? { opening: search.opening } : {}),
     ...(typeof search.next === 'string' && search.next.length <= 8192 ? { next: search.next } : {}),
     // The address parser turns a bare 1 into a number.
     ...(String(search.challenge) === '1' ? { challenge: '1' } : {}),
@@ -196,21 +207,46 @@ const activateRoute = createRoute({
   component: ActivationPage,
 })
 
+const signOutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/sign-out',
+  component: SignOutPage,
+})
+
+/** The text message's link, `/t/<code>`: the code is out of the address before the router reads it (lib/sign-out-link.ts). */
+const shortSignOutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/t',
+  component: ShortSignOutPage,
+})
+
+/** What every screen of a signed-in person asks first, with the console around it or not. */
+async function requireSignIn({ context, location }: { context: RouterContext; location: { href: string; pathname: string } }) {
+  const back = keepInvite(location.href)
+  const session = await context.queryClient.ensureQueryData(sessionQuery)
+  if (!session) await startWorkpassLogin(back)
+  // A required second factor that is not set up yet sends the user to the
+  // enrollment screen; the server decides, the client only follows.
+  if (location.pathname !== '/security') {
+    const enrollment = await context.queryClient.fetchQuery({ ...enrollmentQuery, staleTime: 15_000 }).catch(() => null)
+    if (enrollment?.mustEnroll) throw redirect({ to: '/security' })
+  }
+  return { session }
+}
+
 const authenticatedRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'authenticated',
-  beforeLoad: async ({ context, location }) => {
-    const session = await context.queryClient.ensureQueryData(sessionQuery)
-    if (!session) await startWorkpassLogin(location.href)
-    // A required second factor that is not set up yet sends the user to the
-    // enrollment screen; the server decides, the client only follows.
-    if (location.pathname !== '/security') {
-      const enrollment = await context.queryClient.fetchQuery({ ...enrollmentQuery, staleTime: 15_000 }).catch(() => null)
-      if (enrollment?.mustEnroll) throw redirect({ to: '/security' })
-    }
-    return { session }
-  },
+  beforeLoad: requireSignIn,
   component: AppShell,
+})
+
+/** Screens that answer a request from somewhere else: no console around them, as on the sign-in screens. */
+const approvalRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: 'approval',
+  beforeLoad: requireSignIn,
+  component: Outlet,
 })
 
 const homeRoute = createRoute({
@@ -240,15 +276,24 @@ const requestsRoute = createRoute({
 // Administrator screens are hidden for non-admins as a convenience only; every
 // /api/admin/* call is still authorized by the backend's requireAdministrator.
 const deviceRoute = createRoute({
-  getParentRoute: () => authenticatedRoute,
+  getParentRoute: () => approvalRoute,
   path: '/device',
   component: DevicePage,
 })
 
 const cibaRoute = createRoute({
-  getParentRoute: () => authenticatedRoute,
+  getParentRoute: () => approvalRoute,
   path: '/ciba',
+  // The one request a mail or a notice is about.
+  validateSearch: cibaSearch,
   component: CibaPage,
+})
+
+// Where an approval text leads (src/mfa/approval-delivery.ts): short, so the text stays one SMS.
+const approvalsRoute = createRoute({
+  getParentRoute: () => approvalRoute,
+  path: '/a',
+  component: ApprovalsPage,
 })
 
 const notificationsRoute = createRoute({
@@ -263,9 +308,17 @@ const myAccountRoute = createRoute({
   component: MyAccountPage,
 })
 
+const myDetailsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/me/details',
+  component: MyDetailsPage,
+})
+
 const activityRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/activity',
+  // One activity, or the days the list is of. Dates that are none are dropped.
+  validateSearch: activitySearch,
   component: ActivityPage,
 })
 
@@ -296,6 +349,18 @@ const adminUserRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: '/users/$id',
   component: UserDetailPage,
+})
+
+const adminSignInRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: '/users/$id/sign-ins/$loginId',
+  component: SignInPage,
+})
+
+const adminAddressRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: '/network/$ip',
+  component: AddressPage,
 })
 
 const adminReportsRoute = createRoute({
@@ -397,19 +462,21 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   registerRoute,
   activateRoute,
+  signOutRoute,
+  shortSignOutRoute,
   consentRoute,
   locationRoute,
   verifyDeviceRoute,
   logoutRoute,
   loggedOutRoute,
   errorRoute,
+  approvalRoute.addChildren([deviceRoute, cibaRoute, approvalsRoute]),
   authenticatedRoute.addChildren([
     homeRoute,
     securityRoute,
     myAccountRoute,
+    myDetailsRoute,
     notificationsRoute,
-    deviceRoute,
-    cibaRoute,
     activityRoute,
     requestsRoute,
     accountsRoute,
@@ -417,6 +484,8 @@ const routeTree = rootRoute.addChildren([
       adminIndexRoute,
       adminUsersRoute,
       adminUserRoute,
+      adminSignInRoute,
+      adminAddressRoute,
       adminReportsRoute,
       adminLocationsRoute,
       adminDeliveryRoute,
@@ -466,6 +535,7 @@ export const router = createRouter({
   defaultPendingMinMs: 700,
   defaultPendingComponent: LoadingScreen,
   defaultNotFoundComponent: NotFoundPage,
+  defaultErrorComponent: RouteError,
 })
 
 // Restart the same authorization request with fresh page state and no held password.

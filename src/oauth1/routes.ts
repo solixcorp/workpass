@@ -10,9 +10,13 @@
 
 import { redirectToSignIn } from "../pages/sso-login";
 import { Hono } from "hono";
+import { gateAppOpening } from "../access/app-opening";
+import { locationForApp } from "../security/location-gate";
+import { recordFirstAppAccess } from "../security/first-app-access";
+import { recordAppActivity } from "../applications/activity-store";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
-import { reportRequestFailure } from "../audit/request-context";
+import { noteAuditClient, reportRequestFailure } from "../audit/request-context";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { verifyOAuth1Request } from "./verify";
 import { externalOrganizationAllows } from "../accounts/external-access";
@@ -139,6 +143,7 @@ oauth1Routes.post("/api/oauth1/initiate", async (context) => {
   if (verified === null) {
     return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
+  noteAuditClient(verified.consumerKey);
   const callback = new Map(verified.parameters).get("oauth_callback");
   if (callback === undefined) return context.json({ error: "oauth_callback is required" }, 400);
   if (!validCallback(callback)) {
@@ -246,6 +251,7 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
   if (!session) return context.json({ error: "Unauthorized" }, 401);
   const binding = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
   if (binding) return binding;
+  const originalForm = context.req.raw.clone();
   const formData = await context.req.parseBody();
   const decision = formData["decision"];
   const oauthToken = formData["oauth_token"];
@@ -263,10 +269,18 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
     const denied = await redirectTarget(pending.callback, { denied: "1" });
     await audit(context.env, { actor_user_id: session.user.id, target_user_id: session.user.id,
       event_type: "oauth1.authorize.denied", outcome: "success", request_path: "/api/oauth1/authorize/approve" });
+    recordAppActivity(context.env, { subject: `oauth1:${pending.consumerKey}`, userId: session.user.id,
+      kind: "authorization", method: "oauth1", reason: "consent-denied" });
     if (denied) return context.redirect(denied, 302);
     return context.body(verifierPage("Authorization denied", "The application was not given access.", null), 200, { "Content-Type": "text/html; charset=utf-8" });
   }
   if (decision !== "approve") return context.json({ error: "Invalid decision" }, 400);
+  if (!await resolveOAuth1Consumer(context.env, pending.consumerKey)) return context.json({ error: "This application is not available" }, 400);
+  const subject = `oauth1:${pending.consumerKey}`;
+  const check = await gateAppOpening(context.env, context.req.raw, session, subject, { body: await originalForm.text() });
+  if (check) return check;
+  const location = await locationForApp(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject });
+  if (!location.allowed) return context.json({ error: "access_denied", reason: "location_denied" }, 403);
   // Consumers have no application binding, so no group or policy gate exists
   // for them. What does apply: a banned account approves nothing, and an
   // external organization member, limited to the applications assigned to
@@ -291,6 +305,7 @@ oauth1Routes.post("/api/oauth1/authorize/approve", async (context) => {
   const redirect = await redirectTarget(pending.callback, { oauth_token: pending.token, oauth_verifier: pending.verifier });
   await audit(context.env, { actor_user_id: session.user.id, target_user_id: session.user.id,
     event_type: "oauth1.authorize.approved", outcome: "success", request_path: "/api/oauth1/authorize/approve" });
+  await recordFirstAppAccess(context.env, { userId: session.user.id, protocol: "oauth1", binding: pending.consumerKey, path: "/api/oauth1/authorize/approve" });
   if (redirect) return context.redirect(redirect, 302);
   return context.body(verifierPage("Approval complete",
     "Give this verification code to the application to finish connecting:", pending.verifier), 200, { "Content-Type": "text/html; charset=utf-8" });
@@ -326,6 +341,7 @@ oauth1Routes.post("/api/oauth1/token", async (context) => {
     return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
   const temporary = await loadTemporaryToken(context.env, verified.token ?? "");
+  noteAuditClient(verified.consumerKey);
   if (!temporary || temporary.secret === null || temporary.expired || !validCallback(temporary.callback)) {
     return context.json({ error: "The temporary token is no longer valid" }, 401);
   }
@@ -346,6 +362,9 @@ oauth1Routes.post("/api/oauth1/token", async (context) => {
   const access = await issueAccessToken(context.env, verified.consumerKey, temporary.userId);
   await audit(context.env, { actor_user_id: temporary.userId, target_user_id: temporary.userId,
     event_type: "oauth1.access.issue", outcome: "success", request_path: "/api/oauth1/token" });
+  // The OAuth 1.0a response carries only credentials, so it has no disclosure fields.
+  recordAppActivity(context.env, { subject: `oauth1:${verified.consumerKey}`, userId: temporary.userId,
+    kind: "issuance", method: "oauth1", serverRequest: true });
   return form({ oauth_token: access.token, oauth_token_secret: access.secret });
 });
 
@@ -377,6 +396,7 @@ oauth1Routes.post("/api/oauth1/token/revoke", async (context) => {
   if (verified === null || !verified.token || !resolved) {
     return context.json({ error: "Invalid OAuth 1.0 request" }, 401);
   }
+  noteAuditClient(verified.consumerKey);
   const revoked = await revokeOAuth1AccessToken(context.env, verified.token).catch((error) => {
     reportRequestFailure(error, "oauth_grant_revocation_failed");
     return false;

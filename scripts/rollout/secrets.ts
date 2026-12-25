@@ -7,6 +7,7 @@ const MAIL: Record<string, string[]> = {
   smtp: ["MAIL_SMTP_HOST"],
 };
 const SMS: Record<string, string[]> = {
+  koreaaitel: ["KAT_API_KEY", "KAT_ACCOUNT_ID", "SMS_FROM"],
   solapi: ["SMS_SOLAPI_API_KEY", "SMS_SOLAPI_API_SECRET", "SMS_FROM"],
   twilio: ["SMS_TWILIO_ACCOUNT_SID", "SMS_TWILIO_AUTH_TOKEN", "SMS_FROM"],
 };
@@ -22,6 +23,15 @@ const FEATURES: Record<string, string> = {
 
 /** Tokens the Worker only takes with 32 bytes or more. */
 export const LONG_TOKENS: ReadonlySet<string> = new Set(Object.values(FEATURES));
+
+/** Optional secrets that work only together: one without the other leaves the feature off (src/mfa/web-push.ts). */
+export const PAIRS: ReadonlyArray<readonly [string, string]> = [["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"]];
+
+/** What is wrong when one of a pair is there without the other. */
+export function halfPairs(present: (name: string) => boolean): string[] {
+  return PAIRS.filter(([a, b]) => present(a) !== present(b))
+    .map(([a, b]) => `${present(a) ? b : a} is missing: ${a} and ${b} work only together (bun run webpush:keygen)`);
+}
 
 /** The secrets this configuration cannot do without. */
 export function needed(vars: Record<string, string>): string[] {

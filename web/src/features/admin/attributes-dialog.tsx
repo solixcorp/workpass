@@ -152,6 +152,7 @@ export function AttributesDialog({ target, onClose }: { target: AttributeTarget 
           <Skeleton className="h-32 rounded-lg" />
         ) : (
           <form id="attributes" onSubmit={submit} noValidate className="flex flex-col gap-2">
+            {target?.type === 'user' ? <p className="text-[13px] text-ink">여기 적은 값은 본인도 내 정보에서 볼 수 있어요. 비공개 메모는 적지 마세요.</p> : null}
             {rows.length === 0 ? <p className="text-sm text-ink-2">속성이 없어요.</p> : null}
             {rows.map((row, index) => (
               <div

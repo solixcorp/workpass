@@ -9,6 +9,9 @@ import { formatDateTime } from '@/lib/format'
 import { clockText, lifetimeOf } from '@/lib/push-challenge'
 import { answerRequest, MissingKey, pushDevicesQuery, pushRequestsQuery, type PushRequest } from '@/lib/push-device'
 import { sessionQuery, stepUpQuery } from '@/lib/queries'
+import { Flagged } from '@/components/country-flag'
+import { thisBrowser } from '@/lib/approval-place'
+import { shortPlace } from './sessions'
 
 function answerError(cause: unknown): string {
   if (cause instanceof MissingKey) return '이 브라우저의 승인 키가 없어졌어요. 기기를 해제하고 다시 등록하세요.'
@@ -27,8 +30,10 @@ function answerError(cause: unknown): string {
 export function PushRequests() {
   const { data: devices } = useQuery(pushDevicesQuery)
   const { data: stepUp } = useQuery(stepUpQuery)
+  const [browser] = useState(() => thisBrowser())
   const here = devices?.here ?? null
-  const mayAnswer = here !== null && stepUp?.required === false
+  // Only a phone or tablet answers; a computer registered before that rule shows nothing here.
+  const mayAnswer = here !== null && here.usable !== false && browser.kind !== 'computer' && stepUp?.required === false
   const requests = useQuery({ ...pushRequestsQuery, enabled: mayAnswer })
   if (!mayAnswer || !requests.data?.length) return null
 
@@ -56,6 +61,7 @@ function Request({ request, deviceId }: { request: PushRequest; deviceId: string
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['push'] }),
   })
   const left = useSecondsLeft(request.expiresAt)
+  const place = shortPlace(request.origin?.location ?? null)
 
   return (
     <Alert variant="warning">
@@ -68,7 +74,13 @@ function Request({ request, deviceId }: { request: PushRequest; deviceId: string
             <dt>계정</dt>
             <dd className="wrap-anywhere text-ink">{session?.user.email}</dd>
             <dt>기기</dt>
-            <dd className="wrap-anywhere text-ink">{request.contextLabel || '알 수 없음'}</dd>
+            <dd className="wrap-anywhere text-ink">{request.origin?.device ?? (request.contextLabel || '알 수 없음')}</dd>
+            {place ? (
+              <>
+                <dt>위치</dt>
+                <dd className="wrap-anywhere text-ink"><Flagged code={request.origin?.location.country}>{place}</Flagged></dd>
+              </>
+            ) : null}
             <dt>요청 시각</dt>
             <dd className="text-ink">
               {formatDateTime(request.createdAt)} <span className="tabular-nums">({clockText(left)} 남음)</span>

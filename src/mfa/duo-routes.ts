@@ -14,6 +14,7 @@ import { duoAuthCall, duoConfig } from "./duo";
 import { sealString } from "../crypto/sealed";
 import { generateHotpSecret, hotpEnrollVerify, hotpVerify, userHasHotpToken } from "./hotp";
 import { mayEnrollFactor, recordSessionMfaProof } from "./second-factor";
+import { recordOpeningFactor } from "../access/app-opening-store";
 import { mfaPolicy } from "./policy";
 import { checkOtpChallenge, otpUnavailable, sendOtpWithFallback } from "./otp-senders";
 import { consumeBudget } from "../security/rate-budget";
@@ -74,7 +75,8 @@ mfaRoutes.post("/mfa/duo/verify", async (context) => {
     if (result.result === "allow") {
       // A push approval in this session is a session-bound second factor.
       const token = proofSessionToken(session);
-      const verified = token !== null && await recordSessionMfaProof(context.env, token, session.user.id, "duo");
+      const verified = token !== null && await recordSessionMfaProof(context.env, token, session.user.id, "duo")
+        && await recordOpeningFactor(context.env, context.req.raw, token, session.user.id, "duo");
       if (!verified) {
         return { response: Response.json({ error: "The verification could not be recorded" }, { status: 503 }), actorUserId: session.user.id };
       }
@@ -162,7 +164,8 @@ mfaRoutes.post("/mfa/hotp/verify", async (context) => {
     } else {
       await check.success();
       const token = proofSessionToken(session);
-      const recorded = token !== null && await recordSessionMfaProof(context.env, token, session.user.id, "hotp");
+      const recorded = token !== null && await recordSessionMfaProof(context.env, token, session.user.id, "hotp")
+        && (enrolled?.alreadyVerified === false || await recordOpeningFactor(context.env, context.req.raw, token, session.user.id, "hotp"));
       if (!recorded) {
         // The code itself was correct, but the proof must be durable or MFA
         // policies cannot honor it later; do not report a passing verification.

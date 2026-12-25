@@ -20,7 +20,9 @@ import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
 import { authClient } from '@/lib/auth-client'
+import { CopyValue } from '@/components/copy-value'
 import { opaqueConfirmPassword } from '@/lib/opaque'
+import { passwordWaitText } from '@/lib/password-wait'
 import { formatDateTime, formatDay } from '@/lib/format'
 import { enrollmentKey, type EnrollmentView } from '@/lib/mfa'
 import { useWithPush } from '@/features/auth/use-with-push'
@@ -99,7 +101,7 @@ export function VerificationDialog({ view, open, onClose }: { view: EnrollmentVi
       result === 'invalid'
         ? '비밀번호가 올바르지 않아요.'
         : result === 'rate_limited'
-          ? '시도가 너무 많아요. 잠시 후 다시 시도하세요.'
+          ? passwordWaitText()
           : result === 'no_password'
             ? '이 계정에는 확인할 비밀번호가 없어요. 관리자에게 문의하세요.'
             : '확인하지 못했어요. 잠시 후 다시 시도하세요.',
@@ -470,10 +472,7 @@ function TotpDialog({ view, open, onConfirmed, onClose }: { view: EnrollmentView
               </div>
               <Field>
                 <FieldLabel>{view.labels.totpManual}</FieldLabel>
-                <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-tint px-2.5 py-1.5 font-mono text-xs">{setup.secret}</code>
-                  <CopyButton text={setup.secret} label={view.labels.copy} />
-                </div>
+                <CopyValue label={view.labels.totpManual} value={setup.secret} />
               </Field>
               <Field data-invalid={error ? true : undefined}>
                 <FieldLabel htmlFor="mfa-totp-code">{view.labels.totpVerify}</FieldLabel>
@@ -671,10 +670,7 @@ function HotpDialog({ view, open, onConfirmed, onClose }: { view: EnrollmentView
             <FieldGroup>
               <Field>
                 <FieldLabel>{view.labels.hotpSecret}</FieldLabel>
-                <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-tint px-2.5 py-1.5 font-mono text-xs">{token.secret}</code>
-                  <CopyButton text={token.secret} label={view.labels.copy} />
-                </div>
+                <CopyValue label={view.labels.hotpSecret} value={token.secret} />
                 <FieldDescription>이 키는 지금만 볼 수 있어요.</FieldDescription>
               </Field>
               <Field data-invalid={error ? true : undefined}>

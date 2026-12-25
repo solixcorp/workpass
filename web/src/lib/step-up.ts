@@ -1,14 +1,15 @@
 export type StepUpMethodUi = {
-  /** `workpass_push` never comes from the server: lib/push-challenge.ts adds it when the person has an approval device. */
   key: 'totp' | 'sms' | 'email' | 'backup_code' | 'hotp' | 'duo_push' | 'passkey' | 'workpass_push'
   label: string
   description?: string
+  /** The method is visible but cannot be used. This reason replaces its description. */
+  unavailable?: string
   fieldLabel: string
   input: 'otp6' | 'text' | 'push' | 'passkey' | 'number'
   send?: {
     label: string
     hint: string
-    /** What the person types before a code is sent. The server compares it and never says what is on file. */
+    /** The server compares this before sending a code. The SMS hint may show only the last two digits. */
     confirm?: { kind: 'last4' | 'email'; label: string }
     /** Shown over the code field once the code is on its way. */
     sent?: string
@@ -21,7 +22,7 @@ export type StepUpUi = {
   description: string
   submit: { label: string }
   methods: StepUpMethodUi[]
-  /** Set here, not by the server. False: approving on another device would not satisfy this challenge. */
+  /** False when phone approval cannot answer this challenge. */
   push?: boolean
   alternatives: Array<{ label: string; action: 'cancel' }>
   banner: {

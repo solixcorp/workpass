@@ -31,7 +31,7 @@ export interface DeliveryProviderSpec {
 /** Sender fields shared by every e-mail provider. */
 const EMAIL_COMMON: DeliveryField[] = [
   { key: "from", label: "보내는 주소", required: true, placeholder: "no-reply@example.com", help: "서비스에서 도메인 인증을 마친 주소여야 해요." },
-  { key: "fromName", label: "보내는 이름", placeholder: "예: Solix 계정" },
+  { key: "fromName", label: "보내는 이름", placeholder: "비워 두면 WorkPass" },
   { key: "replyTo", label: "회신 주소", placeholder: "support@example.com" },
 ];
 
@@ -88,6 +88,16 @@ export const EMAIL_PROVIDERS: DeliveryProviderSpec[] = [
 
 export const SMS_PROVIDERS: DeliveryProviderSpec[] = [
   {
+    id: "koreaaitel",
+    label: "한국AI통신 (KoreaAI Tel)",
+    description: "알림과 인증 코드를 모두 보내요. 국내 번호로만 보낼 수 있어요.",
+    fields: [
+      { key: "apiKey", label: "API 키", secret: true, required: true },
+      { key: "accountId", label: "계정 ID", required: true, placeholder: "AC1a2b3c4d", help: "한국AI통신 대시보드의 개발자 › API 키에 있어요." },
+      { key: "from", label: "발신번호", required: true, placeholder: "07012345678", help: "한국AI통신에 문자 발신번호로 등록해 승인된 번호만 쓸 수 있어요." },
+    ],
+  },
+  {
     id: "solapi",
     label: "솔라피 (Solapi)",
     description: "국내 문자 발송 서비스예요. 010으로 시작하는 번호로만 보낼 수 있어요.",
@@ -138,6 +148,9 @@ export function envFor(kind: DeliveryKind, provider: string, v: Record<string, s
   if (kind === "sms") {
     const base: Record<string, string> = { SMS_PROVIDER: provider, SMS_FROM: get("from"), MFA_SMS_WEBHOOK_URL: "" };
     if (provider === "twilio") return { ...base, SMS_TWILIO_ACCOUNT_SID: get("accountSid"), SMS_TWILIO_AUTH_TOKEN: get("authToken") };
+    // Its codes go through Verify, with the same key and the sender Verify picks for the account. Where the
+    // deployment has codes sent by the general provider (SMS_OTP_PROVIDER=delivery), that still holds.
+    if (provider === "koreaaitel") return { ...base, KAT_API_KEY: get("apiKey"), KAT_ACCOUNT_ID: get("accountId"), KAT_VERIFY_FROM: "" };
     if (provider === "solapi") return { ...base, SMS_SOLAPI_API_KEY: get("apiKey"), SMS_SOLAPI_API_SECRET: get("apiSecret") };
     return { ...base, MFA_SMS_WEBHOOK_URL: get("url"), SMS_WEBHOOK_TOKEN: get("token") };
   }

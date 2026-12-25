@@ -200,10 +200,12 @@ export async function dispatchPendingEventNotifications(env: Env, nowMs = Date.n
           delivered += 1;
         } else {
           const { sendTransactionEmail } = await import("../mail/send");
+          const { ruleEventMail } = await import("../mail/messages");
+          const { networkLabel } = await import("../users/where");
+          const geo = eventContextFromRow(row.event_context as string | null)?.geo as { asn?: unknown; asOrganization?: unknown } | null | undefined;
           await sendTransactionEmail(env, {
             to: transport.to,
-            subject: `policy event: ${projection.action}`,
-            text: `Event ${projection.event_uuid} (${projection.action}) occurred at ${projection.created}.`,
+            ...ruleEventMail(env, { id: projection.event_uuid, type: projection.action, at: projection.created, ip: networkLabel(projection.clientIp, geo?.asn, geo?.asOrganization) }),
           });
           delivered += 1;
         }

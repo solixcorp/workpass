@@ -1,10 +1,15 @@
-import { ApiError, apiFetch } from '@/lib/api'
+import { ApiError, apiFetch, clientUnidentified } from '@/lib/api'
 import type { StepUpUi } from '@/lib/step-up'
+import type { DeviceProof } from '@/lib/fingerprint'
+import { opaqueLoginClient } from '../../../src/auth/opaque-login-hint'
+import { addOfferedNameRecords, proofOf, type NameOffer, type NameProof } from '../../../src/auth/opaque-name-client'
+import { notePasswordRefusal } from './password-wait'
 import {
   getOpaqueConfig,
   KE2,
   OpaqueClient,
   OpaqueID,
+  RegistrationResponse,
   ScryptMemHardFn,
 } from '@cloudflare/opaque-ts'
 
@@ -35,7 +40,9 @@ export type StepUpRequirement = {
 }
 
 export type OpaqueSignInResult =
-  | { status: 'ok'; stepUp: StepUpRequirement | null }
+  // `afterChallenge`: with a second factor owed, run it with the same password once that factor is
+  // through, from whatever answered the challenge; it adds the records of the account's other names.
+  | { status: 'ok'; stepUp: StepUpRequirement | null; afterChallenge?: (password: string) => Promise<void> }
   // Wrong password, unknown account and unenrolled account are deliberately
   // one outcome: the server answers all three identically.
   | { status: 'invalid_credentials' }
@@ -61,6 +68,52 @@ async function postJson(path: string, body: unknown, signal?: AbortSignal): Prom
 
 const wantsAuthenticator = (error: ApiError) => (error.body as { code?: unknown } | null)?.code === 'authenticator_required'
 
+/** One OPAQUE registration per name, each under that name. */
+export async function registerUnderNames<T extends { credentialIdentifier: string; registrationResponse: string }>(
+  password: string,
+  names: string[],
+  start: (registrations: Array<{ credentialIdentifier: string; registrationRequest: string }>) => Promise<{ serverIdentity: string; registrations: T[] }>,
+): Promise<Array<{ credentialIdentifier: string; record: string }> | null> {
+  const clients = names.map(() => new OpaqueClient(config, ScryptMemHardFn))
+  const requests: Array<{ serialize(): number[] }> = []
+  for (const client of clients) {
+    const request = await client.registerInit(password)
+    if (request instanceof Error) return null
+    requests.push(request)
+  }
+  const started = await start(names.map((credentialIdentifier, index) => ({ credentialIdentifier, registrationRequest: toWire(requests[index]!.serialize()) })))
+  const records = []
+  for (const registration of started.registrations) {
+    const client = clients[names.indexOf(registration.credentialIdentifier)]
+    if (!client) return null
+    const finished = await client.registerFinish(RegistrationResponse.deserialize(config, fromWire(registration.registrationResponse)), started.serverIdentity, registration.credentialIdentifier)
+    if (finished instanceof Error) return null
+    records.push({ credentialIdentifier: registration.credentialIdentifier, record: toWire(finished.record.serialize()) })
+  }
+  return records.length === names.length ? records : null
+}
+
+/**
+ * Gives the names the server offered a record made from the password just
+ * proved (and that proof's blind and blinded password), so each can be signed in with without being
+ * linkable to the others. A failure leaves them for the next sign-in.
+ */
+async function addNameRecords(password: string, proof: NameProof | null, offer: NameOffer | null | undefined): Promise<void> {
+  if (!offer || typeof offer.ticket !== 'string' || !Array.isArray(offer.credentialIdentifiers) || offer.credentialIdentifiers.length === 0) return
+  try {
+    await addOfferedNameRecords(config, password, proof, offer, (path, body) => apiFetch(path, { method: 'POST', body: JSON.stringify(body) }))
+  } catch {
+    // Each name keeps its way in through the next sign-in.
+  }
+}
+
+/** The offer a sign-in that owed a second factor could not make, asked for once that factor is through. */
+async function addNamesAfterChallenge(password: string, proof: NameProof | null): Promise<void> {
+  if (!proof) return
+  const answer = await apiFetch<{ signInNames?: NameOffer } | null>('/api/opaque/names/offer', { method: 'POST', body: '{}' }).catch(() => null)
+  await addNameRecords(password, proof, answer?.signInNames)
+}
+
 /**
  * OPAQUE (RFC 9807) password sign-in. The password is consumed only by the
  * local OPAQUE client; the requests carry KE1/KE3 protocol messages, never the
@@ -73,14 +126,20 @@ const wantsAuthenticator = (error: ApiError) => (error.body as { code?: unknown 
 export async function opaqueSignIn(
   identifier: string,
   password: string,
-  { send, fingerprintEventId, rememberMe, authenticatorCode }: { send: Send; fingerprintEventId?: string | null; rememberMe?: boolean; authenticatorCode?: string },
+  { send, deviceProof, rememberMe, authenticatorCode }: {
+    send: Send
+    /** Asked only once the password proved right here, so a wrong one costs no identification. */
+    deviceProof?: () => Promise<DeviceProof | null>
+    rememberMe?: boolean
+    authenticatorCode?: string
+  },
 ): Promise<OpaqueSignInResult> {
   const username = normalizeIdentifier(identifier)
-  const client = new OpaqueClient(config, ScryptMemHardFn)
-  const ke1 = await client.authInit(password)
+  const client = opaqueLoginClient(config)
+  const ke1 = await client.start(password)
   if (ke1 instanceof Error) return { status: 'unavailable' }
 
-  let start: { ke2: string; serverIdentity: string; transcriptId: string }
+  let start: { ke2: string; serverIdentity: string; transcriptId: string; loginHint?: string }
   try {
     start = await send((signal) =>
       apiFetch('/api/opaque/auth/start', {
@@ -88,41 +147,47 @@ export async function opaqueSignIn(
         signal,
         body: JSON.stringify({
           username,
+          loginHint: true,
           ke1: toWire(ke1.serialize()),
-          ...(fingerprintEventId ? { fingerprint: { event_id: fingerprintEventId } } : {}),
           ...(authenticatorCode === undefined ? {} : { authenticatorCode }),
         }),
       }),
     )
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status >= 500) throw error
+    // Not about the password: the caller says why (lib/api.ts clientUnidentified).
+    if (!(error instanceof ApiError) || error.status >= 500 || clientUnidentified(error)) throw error
     if (wantsAuthenticator(error)) return { status: 'authenticator_required', passwordHeld: false }
     return error.status === 429 ? { status: 'rate_limited', retryAfter: error.retryAfter, ...(error.codeLocked ? { message: error.message } : {}) } : { status: 'unavailable' }
   }
 
   const ke2 = KE2.deserialize(config, fromWire(start.ke2))
-  // Bind the identity the user typed, never one supplied by the server.
-  const finished = await client
-    .authFinish(ke2, start.serverIdentity, username)
-    .catch((error: unknown) => (error instanceof Error ? error : new Error('OPAQUE finish failed')))
+  const hint = start.loginHint ? Uint8Array.from(fromWire(start.loginHint)) : undefined
+  const finished = await client.finish(ke2, start.serverIdentity, username, start.transcriptId, hint)
   if (finished instanceof Error) return { status: 'invalid_credentials' }
+  const proof = deviceProof ? await deviceProof() : null
 
   try {
     const body = await send((signal) =>
-      apiFetch<{ stepUpChallenge?: StepUpRequirement } | null>('/api/opaque/auth/finish', {
+      apiFetch<{ stepUpChallenge?: StepUpRequirement; signInNames?: NameOffer } | null>('/api/opaque/auth/finish', {
         method: 'POST',
         signal,
         body: JSON.stringify({
           username,
           ke3: toWire(finished.ke3.serialize()),
           transcriptId: start.transcriptId,
+          ...(proof ? { fingerprint: proof } : {}),
           ...(rememberMe === undefined ? {} : { rememberMe }),
         }),
       }),
     )
-    return { status: 'ok', stepUp: body?.stepUpChallenge?.required ? body.stepUpChallenge : null }
+    const nameProof = client.proof()
+    await addNameRecords(password, nameProof, body?.signInNames)
+    const stepUp = body?.stepUpChallenge?.required ? body.stepUpChallenge : null
+    if (!stepUp) return { status: 'ok', stepUp }
+    // Names wait for the second factor; the caller keeps the password in memory until then.
+    return { status: 'ok', stepUp, afterChallenge: (held: string) => addNamesAfterChallenge(held, nameProof) }
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status >= 500) throw error
+    if (!(error instanceof ApiError) || error.status >= 500 || clientUnidentified(error)) throw error
     if (error.status === 401) return { status: 'invalid_credentials' }
     if (error.status === 429) return { status: 'rate_limited', retryAfter: error.retryAfter, ...(error.codeLocked ? { message: error.message } : {}) }
     if (error.status !== 403) return { status: 'unavailable' }
@@ -144,10 +209,11 @@ export async function opaqueConfirmPassword(password: string, signal?: AbortSign
   const client = new OpaqueClient(config, ScryptMemHardFn)
   const ke1 = await client.authInit(password)
   if (ke1 instanceof Error) return 'unavailable'
+  const proof = proofOf(client, ke1)
 
   const startResponse = await postJson('/api/mfa/gate/password/start', { ke1: toWire(ke1.serialize()) }, signal).catch(() => null)
   if (!startResponse) return 'unavailable'
-  if (startResponse.status === 429) return 'rate_limited'
+  if (startResponse.status === 429) return notePasswordRefusal(startResponse).then(() => 'rate_limited' as const)
   if (startResponse.status === 409) return 'no_password'
   if (!startResponse.ok) return 'unavailable'
   const start = (await startResponse.json()) as {
@@ -168,6 +234,10 @@ export async function opaqueConfirmPassword(password: string, signal?: AbortSign
   }, signal).catch(() => null)
   if (!finishResponse) return 'unavailable'
   if (finishResponse.status === 401) return 'invalid'
-  if (finishResponse.status === 429) return 'rate_limited'
-  return finishResponse.ok ? 'ok' : 'unavailable'
+  if (finishResponse.status === 429) return notePasswordRefusal(finishResponse).then(() => 'rate_limited' as const)
+  if (!finishResponse.ok) return 'unavailable'
+  // Before 'ok': a change waiting on this proof needs the record of its new name.
+  const body = (await finishResponse.json().catch(() => null)) as { signInNames?: NameOffer } | null
+  await addNameRecords(password, proof, body?.signInNames)
+  return 'ok'
 }

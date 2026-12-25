@@ -15,7 +15,7 @@ import { getApplication, type ApplicationRow } from "./store";
 import { loadOidcClient } from "./oidc-clients";
 import { workpassClientId } from "../auth/workpass";
 import { oidcIssuer } from "../auth/config";
-import { loadAppAccessPolicy, upsertAppAccessPolicy } from "../access/policies";
+import { loadAppAccessPolicy, upsertAppAccessPolicy, validMfaMaxAge } from "../access/policies";
 import {
   getSamlServiceProvider,
   setSamlServiceProviderEnabled,
@@ -311,13 +311,16 @@ integrationRoutes.get("/applications/:slug/assignment", async (context) => {
   const app = await getApplication(context.env, context.req.param("slug"));
   if (!app) return context.json({ error: "앱을 찾을 수 없습니다." }, 404);
   const policy = await loadAppAccessPolicy(context.env, `app:${app.slug}`).catch(() => null);
+  const binding = protocolSubject(app);
+  const mfaPolicy = binding ? await loadAppAccessPolicy(context.env, binding) : policy;
   const groupIds = policy?.groups ?? [];
   const groups = groupIds.length
     ? (await context.env.DB.prepare(
         `SELECT id, name FROM directory_groups WHERE id IN (${groupIds.map(() => "?").join(",")}) ORDER BY name ASC`,
       ).bind(...groupIds).all<{ id: string; name: string }>()).results
     : [];
-  return context.json({ mode: groupIds.length ? "groups" : "everyone", groups, mfaMethods: policy?.mfaMethods ?? [] });
+  return context.json({ mode: groupIds.length ? "groups" : "everyone", groups,
+    requireMfa: mfaPolicy?.requireMfa ?? false, mfaMethods: mfaPolicy?.mfaMethods ?? [], mfaMaxAgeSeconds: mfaPolicy?.mfaMaxAgeSeconds ?? null });
 });
 
 integrationRoutes.put("/applications/:slug/assignment", async (context) => {
@@ -325,9 +328,13 @@ integrationRoutes.put("/applications/:slug/assignment", async (context) => {
   if (admin instanceof Response) return admin;
   const app = await getApplication(context.env, context.req.param("slug"));
   if (!app) return context.json({ error: "앱을 찾을 수 없습니다." }, 404);
-  const body = (await context.req.json().catch(() => null)) as { mode?: unknown; groups?: unknown } | null;
+  const body = (await context.req.json().catch(() => null)) as { mode?: unknown; groups?: unknown; mfaMaxAgeSeconds?: unknown } | null;
   const mode = body?.mode === "groups" ? "groups" : body?.mode === "everyone" ? "everyone" : null;
   if (!mode) return context.json({ error: "mode는 everyone 또는 groups여야 합니다." }, 400);
+  const maxAge = body?.mfaMaxAgeSeconds;
+  if (maxAge !== undefined && !validMfaMaxAge(maxAge)) {
+    return context.json({ error: "MFA maximum age must be null, 0, or 60 to 86400 seconds" }, 400);
+  }
   const groups = mode === "groups" && Array.isArray(body?.groups)
     ? [...new Set((body!.groups as unknown[]).filter((g): g is string => typeof g === "string" && g.length <= 128))]
     : [];
@@ -348,9 +355,11 @@ integrationRoutes.put("/applications/:slug/assignment", async (context) => {
     if (app.protocol === "oidc" && app.binding) await withdrawOidcAccess(context.env, app.binding);
     // The dashboard card and the protocol's own gate read different subjects;
     // both follow the same groups so an assignment cannot be bypassed by a direct link.
-    for (const subject of [`app:${app.slug}`, protocolSubject(app)]) {
+    const binding = protocolSubject(app);
+    const dashboard = `app:${app.slug}`;
+    for (const subject of [dashboard, binding]) {
       if (!subject) continue;
-      const existing = await loadAppAccessPolicy(context.env, subject).catch(() => null);
+      const existing = await loadAppAccessPolicy(context.env, subject);
       await upsertAppAccessPolicy(context.env, {
         subject,
         allowedMethods: existing?.allowedMethods ?? "password,passkey",
@@ -358,6 +367,7 @@ integrationRoutes.put("/applications/:slug/assignment", async (context) => {
         bypassWindowSeconds: existing?.bypassWindowSeconds ?? 28800,
         enforcementMode: existing?.enforcementMode ?? "enforce",
         requireMfa: existing?.requireMfa ?? false,
+        mfaMaxAgeSeconds: maxAge,
         mfaMethods: existing?.mfaMethods ?? [],
         groups,
         requiredAccount: existing?.requiredAccount ?? null,
@@ -367,6 +377,7 @@ integrationRoutes.put("/applications/:slug/assignment", async (context) => {
       const gained = (await appAudience(context.env, app.slug)).filter((id) => !before.has(id));
       await notifyUsers(context.env, gained, { kind: "app_assigned", title: "새 앱이 할당되었습니다", body: `${app.name}을(를) 이제 열 수 있습니다.`, link: "/" });
     }
-    return { response: Response.json({ mode, groups }), actorUserId: admin.userId, targetUserId: app.slug };
+    const mfaMaxAgeSeconds = (await loadAppAccessPolicy(context.env, binding ?? dashboard))?.mfaMaxAgeSeconds ?? null;
+    return { response: Response.json({ mode, groups, mfaMaxAgeSeconds }), actorUserId: admin.userId, targetUserId: app.slug };
   });
 });

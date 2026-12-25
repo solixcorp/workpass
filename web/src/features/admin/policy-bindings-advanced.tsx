@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { PencilIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ConfirmAction } from '@/components/confirm-dialog'
 import { PickAllHead, PickRow } from '@/components/pick'
 import { Button } from '@/components/ui/button'
@@ -37,9 +38,9 @@ export function AdvancedBindings({ bindings, rules, apps }: { bindings: readonly
 
   return (
     <details className="group">
-      <summary className="cursor-pointer py-2 text-sm text-ink-2">
+      <DisclosureSummary className="py-2 text-sm text-ink-2">
         적용 순서와 세부 설정 <span className="text-ink-3">{bindings.length}건</span>
-      </summary>
+      </DisclosureSummary>
       <div className="flex flex-col gap-2 pt-1">
         <p className="text-[13px] text-ink-2">같은 곳에 여러 개면 순서가 작은 것부터 검사해요.</p>
         <Table>

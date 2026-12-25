@@ -12,6 +12,8 @@ type DeviceFacts = {
   network: Network
   riskReasons: RiskReason[]
   firstSeenAt: string
+  /** The browser it was signed in from, as a value of its own; null for a sign-in from before browsers were told apart. */
+  device: string | null
 }
 
 /** A signed-in session, named by id; the server never sends its token. */
@@ -60,10 +62,13 @@ export async function endIfThere(entry: { id: string }) {
   }
 }
 
-/** Every device: signed in now, or signed out in the last 30 days. */
+/**
+ * Every device: signed in now, or signed out in the last 30 days. The server lists at most 1000 sessions;
+ * `more` says it stopped there, and `others` counts every session but this one, the unlisted too.
+ */
 export const devicesQuery = queryOptions({
   queryKey: ['security', 'sessions'],
-  queryFn: () => apiFetch<{ sessions: DeviceSession[]; signedOut: SignedOutDevice[] }>('/api/security/sessions/overview'),
+  queryFn: () => apiFetch<{ sessions: DeviceSession[]; signedOut: SignedOutDevice[]; more?: boolean; others?: number }>('/api/security/sessions/overview'),
 })
 
 export const sessionsQuery = queryOptions({ ...devicesQuery, select: (data) => data.sessions })

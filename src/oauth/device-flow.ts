@@ -21,12 +21,16 @@ const USER_CODE_LENGTH = 8;
 /** A client cannot hoard pending grants: brute-force and resource guard. */
 const MAX_ACTIVE_GRANTS_PER_CLIENT = 20;
 
+export type DeviceRequestContext = { country: string | null; city: string | null; device: string | null };
+
 export interface DeviceGrant {
   clientId: string;
   scopes: string[];
   status: "pending" | "approved" | "denied" | "consumed";
   userId: string | null;
   sessionId: string | null;
+  approvalMfaMethod?: string | null;
+  requestContext?: DeviceRequestContext | null;
   intervalSeconds: number;
   expiresAt: number;
 }
@@ -64,7 +68,7 @@ export async function sha256Hex(value: string): Promise<string> {
  * who knows a public client_id lock every device of that client out for the
  * grant lifetime. The request-rate limits in front of this bound the churn.
  */
-export async function createDeviceGrant(env: Env, clientId: string, scopes: string[]): Promise<DeviceGrantIssuance> {
+export async function createDeviceGrant(env: Env, clientId: string, scopes: string[], requestContext?: DeviceRequestContext): Promise<DeviceGrantIssuance> {
   let userCode = randomUserCode();
   for (let attempts = 0; attempts < 8; attempts += 1) {
     // user_code is UNIQUE; on the (astronomically rare) collision, regenerate.
@@ -92,12 +96,13 @@ export async function createDeviceGrant(env: Env, clientId: string, scopes: stri
       env.DB.prepare(
         `INSERT INTO oauth_device_grants
            (device_code_hash, user_code, client_id, scopes, status, interval_seconds,
-            last_poll_at, created_at, expires_at)
-         SELECT ?, ?, ?, ?, 'pending', ?, 0, ?, ?
+            last_poll_at, created_at, expires_at, request_context)
+         SELECT ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM oauth_device_grants
                 WHERE client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
       ).bind(deviceCodeHash, userCode, clientId, JSON.stringify(scopes),
         DEVICE_POLL_INTERVAL_SECONDS, now, now + DEVICE_GRANT_TTL_SECONDS * 1000,
+        requestContext ? JSON.stringify(requestContext) : null,
         clientId, now, MAX_ACTIVE_GRANTS_PER_CLIENT),
     ]);
     if (!inserted?.success || typeof inserted.meta?.changes !== "number") throw new Error("Device grant storage failed");
@@ -118,15 +123,16 @@ export function normalizeUserCode(input: string): string {
 /** Resolve a grant from the user code (pending lookups from the approval page). */
 export async function loadDeviceGrantByUserCode(env: Env, userCode: string): Promise<DeviceGrant | null> {
   const raw = await env.DB.prepare(
-    "SELECT client_id, scopes, status, user_id, session_id, interval_seconds, expires_at FROM oauth_device_grants WHERE user_code = ?",
-  ).bind(userCode).first<{ client_id: string; scopes: string; status: DeviceGrant["status"]; user_id: string | null; session_id: string | null; interval_seconds: number; expires_at: number }>();
-  if (!raw || raw.expires_at < Date.now()) return null;
+    "SELECT client_id, scopes, status, user_id, session_id, interval_seconds, expires_at, request_context FROM oauth_device_grants WHERE user_code = ?",
+  ).bind(userCode).first<{ client_id: string; scopes: string; status: DeviceGrant["status"]; user_id: string | null; session_id: string | null; interval_seconds: number; expires_at: number; request_context: string | null }>();
+  if (!raw || raw.expires_at <= Date.now()) return null;
   return {
     clientId: raw.client_id,
     scopes: JSON.parse(raw.scopes) as string[],
     status: raw.status,
     userId: raw.user_id,
     sessionId: raw.session_id,
+    requestContext: raw.request_context ? JSON.parse(raw.request_context) as DeviceRequestContext : null,
     intervalSeconds: raw.interval_seconds,
     expiresAt: raw.expires_at,
   };
@@ -135,8 +141,8 @@ export async function loadDeviceGrantByUserCode(env: Env, userCode: string): Pro
 /** Resolve a grant from the bearer device code (token polling). */
 export async function loadDeviceGrantByCode(env: Env, deviceCode: string): Promise<DeviceGrant | null> {
   const raw = await env.DB.prepare(
-    "SELECT client_id, scopes, status, user_id, session_id, interval_seconds, expires_at FROM oauth_device_grants WHERE device_code_hash = ?",
-  ).bind(await sha256Hex(deviceCode)).first<{ client_id: string; scopes: string; status: DeviceGrant["status"]; user_id: string | null; session_id: string | null; interval_seconds: number; expires_at: number }>();
+    "SELECT * FROM oauth_device_grants WHERE device_code_hash = ?",
+  ).bind(await sha256Hex(deviceCode)).first<{ client_id: string; scopes: string; status: DeviceGrant["status"]; user_id: string | null; session_id: string | null; approval_mfa_method?: string | null; interval_seconds: number; expires_at: number }>();
   if (!raw || raw.expires_at < Date.now()) return null;
   return {
     clientId: raw.client_id,
@@ -144,6 +150,7 @@ export async function loadDeviceGrantByCode(env: Env, deviceCode: string): Promi
     status: raw.status,
     userId: raw.user_id,
     sessionId: raw.session_id,
+    ...(raw.approval_mfa_method ? { approvalMfaMethod: raw.approval_mfa_method } : {}),
     intervalSeconds: raw.interval_seconds,
     expiresAt: raw.expires_at,
   };
@@ -161,12 +168,16 @@ export async function decideDeviceGrant(
   approve: boolean,
   userId: string,
   sessionId: string,
+  approvalMfaMethod: string | null = null,
 ): Promise<boolean> {
   const status = approve ? "approved" : "denied";
-  const result = await env.DB.prepare(
+  const result = await (approvalMfaMethod ? env.DB.prepare(
+    `UPDATE oauth_device_grants SET status = ?, user_id = ?, session_id = ?, approval_mfa_method = ?
+     WHERE user_code = ? AND status = 'pending' AND expires_at > ?`,
+  ).bind(status, userId, sessionId, approvalMfaMethod, userCode, Date.now()) : env.DB.prepare(
     `UPDATE oauth_device_grants SET status = ?, user_id = ?, session_id = ?
      WHERE user_code = ? AND status = 'pending' AND expires_at > ?`,
-  ).bind(status, userId, sessionId, userCode, Date.now()).run();
+  ).bind(status, userId, sessionId, userCode, Date.now())).run();
   if (!result.success || typeof result.meta?.changes !== "number") throw new Error("Device grant decision failed");
   return result.meta.changes === 1;
 }

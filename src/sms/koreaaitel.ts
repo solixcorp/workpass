@@ -3,13 +3,17 @@ import { organizationName } from "../settings/registry";
 import { normalizePhoneNumber } from "../users/profile";
 
 const VERIFICATIONS_URL = "https://api.koreaaitel.com/v2/verifications";
+const ACCOUNTS_URL = "https://api.koreaaitel.com/v1/accounts";
+/** What an account ID looks like: it becomes part of an address. */
+export const KOREAAITEL_ACCOUNT_ID = /^[a-z0-9_-]{1,64}$/i;
 const REQUEST_TIMEOUT_MS = 5_000;
 const EXPIRY_CLOCK_SKEW_MS = 5_000;
 const VERIFICATION_ID = /^[a-z0-9_-]{1,128}$/i;
 const DATE_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
 
 export class KoreaAiTelError extends Error {
-  constructor(message: string) {
+  /** `code` is the provider's own machine-readable reason, where it gave one. */
+  constructor(message: string, public readonly code?: string) {
     super(message);
     this.name = "KoreaAiTelError";
   }
@@ -42,7 +46,7 @@ function parseExpiry(value: unknown): number {
   return Date.parse(date[0]);
 }
 
-async function postVerification(env: Env, url: string, body: Record<string, unknown>): Promise<Response> {
+async function post(env: Env, url: string, body: Record<string, unknown>): Promise<Response> {
   const configuredKey = env.KAT_API_KEY;
   const key = typeof configuredKey === "string" ? configuredKey.trim() : "";
   if (!/^[a-z0-9._~+/-]+=*$/i.test(key)) throw new KoreaAiTelError("KoreaAiTel API key is missing or invalid");
@@ -92,7 +96,7 @@ export async function createKoreaAiTelVerification(
     throw new KoreaAiTelError("Invalid KoreaAiTel sender configuration");
   }
   const from = configuredFrom?.trim();
-  const response = await postVerification(env, VERIFICATIONS_URL, {
+  const response = await post(env, VERIFICATIONS_URL, {
     to: number,
     channel: "sms",
     codeLength: 6,
@@ -128,7 +132,7 @@ export async function checkKoreaAiTelVerification(
   const digits = typeof code === "string" ? code.replace(/[\s-]/g, "") : "";
   if (!/^\d{6}$/.test(digits)) throw new KoreaAiTelError("Invalid KoreaAiTel verification code");
 
-  const response = await postVerification(env, `${VERIFICATIONS_URL}/${verificationId}/check`, { code: digits });
+  const response = await post(env, `${VERIFICATIONS_URL}/${verificationId}/check`, { code: digits });
   if (response.status === 404) return "expired";
   if (response.status === 422) {
     const result = await readResponse(response);
@@ -143,4 +147,22 @@ export async function checkKoreaAiTelVerification(
     if (result.valid === false && result.status === "pending") return "wrong";
   }
   throw new KoreaAiTelError("Invalid KoreaAiTel check response");
+}
+
+/**
+ * One general message (an alert, a test). The type is left out, so a text over 90 bytes goes as LMS instead of
+ * being refused. https://platform.koreaaitel.com/docs/api/messages/sendMessage
+ */
+export async function sendKoreaAiTelMessage(env: Env, to: string, text: string): Promise<void> {
+  const number = domesticMobile(to);
+  if (!number) throw new KoreaAiTelError("Invalid KoreaAiTel recipient");
+  const account = env.KAT_ACCOUNT_ID?.trim() ?? "";
+  if (!KOREAAITEL_ACCOUNT_ID.test(account)) throw new KoreaAiTelError("KoreaAiTel account ID is missing or invalid");
+  const from = (env.SMS_FROM ?? "").replace(/[\s-]/g, "");
+  const response = await post(env, `${ACCOUNTS_URL}/${account}/messages`, { To: number, From: from, Body: text });
+  const body = (await response.json().catch(() => null)) as { status?: unknown; code?: unknown; failureCode?: unknown } | null;
+  const reason = response.status === 201 ? body?.failureCode : body?.code;
+  const code = typeof reason === "string" && /^[a-z0-9_]{1,64}$/i.test(reason) ? reason : undefined;
+  if (response.status !== 201) throw new KoreaAiTelError(`KoreaAiTel message failed with status ${response.status}`, code);
+  if (body?.status !== "queued" && body?.status !== "sent") throw new KoreaAiTelError("KoreaAiTel message was not accepted", code);
 }

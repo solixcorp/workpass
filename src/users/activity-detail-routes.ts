@@ -11,6 +11,7 @@ import { sessionChallengeBlocks } from "../security/step-up";
 import type { Env } from "../env";
 import { describeDevice } from "./device";
 import { networksOfAddresses, type NetworkOwner } from "./network-owner";
+import { ACTIVITY_CATEGORY, ACTIVITY_OWNER, activityContext } from "./security-activity";
 
 export const activityDetailRoutes = new Hono<{ Bindings: Env }>();
 
@@ -29,18 +30,20 @@ async function findEntry(env: Env, userId: string, id: string): Promise<Entry | 
   if (login) return { at: login.at, ip: login.ip, network: login.asn ? { asn: login.asn, organization: login.organization } : null, digest: login.digest, method: login.method };
 
   const event = await env.DB.prepare(
-    "SELECT occurred_at AS at, actor_user_id AS actor, client_ip AS ip, event_context AS context FROM audit_events WHERE id = ? AND (actor_user_id = ? OR target_user_id = ?)",
-  ).bind(id, userId, userId).first<{ at: string; actor: string | null; ip: string | null; context: string | null }>();
+    `SELECT e.occurred_at AS at, e.actor_user_id AS actor, e.client_ip AS ip, e.event_context AS context,
+            ${ACTIVITY_CATEGORY} AS category FROM audit_events e WHERE e.id = ?2 AND ${ACTIVITY_OWNER}`,
+  ).bind(userId, id).first<{ at: string; actor: string | null; ip: string | null; context: string | null; category: string | null }>();
   if (!event) return null;
-  if (event.actor !== userId) return "others";
-  let device: unknown = null;
-  try { device = (JSON.parse(event.context ?? "null") as { device?: unknown } | null)?.device; } catch { /* no device recorded */ }
+  const details = activityContext(event.context);
+  if (typeof details.impersonatedBy === "string" || (event.actor !== null && event.actor !== userId)) return "others";
+  if (details.serverRequest === true) return { at: event.at, ip: null, network: null, digest: null, method: null };
+  if (event.actor === null && !event.category) return "others";
   // An event does not name the browser; the sign-in it followed does.
   const before = await env.DB.prepare(
     `SELECT user_agent AS userAgent, visitor_digest AS digest FROM login_history
      WHERE user_id = ? AND ip = ? AND occurred_at <= ? AND visitor_digest IS NOT NULL ORDER BY occurred_at DESC LIMIT 10`,
   ).bind(userId, event.ip, event.at).all<{ userAgent: string | null; digest: string }>();
-  return { at: event.at, ip: event.ip, network: null, digest: before.results.find((row) => describeDevice(row.userAgent).label === device)?.digest ?? null, method: null };
+  return { at: event.at, ip: event.ip, network: null, digest: before.results.find((row) => describeDevice(row.userAgent).label === details.device)?.digest ?? null, method: null };
 }
 
 activityDetailRoutes.get("/api/me/security-state", async (context) => {
@@ -71,7 +74,7 @@ activityDetailRoutes.get("/api/me/activity/:id", async (context) => {
   });
 });
 
-/** "Yes, that was me." Only for what is theirs: an administrator's action is not for them to confirm. */
+/** Record the person's confirmation. Administrator actions can be reported. */
 activityDetailRoutes.post("/api/me/activity/:id/confirm", async (context) => {
   const session = await signedIn(context);
   if (!session) return context.json({ error: "로그인이 필요합니다." }, 401);
@@ -84,7 +87,12 @@ activityDetailRoutes.post("/api/me/activity/:id/confirm", async (context) => {
   const id = context.req.param("id");
   const entry = await findEntry(context.env, session.user.id, id);
   if (!entry || entry === "others") return context.json({ error: "활동을 찾을 수 없습니다." }, 404);
-  await context.env.DB.prepare("INSERT OR IGNORE INTO confirmed_activity (user_id, activity_id, confirmed_at) VALUES (?, ?, ?)")
-    .bind(session.user.id, id, new Date().toISOString()).run();
+  // A report already says it was not them. In one statement, so the two answers never stand side by side.
+  await context.env.DB.prepare(
+    `INSERT OR IGNORE INTO confirmed_activity (user_id, activity_id, confirmed_at)
+     SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM suspicious_reports WHERE user_id = ?1 AND login_id = ?2)`,
+  ).bind(session.user.id, id, new Date().toISOString()).run();
+  const reported = await context.env.DB.prepare("SELECT 1 AS n FROM suspicious_reports WHERE user_id = ? AND login_id = ?").bind(session.user.id, id).first();
+  if (reported) return context.json({ error: "이미 본인이 아니라고 신고한 활동이에요." }, 409);
   return context.json({ confirmed: true });
 });

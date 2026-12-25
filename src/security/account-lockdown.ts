@@ -108,6 +108,7 @@ export async function performAccountLockdown(input: {
       input.userId,
       input.userId,
     ),
+
     statement(
       `UPDATE trusted_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND ${bannedGuard}`,
       now,
@@ -139,6 +140,8 @@ export async function performAccountLockdown(input: {
     // The lockdown decides now: a ban SCIM applied earlier must not let SCIM
     // reactivate the account behind the lockdown.
     statement("DELETE FROM scim_deactivations WHERE user_id = ?", input.userId),
+    // The records of the other sign-in names go with the password (also by trigger).
+    statement(`DELETE FROM opaque_name_records WHERE user_id = ? AND ${bannedGuard}`, input.userId, input.userId),
   ]);
 
   const banApplied = (results[0]?.meta.changes ?? 0) >= 1;

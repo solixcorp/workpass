@@ -55,6 +55,9 @@ describe("trusting this browser", () => {
     expect(await recordSessionMfaProof(h.env, b.token(), userId, "hotp")).toBeTrue();
     expect((await register()).status).toBe(201);
     expect(await registered()).toBe(1);
+    // It stands in for the second factor from now on, so the owner hears of it.
+    const told = await h.db.prepare("SELECT title FROM user_notifications WHERE user_id = ? AND kind = 'security_account'").bind(userId).all<{ title: string }>();
+    expect(told.results.map((row) => row.title)).toEqual(["신뢰 기기가 등록되었습니다"]);
   });
 
   test("still needs the password, and a second factor of the last ten minutes", async () => {

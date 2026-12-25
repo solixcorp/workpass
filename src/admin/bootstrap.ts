@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
 import { auditStandaloneOperation } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { activationUrl, issueActivationLink } from "../security/account-activation";
 import { enforcePasswordEntry } from "../policies/password-entry";
@@ -21,6 +22,7 @@ bootstrapRoutes.post("/bootstrap", async (context) => {
   ) {
     return context.notFound();
   }
+  noteAuditClient("admin-bootstrap", "초기 설정 도구");
 
   let body: unknown;
   try {

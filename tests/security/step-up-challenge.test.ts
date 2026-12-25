@@ -71,7 +71,7 @@ describe("challenge lifecycle", () => {
     const digest = async (token: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))))
       .map((byte) => byte.toString(16).padStart(2, "0")).join("");
     expect(events.results[0]).toMatchObject({ actor_user_id: "u1", target_user_id: "u1" });
-    expect(JSON.parse(events.results[0]!.event_context)).toEqual({ predecessorDigest: await digest("old"), successorDigest: await digest("new") });
+    expect(JSON.parse(events.results[0]!.event_context)).toEqual({ predecessorDigest: await digest("old"), successorDigest: await digest("new"), origin: { kind: "system" } });
     expect((await verifyAuditEventChain(env)).verified).toBe(true);
   });
 

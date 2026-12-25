@@ -210,6 +210,7 @@ lockdownRoutes.post("/account-lockdown/user/:userId/unlock", async (context) => 
           ),
           actorUserId: admin.userId,
           targetUserId: userId,
+          eventContext: { passwordReset: result.passwordReset },
         };
       }
       if (result.status === "user_not_found") {

@@ -1,5 +1,6 @@
-import { CheckIcon, ChevronDownIcon, CopyIcon, PlusIcon, XIcon } from 'lucide-react'
+import { ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
+import { CopyValue } from '@/components/copy-value'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -70,30 +71,7 @@ export function Section({ title, children }: { title: string; children: ReactNod
 }
 
 export function CopyField({ value, label, mono = true }: { value: string; label: string; mono?: boolean }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <div className="flex items-center gap-2">
-      <Input
-        aria-label={label}
-        readOnly
-        value={value}
-        className={mono ? 'h-8 rounded-md border-transparent bg-tint font-mono text-[13px]' : 'h-8 rounded-md border-transparent bg-tint text-[13px]'}
-      />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={`${label} 복사`}
-        onClick={async () => {
-          await navigator.clipboard.writeText(value)
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        }}
-      >
-        {copied ? <CheckIcon /> : <CopyIcon />}
-      </Button>
-    </div>
-  )
+  return <CopyValue label={label} value={value} mono={mono} />
 }
 
 /** A list of addresses: one input each, a remove button, and an add button. */

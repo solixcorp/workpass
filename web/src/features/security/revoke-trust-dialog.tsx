@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { runBulk } from '@/components/selection-bar'
 import { ApiError, apiFetch } from '@/lib/api'
 import { opaqueConfirmPassword } from '@/lib/opaque'
+import { passwordWaitText } from '@/lib/password-wait'
 import { devicesQuery, trustedDevicesQuery } from './lists'
 
 class RevokeFailure extends Error {}
@@ -42,7 +43,7 @@ export function RevokeDialog({
       // with no OPAQUE record yet still sends it, for the server's legacy check.
       const proof = await opaqueConfirmPassword(password)
       if (proof === 'invalid') throw new RevokeFailure('비밀번호가 올바르지 않아요.')
-      if (proof === 'rate_limited') throw new RevokeFailure('시도가 너무 많아요. 잠시 후 다시 시도하세요.')
+      if (proof === 'rate_limited') throw new RevokeFailure(passwordWaitText())
       if (proof === 'unavailable') throw new RevokeFailure('비밀번호를 확인하지 못했어요. 잠시 후 다시 시도하세요.')
       const body = JSON.stringify(proof === 'no_password' ? { password } : {})
       const send = (id: string | null) =>
@@ -104,7 +105,7 @@ export function RevokeDialog({
         {target?.names ? (
           <ul className="flex flex-col gap-0.5 rounded-md border bg-tint px-3.5 py-3 text-[13px]">
             {target.names.slice(0, 5).map((name, index) => (
-              <li key={index} className="truncate">
+              <li key={index} className="wrap-anywhere">
                 {name}
               </li>
             ))}

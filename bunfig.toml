@@ -1,0 +1,3 @@
+[test]
+# The suite's shared setup: see the comment at the top of the file.
+preload = ["./tests/helpers/preload.ts"]

@@ -190,7 +190,7 @@ describe("sign-in gates on OPAQUE and passkey", () => {
 
     // When the window has passed the password works again and clears the count.
     const key = await passwordTryKey(env, email);
-    await db.prepare("DELETE FROM fingerprint_lookup_limits WHERE budget_key = ?").bind(key).run();
+    await db.prepare("UPDATE fingerprint_lookup_limits SET window_start = 0 WHERE budget_key = ?").bind(key).run();
     expect((await opaqueLogin("203.0.113.202")).status).toBe(200);
     expect(await db.prepare("SELECT 1 AS n FROM fingerprint_lookup_limits WHERE budget_key = ?").bind(key).first()).toBeNull();
   });

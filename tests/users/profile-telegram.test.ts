@@ -80,7 +80,7 @@ describe("telegram username and profile writes", () => {
 
   test("1. the admin profile read has the contract's keys, and telegramUsername stays out of fields", async () => {
     const profile = await adminGet(adminId);
-    expect(Object.keys(profile).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername"]);
+    expect(Object.keys(profile).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername", "username"]);
     expect(profile.fields).not.toHaveProperty("telegramUsername");
     expect((await adminPut(adminId, { fields: { telegramUsername: "Solix_dev" } })).status).toBe(400);
     expect((await stored(adminId))!.telegram).toBe("Solix_dev");
@@ -164,15 +164,15 @@ describe("telegram username and profile writes", () => {
   });
 
   test("4. a self save that resends the stored phone keeps it verified", async () => {
-    expect((await selfPut({ phoneNumber: "01077778888" })).status).toBe(200);
+    expect((await adminPut(adminId, { phoneNumber: "01077778888" })).status).toBe(200);
     await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 1 WHERE id = ?').bind(adminId).run();
     expect((await selfPut({ phoneNumber: "010 7777 8888", telegramUsername: "self_again" })).status).toBe(200);
     expect(await stored(adminId)).toMatchObject({ phoneNumber: "01077778888", verified: 1, telegram: "self_again" });
-    // Replacing a verified number replaces a factor: refused until the session re-proves itself.
-    expect((await selfPut({ phoneNumber: "01077779999" })).status).toBe(403);
+    // A verified number can be removed after re-verification.
+    expect((await selfPut({ phoneNumber: null })).status).toBe(403);
     await grantEnrollGate(db);
-    expect((await selfPut({ phoneNumber: "01077779999" })).status).toBe(200);
-    expect((await stored(adminId))!.verified).toBe(0);
+    expect((await selfPut({ phoneNumber: null })).status).toBe(200);
+    expect(await stored(adminId)).toMatchObject({ verified: 0, phoneNumber: null });
     await selfPut({ phoneNumber: null, telegramUsername: null });
   });
 
@@ -183,10 +183,11 @@ describe("telegram username and profile writes", () => {
     expect(response.status).toBe(409);
     expect((await json(response)).error).toBe("이 번호는 쓸 수 없습니다.");
     expect(await stored(adminId)).toMatchObject({ name: "New Name", telegram: "new_handle", phoneNumber: "01099990000" });
-    // The same order on the self-service route.
+    // Self-service requires SMS for a replacement and writes none of this request.
     const self = await selfPut({ name: "Self Name", telegramUsername: "self_order", phoneNumber: "01011112222" });
     expect(self.status).toBe(409);
-    expect(await stored(adminId)).toMatchObject({ name: "Self Name", telegram: "self_order", phoneNumber: "01099990000" });
+    expect(await json(self)).toMatchObject({ reason: "unavailable" });
+    expect(await stored(adminId)).toMatchObject({ name: "New Name", telegram: "new_handle", phoneNumber: "01099990000" });
   });
 
   test("5. fields are written after the phone, so a phone conflict leaves them unwritten", async () => {

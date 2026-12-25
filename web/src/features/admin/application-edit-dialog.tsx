@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ImageIcon, Trash2Icon, UploadIcon } from 'lucide-react'
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useState, type ChangeEvent, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { FilePicker } from '@/components/file-picker'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -78,7 +79,7 @@ export function ApplicationEditDialog({
 
 function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const fileInput = useRef<HTMLInputElement>(null)
+  const [picked, setPicked] = useState<string | null>(null)
   const [name, setName] = useState(app.name)
   const [description, setDescription] = useState(app.description)
   const [categoryGroup, setCategoryGroup] = useState(app.categoryGroup ?? '')
@@ -130,6 +131,7 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
       if (hasUploadedIcon) setHasUploadedIcon(false)
       else setHasIconUrl(false)
       setIconFailure(null)
+      setPicked(null)
       toast.success('아이콘을 지웠어요.')
       await refresh()
     },
@@ -140,6 +142,7 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    setPicked(file.name)
     if (!ICON_TYPES.includes(file.type) && !/\.(png|jpe?g|webp|gif|svg)$/i.test(file.name)) {
       setIconFailure('PNG, JPEG, WebP, GIF, SVG 파일만 올릴 수 있어요.')
       return
@@ -238,20 +241,33 @@ function EditForm({ app, onClose }: { app: EditableApplication; onClose: () => v
             <ItemMedia variant={source ? 'image' : 'icon'}>
               {source ? <img src={source} alt="" /> : <ImageIcon />}
             </ItemMedia>
-            <ItemContent>
+            <ItemContent className="min-w-0 basis-40">
               <ItemTitle>아이콘</ItemTitle>
-              <ItemDescription className={iconFailure ? 'text-danger-text' : undefined}>
+              <ItemDescription id="edit-app-icon-rule" className={iconFailure ? 'text-danger-text' : undefined}>
                 {iconFailure ?? 'PNG, JPEG, WebP, GIF, SVG, 1MB 이하'}
               </ItemDescription>
+              {picked ? (
+                <span className="truncate text-xs text-ink-3" title={picked}>
+                  {picked}
+                </span>
+              ) : null}
             </ItemContent>
             <ItemActions>
-              <input ref={fileInput} type="file" hidden accept={ICON_TYPES.join(',')} onChange={pickFile} aria-label="아이콘 파일" />
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => fileInput.current?.click()}>
-                {upload.isPending ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
-                올리기
-              </Button>
+              <FilePicker
+                action={
+                  <>
+                    <span className="sr-only">아이콘 </span>올리기
+                  </>
+                }
+                icon={upload.isPending ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+                accept={ICON_TYPES.join(',')}
+                disabled={busy}
+                invalid={Boolean(iconFailure)}
+                describedBy="edit-app-icon-rule"
+                onChange={pickFile}
+              />
               {source ? (
-                <Button type="button" variant="ghost" size="icon-sm" aria-label="아이콘 지우기" disabled={busy} onClick={() => removeIcon.mutate()}>
+                <Button type="button" variant="ghost" size="icon-sm" className="size-10" aria-label="아이콘 지우기" disabled={busy} onClick={() => removeIcon.mutate()}>
                   <Trash2Icon />
                 </Button>
               ) : null}

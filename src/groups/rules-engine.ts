@@ -62,10 +62,43 @@ function parseConditions(json: string): GroupRuleCondition[] {
 function parseStringArray(json: string): string[] {
   try { const value: unknown = JSON.parse(json); return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []; } catch { return []; }
 }
+
+// Everything a rule reads about one person. It also runs in the guarded
+// profile UPDATE, so the decision covers the rules, attributes and profile
+// values current at commit time.
+export const groupRuleSnapshot = `json_array(email, name, role, banned,
+  (SELECT attributes FROM object_attributes WHERE object_type = 'user' AND object_id = "user".id),
+  json((SELECT json_group_array(json_object('conditions_json', conditions_json, 'match_mode', match_mode, 'excluded_user_ids', excluded_user_ids))
+    FROM (SELECT conditions_json, match_mode, excluded_user_ids FROM directory_group_rules
+      WHERE enabled = 1 ORDER BY id))))`;
+
+/**
+ * Whether a self-service change of email or name would make any enabled rule
+ * decide differently for this person, whether they would join or leave. A
+ * login name is not a rule input, so a rename alone never changes a result.
+ */
+export async function evaluateGroupRuleChange(env: Env, userId: string, change: { email?: string; name?: string }) {
+  const row = await env.DB.prepare(`SELECT ${groupRuleSnapshot} AS snapshot FROM "user" WHERE id = ?`)
+    .bind(userId).first<{ snapshot: string }>();
+  if (!row) return null;
+  const [email, name, role, banned, attributesJson, rules] = JSON.parse(row.snapshot) as [
+    string, string, string | null, number | null, string | null, Array<Pick<RuleRow, "conditions_json" | "match_mode" | "excluded_user_ids">>,
+  ];
+  const attributes = parseAttributes(attributesJson);
+  const current = { id: userId, email, name, role, banned };
+  const proposed = { ...current, email: change.email ?? email, name: change.name ?? name };
+  const blocksChange = rules.some((rule) => matchesGroupRule(current, attributes, rule) !== matchesGroupRule(proposed, attributes, rule));
+  return { snapshot: row.snapshot, email, name, blocksChange };
+}
+
+function parseAttributes(json: string | null): UserAttributes {
+  if (!json) return {};
+  try { const parsed: unknown = JSON.parse(json); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as UserAttributes : {}; } catch { return {}; }
+}
+
 async function userAttributes(env: Env, userId: string): Promise<UserAttributes> {
   const row = await env.DB.prepare("SELECT attributes FROM object_attributes WHERE object_type = 'user' AND object_id = ?").bind(userId).first<{ attributes: string }>();
-  if (!row) return {};
-  try { const parsed: unknown = JSON.parse(row.attributes); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as UserAttributes : {}; } catch { return {}; }
+  return parseAttributes(row?.attributes ?? null);
 }
 async function releaseRuleMembership(env: Env, ruleId: string, groupId: string, userId: string): Promise<boolean> {
   await env.DB.prepare("DELETE FROM directory_group_rule_memberships WHERE rule_id = ? AND group_id = ? AND user_id = ?")

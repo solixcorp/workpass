@@ -78,7 +78,7 @@ describe("e-mail and SMS providers", () => {
     expect(view.sms.source).toBe("none");
     expect(view.smsOtp).toEqual({ provider: "delivery", available: false });
     expect(view.catalog.email.map((p: any) => p.id)).toEqual(["resend", "smtp", "cloudflare", "maileroo", "ses"]);
-    expect(view.catalog.sms.map((p: any) => p.id)).toEqual(["solapi", "twilio", "webhook"]);
+    expect(view.catalog.sms.map((p: any) => p.id)).toEqual(["koreaaitel", "solapi", "twilio", "webhook"]);
     expect(view.canStoreSecrets).toBe(true);
   });
 
@@ -108,7 +108,7 @@ describe("e-mail and SMS providers", () => {
     expect(await json(await sendTest("email", "someone@example.com"))).toEqual({ ok: true });
     expect(sent[0]!.url).toBe("https://api.resend.com/emails");
     expect(sent[0]!.headers.get("authorization")).toBe("Bearer re_secret_key_123");
-    expect(JSON.parse(sent[0]!.body)).toMatchObject({ from: "alerts@delivery.test", to: ["someone@example.com"] });
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({ from: "WorkPass <alerts@delivery.test>", to: ["someone@example.com"] });
     expect((await json(await call("/api/admin/overview"))).services.find((s: any) => s.name === "메일 발송").state).toBe("ok");
   });
 
@@ -144,6 +144,41 @@ describe("e-mail and SMS providers", () => {
 
     // Switching provider drops the old provider's secrets: they must be given again.
     expect((await put("sms", { provider: "twilio", values: { accountSid: "AC123", from: "+12025550123" }, secrets: {} })).status).toBe(400);
+  });
+
+  test("KoreaAI Tel is chosen in the console: messages go out with its key, and codes use Verify with it", async () => {
+    const values = { accountId: "AC1a2b3c4d", from: "070-1234-5678" };
+    expect((await put("sms", { provider: "koreaaitel", values, secrets: {} })).status).toBe(400);
+    for (const wrong of [{ accountId: "../x" }, { from: "WorkPass" }]) expect((await put("sms", { provider: "koreaaitel", values: { ...values, ...wrong }, secrets: { apiKey: "kat-private-key" } })).status).toBe(400);
+    expect((await put("sms", { provider: "koreaaitel", values, secrets: { apiKey: "kat-private-key" } })).status).toBe(200);
+    const text = await (await call("/api/admin/delivery")).text();
+    expect(text).not.toContain("kat-private-key");
+    expect(JSON.parse(text)).toMatchObject({ sms: { provider: "koreaaitel", available: true, secretsSet: { apiKey: true } }, smsOtp: { provider: "koreaaitel", available: true } });
+
+    answer = () => Response.json({ messageId: "MG1", status: "queued" }, { status: 201 });
+    sent = [];
+    expect(await json(await sendTest("sms", "01012345678"))).toEqual({ ok: true });
+    expect(sent[0]!.url).toBe("https://api.koreaaitel.com/v1/accounts/AC1a2b3c4d/messages");
+    expect(sent[0]!.headers.get("authorization")).toBe("Bearer kat-private-key");
+    expect(JSON.parse(sent[0]!.body)).toEqual({ To: "01012345678", From: "07012345678", Body: expect.stringContaining("테스트 문자") });
+
+    // A refusal says what to do about it; one that is accepted and failed at once is a failure too.
+    answer = () => Response.json({ error: "kat-private-key", code: "overseas_ip_blocked" }, { status: 403 });
+    const refused = await json(await sendTest("sms", "01012345678"));
+    expect(refused).toEqual({ ok: false, error: expect.stringContaining("해외 IP") });
+    answer = () => Response.json({ error: "kat-private-key", code: "something_new" }, { status: 422 });
+    expect((await json(await sendTest("sms", "01012345678"))).error).toContain("422");
+    answer = () => Response.json({ status: "failed", failureCode: "invalid_number" }, { status: 201 });
+    expect((await json(await sendTest("sms", "01012345678"))).ok).toBe(false);
+    answer = () => new Response("{}", { status: 200 });
+
+    // A deployment that has codes sent by the general provider keeps doing so.
+    env.SMS_OTP_PROVIDER = "delivery";
+    try {
+      expect((await json(await call("/api/admin/delivery"))).smsOtp).toEqual({ provider: "delivery", available: true });
+    } finally {
+      delete env.SMS_OTP_PROVIDER;
+    }
   });
 
   test("Verify configuration stays private and independent of console SMS tests", async () => {
@@ -196,8 +231,8 @@ describe("e-mail and SMS providers", () => {
       expect(view.catalog.email).toMatchObject([{ id: "cloudflare", fields: [] }]);
       expect(view.email).toMatchObject({ provider: "cloudflare", source: "deployment", available: true, values: { from: env.MAIL_FROM }, secretsSet: {} });
       expect((await put("email", resend)).status).toBe(409);
-      await sendOtpEmail(await applySettings(env), { to: "user@delivery.test", otp: "123456", userId: "u1" });
-      expect(messages[0]).toMatchObject({ from: env.MAIL_FROM, text: expect.stringContaining("123456") });
+      await sendOtpEmail(await applySettings(env), { to: "user@delivery.test", otp: "123456", userId: "u1", minutes: 3 });
+      expect(messages[0]).toMatchObject({ from: { email: env.MAIL_FROM, name: "WorkPass" }, text: expect.stringContaining("123456") });
       const values = { from: "auth@delivery.test", fromName: "Auth", replyTo: "support@delivery.test" };
       expect((await put("email", { provider: "cloudflare", values })).status).toBe(200);
       expect((await json(await call("/api/admin/delivery"))).email).toMatchObject({ source: "console", values, available: true });

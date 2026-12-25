@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Env } from "../../src/env";
 import { deliverable, OTP_CHANNEL_HEADER } from "../../src/mfa/otp-destination";
+import { stepUpUiFor } from "../../src/security/step-up-ui";
+import { sendSms } from "../../src/sms/provider";
 import { harness } from "./hardening-harness";
 
 /** A code goes out only after the person has named where: the last four digits of the phone, or the account's email. */
@@ -61,13 +63,41 @@ describe("one-time code destination", () => {
     expect(sent.map((one) => one.via)).toEqual(["mail"]);
   });
 
-  test("four digits cannot be found by trying: ten tries an hour, the right one included", async () => {
+  test("ten tries an hour, including a guess that would match", async () => {
     await fresh();
     for (let i = 0; i < 10; i += 1) expect((await send({ channel: "sms", confirm: String(1000 + i) })).status).toBe(400);
     const capped = await send({ channel: "sms", confirm: "5678" });
     expect(capped.status).toBe(429);
     expect(Number(capped.headers.get("Retry-After"))).toBeGreaterThan(0);
     expect(sent).toEqual([]);
+  });
+
+  test("the same fixed mask is used for international numbers, only in an opted-in screen for the verified account", async () => {
+    const token = h.admin.token();
+    const phone = 'UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = ? WHERE id = ?';
+    const impersonator = 'UPDATE "session" SET "impersonatedBy" = ? WHERE token = ?';
+    const sms = async (account: string, phoneHintForSession?: string) =>
+      (await stepUpUiFor(h.env, account, ["sms"], [], { phoneHintForSession })).methods[0];
+    try {
+      for (const number of ["010-1234-5635", "+1 (212) 555-9935", "+49 1512 3456735"]) {
+        await h.db.prepare(phone).bind(number, 1, userId).run();
+        expect(await sms(userId, token)).toMatchObject({
+          label: "(•••) ••••-••35번으로 인증 코드 받기",
+          send: { hint: "35로 끝나는 번호의 뒷자리 4자리를 입력하세요.", confirm: { kind: "last4" } },
+        });
+      }
+      for (const row of [await sms(userId), await sms(userId, "missing-session"), await sms("other-user", token)]) {
+        expect(JSON.stringify(row)).not.toMatch(/•|35/);
+      }
+      await h.db.prepare(impersonator).bind(userId, token).run();
+      expect(JSON.stringify(await sms(userId, token))).not.toMatch(/•|35/);
+      await h.db.prepare(impersonator).bind(null, token).run();
+      await h.db.prepare(phone).bind("010-1234-5635", 0, userId).run();
+      expect(JSON.stringify(await sms(userId, token))).not.toMatch(/•|35/);
+    } finally {
+      await h.db.prepare(impersonator).bind(null, token).run();
+      await h.db.prepare(phone).bind("01012345678", 1, userId).run();
+    }
   });
 
   test("a phone that is not verified is not a destination, and a sender that is not set up says so", async () => {
@@ -85,6 +115,26 @@ describe("one-time code destination", () => {
     expect(deliverable(env, "email")).toBeFalse();
     expect(deliverable({ ...env, ENABLE_DEV_MOCKS: "true" } as Env, "email")).toBeTrue();
     expect(deliverable({ ...env, MAIL_FROM: "a@a.example", EMAIL: { send: async () => ({}) } } as unknown as Env, "email")).toBeTrue();
+  });
+
+  test("delivery errors omit recipient data echoed by the SMS provider", async () => {
+    const to = "01012345678";
+    const before = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => Response.json({ message: `Bad recipient: ${to}` }, { status: 400 })) as typeof fetch;
+      const twilio = { ...h.env, SMS_PROVIDER: "twilio", SMS_FROM: "+12025550123", SMS_TWILIO_ACCOUNT_SID: "test", SMS_TWILIO_AUTH_TOKEN: "test" } as Env;
+      await expect(sendSms(twilio, { to, text: "Test" })).rejects.toMatchObject({ message: "Twilio SMS delivery failed: 400" });
+
+      globalThis.fetch = (async () => Response.json({ failedMessageList: [{ statusMessage: `Bad recipient: ${to}` }] })) as typeof fetch;
+      const solapi = { ...h.env, SMS_PROVIDER: "solapi", SMS_FROM: "01012345670", SMS_SOLAPI_API_KEY: "test", SMS_SOLAPI_API_SECRET: "test" } as Env;
+      await expect(sendSms(solapi, { to, text: "Test" })).rejects.toMatchObject({ message: "Solapi did not accept the SMS message" });
+
+      globalThis.fetch = (async () => Response.json({ code: to }, { status: 400 })) as typeof fetch;
+      const koreaaitel = { ...h.env, SMS_PROVIDER: "koreaaitel", SMS_FROM: "01012345670", KAT_API_KEY: "test", KAT_ACCOUNT_ID: "test" } as Env;
+      await expect(sendSms(koreaaitel, { to, text: "Test" })).rejects.toMatchObject({ message: "KoreaAiTel message failed with status 400" });
+    } finally {
+      globalThis.fetch = before;
+    }
   });
 
   test("without a session nothing is said about any account", async () => {

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { auditStandaloneOperation, insertAuditEvent } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import { WORKPASS_SLUG, workpassClientId } from "../auth/workpass";
 import { requireAdministrator } from "../security/authorization";
 import { ensureDevicePostureSchema } from "./schema";
@@ -121,6 +122,7 @@ devicePostureIngestRoutes.post("/posture/ingest/:slug", async (c) => {
   const actual = await sha256(supplied || "invalid");
   let difference = actual.length ^ (provider?.webhook_secret_hash.length ?? 0); for (let i = 0; i < Math.max(actual.length, provider?.webhook_secret_hash.length ?? 0); i++) difference |= (actual.charCodeAt(i) || 0) ^ (provider?.webhook_secret_hash.charCodeAt(i) || 0);
   if (!provider || !supplied || difference !== 0) return c.json({ error: "Unauthorized" }, 401);
+  noteAuditClient(provider.id, c.req.param("slug"));
   let body: unknown; try { body = await c.req.json(); } catch { return c.json({ error: "Invalid JSON body" }, 400); }
   if (!object(body) || !Array.isArray(body.reports) || body.reports.length > 200) return c.json({ error: "reports must contain at most 200 devices" }, 400);
   const now = new Date(); const expiry = new Date(now.getTime() + provider.max_report_age_seconds * 1000).toISOString();

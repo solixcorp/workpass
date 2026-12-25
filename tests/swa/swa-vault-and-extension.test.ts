@@ -7,6 +7,8 @@ import { createTestD1 } from "../test-d1";
 import { issueSwaGrant } from "../../src/swa/applications";
 import { ensureSwaVaultSchema, swaVaultAdminRoutes, swaVaultUserRoutes } from "../../src/swa/vault";
 import { swaExtensionRoutes } from "../../src/swa/extension-bundle";
+import { auditRequestContext } from "../../src/audit/request-context";
+import { openDisclosure } from "../../src/applications/disclosures";
 
 const ORIGIN = "https://auth.example.test";
 const APP_ORIGIN = "https://portal.example.test";
@@ -69,10 +71,17 @@ describe("SWA credential vault and extension", () => {
     }, env);
     const wrongOrigin = await redeem("https://attacker.example.test", grant.nonce);
     expect(wrongOrigin.status).toBe(403);
-    const first = await redeem(APP_ORIGIN, grant.nonce);
+    const pending: Promise<unknown>[] = [];
+    const first = await auditRequestContext.run({ ip: null, geo: null, waitUntil: (work) => { pending.push(work); } },
+      () => redeem(APP_ORIGIN, grant.nonce));
+    for (const work of pending) await work;
     expect(first.status).toBe(200);
     expect(first.headers.get("access-control-allow-origin")).toBe(APP_ORIGIN);
     expect(await first.json()).toMatchObject({ username: "account", password: "secret", origin: APP_ORIGIN });
+    const journal = await db.prepare(`SELECT subject, user_id AS userId, channel, digest, sealed_values AS sealedValues
+      FROM app_disclosures WHERE channel = 'swa'`).first<Parameters<typeof openDisclosure>[1]>();
+    expect(journal).not.toBeNull();
+    expect(await openDisclosure(env, journal!)).toEqual({ autofill: "공용 로그인 정보" });
     expect((await redeem(APP_ORIGIN, grant.nonce)).status).toBe(401);
   });
 

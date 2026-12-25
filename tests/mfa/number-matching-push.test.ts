@@ -9,6 +9,7 @@ import { pushMfaRoutes } from "../../src/mfa/push-routes";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
 import { recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { createTestD1 } from "../test-d1";
+import { PHONE_UA } from "../oauth/ciba-device";
 
 const ORIGIN = "https://auth.example.com";
 const PASSWORD = "PushTest-7d9Kpw9zL2";
@@ -43,9 +44,10 @@ async function signIn(username: string) {
   return { cookie, token: session!.session.token, userId: session!.user.id };
 }
 
-async function request(path: string, method = "GET", data?: unknown, user = "u1", bindings = env) {
+async function request(path: string, method = "GET", data?: unknown, user = "u1", bindings = env, userAgent = PHONE_UA) {
   const session = sessions.get(user)!;
-  const headers = new Headers({ Origin: ORIGIN, Cookie: session.cookie });
+  // Only a phone or tablet enrolls and approves (src/mfa/device-kind.ts).
+  const headers = new Headers({ Origin: ORIGIN, Cookie: session.cookie, "User-Agent": userAgent });
   if (data !== undefined) headers.set("Content-Type", "application/json");
   return app.request(path, { method, headers, ...(data === undefined ? {} : { body: JSON.stringify(data) }) }, bindings);
 }
@@ -80,6 +82,8 @@ beforeAll(async () => {
 });
 
 async function createChallenge() {
+  // More requests than one account may start in ten minutes (tests/mfa/approval-delivery.test.ts has that limit).
+  sqlite.query("DELETE FROM fingerprint_lookup_limits WHERE budget_key LIKE 'approval_request:%'").run();
   const response = await request("/mfa/push/challenges", "POST", {});
   expect(response.status).toBe(201);
   const created = await response.json() as { challengeId: string; number: number };
@@ -185,7 +189,8 @@ describe("number matching push", () => {
     const response = await answer(challenge, challenge.number);
     expect(response.status).toBe(200);
     expect((await response.json() as { status: string }).status).toBe("approved");
-    expect(sqlite.query("SELECT user_id FROM session_mfa_proofs WHERE session_token = ?").get(session.token)).toEqual({ user_id: session.userId });
+    expect(sqlite.query("SELECT user_id, methods FROM session_mfa_proofs WHERE session_token = ?").get(session.token)).toEqual({ user_id: session.userId, methods: "push" });
+    expect(sqlite.query("SELECT method FROM session_mfa_method_proofs WHERE session_token = ?").get(session.token)).toEqual({ method: "push" });
     expect((sqlite.query("SELECT satisfied_at FROM session_step_up_requirements WHERE session_token = ?").get(session.token) as { satisfied_at: string }).satisfied_at).toBeTruthy();
   });
 

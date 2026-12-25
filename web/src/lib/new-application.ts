@@ -4,7 +4,9 @@ import { uploadApplicationIcon } from './application-icon'
 import {
   canHoldRules,
   gateSubject,
+  isApprovalMethod,
   normalizeSamlDraft,
+  protocolForMethod,
   samlDraftFromProvider,
   samlProblems,
   samlServerProblem,
@@ -39,9 +41,14 @@ export type NewApplication = {
 /** Shown where groups cannot be set because of how the other side named itself. */
 export const NO_GROUPS = '이 앱의 식별 값에 특수 문자(?, =, & 등)가 있어서 그룹을 지정할 수 없어요. 모든 사용자에게 허용하거나 앱을 끈 상태로 두세요.'
 
-export const clientTypeOf = (method: Method, type: Exclude<ClientType, 'service'>): ClientType => (method === 'api' ? 'service' : type)
+export function clientTypeOf(method: Method, type?: Exclude<ClientType, 'service'>): ClientType {
+  if (method === 'api') return 'service'
+  if (method === 'ciba') return 'web'
+  if (method === 'device_code') return type === 'web' ? 'web' : 'native'
+  return type ?? 'web'
+}
 
-export function emptyApplication(type: ClientType): NewApplication {
+export function emptyApplication(type: ClientType, method?: Method): NewApplication {
   return {
     name: '',
     slug: '',
@@ -49,7 +56,7 @@ export function emptyApplication(type: ClientType): NewApplication {
     categoryGroup: '',
     hideFromDashboard: false,
     launchUrl: '',
-    oidc: defaultOidcDraft(type),
+    oidc: defaultOidcDraft(type, isApprovalMethod(method) ? method : undefined),
     saml: samlDraftFromProvider(),
     wsfed: { realm: '', replyUrl: '' },
     swaAddress: '',
@@ -70,7 +77,7 @@ export function applicationProblems(method: Method, type: ClientType, draft: New
   add('slug', slugProblem(draft.slug))
   if (method === 'oidc' || method === 'saml' || method === 'wsfed') add('launchUrl', launchUrlProblem(draft.launchUrl))
   problems.push(...detailProblems(draft))
-  if (method === 'oidc' || method === 'api') problems.push(...oidcProblems(type, draft.oidc))
+  if (protocolForMethod(method) === 'oidc') problems.push(...oidcProblems(type, draft.oidc))
   if (method === 'saml') problems.push(...samlProblems(draft.saml))
   if (method === 'wsfed') {
     const realm = draft.wsfed.realm.trim()
@@ -95,7 +102,7 @@ export function applicationProblems(method: Method, type: ClientType, draft: New
 
 /** The registration an app signs in through, which has to exist before the app. A bookmark has none. */
 function providerRequest(method: Method, type: ClientType, draft: NewApplication): { path: string; body: Record<string, unknown> } | null {
-  if (method === 'oidc' || method === 'api') {
+  if (protocolForMethod(method) === 'oidc') {
     return { path: '/api/admin/oidc-clients', body: { name: draft.name.trim(), applicationType: type, ...oidcBody(type, draft.oidc) } }
   }
   if (method === 'saml') {
@@ -115,7 +122,7 @@ function applicationBody(method: Method, draft: NewApplication, binding: string 
     slug: draft.slug,
     name: draft.name.trim(),
     description: draft.description.trim(),
-    protocol: method === 'api' ? 'oidc' : method,
+    protocol: protocolForMethod(method),
     ...(binding ? { binding } : {}),
     ...(launchUrl ? { launchUrl } : {}),
     ...(draft.categoryGroup.trim() ? { categoryGroup: draft.categoryGroup.trim() } : {}),
@@ -152,7 +159,7 @@ type Call = <T>(path: string, init?: RequestInit) => Promise<T>
 type Registered = { binding: string; remove: string; clientId: string | null; clientSecret: string | null }
 
 function registered(method: Method, path: string, answer: Record<string, unknown>): Registered {
-  if (method === 'oidc' || method === 'api') {
+  if (protocolForMethod(method) === 'oidc') {
     const { client, clientSecret } = answer as { client: { clientId: string }; clientSecret: string | null }
     return { binding: client.clientId, remove: `${path}/${client.clientId}`, clientId: client.clientId, clientSecret }
   }

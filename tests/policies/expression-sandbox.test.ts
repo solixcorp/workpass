@@ -218,7 +218,7 @@ describe("ak_create_event cannot recurse through notification rules", () => {
 
     const echoes = await db.prepare("SELECT event_context FROM audit_events WHERE event_type = 'policy.echo'").all<{ event_context: string }>();
     expect(echoes.results.length).toBe(1);
-    expect(JSON.parse(echoes.results[0]!.event_context)).toEqual({ notification_depth: 1 });
+    expect(JSON.parse(echoes.results[0]!.event_context)).toEqual({ notification_depth: 1, origin: { kind: "system" } });
     const queued = await db.prepare("SELECT COUNT(*) AS count FROM pending_event_notifications").first<{ count: number }>();
     expect(queued?.count).toBe(1);
   });

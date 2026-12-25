@@ -1,4 +1,5 @@
 import { ApiError, apiFetch } from '@/lib/api'
+import type { Delivery } from '@/lib/deliveries'
 import type { StepUpMethodUi, StepUpUi } from '@/lib/step-up'
 
 /**
@@ -19,30 +20,46 @@ const POLL_SLOWEST = 8_000
 export const EXPIRY_GRACE = 10_000
 
 export type PushStatus = 'pending' | 'approved' | 'denied' | 'expired'
-export type PushChallenge = { challengeId: string; number: number; expiresAt: string }
+/** `deliveries`: the devices told of it and how, labels only. Missing from an older server. */
+export type PushChallenge = { challengeId: string; number: number; expiresAt: string; deliveries?: Delivery[] }
 
-/** The method as the second-factor form shows it. The server does not list it, so its texts are here. */
+/** The default method for sign-in screens that discover approval devices separately. */
 export const PUSH_METHOD: StepUpMethodUi = {
   key: 'workpass_push',
-  label: '승인 기기',
-  description: '이미 로그인해 둔 다른 기기에서 승인해요.',
+  label: '휴대폰이나 태블릿에서 숫자 누르기',
+  description: '승인 기기로 등록한 휴대폰이나 태블릿에서 숫자를 눌러 확인해요.',
   fieldLabel: '',
   input: 'number',
-  send: { label: '승인 요청 보내기', hint: '승인 기기로 등록해 둔 다른 기기에서 숫자를 눌러 확인해요.' },
+  send: { label: '승인 요청 보내기', hint: '이 화면에 나오는 숫자를 휴대폰이나 태블릿에서 누르세요.' },
 }
 
 /**
- * The server's screen with this method added. `push: false` on the screen means that an approval would not
- * count there: the server records it as an authenticator-app proof, which not every app accepts.
+ * Whether the person has a phone or tablet to approve on (POST /api/mfa/push/offer): `line` says where the request
+ * goes ("내 휴대폰으로 문자를 보내요"), `unavailable` why it cannot be used now (this very phone, or too many
+ * requests). Null: none is registered, so there is no such method.
  */
-export function withPush(ui: StepUpUi, available: boolean): StepUpUi {
-  if (!available || ui.push === false || ui.methods.some((method) => method.key === PUSH_METHOD.key)) return ui
-  return { ...ui, methods: [...ui.methods, PUSH_METHOD] }
+export type PushOffer = { line: string; unavailable?: string } | null
+
+/**
+ * Add delivery details to the app's method or add the method to a sign-in screen that allows it.
+ */
+export function withPush(ui: StepUpUi, offer: PushOffer): StepUpUi {
+  if (!offer || ui.push === false) return ui
+  const existing = ui.methods.find((method) => method.key === PUSH_METHOD.key)
+  const base = existing ?? PUSH_METHOD
+  const method: StepUpMethodUi = {
+    ...base,
+    // The row reads the same wherever the method comes from (an owner's wording).
+    label: PUSH_METHOD.label,
+    ...(offer.line ? { description: offer.line, send: { label: base.send?.label ?? '승인 요청 보내기', hint: `${offer.line}. 이 화면에 나오는 숫자를 그 기기에서 누르세요.` } } : {}),
+    ...(offer.unavailable ? { unavailable: offer.unavailable } : {}),
+  }
+  return { ...ui, methods: existing ? ui.methods.map((entry) => entry === existing ? method : entry) : [...ui.methods, method] }
 }
 
-/** Only a device other than this browser helps: the number is shown here, so it has to be pressed elsewhere. */
-export function hasOtherDevice(devices: Array<{ id: string }>, here: readonly string[]): boolean {
-  return devices.some((device) => !here.includes(device.id))
+/** Asks where a request from this sign-in would go. `here`: the device ids this browser holds keys for. */
+export async function requestOffer(here: readonly string[], signal?: AbortSignal): Promise<PushOffer> {
+  return (await apiFetch<{ offer: PushOffer }>('/api/mfa/push/offer', { method: 'POST', body: JSON.stringify({ here }), signal })).offer
 }
 
 /** This browser in two words, the way the server names the signed-in devices ("Windows Chrome"). */
@@ -76,11 +93,16 @@ export function clockText(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-export function requestPush(contextLabel: string, signal: AbortSignal): Promise<PushChallenge> {
-  return apiFetch('/api/mfa/push/challenges', { method: 'POST', body: JSON.stringify({ contextLabel }), signal })
+/** `here`: the approval devices this browser holds keys for. It cannot answer its own request, so they are not told. */
+export function requestPush(contextLabel: string, signal: AbortSignal, appOpening?: string, here: readonly string[] = []): Promise<PushChallenge> {
+  return apiFetch('/api/mfa/push/challenges', {
+    method: 'POST', body: JSON.stringify({ contextLabel, ...(here.length ? { here } : {}) }), signal,
+    headers: appOpening ? { 'X-WorkPass-App-Opening': appOpening } : undefined,
+  })
 }
 
-export function pollPush(id: string, signal: AbortSignal): Promise<{ status: PushStatus }> {
+/** The answer also says where the request went, once the providers have answered. */
+export function pollPush(id: string, signal: AbortSignal): Promise<{ status: PushStatus; deliveries?: Delivery[] }> {
   return apiFetch(`/api/mfa/push/challenges/${encodeURIComponent(id)}/poll`, { method: 'POST', body: '{}', signal })
 }
 

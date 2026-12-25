@@ -5,7 +5,7 @@ import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
 import { requireAdministrator } from "./authorization";
 import {
-  evaluateLocation, listPlaces, loadLocationPolicy, networkPoint, parsePlaceIds, proofClientIp, proofCookie, recordLocationProof, saveLocationPolicy,
+  currentPlaceName, evaluateLocation, listPlaces, loadLocationPolicy, networkPoint, parsePlaceIds, proofClientIp, proofCookie, recordLocationProof, saveLocationPolicy,
   PROOF_ATTEMPT_LIMIT, PROOF_ATTEMPT_WINDOW_MS,
   type LocationCandidate, type LocationMode, type LocationPolicy, type LocationSignal, type LocationVerdict, type Place,
 } from "./location-policy";
@@ -14,6 +14,8 @@ import { createAuth } from "../auth/config";
 import { workpassClientId } from "../auth/workpass";
 import { edgeClientIp, isLoopbackIp, normalizeCidr, parseAsnNumber } from "./cidr";
 import { issueLocationProofChallenge, openLocationProofEnvelope } from "./location-envelope";
+import { keptSessionCheck } from "./device-check-history";
+import { fingerprintMode } from "./fingerprint";
 
 export const locationAdminRoutes = new Hono<{ Bindings: Env }>();
 export const locationPublicRoutes = new Hono<{ Bindings: Env }>();
@@ -325,14 +327,28 @@ async function locationProofUserId(env: Env, request: Request): Promise<string |
   return session?.user?.id ?? null;
 }
 
+/** The registered place this signed-in browser is connecting from, by name, for the sidebar. */
+locationPublicRoutes.get("/api/me/place", async (context) => {
+  context.header("Cache-Control", "no-store");
+  const userId = await locationProofUserId(context.env, context.req.raw);
+  if (!userId) return context.json({ error: "로그인이 필요합니다." }, 401);
+  return context.json({ place: await currentPlaceName(context.env, context.req.raw, userId) });
+});
+
 locationPublicRoutes.post("/api/location/challenge", async (context) => {
   context.header("Cache-Control", "no-store");
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) return context.json({ ok: false, reason: "unavailable" }, 403);
   const request = context.req.raw;
   const budget = await consumeBudget(context.env, `location_challenge:${proofClientIp(request)}`, 60, PROOF_ATTEMPT_WINDOW_MS);
   if (!budget?.allowed) return context.json({ ok: false, reason: "rate_limited" }, 429);
-  const userId = await locationProofUserId(context.env, request);
-  return context.json(await issueLocationProofChallenge(context.env, { request, userId }));
+  const session = await createAuth(context.env).api.getSession({ headers: request.headers }).catch(() => null);
+  const userId = session?.user?.id ?? null;
+  // Signed in minutes ago from this browser: the proof is judged by that sign-in's verified check
+  // (hasDisqualifyingLocationSignals), so the page need not identify again.
+  const kept = session && fingerprintMode(context.env) !== "disabled"
+    ? await keptSessionCheck(context.env, { sessionToken: session.session.token, userId: session.user.id, request })
+    : null;
+  return context.json({ ...await issueLocationProofChallenge(context.env, { request, userId }), ...(kept ? { deviceCheck: "kept" } : {}) });
 });
 
 /**

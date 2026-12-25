@@ -16,7 +16,8 @@ import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { sealString } from "../crypto/sealed";
-import { mfaPolicy, userMustUseMfa } from "./policy";
+import { kindOf, usable } from "./device-kind";
+import { heldSecondFactors, mfaPolicy, mfaRequiredBy } from "./policy";
 import { usableSecondFactors } from "../security/step-up";
 
 export const mfaAdminRoutes = new Hono<{ Bindings: Env }>();
@@ -39,15 +40,25 @@ mfaAdminRoutes.get("/users/:id/mfa", async (context) => {
   const secret = await context.env.DB.prepare('SELECT verified FROM "twoFactor" WHERE userId = ? LIMIT 1')
     .bind(user.id).first<{ verified: number | boolean | null }>().catch(() => null);
   const tokens = await context.env.DB.prepare(
-    "SELECT id, label, created_at AS createdAt FROM mfa_hotp_tokens WHERE user_id = ? ORDER BY created_at ASC LIMIT 20",
-  ).bind(user.id).all<{ id: string; label: string; createdAt: string }>();
-  const factors = await usableSecondFactors(context.env, user.id);
+    "SELECT id, label, created_at AS createdAt, verified FROM mfa_hotp_tokens WHERE user_id = ? ORDER BY created_at ASC LIMIT 20",
+  ).bind(user.id).all<{ id: string; label: string; createdAt: string; verified: number }>();
+  const devices = await context.env.DB.prepare(
+    "SELECT id, label, device_kind, created_at AS createdAt FROM mfa_push_devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at ASC LIMIT 20",
+  ).bind(user.id).all<{ id: string; label: string; device_kind: string | null; createdAt: string }>().catch((error: unknown) => {
+    if (!/no such table: mfa_push/i.test(error instanceof Error ? error.message : "")) throw error;
+    return { results: [] };
+  });
+  const factors = heldSecondFactors(await usableSecondFactors(context.env, user.id));
+  const requiredBy = await mfaRequiredBy(context.env, user);
   return context.json({
-    required: userMustUseMfa(context.env, user),
+    required: requiredBy !== null,
+    requiredBy,
     enrolled: factors.length > 0,
     twoFactorEnabled: user.twoFactorEnabled === 1 || user.twoFactorEnabled === true,
     authenticatorApp: secret !== null && secret.verified !== 0 && secret.verified !== false,
-    hotpTokens: tokens.results,
+    // One the person began to add and never confirmed with a code is not a factor yet.
+    hotpTokens: tokens.results.map((token) => ({ ...token, verified: token.verified === 1 })),
+    approvalDevices: devices.results.map(({ device_kind, ...device }) => ({ ...device, usable: usable(kindOf({ device_kind, label: device.label })) })),
     allowed: mfaPolicy(context.env).allow,
   });
 });
@@ -80,12 +91,13 @@ mfaAdminRoutes.delete("/users/:id/mfa/hotp/:tokenId", async (context) => {
   if (actor instanceof Response) return actor;
   const userId = context.req.param("id");
   return auditStandaloneOperation(context.env, "mfa.hotp.admin_remove", `/api/admin/users/${userId}/mfa/hotp`, async () => {
-    const result = await context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE id = ? AND user_id = ?")
-      .bind(context.req.param("tokenId"), userId).run();
+    const result = await context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE id = ? AND user_id = ? RETURNING verified")
+      .bind(context.req.param("tokenId"), userId).first<{ verified: number }>();
     return {
-      response: result.meta.changes === 1 ? context.json({ removed: true }) : context.json({ error: "토큰을 찾을 수 없습니다." }, 404),
+      response: result ? context.json({ removed: true }) : context.json({ error: "토큰을 찾을 수 없습니다." }, 404),
       actorUserId: actor.userId,
       targetUserId: userId,
+      eventContext: { factorChanged: result?.verified === 1 },
     };
   });
 });
@@ -99,21 +111,30 @@ mfaAdminRoutes.post("/users/:id/mfa/reset", async (context) => {
     if (!user) return { response: context.json({ error: "사용자를 찾을 수 없습니다." }, 404), actorUserId: actor.userId };
     const now = new Date().toISOString();
     const factors = [
-      context.env.DB.prepare('DELETE FROM "twoFactor" WHERE userId = ?').bind(user.id),
-      context.env.DB.prepare('UPDATE "user" SET "twoFactorEnabled" = 0 WHERE id = ?').bind(user.id),
-      context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE user_id = ?").bind(user.id),
+      context.env.DB.prepare('DELETE FROM "twoFactor" WHERE userId = ? RETURNING COALESCE(verified, 1) AS verified').bind(user.id),
+      context.env.DB.prepare('UPDATE "user" SET "twoFactorEnabled" = 0 WHERE id = ? AND "twoFactorEnabled" = 1').bind(user.id),
+      context.env.DB.prepare("DELETE FROM mfa_hotp_tokens WHERE user_id = ? RETURNING verified").bind(user.id),
       context.env.DB.prepare("DELETE FROM session_mfa_proofs WHERE user_id = ?").bind(user.id),
       context.env.DB.prepare("DELETE FROM session_step_up_requirements WHERE user_id = ?").bind(user.id),
+      context.env.DB.prepare("DELETE FROM session_mfa_method_proofs WHERE user_id = ?").bind(user.id),
+      context.env.DB.prepare(`UPDATE app_openings SET verified_method = NULL,
+        state = CASE WHEN state IN ('gateway_handoff', 'gateway_active') THEN 'consumed' ELSE state END
+        WHERE user_id = ? AND verified_method IS NOT NULL`).bind(user.id),
+      context.env.DB.prepare("UPDATE oauth_device_grants SET approval_mfa_method = NULL WHERE user_id = ? AND status = 'approved'").bind(user.id),
+      context.env.DB.prepare("UPDATE oauth_ciba_requests SET approval_mfa_method = NULL, approval_verified_at = NULL, opening_mfa_method = NULL WHERE user_id = ? AND status = 'approved'").bind(user.id),
     ];
     // A phone that approves sign-ins is a second factor as well, and what waits for it is over.
     const approvals = [
-      context.env.DB.prepare("UPDATE mfa_push_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
+      context.env.DB.prepare("UPDATE mfa_push_devices SET revoked_at = ?, push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
       context.env.DB.prepare("UPDATE mfa_push_challenges SET status = 'expired', decided_at = ? WHERE user_id = ? AND status = 'pending'").bind(now, user.id),
     ];
-    await context.env.DB.batch([...factors, ...approvals]).catch((error: unknown) => {
+    const results = await context.env.DB.batch<{ verified: number }>([...factors, ...approvals]).catch((error: unknown) => {
       if (!/no such table: mfa_push/i.test(error instanceof Error ? error.message : "")) throw error;
-      return context.env.DB.batch(factors);
+      return context.env.DB.batch<{ verified: number }>(factors);
     });
-    return { response: context.json({ reset: true }), actorUserId: actor.userId, targetUserId: user.id };
+    const [totp, otp, hotp] = results;
+    const push = results[factors.length];
+    const factorChanged = !!(totp?.results.some((row) => row.verified === 1) || otp?.meta.changes || hotp?.results.some((row) => row.verified === 1) || push?.meta.changes);
+    return { response: context.json({ reset: true }), actorUserId: actor.userId, targetUserId: user.id, eventContext: { factorChanged } };
   });
 });

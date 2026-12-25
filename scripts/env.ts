@@ -10,13 +10,19 @@
 import { chmodSync, readFileSync, statSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { parseRolloutConfig } from "./rollout/config";
-import { LONG_TOKENS, needed } from "./rollout/secrets";
+import { halfPairs, LONG_TOKENS, needed, PAIRS } from "./rollout/secrets";
 import { extractJson, stripAnsi } from "./rollout/wrangler";
 
 const FILE = ".env.prod";
 
-/** What is stored or sealed with these cannot be read again with another value, so a live one is never replaced. */
-const KEEP = ["AUTH_SECRET", "AUDIT_CHAIN_SECRET", "OPAQUE_MASTER_KEY", "AEAD_SEALING_KEY"];
+/**
+ * What is stored or sealed with these cannot be read again with another value, so a live one is never replaced.
+ * The VAPID pair: every browser's notifications are tied to it, and a new one would turn them all off.
+ */
+const KEEP = ["AUTH_SECRET", "AUDIT_CHAIN_SECRET", "OPAQUE_MASTER_KEY", "AEAD_SEALING_KEY", "WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"];
+
+/** A kept key of a pair is kept only with its partner: half of an old pair beside half of a new one is no pair. */
+const partner = (name: string) => PAIRS.flatMap(([a, b]) => (a === name ? [b] : b === name ? [a] : []))[0];
 /** Only for the deployment window; `bun run rollout run` makes its own. */
 const WINDOW = ["MIGRATION_TOKEN", "ADMIN_BOOTSTRAP_TOKEN"];
 
@@ -32,10 +38,11 @@ export function planEnv(text: string, { vars, known, live }: { vars: Record<stri
     else if (WINDOW.includes(name)) plan.problems.push(`${name} is only for the deployment window; the rollout tool makes its own`);
     else if (!known.has(name)) plan.problems.push(`${name} is not a name the Worker reads (src/env.ts)`);
     else if (LONG_TOKENS.has(name) && Buffer.byteLength(value) < 32) plan.problems.push(`${name} must have at least 32 characters`);
-    else if (KEEP.includes(name) && live.has(name)) plan.kept.push(name);
+    else if (KEEP.includes(name) && live.has(name) && (!partner(name) || live.has(partner(name)!))) plan.kept.push(name);
     else plan.send[name] = value;
   }
   plan.missing = needed(vars).filter((name) => !live.has(name) && !(name in plan.send));
+  plan.problems.push(...halfPairs((name) => name in plan.send || live.has(name)));
   return plan;
 }
 

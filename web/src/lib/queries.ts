@@ -39,6 +39,8 @@ export type PortalApplication = {
   description: string | null
   protocol: string
   launchUrl: string | null
+  swaOrigin?: string
+  swaApplicationId?: string
   categoryGroup: string | null
   icon: string | null
 }

@@ -26,7 +26,7 @@
 
 import type { Env } from "../env";
 import { loadUserHasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
-import { alertRiskyLogin, isBlockingRisk } from "../security/risky-login-alert";
+import { alertRiskyLogin } from "../security/risky-login-alert";
 import {
   claimAndConsumeFingerprintEvent,
   consumeFingerprintLookupBudget,
@@ -34,10 +34,14 @@ import {
   fingerprintBlocksSignIn,
   fingerprintMode,
   isNewDeviceOnly,
+  type FingerprintEvent,
   type FingerprintRisk,
   recordFingerprintObservation,
   verifyFingerprintEvent,
 } from "../security/fingerprint";
+import { evaluateFallbackRisk, openIdDigest, readOpenId } from "../security/device-check-fallback";
+import { recordDeviceCheck } from "../security/device-check-history";
+import { fallbackState } from "../security/device-check-usage";
 import { writeRiskDecision } from "../security/risk-auth-middleware";
 import { riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { hasAuthenticator } from "../mfa/authenticator-code";
@@ -55,6 +59,8 @@ export interface OpaqueLoginGateInput {
   method?: LoginMethod;
   /** An authenticator code was right as well. It answers for the device, not for the account or the policies. */
   authenticator?: boolean;
+  /** The open-source library's id, read only while the server's fallback is on (src/security/device-check-fallback.ts). */
+  browserId?: unknown;
 }
 
 export type OpaqueLoginDecision = {
@@ -65,6 +71,10 @@ export type OpaqueLoginDecision = {
   visitorDigest?: string | null;
   trustedDeviceId?: string | null;
   networkTier?: string | null;
+  /** Let in by the authenticator app although the device could not be checked at all. */
+  unchecked?: boolean;
+  /** Our record of this check (src/security/device-check-history.ts), linked to the sign-in once it is recorded. */
+  deviceCheckId?: string | null;
 };
 
 async function recordDecision(
@@ -116,82 +126,113 @@ export async function evaluateOpaqueLoginGate(env: Env, input: OpaqueLoginGateIn
     return { allowed: false, action: app ? "authenticator" : "deny", reasons: list, ...device };
   };
 
-  // 3. Device risk: the shared login pipeline.
-  let withinBudget = false;
-  try {
-    withinBudget = await consumeFingerprintLookupBudget({ env, request: input.request, limit: 10 });
-  } catch {
-    withinBudget = false;
-  }
-  if (!withinBudget) reasons.push("lookup_rate_limited");
-
-  const verified = withinBudget && input.eventId
-    ? await verifyFingerprintEvent({ env, request: input.request, eventId: input.eventId })
-    : { event: null, error: input.eventId ? undefined : "missing_event" as const };
-
-  if (!verified.event) {
-    reasons.push(verified.error ?? "invalid_event");
-    await recordDecision(env, null, input.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
-    return blocks ? await refuse(reasons) : pass(reasons);
-  }
-
-  const event = verified.event;
-  let claimed = false;
-  try {
-    claimed = await claimAndConsumeFingerprintEvent({
-      env,
-      eventId: event.eventId,
-      userId: input.userId,
-      context: input.contextPath,
-    });
-  } catch {
-    claimed = false;
-  }
-  if (!claimed) {
-    reasons.push("replayed_event");
-    await recordDecision(env, null, event.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
-    return blocks ? await refuse(reasons) : pass(reasons);
-  }
-
+  // 3. Device risk: the shared login pipeline. Once the month's Fingerprint
+  // allowance is used up (the server's own count says so, never the browser) a
+  // sign-in without an event is checked with the open-source id instead.
+  const fallback = !input.eventId && input.userId !== null && await fallbackState(env).then((state) => state.active, () => false);
+  const action = input.method === "email" || input.method === "sms" ? "login.code" : "login.password";
   let risk: FingerprintRisk | null = null;
-  try {
-    risk = await evaluateFingerprintRisk({ env, userId: input.userId ?? "", event, request: input.request,
-      isPrivilegedUser: input.userId ? await loadUserHasPrivilegedMfaRole(env, input.userId) : false });
-  } catch {
-    risk = null;
+  let openDigest: string | null = null;
+  let event: FingerprintEvent | null = null;
+  if (fallback) {
+    const open = readOpenId(input.browserId);
+    if ("reason" in open) {
+      reasons.push(open.reason);
+      await recordDecision(env, null, null, blocks ? "deny" : "observe", reasons, input.contextPath);
+      return blocks ? await refuse(reasons, { unchecked: true }) : pass(reasons);
+    }
+    openDigest = await openIdDigest(env, open.id);
+    try {
+      risk = await evaluateFallbackRisk({ env, userId: input.userId!, openDigest, request: input.request,
+        isPrivilegedUser: await loadUserHasPrivilegedMfaRole(env, input.userId!) });
+    } catch {
+      risk = null;
+    }
+  } else {
+    let withinBudget = false;
+    try {
+      withinBudget = await consumeFingerprintLookupBudget({ env, request: input.request, limit: 10 });
+    } catch {
+      withinBudget = false;
+    }
+    if (!withinBudget) reasons.push("lookup_rate_limited");
+
+    const verified = withinBudget && input.eventId
+      ? await verifyFingerprintEvent({ env, request: input.request, eventId: input.eventId })
+      : { event: null, error: input.eventId ? undefined : "missing_event" as const };
+
+    if (!verified.event) {
+      reasons.push(verified.error ?? "invalid_event");
+      await recordDecision(env, null, input.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
+      return blocks ? await refuse(reasons, { unchecked: true }) : pass(reasons);
+    }
+
+    event = verified.event;
+    let claimed = false;
+    try {
+      claimed = await claimAndConsumeFingerprintEvent({
+        env,
+        eventId: event.eventId,
+        userId: input.userId,
+        context: input.contextPath,
+      });
+    } catch {
+      claimed = false;
+    }
+    if (!claimed) {
+      reasons.push("replayed_event");
+      await recordDecision(env, null, event.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
+      return blocks ? await refuse(reasons, { unchecked: true }) : pass(reasons);
+    }
+
+    try {
+      risk = await evaluateFingerprintRisk({ env, userId: input.userId ?? "", event, request: input.request,
+        isPrivilegedUser: input.userId ? await loadUserHasPrivilegedMfaRole(env, input.userId) : false });
+    } catch {
+      risk = null;
+    }
   }
   if (!risk) {
     reasons.push("risk_evaluation_unavailable");
-    await recordDecision(env, input.userId, event.eventId, blocks ? "deny" : "observe", reasons, input.contextPath);
-    return blocks ? await refuse(reasons) : pass(reasons);
+    await recordDecision(env, input.userId, event?.eventId ?? null, blocks ? "deny" : "observe", reasons, input.contextPath);
+    return blocks ? await refuse(reasons, { unchecked: true }) : pass(reasons);
   }
 
-  try {
-    await recordFingerprintObservation({ env, userId: input.userId ?? "", event, risk });
-  } catch {
-    reasons.push("observation_unavailable");
+  if (event) {
+    try {
+      await recordFingerprintObservation({ env, userId: input.userId ?? "", event, risk });
+    } catch {
+      reasons.push("observation_unavailable");
+    }
   }
+  const deviceCheckId = input.userId
+    ? await recordDeviceCheck(env, { userId: input.userId, action, request: input.request, risk, event, openDigest })
+    : null;
 
-  await recordDecision(env, input.userId, event.eventId, risk.action, [...risk.reasons, ...reasons], input.contextPath);
-
-  // The owner hears about a bot, tampering, Tor or blocklisted device whether or not it was blocked.
-  if (input.userId && isBlockingRisk(risk.reasons)) {
-    await alertRiskyLogin(env, { userId: input.userId, request: input.request, reasons: risk.reasons, blocked: blocks });
-  }
+  await recordDecision(env, input.userId, event?.eventId ?? null, risk.action, [...risk.reasons, ...reasons], input.contextPath);
 
   const device = { visitorDigest: risk.visitorDigest, trustedDeviceId: risk.trustedDeviceId,
-    networkTier: risk.networkTier };
+    networkTier: risk.networkTier, deviceCheckId };
   if (!blocks) return { ...pass([...risk.reasons, ...reasons]), ...device };
 
   if (risk.action !== "allow" || reasons.includes("observation_unavailable")) {
     if (risk.action === "deny" || !input.userId) {
-      return await refuse([...risk.reasons, ...reasons], device);
+      const refused = await refuse([...risk.reasons, ...reasons], device);
+      // Told here only when it ends here: whoever gets past this is told by the sign-in itself (issueLogin).
+      if (input.userId && !refused.allowed) {
+        await alertRiskyLogin(env, { userId: input.userId, from: input.request, reasons: risk.reasons,
+          outcome: refused.action === "authenticator" ? "waiting" : "blocked", proof: input.method ?? "password", visitorDigest: risk.visitorDigest, riskDetected: true });
+      }
+      return refused;
     }
     // Step-up with the challenge flow: the session issues and SSO issuance
     // stays withheld until a second factor is verified, when the account can
     // complete one or be sent a code. Otherwise it stays fail closed (denied).
     if (input.authenticator) return { ...pass([...risk.reasons, ...reasons]), ...device };
-    return { ...await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons], input.method), ...device };
+    const decision = await stepUpOutcome(env, input.userId, [...risk.reasons, ...reasons], input.method);
+    if (!decision.allowed) await alertRiskyLogin(env, { userId: input.userId, from: input.request, reasons: decision.reasons,
+      outcome: "blocked", proof: input.method ?? "password", visitorDigest: risk.visitorDigest, riskDetected: true });
+    return { ...decision, ...device };
   }
   return {
     allowed: true,

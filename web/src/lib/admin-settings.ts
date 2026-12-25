@@ -19,12 +19,12 @@ export type SettingEntry = {
 }
 
 export const SETTINGS_SECTIONS = [
-  { value: 'general', label: '일반', keys: ['organization.name', 'profile.self_edit_name', 'profile.self_edit_phone_number', 'profile.self_edit_telegram_username', 'profile.self_edit_picture'] },
+  { value: 'general', label: '일반', keys: ['organization.name', 'profile.self_edit_name', 'profile.self_edit_phone_number', 'profile.self_edit_telegram_username', 'profile.self_edit_picture', 'profile.self_edit_email', 'profile.self_edit_username'] },
   { value: 'sign-in', label: '로그인', keys: ['login.allow_passkey', 'login.allow_email_code', 'login.allow_sms_code', 'login.allow_keep_signed_in'] },
   { value: 'mfa', label: '2차 인증', keys: ['mfa.require', 'mfa.allow_totp', 'mfa.allow_otp', 'mfa.allow_hotp', 'mfa.allow_duo', 'mfa.exempt_corporate_network', 'mfa.exempt_trusted_device'] },
   { value: 'password', label: '비밀번호', keys: [] },
   { value: 'accounts', label: '계정 만들기', keys: [] },
-  { value: 'advanced', label: '고급', keys: ['fingerprint.min_confidence', 'fingerprint.max_event_age_seconds', 'step_up.challenge_ttl_seconds', 'activation.token_ttl_minutes'] },
+  { value: 'advanced', label: '고급', keys: ['login.block_unidentified_client', 'fingerprint.min_confidence', 'fingerprint.max_event_age_seconds', 'fingerprint.monthly_limit', 'fingerprint.billing_day', 'network.ip_lookup', 'step_up.challenge_ttl_seconds', 'activation.token_ttl_minutes'] },
 ] as const satisfies ReadonlyArray<{ value: string; label: string; keys: readonly string[] }>
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['value']
@@ -109,6 +109,15 @@ export function percentToShare(percent: string): Parsed {
   return value === null || Number(value) > 1 ? { error: '0에서 100 사이로 입력해 주세요.' } : { error: null, value }
 }
 
+/** The named steps of a number, with a stored one that is none of them where it belongs. */
+export function stepChoices(entry: SettingEntry): Array<{ value: string; label: string }> {
+  const steps = entry.options ?? []
+  if (steps.some((option) => option.value === entry.value)) return steps
+  const same = steps.find((option) => Number(option.value) === Number(entry.value))
+  if (same) return steps.map((option) => (option === same ? { ...option, value: entry.value } : option))
+  return [...steps, { value: entry.value, label: settingText(entry) }].sort((a, b) => Number(b.value) - Number(a.value))
+}
+
 /** A setting's value as a person reads it. */
 export function settingText(entry: SettingEntry, value = entry.value): string {
   if (entry.type === 'enum') {
@@ -117,7 +126,10 @@ export function settingText(entry: SettingEntry, value = entry.value): string {
     return entry.options?.find((option) => option.value === value)?.label ?? value
   }
   if (entry.type === 'int' && (entry.unit === '초' || entry.unit === '분')) return durationText(value, entry.unit)
-  if (entry.type === 'number' && entry.min === 0 && entry.max === 1) return `${shareToPercent(value)}%`
+  if (entry.type === 'number' && entry.min === 0 && entry.max === 1) {
+    const named = entry.options?.find((option) => Number(option.value) === Number(value))
+    return named ? named.label : `${entry.options ? '직접 정한 값 ' : ''}${shareToPercent(value)}%`
+  }
   return entry.unit ? `${value}${entry.unit}` : value
 }
 

@@ -1,42 +1,77 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
-import { verifyAuditEventChain, type AuditEvent } from "./store";
-import { akqlParse } from "../policies/akql";
-import { akqlMatch } from "../policies/akql";
-import { eventContextFromRow, eventMatcherEvaluate, validateEventMatcherConfig } from "../policies/event-matcher";
-import { auditQueryExamples, auditQueryFields, AuditQueryError, compileAuditQuery } from "./query";
-import { auditClientGeo } from "./request-context";
-import { resolveAuditResources, type ResourceEvent } from "./targets";
+import { verifyAuditEventChain } from "./store";
+import { akqlMatch, akqlParse } from "../policies/akql";
+import { eventContextFromRow } from "../policies/event-matcher";
+import { auditQueryExamples, auditQueryFields, AuditQueryError, compileAuditQuery, ORIGIN_SQL } from "./query";
+import { AUDIT_ORIGINS, auditClientGeo, type AuditOrigin } from "./request-context";
+import { resolveAuditResources } from "./targets";
+import { auditOriginOf, auditRecord, enrichAuditPage, visibleAuditContext, type AuditRow } from "./event-details";
+import { AUDIT_NETWORK_JOIN, AUDIT_NETWORK_SQL, auditNetworkRanges } from "./network-query";
+import { listPlaces, type Place } from "../security/location-policy";
 import { AUDIT_TRACE_SQL, INVALID_TRACE_ID, auditTraceId, normalizeTraceId } from "./trace-code";
 
 export const auditRoutes = new Hono<{ Bindings: Env }>();
 
+type Person = { id: string; name: string; email: string; username: string | null };
+
 /** The authentik-compatible event projection used by AKQL search. */
-async function eventProjection(env: Env, row: AuditEvent): Promise<Record<string, unknown>> {
-  const actorUserId = (row as unknown as { actor_user_id?: string }).actor_user_id ?? null;
-  let user: Record<string, unknown> | null = null;
-  if (typeof actorUserId === "string" && actorUserId.length > 0) {
-    try {
-      user = (await env.DB.prepare('SELECT id, email, name, username FROM "user" WHERE id = ? LIMIT 1')
-        .bind(actorUserId).first<Record<string, unknown>>()) ?? null;
-    } catch {
-      user = null;
-    }
-  }
-  const contextRaw = (row as unknown as { event_context?: string | null }).event_context ?? null;
+function eventProjection(row: AuditRow, user: Person | undefined): Record<string, unknown> {
   const eventType = row.event_type;
   return {
     action: eventType,
     event_uuid: row.id,
     app: eventType.split(".")[0] ?? "",
-    client_ip: (row as unknown as { client_ip?: string | null }).client_ip ?? null,
+    client_ip: row.client_ip,
     outcome: row.outcome,
     created: row.occurred_at,
-    user: user ? { pk: user.id, username:(user.username as string) ?? (user.email as string), email: user.email } : null,
-    context: eventContextFromRow(contextRaw),
+    user: user ? { pk: user.id, username: user.username ?? user.email, email: user.email } : null,
+    context: eventContextFromRow(visibleAuditContext(row.event_context)),
     request_path: row.request_path,
   };
+}
+
+async function peopleOnPage(env: Env, rows: AuditRow[]) {
+  const ids = [...new Set(rows.flatMap((row) => {
+    const origin = auditOriginOf(auditRecord(row.event_context));
+    return [row.actor_user_id, row.target_user_id, origin?.kind === "impersonation" ? origin.id : null];
+  }).filter((id): id is string => Boolean(id)))];
+  if (!ids.length) return new Map<string, Person>();
+  const people = await env.DB.prepare('SELECT id, name, email, username FROM "user" WHERE id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(ids)).all<Person>().then((result) => result.results).catch(() => []);
+  return new Map(people.map((person) => [person.id, person]));
+}
+
+async function presentEvents(env: Env, rows: AuditRow[], people: Map<string, Person>, detail = false, places?: Place[]) {
+  const clientIds = [...new Set(rows.flatMap((row) => {
+    const origin = auditOriginOf(auditRecord(row.event_context));
+    return origin?.kind === "client" && origin.id && !origin.name ? [origin.id] : [];
+  }))];
+  const [resources, extras, clients] = await Promise.all([
+    resolveAuditResources(env, rows),
+    enrichAuditPage(env, rows, detail, places),
+    clientIds.length ? env.DB.prepare('SELECT clientId AS id, name FROM "oauthClient" WHERE clientId IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(clientIds)).all<{ id: string; name: string | null }>().then((result) => result.results).catch(() => []) : [],
+  ]);
+  const names = new Map(clients.map((client) => [client.id, client.name]));
+  const person = (id: string | null) => {
+    const found = id ? people.get(id) : undefined;
+    return found ? { name: found.name, email: found.email } : null;
+  };
+  return rows.map((row, index) => {
+    const more = extras[index]!;
+    const origin = more.origin;
+    const actor = person(row.actor_user_id);
+    const name = origin?.kind === "impersonation" && origin.id ? people.get(origin.id)?.name
+      : origin?.kind === "admin" ? actor?.name
+      : origin?.kind === "client" && origin.id ? names.get(origin.id) : null;
+    return {
+      ...row, ...more, origin: origin && name && !origin.name ? { ...origin, name } : origin,
+      actor, target: person(row.target_user_id), resource: resources.get(row.id) ?? null,
+      event_context: visibleAuditContext(row.event_context), client_geo: auditClientGeo(row.event_context), traceId: auditTraceId(row.event_context),
+    };
+  });
 }
 
 auditRoutes.use("/audit-events/*", async (context, next) => {
@@ -79,9 +114,10 @@ auditRoutes.get("/audit-events/:eventId", async (context) => {
      FROM audit_events WHERE id = ?`,
   )
     .bind(context.req.param("eventId"))
-    .first<AuditEvent>();
+    .first<AuditRow>();
   if (!event) return context.json({ error: "Audit event not found" }, 404);
-  return context.json({ event: { ...event, client_geo: auditClientGeo(event.event_context), traceId: auditTraceId(event.event_context) } });
+  const [presented] = await presentEvents(context.env, [event], await peopleOnPage(context.env, [event]), true);
+  return context.json({ event: presented });
 });
 
 auditRoutes.get("/audit-events", async (context) => {
@@ -112,6 +148,12 @@ auditRoutes.get("/audit-events", async (context) => {
 
   const clauses: string[] = [];
   const values: (string | number)[] = [];
+  const origin = query.get("origin");
+  if (origin !== null) {
+    if (!AUDIT_ORIGINS.includes(origin as AuditOrigin["kind"])) return context.json({ error: "Invalid audit origin" }, 400);
+    clauses.push(`${ORIGIN_SQL} = ?`);
+    values.push(origin);
+  }
   const trace = query.get("trace");
   if (trace !== null) {
     const normalized = normalizeTraceId(trace);
@@ -120,11 +162,19 @@ auditRoutes.get("/audit-events", async (context) => {
     values.push(normalized);
   }
   const advanced = query.get("query");
+  let withNetwork = "";
+  let networkParams: string[] = [];
+  let places: Place[] | undefined;
   if (advanced !== null) {
     try {
       const compiled = compileAuditQuery(advanced);
       clauses.push(compiled.sql);
       values.push(...compiled.params);
+      if (compiled.sql.includes(AUDIT_NETWORK_SQL)) {
+        withNetwork = AUDIT_NETWORK_JOIN;
+        places = await listPlaces(context.env, true);
+        networkParams = [auditNetworkRanges(places)];
+      }
     } catch (error) {
       if (error instanceof AuditQueryError) return context.json({ error: error.message, position: error.position, detail: error.detail }, 400);
       throw error;
@@ -206,52 +256,27 @@ auditRoutes.get("/audit-events", async (context) => {
   }
 
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-  const total = page === null ? null : (await context.env.DB.prepare(`SELECT COUNT(*) AS n FROM audit_events ${filterWhere}`)
-    .bind(...filterValues).first<{ n: number }>())?.n ?? 0;
+  const total = page === null ? null : (await context.env.DB.prepare(`SELECT COUNT(*) AS n FROM audit_events ${withNetwork} ${filterWhere}`)
+    .bind(...networkParams, ...filterValues).first<{ n: number }>())?.n ?? 0;
   const rows = await context.env.DB.prepare(
     `SELECT id, occurred_at, actor_user_id, target_user_id, event_type, outcome, request_path,
             client_ip, event_context
-     FROM audit_events ${where} ORDER BY occurred_at DESC, id DESC LIMIT ?${page === null ? "" : " OFFSET ?"}`,
+     FROM audit_events ${withNetwork} ${where} ORDER BY occurred_at DESC, id DESC LIMIT ?${page === null ? "" : " OFFSET ?"}`,
   )
-    .bind(...values, limit + 1, ...(page === null ? [] : [(page - 1) * limit]))
-    .all<AuditEvent>();
+    .bind(...networkParams, ...values, limit + 1, ...(page === null ? [] : [(page - 1) * limit]))
+    .all<AuditRow>();
 
   const hasMore = rows.results.length > limit;
-  let events = (rows.results.slice(0, limit) as unknown as Array<AuditEvent & {
-    client_ip?: string | null; event_context?: string | null;
-  }>);
+  let events = rows.results.slice(0, limit);
+  const people = await peopleOnPage(context.env, events);
   // The AKQL search filter applies to the fetched page (a bounded deviation
   // from authentik's server-side search pagination).
   if (search !== null) {
-    const projections: unknown[] = [];
-    for (const row of events) {
-      projections.push(await eventProjection(context.env, row as unknown as AuditEvent));
-    }
-    events = events.filter((_, index) => akqlMatch(search, projections[index] as Record<string, unknown>));
+    events = events.filter((row) => akqlMatch(search, eventProjection(row, people.get(row.actor_user_id ?? ""))));
   }
-  const lastEvent = events.at(-1);
-  // Who the people in this page are, so the screen can say names instead of ids.
-  const ids = [...new Set(events.flatMap((row) => [row.actor_user_id, row.target_user_id]).filter((id): id is string => Boolean(id)))];
-  const people = new Map<string, { name: string; email: string }>();
-  if (ids.length > 0) {
-    // One bound parameter however many ids: D1 allows only 100 per statement.
-    const found = await context.env.DB.prepare('SELECT id, name, email FROM "user" WHERE id IN (SELECT value FROM json_each(?))')
-      .bind(JSON.stringify(ids)).all<{ id: string; name: string; email: string }>().catch(() => ({ results: [] as Array<{ id: string; name: string; email: string }> }));
-    for (const person of found.results) people.set(person.id, { name: person.name, email: person.email });
-  }
-  // And which group, app, organization, place or policy, when it was not a person.
-  const resources = await resolveAuditResources(context.env, events.map((row) => ({ ...row, event_context: row.event_context ?? null })) as ResourceEvent[]);
+  const lastEvent = rows.results[Math.min(rows.results.length, limit) - 1];
   return context.json({
-    events: events.map((row) => ({
-      resource: resources.get(row.id) ?? null,
-      actor: row.actor_user_id ? people.get(row.actor_user_id) ?? null : null,
-      target: row.target_user_id ? people.get(row.target_user_id) ?? null : null,
-      id: row.id, occurred_at: row.occurred_at, actor_user_id: row.actor_user_id,
-      target_user_id: row.target_user_id, event_type: row.event_type,
-      outcome: row.outcome, request_path: row.request_path,
-      client_ip: row.client_ip ?? null, client_geo: auditClientGeo(row.event_context), event_context: row.event_context ?? null,
-      traceId: auditTraceId(row.event_context),
-    })),
+    events: await presentEvents(context.env, events, people, false, places),
     limit,
     ...(page === null ? {} : { page, total }),
     nextCursor: hasMore && lastEvent ? lastEvent.id : null,

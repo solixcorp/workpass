@@ -20,8 +20,9 @@ import { APIError } from "better-auth/api";
 import type { OAuthProviderExtension, OAuthExtensionGrantHandlerInput, SchemaClient, Scope } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
-import { reportRequestFailure } from "../audit/request-context";
+import { noteAuditClient, reportRequestFailure } from "../audit/request-context";
 import { checkOidcAccess } from "../access/oidc-gate";
+import type { GrantMfaProof } from "../access/app-opening";
 import {
   consumeDeviceGrant, deviceGrantPollIntervalViolated, loadDeviceGrantByCode, DEVICE_CODE_GRANT,
 } from "./device-flow";
@@ -45,13 +46,14 @@ function clientAllowsGrant(client: { grantTypes?: string[] }, grantType: string)
 }
 
 /** Shared poll state machine. Returns the response for the grant issuer. */
-type GrantState = { kind: "issue"; userId: string; sessionId: string; scopes: string[]; consume: () => Promise<boolean> };
+type GrantState = { kind: "issue"; userId: string; sessionId: string; scopes: string[]; mfaProof?: GrantMfaProof; consume: () => Promise<boolean> };
 
 async function pollState(env: Env, state: {
   status: "pending" | "approved" | "denied" | "consumed";
   userId: string | null;
   sessionId: string | null;
   scopes: string[];
+  mfaProof?: GrantMfaProof;
   intervalViolated: boolean;
   consume: () => Promise<boolean>;
 }): Promise<GrantState> {
@@ -60,7 +62,7 @@ async function pollState(env: Env, state: {
   if (state.status === "denied") reject("access_denied", "The end user denied the request");
   if (state.status !== "approved") invalid("invalid_grant");
   if (!state.userId || !state.sessionId) invalid("invalid_grant"); // corrupt row: fail closed
-  return { kind: "issue", userId: state.userId, sessionId: state.sessionId, scopes: state.scopes, consume: state.consume };
+  return { kind: "issue", userId: state.userId, sessionId: state.sessionId, scopes: state.scopes, mfaProof: state.mfaProof, consume: state.consume };
 }
 
 async function issueForUser(
@@ -84,7 +86,9 @@ async function issueForUser(
     const policyUser = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1')
       .bind(state.userId).first<{ role: string | null }>();
     if (!policyUser) return invalid("invalid_grant");
-    const denied = await checkOidcAccess(env, client.clientId, { user: { id: state.userId, role: policyUser.role }, session: { token: row.token } });
+    const denied = await checkOidcAccess(env, client.clientId, { user: { id: state.userId, role: policyUser.role }, session: { token: row.token } }, {
+      grantProof: state.mfaProof,
+    });
     if (denied) return invalid("access_denied");
   } catch (error) {
     if (error instanceof APIError) throw error;
@@ -98,6 +102,7 @@ async function issueForUser(
   // Policy can change between this check and consumption (bounded TOCTOU);
   // policy evaluation and grant consumption do not share a DB transaction.
   if (!(await state.consume())) return invalid("invalid_grant");
+  noteAuditClient(client.clientId, client.name);
   // Before issuance: if audit is unavailable, do not mint a token (the same
   // discipline as the token-exchange grant).
   await insertAuditEvent(env, { id: crypto.randomUUID(), actor_user_id: state.userId,
@@ -129,6 +134,7 @@ export async function handleDeviceCodeGrant(env: Env, input: OAuthExtensionGrant
   if (!grant || grant.clientId !== client.clientId) return invalid("invalid_grant");
   const state = await pollState(env, {
     status: grant.status, userId: grant.userId, sessionId: grant.sessionId, scopes: grant.scopes,
+    mfaProof: { openingMethod: grant.approvalMfaMethod },
     intervalViolated: await deviceGrantPollIntervalViolated(env, deviceCode, grant.intervalSeconds),
     consume: () => consumeDeviceGrant(env, deviceCode),
   });
@@ -155,6 +161,7 @@ export async function handleCibaGrant(env: Env, input: OAuthExtensionGrantHandle
   if (!request || request.clientId !== client.clientId) return invalid("invalid_grant");
   const state = await pollState(env, {
     status: request.status, userId: request.userId, sessionId: request.sessionId, scopes: request.scopes,
+    mfaProof: { method: request.approvalMfaMethod, verifiedAt: request.approvalVerifiedAt, openingMethod: request.openingMfaMethod },
     intervalViolated: await cibaPollIntervalViolated(env, authReqId, request.intervalSeconds),
     consume: () => consumeCibaRequest(env, authReqId),
   });

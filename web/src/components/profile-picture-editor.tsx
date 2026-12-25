@@ -5,11 +5,11 @@ import Cropper from 'react-easy-crop'
 import 'react-easy-crop/react-easy-crop.css'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { FilePicker } from '@/components/file-picker'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch, noticeRefusal } from '@/lib/api'
 import { canOpenPicture, cropToSquareJpeg, PICTURE_PICK_MAX_BYTES, readPictureAsDataUrl, type CropArea } from '@/lib/crop-image'
@@ -152,6 +152,7 @@ function EditorForm({
   const [zoom, setZoom] = useState(MIN_ZOOM)
   const [area, setArea] = useState<CropArea | null>(null)
   const [reading, setReading] = useState(false)
+  const [picked, setPicked] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const latestPick = useRef(0)
   const form = useRef<HTMLFormElement>(null)
@@ -161,6 +162,7 @@ function EditorForm({
     event.target.value = ''
     if (!file) return
     const pick = ++latestPick.current
+    setPicked(file.name)
     setFailure(null)
     if (file.size > PICTURE_PICK_MAX_BYTES) {
       setFailure('15MB 이하의 사진을 고르세요.')
@@ -199,7 +201,9 @@ function EditorForm({
     <>
       <DialogHeader>
         <DialogTitle>프로필 사진</DialogTitle>
-        <DialogDescription>사진을 고르면 정사각형으로 잘라서 올려요. 끌어서 위치를 맞추고 슬라이더로 크기를 조절하세요.</DialogDescription>
+        <DialogDescription>
+          {source ? '정사각형으로 잘라서 올려요. 끌어서 위치를 맞추고 슬라이더로 크기를 조절하세요.' : '사진을 고르면 정사각형으로 잘라서 올려요.'}
+        </DialogDescription>
       </DialogHeader>
       <form ref={form} onSubmit={submit} className="flex flex-col gap-4">
         {source ? (
@@ -242,30 +246,50 @@ function EditorForm({
                 <FieldDescription>사진을 한 번 누른 뒤 방향키로 옮길 수 있고, Enter 키로 저장해요.</FieldDescription>
               </Field>
             </div>
-            <div>
-              <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => {
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-10"
+                disabled={pending}
+                onClick={() => {
                   setFailure(null)
                   setSource(null)
-                }}>
+                  setPicked(null)
+                }}
+              >
                 다른 사진 고르기
               </Button>
+              <span className="min-w-0 truncate text-[13px] text-ink-2" title={source.file.name}>
+                {source.file.name}
+              </span>
             </div>
           </>
         ) : (
-          <Field data-invalid={failure ? true : undefined}>
-            <FieldLabel htmlFor="picture-file">사진 파일</FieldLabel>
-            <Input id="picture-file" type="file" accept="image/*" disabled={reading} aria-invalid={failure ? true : undefined} onChange={choose} />
-            <FieldDescription>JPEG, PNG, WebP 같은 사진 파일을 고르세요. 15MB 이하만 열 수 있어요.</FieldDescription>
+          <div className="flex flex-col gap-2">
+            <FilePicker
+              variant="zone"
+              icon={<ImageIcon />}
+              action="사진 고르기"
+              accept="image/*"
+              hint="JPEG, PNG, WebP 같은 사진 파일을 고르세요. 15MB 이하만 열 수 있어요."
+              fileName={picked}
+              disabled={reading}
+              invalid={Boolean(failure)}
+              describedBy={failure ? 'picture-failure' : undefined}
+              onChange={choose}
+            />
             {reading ? (
-              <span className="flex items-center gap-2 text-sm text-ink-2">
+              <span role="status" className="flex items-center justify-center gap-2 text-sm text-ink-2">
                 <Spinner />
                 사진을 여는 중이에요.
               </span>
             ) : null}
-          </Field>
+          </div>
         )}
         {failure ? (
-          <Alert variant="destructive">
+          <Alert variant="destructive" id="picture-failure">
             <AlertDescription>{failure}</AlertDescription>
           </Alert>
         ) : null}

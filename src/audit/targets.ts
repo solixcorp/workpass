@@ -92,8 +92,12 @@ function reference(event: ResourceEvent): Reference | null {
   const { event_type: type, target_user_id: target, request_path: path } = event;
   const context = parseContext(event.event_context);
   const recorded = typeof context.targetName === "string" && context.targetName ? context.targetName : null;
-  const make = (kind: AuditResourceKind, id: string | null, ...lookup: Source[]): Reference | null =>
-    id || recorded ? { kind, id: id || null, lookup, name: recorded } : null;
+  const details = typeof context.details === "object" && context.details !== null ? context.details as Record<string, unknown> : null;
+  const appName = [details?.appName, context.appName].find((name): name is string => typeof name === "string" && !!name.trim());
+  const make = (kind: AuditResourceKind, id: string | null, ...lookup: Source[]): Reference | null => {
+    const name = (kind === "app" ? appName : null) ?? recorded;
+    return id || name ? { kind, id: id || null, lookup, name } : null;
+  };
 
   if (/^directory\.group\.(create|delete)$/.test(type)) return make("group", target ?? segment(path, "directory-groups"), "group");
   if (/^scim\.inbound\.group\./.test(type)) return make("group", target ?? segment(path, "Groups"), "group");
@@ -112,6 +116,11 @@ function reference(event: ResourceEvent): Reference | null {
   }
   if (/^account\./.test(type)) return make("organization", target ?? segment(path, "accounts"), "organization");
 
+  if (type === "app.access_granted") {
+    const subject = [details?.subject, context.subject].find((value): value is string => typeof value === "string" && !!value);
+    const found = subject ? subjectReference(subject) : null;
+    return found ? make("app", found.id, ...found.lookup) : make("app", segment(path, "applications"), "appSlug");
+  }
   if (/^app\./.test(type)) return make("app", segment(path, "applications") ?? target, "appSlug");
   if (/^oauth\.client\./.test(type)) return make("app", target ?? segment(path, "oidc-clients"), "appOidc", "oauthClient");
   if (/^saml\.(service_provider\.|assertion\.)/.test(type)) return make("app", target ?? segment(path, "saml-service-providers"), "samlProvider");

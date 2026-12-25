@@ -12,12 +12,12 @@
 
 import type { Env } from "../env";
 import { mailSender } from "../mail/provider";
+import { signInCodeMail } from "../mail/messages";
 import { deliverMessage } from "../mail/send";
 import { deliverable, type OtpChannel } from "../mfa/otp-destination";
 import { sendSmsCode } from "../mfa/otp-senders";
 import { consumeBudget, type BudgetResult } from "../security/rate-budget";
 import { constantTimeTokenMatches } from "../security/tokens";
-import { organizationName } from "../settings/registry";
 import { checkKoreaAiTelVerification, createKoreaAiTelVerification } from "../sms/koreaaitel";
 import { usesKoreaAiTel } from "../sms/verification";
 
@@ -74,15 +74,9 @@ async function eligible(env: Env, identifier: string, channel: OtpChannel): Prom
 }
 
 async function sendMail(env: Env, account: Account, code: string): Promise<void> {
-  const organization = organizationName(env);
   await deliverMessage(env, {
     to: account.email,
-    subject: `[${organization}] 로그인 코드 ${code}`,
-    text: [
-      `로그인 코드: ${code}`, "",
-      "로그인 화면에 3분 안에 입력하세요. 한 번만 쓸 수 있어요.", "",
-      "요청하지 않으셨다면 이 메일을 무시하고, 코드를 누구에게도 알려 주지 마세요.",
-    ].join("\n"),
+    ...signInCodeMail(env, code, LOGIN_CODE_TTL_MS / 60_000),
     from: mailSender(env, env.MFA_OTP_EMAIL_FROM).address,
   }, { purpose: "Sign-in code", webhookUrl: env.MFA_OTP_EMAIL_WEBHOOK_URL, webhookPayload: { to: account.email, userId: account.id, otp: code } });
 }
@@ -113,15 +107,18 @@ export async function deliverLoginCode(env: Env, input: { id: string; identifier
   }
   const deadline = Date.now() + LOGIN_CODE_TTL_MS;
   const keep = (hash: string, expiresAt: number) =>
-    env.DB.prepare("INSERT INTO login_codes (id, user_id, channel, code_hash, attempts, expires_at) VALUES (?, ?, ?, ?, 0, ?)")
-      .bind(input.id, account.id, input.channel, hash, new Date(expiresAt).toISOString()).run();
+    env.DB.prepare(`INSERT INTO login_codes (id, user_id, channel, code_hash, attempts, expires_at)
+      SELECT ?, id, ?, ?, 0, ? FROM "user" WHERE id = ? AND email = ?
+        AND (? = 'email' OR ("phoneNumber" = ? AND "phoneNumberVerified" = 1))
+        AND NOT EXISTS (SELECT 1 FROM unconfirmed_email_changes WHERE user_id = "user".id)`)
+      .bind(input.id, input.channel, hash, new Date(expiresAt).toISOString(), account.id, account.email, input.channel, account.phone).run();
   if (input.channel === "sms" && usesKoreaAiTel(env)) {
     const sent = await createKoreaAiTelVerification(env, account.phone!, LOGIN_CODE_TTL_MS / 1000);
-    await keep(`${KAT_PREFIX}${sent.verificationId}:${await keyed(env, `login-code-phone:${input.id}:${account.phone}`)}`, Math.min(sent.expiresAt, deadline));
-    return { userId: account.id, sent: true };
+    const kept = await keep(`${KAT_PREFIX}${sent.verificationId}:${await keyed(env, `login-code-phone:${input.id}:${account.phone}`)}`, Math.min(sent.expiresAt, deadline));
+    return { userId: account.id, sent: kept.meta.changes === 1 };
   }
   const code = sixDigits();
-  await keep(await keyed(env, `login-code:${input.id}:${code}`), deadline);
+  if ((await keep(await keyed(env, `login-code:${input.id}:${code}`), deadline)).meta.changes !== 1) return { userId: account.id, sent: false };
   if (input.channel === "sms") await sendSmsCode(env, { to: account.phone!, code });
   else await sendMail(env, account, code);
   return { userId: account.id, sent: true };

@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { AppWindowIcon, UploadIcon } from 'lucide-react'
-import { useRef, useState, type ChangeEvent } from 'react'
+import { useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
 import { ConfirmAction } from '@/components/confirm-dialog'
+import { FilePicker } from '@/components/file-picker'
 import { OrganizationLogo } from '@/components/organization-logo'
 import { SettingCard, SettingRow, SettingSection } from '@/components/setting-row'
 import { Button } from '@/components/ui/button'
@@ -14,26 +15,36 @@ import { loginConfigQuery } from '@/lib/fingerprint'
 import { koreanText } from '@/lib/governance'
 import { OnOffSetting, ValueSetting } from './setting-controls'
 
+const PROFILE_ORDER = ['picture', 'name', 'email', 'username', 'phone_number', 'telegram_username']
+const PROFILE_WHEN_ON: Record<string, string> = {
+  'profile.self_edit_email': '사용자가 새 주소로 받은 코드를 확인하고 바꿔요.',
+  'profile.self_edit_username': '사용자가 비밀번호를 다시 확인하고 바꿔요.',
+  'profile.self_edit_phone_number': '사용자가 새 번호로 받은 코드를 확인하고 바꿔요.',
+}
+const PROFILE_WHEN_OFF: Record<string, string> = {
+  'profile.self_edit_phone_number': '관리자만 바꿔요. 저장된 번호를 확인하는 일은 사용자도 할 수 있어요.',
+}
+
 export function GeneralSection({ settings }: { settings: ReadonlyMap<string, SettingEntry> }) {
   const name = settings.get('organization.name')
-  const profile = [...settings.values()].filter((entry) => entry.group === 'profile')
+  // In the order a person finds them on 내 정보.
+  const profile = PROFILE_ORDER.flatMap((key) => settings.get(`profile.self_edit_${key}`) ?? [])
   return (
     <>
       {name ? <Organization name={name} /> : null}
       {profile.length ? (
         <SettingSection title="사용자가 직접 바꿀 수 있는 정보" description="끈 항목은 관리자만 바꿀 수 있어요.">
-          <div role="group" aria-label="사용자가 직접 바꿀 수 있는 정보" className="grid gap-x-6 rounded-lg border px-4 py-1.5 sm:grid-cols-2">
+          <SettingCard>
             {profile.map((entry) => (
               <OnOffSetting
                 key={entry.key}
-                as="check"
                 entry={entry}
                 description={null}
-                note={(on) => (!on && entry.key === 'profile.self_edit_phone_number' ? entry.description : null)}
+                note={(on) => (on ? PROFILE_WHEN_ON[entry.key] ?? '사용자가 직접 바꿔요.' : PROFILE_WHEN_OFF[entry.key] ?? '관리자만 바꿔요.')}
                 done={(on) => (on ? `이제 사용자가 ${withParticle(entry.label, '을', '를')} 바꿀 수 있어요.` : `이제 ${withParticle(entry.label, '은', '는')} 관리자만 바꿀 수 있어요.`)}
               />
             ))}
-          </div>
+          </SettingCard>
         </SettingSection>
       ) : null}
       {/* The sidebar has 조직 only once there is one, so this is where the first is made. */}
@@ -114,7 +125,7 @@ async function uploadLogo(file: File) {
 
 function LogoRow({ logo }: { logo: string | null }) {
   const queryClient = useQueryClient()
-  const fileInput = useRef<HTMLInputElement>(null)
+  const [picked, setPicked] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const refresh = () => queryClient.invalidateQueries({ queryKey: loginConfigQuery.queryKey })
 
@@ -130,6 +141,7 @@ function LogoRow({ logo }: { logo: string | null }) {
     mutationFn: () => apiFetch(LOGO_ENDPOINT, { method: 'DELETE' }),
     onSuccess: async () => {
       toast.success('로고를 지웠어요.')
+      setPicked(null)
       await refresh()
     },
     onError: (cause: unknown) => setError(koreanText(cause, '로고를 지우지 못했어요. 잠시 후 다시 시도하세요.')),
@@ -140,6 +152,7 @@ function LogoRow({ logo }: { logo: string | null }) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    setPicked(file.name)
     if (!LOGO_TYPES.includes(file.type) && !/\.(png|jpe?g|webp|svg)$/i.test(file.name)) {
       setError('PNG, JPEG, WebP, SVG 파일만 올릴 수 있어요.')
       return
@@ -153,13 +166,18 @@ function LogoRow({ logo }: { logo: string | null }) {
   }
 
   return (
-    <SettingRow title="로고" description="PNG, JPEG, WebP, SVG 파일을 1MB까지 올릴 수 있어요." error={error} stacked>
-      <div className="flex w-full items-center gap-1.5">
-        <input ref={fileInput} type="file" hidden accept={LOGO_TYPES.join(',')} onChange={pickFile} aria-label="로고 파일" />
-        <Button type="button" variant="outline" size="sm" className="max-sm:min-h-10" disabled={busy} onClick={() => fileInput.current?.click()}>
-          {upload.isPending ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
-          {logo ? '로고 바꾸기' : '로고 올리기'}
-        </Button>
+    <SettingRow title="로고" description={<span id="logo-row-rule">PNG, JPEG, WebP, SVG 파일을 1MB까지 올릴 수 있어요.</span>} error={error} stacked>
+      <div className="flex w-full min-w-0 items-center gap-1.5">
+        <FilePicker
+          action={logo ? '로고 바꾸기' : '로고 올리기'}
+          icon={upload.isPending ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+          accept={LOGO_TYPES.join(',')}
+          fileName={picked}
+          disabled={busy}
+          invalid={Boolean(error)}
+          describedBy="logo-row-rule"
+          onChange={pickFile}
+        />
         {logo ? (
           <ConfirmAction
             title="로고를 지울까요?"
@@ -170,7 +188,7 @@ function LogoRow({ logo }: { logo: string | null }) {
               remove.mutate()
             }}
           >
-            <Button type="button" variant="destructive-ghost" size="sm" className="max-sm:min-h-10" disabled={busy}>
+            <Button type="button" variant="destructive-ghost" size="sm" className="min-h-10" disabled={busy}>
               {remove.isPending ? <Spinner data-icon="inline-start" /> : null}
               지우기
             </Button>

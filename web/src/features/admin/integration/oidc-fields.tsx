@@ -4,7 +4,7 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { marked, type Problems } from '@/lib/field-problems'
-import { discoveryQuery, type ClientType } from '@/lib/integrations'
+import { discoveryQuery, type ApprovalMethod, type ClientType } from '@/lib/integrations'
 import { grantOptions, type OidcDraft } from '@/lib/oidc-client'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { GrantsField, MoreSettings, SettingRow, UriListField } from './parts'
@@ -24,11 +24,13 @@ export function OidcFields({
   draft,
   onChange,
   problems,
+  approval,
 }: {
   type: ClientType
   draft: OidcDraft
   onChange: (draft: OidcDraft) => void
   problems?: Problems
+  approval?: ApprovalMethod
 }) {
   const { can } = useAdminAccess()
   const discovery = useQuery(discoveryQuery)
@@ -90,7 +92,14 @@ export function OidcFields({
         </>
       )}
 
-      <MoreSettings title={service ? '고급 설정' : '고급 설정: 토큰, 로그아웃'} fields={ADVANCED} problems={problems}>
+      {approval ? (
+        <SettingRow title="로그인 유지" description="앱이 사용자에게 다시 승인을 요청하지 않고 토큰을 갱신할 수 있어요.">
+          <Field orientation="horizontal">
+            <Checkbox id="oidc-keep-sign-in" checked={draft.grants.includes('refresh_token')} onCheckedChange={(on) => patch({ grants: on === true ? [approval, 'refresh_token'] : [approval] })} />
+            <FieldLabel htmlFor="oidc-keep-sign-in">로그인 유지 허용</FieldLabel>
+          </Field>
+        </SettingRow>
+      ) : <MoreSettings title={service ? '고급 설정' : '고급 설정: 토큰, 로그아웃'} fields={ADVANCED} problems={problems}>
         {service ? null : (
           <SettingRow title="부여 방식" description="앱이 토큰을 받는 방법이에요." field="grants" problems={problems}>
             <GrantsField options={options} locked={locked} value={draft.grants} onChange={(grants) => patch({ grants })} />
@@ -118,7 +127,7 @@ export function OidcFields({
         ) : null}
         <SettingRow title="토큰 보호" description="토큰이 유출돼도 다른 곳에서 쓰지 못하게 해요.">
           <FieldGroup className="gap-3">
-            {service ? null : (
+            {draft.grants.includes('authorization_code') ? (
               <Field orientation="horizontal">
                 <Checkbox
                   id="oidc-pkce"
@@ -133,7 +142,7 @@ export function OidcFields({
                   </FieldDescription>
                 </FieldContent>
               </Field>
-            )}
+            ) : null}
             <Field orientation="horizontal">
               <Checkbox id="oidc-dpop" checked={draft.dpop} onCheckedChange={(on) => patch({ dpop: on === true })} />
               <FieldContent>
@@ -211,7 +220,7 @@ export function OidcFields({
             </SettingRow>
           </>
         )}
-      </MoreSettings>
+      </MoreSettings>}
     </>
   )
 }

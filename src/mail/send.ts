@@ -10,6 +10,7 @@
 
 import type { Env } from "../env";
 import { assertHeaderText, assertMailAddress, isMailAddress } from "./address";
+import { MAIL_SENDER_NAME } from "./template";
 import {
   isMailProviderEnabled,
   mailSender,
@@ -59,8 +60,8 @@ export async function deliverMessage(
   if (message.from) assertMailAddress(message.from, "The sender");
   if (message.replyTo) assertMailAddress(message.replyTo, "The reply-to address");
   assertHeaderText(message.subject, "The subject");
-  const fromName = message.fromName || env.MAIL_FROM_NAME;
-  if (fromName) assertHeaderText(fromName, "The sender name");
+  const fromName = message.fromName || env.MAIL_FROM_NAME || MAIL_SENDER_NAME;
+  assertHeaderText(fromName, "The sender name");
   if (useWebhook(env, options.webhookUrl)) {
     const response = await fetch(options.webhookUrl, {
       method: "POST",
@@ -90,13 +91,14 @@ export async function deliverMessage(
   // Reply-To is a global concern (MAIL_REPLY_TO), applied centrally here.
   const replyTo = env.MAIL_REPLY_TO || undefined;
   if (replyTo) assertMailAddress(replyTo, "MAIL_REPLY_TO");
-  await provider.send(env, replyTo ? { ...message, replyTo } : message);
+  await provider.send(env, { ...message, fromName, ...(replyTo ? { replyTo } : {}) });
 }
 
 export interface TransactionEmail {
   to: string;
   subject: string;
   text: string;
+  html?: string;
 }
 
 export async function sendTransactionEmail(env: Env, email: TransactionEmail): Promise<void> {

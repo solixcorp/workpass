@@ -16,12 +16,12 @@ async function app(): Promise<{ request: (path: string, init?: RequestInit) => P
     ENABLE_INBOUND_SCIM: "true",
     INBOUND_SCIM_BEARER_TOKEN: BEARER,
   } as unknown as Env;
-  await ensureApplicationTables(env);
   await testD1.sqlite.exec(
     `CREATE TABLE IF NOT EXISTS "user" (
-      id TEXT PRIMARY KEY NOT NULL, name TEXT, email TEXT, username TEXT,
+      id TEXT PRIMARY KEY NOT NULL, name TEXT, email TEXT, username TEXT, displayUsername TEXT,
       emailVerified INTEGER, createdAt TEXT, updatedAt TEXT, role TEXT, banned INTEGER)`,
   );
+  await ensureApplicationTables(env);
   const hono = new Hono<{ Bindings: Env }>();
   hono.route("/", inboundScimRoutes);
   return {

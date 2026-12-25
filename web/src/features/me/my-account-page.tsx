@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { ChevronRightIcon } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
@@ -9,7 +10,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
@@ -18,15 +19,18 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { canEditOwn, isFieldLocked, myProfileQuery, type MyProfile, type SelfEditField } from '@/lib/me'
 import { picturePath } from '@/lib/picture'
 import { sessionQuery } from '@/lib/queries'
+import { detailSections, myDetailsQuery } from './my-details'
+import { failureText, impersonationNote, lockNote } from './account-text'
+import { EmailDialog, UsernameDialog } from './identity-dialogs'
+import { PhoneDialog } from './phone-dialog'
 import { SwaApps } from './swa-apps'
-import { VerifyPhoneDialog } from './verify-phone-dialog'
-import { needsReverification, useReverification } from '@/features/security/reverify'
 
 const ROW = 'flex min-h-13 w-full items-center gap-4 px-5 py-3 text-left'
 
 /**
  * One line of the person's information: what it is, then its value. With `onEdit` the whole line opens the change
- * and has an arrow to say so; without it, it is only there to be read.
+ * and has an arrow to say so; without it, it is only there to be read. With both, `action` is a button of its own
+ * on a line that opens the change everywhere else.
  */
 function Row({ label, children, action, onEdit }: { label: string; children?: ReactNode; action?: ReactNode; onEdit?: () => void }) {
   const text = (
@@ -43,13 +47,27 @@ function Row({ label, children, action, onEdit }: { label: string; children?: Re
       </div>
     )
   }
+  const arrow = <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+  if (action) {
+    return (
+      <div className={cn(ROW, 'relative hover:bg-surface-2')}>
+        {/* Under the other button, which is positioned and comes later, so both can be pressed. */}
+        <button type="button" onClick={onEdit} className={cn('absolute inset-0', ROW_BUTTON, 'hover:bg-transparent')}>
+          <span className="sr-only">{label} 수정</span>
+        </button>
+        {text}
+        <span className="relative shrink-0">{action}</span>
+        {arrow}
+      </div>
+    )
+  }
   return (
     // The line between rows is the wrapper's: a button's own border has the button's colour.
     <div>
       <button type="button" onClick={onEdit} className={cn(ROW, ROW_BUTTON)}>
         {text}
         <span className="sr-only">{children ? '수정' : '추가'}</span>
-        <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+        {arrow}
       </button>
     </div>
   )
@@ -71,11 +89,13 @@ function Card({ title, note, children }: { title: string; note?: string | null; 
 /** The person's own page: who they are and how to reach them. Signing in, devices and connected apps are on 보안. */
 export function MyAccountPage() {
   const profile = useQuery(myProfileQuery)
+  const session = useQuery(sessionQuery)
   const queryClient = useQueryClient()
-  const [editing, setEditing] = useState(false)
+  const [phoneMode, setPhoneMode] = useState<'change' | 'prove' | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [settingTelegram, setSettingTelegram] = useState(false)
-  const [verifying, setVerifying] = useState(false)
+  const [changingEmail, setChangingEmail] = useState(false)
+  const [changingLogin, setChangingLogin] = useState(false)
 
   if (profile.isPending) {
     return (
@@ -98,16 +118,29 @@ export function MyAccountPage() {
   const me = profile.data
   const picture = picturePath(me.picture)
   const open = (field: SelfEditField, edit: () => void) => (canEditOwn(me, field) ? edit : undefined)
-  // Said once under the section instead of beside every closed line.
-  const fixed = [canEditOwn(me, 'picture') ? null : '프로필 사진', canEditOwn(me, 'name') ? null : '이름', '이메일', me.login !== me.email ? '로그인 이름' : null].filter(Boolean).join(', ')
-  const fixedContact = [canEditOwn(me, 'telegramUsername') ? null : '텔레그램은', canEditOwn(me, 'phoneNumber') ? null : '휴대전화는'].filter(Boolean)
-  const work = ([['직함', me.fields.title], ['부서', me.fields.department], ['조직', me.fields.organization], ['관리자', me.fields.manager]] as const).filter(([, value]) => value)
+  // Said once under each section instead of beside every closed line.
+  // An administrator signed in as this person cannot change these three, whatever the settings say.
+  const impersonated = Boolean((session.data?.session as { impersonatedBy?: unknown } | undefined)?.impersonatedBy)
+  const asOther: SelfEditField[] = ['phoneNumber', 'email', 'username']
+  const closed = (fields: Array<[SelfEditField, string]>) => {
+    const shut = fields.filter(([field]) => !canEditOwn(me, field))
+    const held = (field: SelfEditField) => impersonated && asOther.includes(field)
+    return [lockNote(shut.filter(([field]) => !held(field)).map(([, label]) => label)), impersonationNote(shut.filter(([field]) => held(field)).map(([, label]) => label))].filter(Boolean).join(' ') || null
+  }
+  const fixed = closed([['picture', '프로필 사진'], ['name', '이름'], ['email', '이메일'], ['username', '로그인 이름']])
+  const fixedContact = closed([['phoneNumber', '휴대폰'], ['telegramUsername', '텔레그램 사용자 이름']])
+  const unproven = Boolean(me.phoneNumber) && !me.phoneVerified
+  // A closed number can still be confirmed by its owner (not by an administrator signed in as them); only a new one needs the field open.
+  const canProve = unproven && me.smsAvailable && !impersonated
+  const contactNote = [fixedContact, canProve && !canEditOwn(me, 'phoneNumber') ? '번호 확인은 직접 할 수 있어요.' : null].filter(Boolean).join(' ') || null
+  // Without SMS there is no way to add a number, so an empty line does not open anything.
+  const editPhone = me.phoneNumber || me.smsAvailable ? open('phoneNumber', () => setPhoneMode('change')) : undefined
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="내 정보" />
 
-      <Card title="기본 정보" note={`${fixed}은 관리자만 바꿀 수 있어요.`}>
+      <Card title="기본 정보" note={fixed}>
         <Row
           label="프로필 사진"
           action={
@@ -126,53 +159,72 @@ export function MyAccountPage() {
         <Row label="이름" onEdit={open('name', () => setRenaming(true))}>
           {me.name}
         </Row>
-        <Row label="이메일">{me.email}</Row>
-        {me.login !== me.email ? <Row label="로그인 이름">{me.login}</Row> : null}
+        <Row label="이메일" onEdit={open('email', () => setChangingEmail(true))}>
+          {me.email}
+        </Row>
+        <Row label="로그인 이름" onEdit={open('username', () => setChangingLogin(true))}>
+          {me.login}
+        </Row>
       </Card>
 
-      <Card title="연락처" note={fixedContact.length ? `${fixedContact.join(' ')} 관리자만 바꿀 수 있어요.`.replace('텔레그램은 휴대전화는', '텔레그램과 휴대전화는') : null}>
-        <Row label="휴대전화" onEdit={open('phoneNumber', () => setEditing(true))}>
-          {me.phoneNumber ? (
-            <span className="flex flex-wrap items-center gap-2">
-              {me.phoneNumber}
-              {me.phoneVerified ? <Badge variant="success">확인됨</Badge> : <Badge variant="outline">확인 전</Badge>}
-            </span>
-          ) : null}
-        </Row>
-        {me.phoneNumber && !me.phoneVerified ? (
-          <div className={cn(ROW, 'justify-between')}>
-            <p className="text-[13px] leading-[1.55] break-keep text-ink-2">
-              {me.smsAvailable ? '번호를 확인하면 2차 인증 코드를 문자로 받을 수 있어요.' : '지금은 문자를 보낼 수 없어서 번호를 확인할 수 없어요.'}
-            </p>
-            {me.smsAvailable ? (
-              <Button size="sm" className="max-md:min-h-10" onClick={() => setVerifying(true)}>
+      <Card title="연락처" note={contactNote}>
+        <Row
+          label="휴대폰"
+          onEdit={editPhone}
+          action={
+            canProve ? (
+              <Button size="sm" className="max-md:min-h-10" onClick={() => setPhoneMode('prove')}>
                 번호 확인
               </Button>
-            ) : null}
-          </div>
-        ) : null}
+            ) : undefined
+          }
+        >
+          {me.phoneNumber ? (
+            <span className="flex flex-col gap-0.5">
+              <span className="flex flex-wrap items-center gap-2">
+                {me.phoneNumber}
+                {me.phoneVerified ? <Badge variant="success">확인됨</Badge> : <Badge variant="warning">확인 필요</Badge>}
+              </span>
+              {unproven && !me.smsAvailable && !impersonated ? <span className="text-[13px] break-keep text-ink-2">지금은 문자를 보낼 수 없어서 확인할 수 없어요.</span> : null}
+            </span>
+          ) : me.smsAvailable ? null : (
+            <span className="text-ink-3">지금은 문자를 보낼 수 없어서 등록할 수 없어요</span>
+          )}
+        </Row>
         <Row label="텔레그램 사용자 이름" onEdit={open('telegramUsername', () => setSettingTelegram(true))}>
           {me.telegramUsername ? `@${me.telegramUsername}` : null}
         </Row>
       </Card>
 
-      {work.length ? (
-        <Card title="업무 정보" note="업무 정보는 관리자만 바꿀 수 있어요.">
-          {work.map(([label, value]) => (
-            <Row key={label} label={label}>
-              {value}
-            </Row>
-          ))}
-        </Card>
-      ) : null}
+      <DetailsEntry />
 
       <SwaApps />
 
-      {me.phoneNumber ? <VerifyPhoneDialog key={`verify-${verifying}`} open={verifying} phone={me.phoneNumber} onClose={() => setVerifying(false)} /> : null}
-      <PhoneDialog key={String(editing)} open={editing} onOpenChange={setEditing} me={me} />
+      {phoneMode ? <PhoneDialog mode={phoneMode} open onClose={() => setPhoneMode(null)} me={me} /> : null}
+      {changingEmail ? <EmailDialog open onClose={() => setChangingEmail(false)} me={me} /> : null}
+      {changingLogin ? <UsernameDialog open onClose={() => setChangingLogin(false)} me={me} /> : null}
       <NameDialog key={`name-${renaming}`} open={renaming} onOpenChange={setRenaming} me={me} />
       <TelegramDialog key={`telegram-${settingTelegram}`} open={settingTelegram} onOpenChange={setSettingTelegram} me={me} />
     </div>
+  )
+}
+
+/**
+ * The way to 추가 정보, there only when that page has something on it. A failed read keeps the way open, so it
+ * does not pass for having nothing; the page says what happened and reads again.
+ */
+function DetailsEntry() {
+  const details = useQuery(myDetailsQuery)
+  const titles = details.data ? detailSections(details.data).map((section) => section.title) : []
+  if (!titles.length && !(details.isError && !details.data)) return null
+  return (
+    <Link to="/me/details" className={cn(ROW, ROW_BUTTON, 'rounded-lg border bg-card')}>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-sm leading-[1.45] text-ink">추가 정보</span>
+        {titles.length ? <span className="text-[13px] leading-[1.55] break-keep text-ink-2">{titles.join(' · ')}</span> : null}
+      </span>
+      <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+    </Link>
   )
 }
 
@@ -192,8 +244,8 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
       onOpenChange(false)
     },
     onError: (error) => {
-      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
-      if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
+      setFailure(failureText(error, 'name'))
+      if (isFieldLocked(error) || (error instanceof ApiError && error.status === 409)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
     },
   })
 
@@ -213,7 +265,7 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>이름 수정</DialogTitle>
-            <DialogDescription>다른 사람에게 보이는 이름이에요. 로그인에 쓰는 이메일은 관리자만 바꿀 수 있어요.</DialogDescription>
+            <DialogDescription>다른 사람에게 보이는 이름이에요.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field data-invalid={failure ? true : undefined}>
@@ -241,74 +293,6 @@ function NameDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (
   )
 }
 
-function PhoneDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (open: boolean) => void; me: MyProfile }) {
-  const queryClient = useQueryClient()
-  const [phone, setPhone] = useState(me.phoneNumber ?? '')
-  const [failure, setFailure] = useState<string | null>(null)
-  const reverify = useReverification()
-
-  const save = useMutation({
-    mutationFn: () => apiFetch('/api/me/profile', { method: 'PUT', body: JSON.stringify({ phoneNumber: phone.trim() }) }),
-    onSuccess: async () => {
-      toast.success(phone.trim() ? '휴대전화 번호를 저장했어요.' : '휴대전화 번호를 지웠어요.')
-      await queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
-      onOpenChange(false)
-    },
-    onError: (error) => {
-      // Once a factor exists, the number that receives codes changes only after the session re-proves itself.
-      if (needsReverification(error)) {
-        void reverify.ask(() => save.mutate())
-        return
-      }
-      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
-      if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
-    },
-  })
-
-  function submit(event: FormEvent) {
-    event.preventDefault()
-    setFailure(null)
-    save.mutate()
-  }
-
-  return (
-    <>
-      {reverify.dialog}
-      <Dialog open={open} onOpenChange={(next) => !save.isPending && onOpenChange(next)}>
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={submit} className="flex flex-col gap-4">
-            <DialogHeader>
-              <DialogTitle>휴대전화</DialogTitle>
-              <DialogDescription>한국 휴대전화 번호(010)만 쓸 수 있고, 숫자만 적어 주세요. 비워 두고 저장하면 번호를 지워요.</DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="my-phone">휴대전화 번호</FieldLabel>
-                <Input id="my-phone" inputMode="tel" autoComplete="tel" placeholder="01012345678" value={phone} onChange={(event) => setPhone(event.target.value)} />
-                <FieldDescription>번호를 바꾸면 확인 전 상태로 돌아가요.</FieldDescription>
-              </Field>
-            </FieldGroup>
-            {failure ? (
-              <Alert variant="destructive">
-                <AlertDescription>{failure}</AlertDescription>
-              </Alert>
-            ) : null}
-            <DialogFooter>
-              <Button type="button" variant="outline" disabled={save.isPending} onClick={() => onOpenChange(false)}>
-                취소
-              </Button>
-              <Button type="submit" disabled={save.isPending}>
-                {save.isPending ? <Spinner data-icon="inline-start" /> : null}
-                저장
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-    </>
-  )
-}
-
 function TelegramDialog({ open, onOpenChange, me }: { open: boolean; onOpenChange: (open: boolean) => void; me: MyProfile }) {
   const queryClient = useQueryClient()
   const [handle, setHandle] = useState(me.telegramUsername ?? '')
@@ -322,7 +306,7 @@ function TelegramDialog({ open, onOpenChange, me }: { open: boolean; onOpenChang
       onOpenChange(false)
     },
     onError: (error) => {
-      setFailure(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '저장하지 못했어요.')
+      setFailure(failureText(error, 'name'))
       if (isFieldLocked(error)) void queryClient.invalidateQueries({ queryKey: myProfileQuery.queryKey })
     },
   })

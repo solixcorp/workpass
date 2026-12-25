@@ -242,21 +242,13 @@ function SecondFactor({ onVerified, onCancel }: { onVerified: () => void; onCanc
 
 function SecondFactorChoice({ sent, onVerified, onCancel }: { sent: StepUpUi; onVerified: () => void; onCancel: () => void }) {
   const ui = useWithPush(sent)
-  const possible = ui.methods.length > 0
+  const possible = ui.methods.some((method) => method.unavailable === undefined)
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-ink-2 break-keep">
         {possible ? '이 서버는 2차 인증이 필요해요. 확인하면 바로 이어서 받아요.' : '이 서버는 2차 인증이 필요해요. 이 페이지의 2차 인증에서 방법을 먼저 등록하세요.'}
       </p>
-      {possible ? (
-        <TwoFactorForm ui={ui} onVerified={onVerified} onCancel={onCancel} />
-      ) : (
-        <DialogFooter>
-          <Button variant="outline" onClick={onCancel}>
-            돌아가기
-          </Button>
-        </DialogFooter>
-      )}
+      <TwoFactorForm ui={ui} onVerified={onVerified} onCancel={onCancel} />
     </div>
   )
 }

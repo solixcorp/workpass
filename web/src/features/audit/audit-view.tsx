@@ -3,7 +3,6 @@ import { useNavigate, useSearch } from '@tanstack/react-router'
 import { SlidersHorizontalIcon, XIcon } from 'lucide-react'
 import { Fragment, useMemo, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -14,14 +13,15 @@ import { Paginator } from '@/components/paginator'
 import { AUDIT_RANGES, auditFiltersFrom, auditParams, auditSearch, hidesReads, looksLikeQuery, NO_AUDIT_FILTERS, type AuditFilters } from '@/features/admin/list-logic'
 import { usePeople } from '@/features/admin/people-data'
 import { ApiError, apiFetch } from '@/lib/api'
-import { EVENT_FAMILIES, eventLabel } from '@/lib/audit-labels'
+import { EVENT_FAMILIES } from '@/lib/audit-labels'
 import { formatDay, formatExact, formatTime } from '@/lib/format'
 import { traceCodeIn } from '@/lib/trace-search'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { AuditDetail } from './audit-detail'
+import { AuditEventDevice, AuditEventNetwork, AuditEventOrigin } from './event-parts'
 import { PersonPicker, type PickedPerson } from './person-picker'
 import { QueryBar } from './query-bar'
-import { generatedId, peopleOf, RESOURCE_KIND_LABELS, resourceText, type AuditEvent, type AuditPage, type AuditResource } from './types'
+import { auditHeading, generatedId, ORIGIN_LABELS, peopleOf, resourceText, type AuditEvent, type AuditPage } from './types'
 
 const FAMILIES = EVENT_FAMILIES.map((entry) => entry.value)
 function Pick({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: React.ReactNode }) {
@@ -52,54 +52,15 @@ function useFilters(inAddress: boolean): [AuditFilters, (next: AuditFilters) => 
   ]
 }
 
-/**
- * A name for who did it or to whom. A target is not always an account: an app or a setting goes by its own
- * key, which reads; a generated id does not, so it stays in the tooltip and in the event's detail.
- */
-function Who({ id, person }: { id: string | null; person: AuditEvent['actor'] }) {
-  if (person) return <>{person.name}</>
-  return (
-    <span className="text-ink-3" title={id ?? undefined}>
-      {id && !generatedId(id) ? id : '—'}
-    </span>
-  )
-}
+const RESULT = { success: '성공', failure: '실패', started: '시작' }
 
-/** A group, app, organization, place or policy by name, its kind beside it. */
-function Thing({ resource }: { resource: AuditResource }) {
-  return (
-    <span title={resource.id ?? undefined}>
-      {resource.name ? <span className="text-ink-3">{RESOURCE_KIND_LABELS[resource.kind]} </span> : null}
-      <span className={resource.name ? undefined : 'text-ink-3'}>{resourceText(resource)}</span>
-    </span>
-  )
+function about(event: AuditEvent, userId?: string): string {
+  const origin = event.origin?.kind
+  const actor = event.actor_user_id !== userId && (!origin || origin === 'person' || origin === 'unknown') ? event.actor?.name : null
+  const targetId = event.target_user_id
+  const target = targetId && targetId !== event.actor_user_id ? event.target?.name ?? (!event.resource && !generatedId(targetId) ? targetId : null) : null
+  return [...new Set([actor, target, event.resource ? resourceText(event.resource) : null].filter(Boolean))].join(' · ')
 }
-
-/**
- * Who or what an event was about. A person comes first; a group or organization they were put in or taken out
- * of is said under their name.
- */
-function About({ event }: { event: AuditEvent }) {
-  if (event.target) {
-    return (
-      <>
-        {event.target_user_id === event.actor_user_id ? <span className="text-ink-3">본인</span> : event.target.name}
-        {event.resource ? (
-          <span className="block text-xs">
-            <Thing resource={event.resource} />
-          </span>
-        ) : null}
-      </>
-    )
-  }
-  if (event.resource) return <Thing resource={event.resource} />
-  if (event.target_user_id !== null && event.target_user_id === event.actor_user_id) return <span className="text-ink-3">본인</span>
-  return <Who id={event.target_user_id} person={null} />
-}
-
-/** Whether there is anything to say after the actor on a phone's one line. */
-const hasObject = (event: AuditEvent) =>
-  Boolean(event.resource) || Boolean(event.target_user_id && event.target_user_id !== event.actor_user_id && (event.target || !generatedId(event.target_user_id)))
 
 /**
  * The audit log: one row of filters, the events by day, and a panel that opens one event in full.
@@ -147,6 +108,10 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
   })
 
   const change = (next: Partial<AuditFilters>) => setFilters({ ...filters, ...next })
+  const changeOrigin = (origin: string) => {
+    const { origin: _origin, ...rest } = filters
+    setFilters(origin === 'all' ? rest : { ...rest, origin })
+  }
   const clear = () => setFilters({ ...NO_AUDIT_FILTERS, reads: filters.reads })
   const filtered = filterKey !== JSON.stringify({ ...NO_AUDIT_FILTERS, reads: filters.reads })
   const queryError =
@@ -179,6 +144,10 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
           <SelectItem value="success">성공</SelectItem>
           <SelectItem value="failure">실패</SelectItem>
           <SelectItem value="started">시작</SelectItem>
+        </Pick>
+        <Pick label="누가 했는지" value={filters.origin ?? 'all'} onChange={changeOrigin}>
+          <SelectItem value="all">누가 했는지</SelectItem>
+          {Object.entries(ORIGIN_LABELS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
         </Pick>
         <Pick label="기간" value={filters.range} onChange={(value) => change({ range: value })}>
           {AUDIT_RANGES.map((entry) => (
@@ -230,6 +199,7 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
 
       {searching ? (
         <QueryBar
+          key={filters.q}
           applied={filters.q}
           error={queryError}
           onApply={(text) => setFilters(traceCodeIn(text) && !looksLikeQuery(text) ? { ...NO_AUDIT_FILTERS, q: text } : { ...filters, q: text })}
@@ -275,78 +245,48 @@ export function AuditView({ userId, keyPrefix, inAddress = false }: { userId?: s
         </Empty>
       ) : (
         <>
-          <div className={`transition-opacity ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
-            <Table>
-              <TableHeader>
+          <div className={`@container min-w-0 transition-opacity ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
+            <Table className="w-full table-fixed @max-[720px]:block">
+              <TableHeader className="@max-[720px]:sr-only">
                 <TableRow>
-                  <TableHead className="w-px">시각</TableHead>
-                  <TableHead>이벤트</TableHead>
-                  {userId ? null : (
-                    <>
-                      <TableHead className="max-md:hidden">행위자</TableHead>
-                      <TableHead className="max-md:hidden">대상</TableHead>
-                    </>
-                  )}
+                  <TableHead className="w-[39%]">시각 · 이벤트</TableHead>
+                  <TableHead className="w-[16%]">누가</TableHead>
+                  <TableHead className="w-[22%]">기기</TableHead>
+                  <TableHead>접속한 곳</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
+              <TableBody className="@max-[720px]:block">
                 {events.map((event, index) => {
                   const day = formatDay(event.occurred_at)
-                  // In one person's log only what someone else did to them needs a name.
-                  const byOther = userId && event.target_user_id === userId && event.actor_user_id !== userId
+                  const description = about(event, userId)
                   return (
                     <Fragment key={event.id}>
                       {index === 0 || formatDay(events[index - 1]!.occurred_at) !== day ? (
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={userId ? 2 : 4} className="bg-tint py-1.5 text-xs font-medium text-ink-2">
+                        <TableRow className="hover:bg-transparent @max-[720px]:block">
+                          <TableCell colSpan={4} className="bg-tint py-1.5 text-xs font-medium text-ink-2 @max-[720px]:block">
                             {day}
                           </TableCell>
                         </TableRow>
                       ) : null}
-                      <TableRow className="cursor-pointer" tabIndex={0} onClick={() => setOpen(event)} onKeyDown={(key) => key.key === 'Enter' && setOpen(event)}>
-                        <TableCell className="w-px align-top whitespace-nowrap text-ink-3 tabular-nums" title={formatExact(event.occurred_at)}>
-                          {formatTime(event.occurred_at)}
+                      <TableRow className="cursor-pointer @max-[720px]:grid @max-[720px]:grid-cols-2 @max-[720px]:py-2" onClick={() => setOpen(event)}>
+                        <TableCell className="min-w-0 align-top whitespace-normal @max-[720px]:col-span-2 @max-[720px]:py-1">
+                          <button type="button" className="flex max-w-full cursor-pointer flex-wrap items-baseline gap-x-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2" onClick={(click) => { click.stopPropagation(); setOpen(event) }}>
+                            <time className="text-xs text-ink-3 tabular-nums" dateTime={event.occurred_at} title={formatExact(event.occurred_at)}>{formatTime(event.occurred_at)}</time>
+                            <span className="font-medium wrap-anywhere">{auditHeading(event.event_type)}</span>
+                            <span className={event.outcome === 'failure' ? 'rounded-sm border border-current px-1 text-xs font-semibold' : 'text-xs text-ink-3'}>{RESULT[event.outcome]}</span>
+                          </button>
+                          {description ? <div className="mt-0.5 text-xs wrap-anywhere text-ink-2 @max-[720px]:hidden">{description}</div> : null}
                         </TableCell>
-                        <TableCell className="align-top whitespace-normal">
-                          <span className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium break-all text-ink">{eventLabel(event.event_type)}</span>
-                            {/* Most things succeed; only what did not is marked. */}
-                            {event.outcome === 'failure' ? <Badge variant="destructive">실패</Badge> : null}
-                            {event.outcome === 'started' ? <Badge variant="outline">시작</Badge> : null}
-                          </span>
-                          {userId ? (
-                            <>
-                              {/* In one person's log the group or app is still news; the person is not. */}
-                              {event.resource ? (
-                                <span className="block text-xs text-ink-2">
-                                  <Thing resource={event.resource} />
-                                </span>
-                              ) : null}
-                              {byOther ? <span className="block text-xs text-ink-3">{event.actor ? `${event.actor.name}이(가) 함` : '다른 사람이 함'}</span> : null}
-                            </>
-                          ) : (
-                            <span className="block text-xs text-ink-2 md:hidden">
-                              <Who id={event.actor_user_id} person={event.actor} />
-                              {hasObject(event) ? (
-                                <>
-                                  {' → '}
-                                  {event.target && event.target_user_id !== event.actor_user_id ? `${event.target.name}${event.resource ? ' · ' : ''}` : null}
-                                  {event.resource ? <Thing resource={event.resource} /> : event.target ? null : <Who id={event.target_user_id} person={null} />}
-                                </>
-                              ) : null}
-                            </span>
-                          )}
+                        <TableCell className="min-w-0 align-top whitespace-normal @max-[720px]:col-span-2 @max-[720px]:py-1 @max-[720px]:text-xs">
+                          {description ? <span className="wrap-anywhere text-ink-2 @[720px]:hidden">{description} · </span> : null}
+                          <span className="sr-only @[720px]:hidden">누가 </span><AuditEventOrigin event={event} />
                         </TableCell>
-                        {userId ? null : (
-                          <>
-                            <TableCell className="align-top text-ink max-md:hidden">
-                              <Who id={event.actor_user_id} person={event.actor} />
-                            </TableCell>
-                            <TableCell className="align-top text-ink max-md:hidden">
-                              <About event={event} />
-                            </TableCell>
-                          </>
-                        )}
+                        <TableCell className="min-w-0 align-top whitespace-normal @max-[720px]:py-1 @max-[720px]:text-xs">
+                          <span className="sr-only @[720px]:hidden">기기</span><AuditEventDevice event={event} />
+                        </TableCell>
+                        <TableCell className="min-w-0 align-top whitespace-normal @max-[720px]:py-1 @max-[720px]:text-xs">
+                          <span className="sr-only @[720px]:hidden">접속한 곳</span><AuditEventNetwork event={event} />
+                        </TableCell>
                       </TableRow>
                     </Fragment>
                   )

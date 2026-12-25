@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { edgeClientIp, parseAsnNumber } from "../security/cidr";
 import { describeDevice } from "./device";
+import { noteSignIn } from "../network/ip-intel";
 import { notifySecurity } from "./notifications";
 
 interface Located {
@@ -30,8 +31,8 @@ export async function ensureLoginDetails(env: Env): Promise<void> {
   ).run();
 }
 
-/** Record a successful sign-in with where it came from. Never throws. */
-export async function recordLogin(env: Env, request: Located, userId: string, method: string, sessionToken?: string, visitorDigest: string | null = null): Promise<string | null> {
+/** Record a successful sign-in with where it came from. `told`: its owner was just alerted to it, so not as a new device too. Never throws. */
+export async function recordLogin(env: Env, request: Located, userId: string, method: string, sessionToken?: string, visitorDigest: string | null = null, told = false): Promise<string | null> {
   try {
     const cf = (request.cf ?? {}) as { country?: string; region?: string; city?: string; asn?: unknown; asOrganization?: unknown };
     const id = crypto.randomUUID();
@@ -43,8 +44,8 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
       ).bind(userId, cutoff, userId).all<{ user_agent: string | null; country: string | null; occurred_at: string; visitorDigest: string | null }>();
       const label = describeDevice(request.headers.get("user-agent")).label;
       const known = previous.results.some((row) => row.occurred_at >= cutoff && ((visitorDigest !== null && row.visitorDigest === visitorDigest) || (row.country === (cf.country ?? null) && describeDevice(row.user_agent).label === label)));
-      if (previous.results.length && !known) {
-        await notifySecurity(env, userId, { kind: "security_new_device", title: "새 기기에서 로그인했습니다", body: `${label} · ${cf.country ?? "위치 알 수 없음"}`, link: "/activity" });
+      if (previous.results.length && !known && !told) {
+        await notifySecurity(env, userId, { kind: "security_new_device", title: "새 기기에서 로그인했습니다", body: `${label} · ${cf.country ?? "위치 알 수 없음"}`, link: "/activity", mail: { change: "new_device", visitorDigest } });
       }
     } catch {
       // A history lookup must not prevent recording the sign-in.
@@ -61,6 +62,8 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
     // On its own: between a deployment and its migration the sign-in itself must still be kept.
     await env.DB.prepare("UPDATE login_history SET asn = ?, as_organization = ? WHERE id = ?")
       .bind(parseAsnNumber(cf.asn), typeof cf.asOrganization === "string" ? cf.asOrganization.slice(0, 120) || null : null, id).run().catch(() => undefined);
+    // For administrators only, behind the response: the sign-in neither waits for it nor depends on it.
+    noteSignIn(env, request, id, edgeClientIp(request.headers));
     return id;
   } catch {
     return null;

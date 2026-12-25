@@ -15,6 +15,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner
       theme={theme}
+      containerAriaLabel="알림"
       position="bottom-center"
       offset={24}
       mobileOffset={16}

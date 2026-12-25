@@ -6,10 +6,11 @@
  */
 
 import { Hono } from "hono";
-import { locationGate } from "../security/location-gate";
+import { locationForApp } from "../security/location-gate";
 import type { Context } from "hono";
 import { requireAdministrator } from "../security/authorization";
 import { createAuth } from "../auth/config";
+import { gateAppOpening, sessionSatisfiesAppMfa } from "../access/app-opening";
 import type { Env } from "../env";
 import { externalOrganizationAllows } from "../accounts/external-access";
 import { auditStandaloneOperation } from "../audit/store";
@@ -22,7 +23,7 @@ import {
 } from "./relying-parties";
 import { buildWsfedSignInResult } from "./token";
 import { redirectToSignIn } from "../pages/sso-login";
-import { sessionSatisfiesBaselineMfa, sessionSatisfiesRequireMfa } from "../mfa/second-factor";
+import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
 import { heldSecondFactors, userMustUseMfa } from "../mfa/policy";
 import { usableSecondFactors } from "../security/step-up";
 import { requestClientIp } from "../security/rate-budget";
@@ -34,6 +35,8 @@ import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-b
 import { digestVisitorId } from "../security/fingerprint";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { claimNamespace, samlAttributeRelease } from "../claims/protocol-claims";
+import { assertionFields, disclose } from "../applications/disclosures";
+import { recordAppActivity } from "../applications/activity-store";
 import {
   evaluateAppAccess,
   loadAppAccessPolicy,
@@ -205,33 +208,39 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
     // Stage 3: a mandatory session; passive sign-in carries no signed request.
     const session = await createAuth(context.env).api.getSession({ headers: context.req.raw.headers });
     if (!session) return redirectToSignIn(context);
+    const policySubject = `wsfed:${party.realm}`;
+    const check = await gateAppOpening(context.env, context.req.raw, session, policySubject);
+    if (check) return check;
+    const denied = (reason: string, response: Response = rejectSignin(context, reason)) => {
+      recordAppActivity(context.env, { userId: session.user.id, subject: policySubject, kind: "issuance", method: "wsfed", reason });
+      return response;
+    };
     // A deactivated account or an open step-up challenge withholds the token,
     // the same answer as an unmet MFA requirement.
     const askFactor = () => askForOwedFactor(context.env, context.req.raw, session);
-    if (!(await issuanceAllowed(context.env, session))) return await askFactor() ?? rejectSignin(context, "step-up-or-inactive");
+    if (!(await issuanceAllowed(context.env, session))) return await askFactor() ?? denied("step-up-or-inactive");
     const geoViolation = await enforceAuthenticatedSessionGeoBinding(context.env, context.req.raw, session);
-    if (geoViolation) return geoViolation;
+    if (geoViolation) return denied("session-location-changed", geoViolation);
     const email = session.user.email;
-    if (!email || email.length > 256) return rejectSignin(context, "no-nameid");
+    if (!email || email.length > 256) return denied("no-nameid");
     // Self-enrolled second factors and global MFA requirements apply identically to OIDC/SAML.
     const sessionUser = session.user as { id: string; role?: unknown };
     const usable = await usableSecondFactors(context.env, sessionUser.id);
     const holdsFactor = heldSecondFactors(usable).length > 0;
     if ((holdsFactor || userMustUseMfa(context.env, sessionUser)) && !(await sessionSatisfiesBaselineMfa(context.env, session, context.req.raw))) {
-      return await askFactor() ?? rejectSignin(context, "mfa-required");
+      return await askFactor() ?? denied("mfa-required");
     }
-    const policySubject = `wsfed:${party.realm}`;
     if (!(await externalOrganizationAllows(context.env, session.user.id, policySubject))) {
-      return rejectSignin(context, "external-organization-restricted");
+      return denied("external-organization-restricted");
     }
-    const location = await locationGate(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject });
-    if (!location.allowed) return context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302);
+    const location = await locationForApp(context.env, { request: context.req.raw, userId: session.user.id, path: context.req.path, subject: policySubject });
+    if (!location.allowed) return denied("location-denied", context.redirect(`${new URL(context.env.AUTH_BASE_URL).origin}/api/auth/error?error=access_denied`, 302));
     const policy = await loadAppAccessPolicy(context.env, policySubject);
     if (policy?.requireMfa) {
-      const satisfied = await sessionSatisfiesRequireMfa(context.env, session, policy.mfaMethods);
+      const satisfied = await sessionSatisfiesAppMfa(context.env, session, policySubject, policy, context.req.raw);
       if (!satisfied) {
         if (policy.mfaMethods?.length) return (await import("../security/step-up")).appMfaChallenge(context.env, session.user.id, policy.mfaMethods, session.session.token);
-        return rejectSignin(context, "mfa-required");
+        return denied("mfa-required");
       }
     }
     const evaluation = await evaluateAppAccess(
@@ -240,17 +249,17 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       session.user.id,
       { clientIp: requestClientIp(context.req.raw) },
     );
-    if (!evaluation.allowed) return rejectSignin(context, "app-policy-denied");
+    if (!evaluation.allowed) return denied("app-policy-denied");
 
     const authenticatedAt = new Date(session.session?.createdAt);
     if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt.getTime() > now.getTime() + 2 * 60_000) {
-      return rejectSignin(context, "invalid-session-time");
+      return denied("invalid-session-time");
     }
 
     // Stage 4: issue and deliver the signed token via POST binding.
     const wctx = query.get("wctx") ?? null;
     if (wctx !== null && new TextEncoder().encode(wctx).length > MAX_CTX_BYTES) {
-      return rejectSignin(context, "oversized-context");
+      return denied("oversized-context");
     }
     // Attribute release fails closed on the operator flags; disabled flags
     // yield no AttributeStatement.
@@ -281,7 +290,7 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       policy?.enforcementMode ?? "enforce",
     );
     const replyOrigin = new URL(party.replyUrl).origin;
-    return auditStandaloneOperation(context.env, "wsfed.token.issue", WSFED_SIGNIN_PATH, async () => ({
+    const response = await auditStandaloneOperation(context.env, "wsfed.token.issue", WSFED_SIGNIN_PATH, async () => ({
       response: new Response(issued.postPage, {
         status: 200,
         headers: {
@@ -294,6 +303,13 @@ wsfedProtocolRoutes.get(WSFED_SIGNIN_PATH, async (context) => {
       actorUserId: session.user.id,
       targetUserId: party.id,
     }));
+    if (response.ok) {
+      const namespace = claimNamespace(context.env);
+      disclose(context.env, policySubject, session.user.id, "wsfed", assertionFields(email,
+        releasedAttributes.map(({ name, value }) => ({ name: `${namespace}/${name}`, value })), "NameIdentifier"));
+      recordAppActivity(context.env, { userId: session.user.id, subject: policySubject, kind: "issuance", method: "wsfed" });
+    }
+    return response;
   } catch (error) {
     console.error("WS-Fed sign-in rejected: unexpected failure", {
       name: error instanceof Error ? error.name : "UnknownError",

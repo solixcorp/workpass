@@ -11,31 +11,29 @@
 
 import type { Env } from "../env";
 import { mailSender } from "../mail/provider";
+import { secondFactorCodeMail } from "../mail/messages";
 import { deliverMessage } from "../mail/send";
 import { reportRequestFailure } from "../audit/request-context";
 import { sendSms } from "../sms/provider";
+import { codeText } from "../sms/texts";
 import { checkKoreaAiTelVerification, createKoreaAiTelVerification, KoreaAiTelRateLimitError } from "../sms/koreaaitel";
 import { smsOtpAvailable, usesKoreaAiTel } from "../sms/verification";
 import { constantTimeTokenMatches } from "../security/tokens";
 import type { OtpChannel } from "./otp-destination";
-import { organizationName } from "../settings/registry";
 import { rememberOtpChannel } from "./otp-channel";
 
 export interface OtpDelivery {
   to: string;
   userId: string;
   otp: string;
+  /** how long the code works */
+  minutes: number;
 }
 
 export async function sendOtpEmail(env: Env, delivery: OtpDelivery): Promise<void> {
   await deliverMessage(env, {
     to: delivery.to,
-    subject: `[${organizationName(env)}] 인증 코드 ${delivery.otp}`,
-    text: [
-      `인증 코드: ${delivery.otp}`, "",
-      "WorkPass 화면에 몇 분 안에 입력하세요. 한 번만 쓸 수 있어요.", "",
-      "요청하지 않으셨다면 이 메일을 무시하고, 코드를 누구에게도 알려 주지 마세요.",
-    ].join("\n"),
+    ...secondFactorCodeMail(env, delivery.otp, delivery.minutes),
     from: mailSender(env, env.MFA_OTP_EMAIL_FROM).address,
   }, {
     purpose: "OTP",
@@ -52,7 +50,7 @@ export async function sendOtpEmail(env: Env, delivery: OtpDelivery): Promise<voi
  */
 export async function sendSmsCode(env: Env, delivery: { to: string; code: string }): Promise<void> {
   if (usesKoreaAiTel(env) || !smsOtpAvailable(env)) throw new Error("Local SMS codes are disabled");
-  await sendSms(env, { to: delivery.to, code: delivery.code, text: `[${organizationName(env)}] 인증 코드: ${delivery.code}` });
+  await sendSms(env, { to: delivery.to, code: delivery.code, text: codeText(env, delivery.code) });
 }
 
 export interface OtpChallenge { digest: string; expiresAt: number; method: OtpChannel }
@@ -105,7 +103,7 @@ export async function sendOtpWithFallback(
   const otp = delivery.otp ?? localCode();
   const method = phone ? "sms" : "email";
   if (phone) await sendSmsCode(env, { to: phone, code: otp });
-  else await sendOtpEmail(env, { to: email, userId, otp });
+  else await sendOtpEmail(env, { to: email, userId, otp, minutes: Math.round(ttlSeconds / 60) });
   await rememberOtpChannel(env, userId, otp, method);
   const mark = channel === "email" ? CHOSEN_EMAIL : "";
   return { digest: mark + await digest(env, userId, binding, mark + method, phone || email, otp), expiresAt: deadline, method };

@@ -1,6 +1,8 @@
 /** In-app notifications. Never throws: a notification must not fail the action it reports. */
 
+import { afterResponse } from "../audit/request-context";
 import type { Env } from "../env";
+import { mailSecurityChange, type SecurityMail } from "./security-mail";
 
 export type NotificationCategory = "security" | "apps" | "requests";
 
@@ -16,6 +18,8 @@ export interface Notice {
   title: string;
   body: string;
   link?: string | null;
+  /** Also mailed: a change that a stolen account would hide from its owner. */
+  mail?: SecurityMail;
 }
 
 export async function notifyUsers(env: Env, userIds: string[], notice: Notice): Promise<void> {
@@ -45,13 +49,19 @@ export const notifyUser = (env: Env, userId: string, notice: Notice) => notifyUs
 export async function notifySecurity(env: Env, userId: string, notice: Notice): Promise<void> {
   try {
     const now = new Date();
-    await env.DB.prepare(
+    const added = await env.DB.prepare(
       `INSERT INTO user_notifications (id, user_id, kind, title, body, link, created_at)
        SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
          SELECT 1 FROM user_notifications WHERE user_id = ? AND kind = ? AND title = ? AND created_at >= ?
        )`,
     ).bind(crypto.randomUUID(), userId, notice.kind, notice.title, notice.body, notice.link ?? null, now.toISOString(),
       userId, notice.kind, notice.title, new Date(now.getTime() - 60_000).toISOString()).run();
+    // The insert is what holds back a repeat within a minute, for the mail as well. A named factor
+    // or device is different: each notice is one of them, and the second one must not pass unseen.
+    if (notice.mail && (notice.mail.factor || notice.mail.device || added.meta.changes > 0)) {
+      const { mail } = notice;
+      await afterResponse(() => mailSecurityChange(env, userId, mail, now));
+    }
   } catch {
     // Notifications are best effort.
   }

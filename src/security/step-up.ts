@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { isBlockingRisk, keptReasons } from "./blocking-reasons";
 import { insertAuditEvent } from "../audit/store";
 
 /**
@@ -69,7 +70,10 @@ export async function openStepUpChallenge(input: {
   const now = Date.now();
   const createdAt = new Date(now).toISOString();
   const expiresAt = new Date(now + ttl * 1000).toISOString();
-  const reasonsJson = JSON.stringify(input.reasons.slice(0, 5));
+  // A challenge that lapsed unanswered is opened anew: what the sign-in was suspected of is still true.
+  const open = await readChallengeRow(input.env, input.sessionToken).catch(() => null);
+  const suspected = open && open.satisfied_at === null ? parseReasons(open.reasons).filter((reason) => isBlockingRisk([reason])) : [];
+  const reasonsJson = JSON.stringify(keptReasons([...input.reasons, ...suspected]));
   const result = await input.env.DB.prepare(
     `INSERT INTO session_step_up_requirements
       (session_token, user_id, reasons, request_path, created_at, challenge_expires_at, satisfied_at, satisfied_method)
@@ -106,6 +110,15 @@ async function readChallengeRow(
     .first();
 }
 
+function parseReasons(json: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed.filter((reason): reason is string => typeof reason === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Current challenge state for a session token (no DB errors surfaced). */
 export async function getStepUpChallenge(env: Env, sessionToken: string, strict = false): Promise<StepUpChallenge> {
   const none: StepUpChallenge = {
@@ -121,13 +134,7 @@ export async function getStepUpChallenge(env: Env, sessionToken: string, strict 
   try {
     const row = await readChallengeRow(env, sessionToken);
     if (!row) return none;
-    let reasons: string[] = [];
-    try {
-      const parsed: unknown = JSON.parse(row.reasons);
-      if (Array.isArray(parsed)) reasons = parsed.filter((r): r is string => typeof r === "string");
-    } catch {
-      reasons = [];
-    }
+    const reasons = parseReasons(row.reasons);
     if (row.satisfied_at !== null) {
       return {
         state: "satisfied",
@@ -178,14 +185,24 @@ export async function sessionChallengeBlocks(env: Env, sessionToken: string | nu
 export async function satisfyPendingStepUpChallenges(env: Env, userId: string, sessionToken: string, method: "mfa_proof" | "risk_code" = "mfa_proof"): Promise<number> {
   if (!userId || !sessionToken) return 0;
   const now = new Date().toISOString();
-  const result = await env.DB.prepare(
+  const answered = await env.DB.prepare(
     `UPDATE session_step_up_requirements
      SET satisfied_at = ?, satisfied_method = ?
-     WHERE user_id = ? AND session_token = ? AND satisfied_at IS NULL AND challenge_expires_at > ?`,
+     WHERE user_id = ? AND session_token = ? AND satisfied_at IS NULL AND challenge_expires_at > ?
+     RETURNING reasons`,
   )
     .bind(now, method, userId, sessionToken, now)
-    .run();
-  return result.meta.changes;
+    .all<{ reasons: string }>();
+  if (answered.results[0]) {
+    // Where the device check only watches, a risky sign-in is through at this point. (Deferred import: no cycle.)
+    const { alertRiskyLoginFinished } = await import("./risky-login-alert");
+    await alertRiskyLoginFinished(env, userId, sessionToken, parseReasons(answered.results[0].reasons), method === "risk_code" ? "인증 코드" : "2차 인증");
+    // Only now is the sign-in complete: the same browser's earlier session of the account ends.
+    await import("./browser-device").then(({ endEarlierBrowserSessions }) => endEarlierBrowserSessions(env, sessionToken)).catch(() => 0);
+    // And a browser known only by its open-source id counts as known to this account from now on.
+    await import("./device-check-history").then(({ markSessionCheckCompleted }) => markSessionCheckCompleted(env, sessionToken)).catch(() => undefined);
+  }
+  return answered.results.length;
 }
 
 /** What opened a session stays true of the one that replaces it. */
@@ -311,7 +328,8 @@ export async function riskSecondFactors(env: Env, userId: string, sessionToken?:
 
 /** App policy identifiers are deliberately distinct from the legacy UI keys. */
 export async function appMfaChallenge(env: Env, userId: string, requiredMethods: string[], sessionToken?: unknown): Promise<Response> {
-  const { availableAppMfaMethods } = await import("../mfa/app-methods");
+  const { APP_MFA_METHODS, APPROVAL_DEVICE_REQUIRED, availableAppMfaMethods } = await import("../mfa/app-methods");
+  const requested = requiredMethods.length ? requiredMethods : APP_MFA_METHODS;
   const enabled = new Set((await availableAppMfaMethods(env)).filter((m) => m.enabledGlobally).map((m) => m.id));
   const legacy = await usableSecondFactors(env, userId);
   const usable = new Set(legacy.filter((m) => ["totp", "hotp"].includes(m)));
@@ -323,19 +341,30 @@ export async function appMfaChallenge(env: Env, userId: string, requiredMethods:
   const byCode = typeof sessionToken === "string" && await sessionOpenedByCode(env, sessionToken);
   if (user?.email && !byCode) usable.add("email");
   if (user?.phone && user.verified && !byCode) usable.add("sms");
-  if (requiredMethods.includes("passkey") && enabled.has("passkey")) {
+  if (requested.includes("push")) {
+    const { hasApprovalDevice } = await import("../mfa/push-store");
+    if (await hasApprovalDevice(env, userId)) usable.add("push");
+  }
+  if (requested.includes("passkey") && enabled.has("passkey")) {
     const passkey = await env.DB.prepare('SELECT id FROM "passkey" WHERE "userId" = ? LIMIT 1')
       .bind(userId).first<{ id: string }>().catch(() => null);
     if (passkey) usable.add("passkey");
   }
-  const methods = requiredMethods.filter((method) => enabled.has(method) && usable.has(method));
+  const methods = requested.filter((method) => enabled.has(method) && usable.has(method));
   if (methods.length === 0) {
+    if (requiredMethods.includes("push")) {
+      return Response.json({ error: APPROVAL_DEVICE_REQUIRED.message, reason: APPROVAL_DEVICE_REQUIRED.code, requiredMethods }, { status: 403 });
+    }
     const error = requiredMethods.includes("passkey") && enabled.has("passkey")
       ? "이 앱은 패스키가 필요합니다. 보안 설정에서 패스키를 등록하세요."
       : "이 앱에 필요한 인증 수단을 사용할 수 없습니다. 관리자에게 문의하세요.";
     return Response.json({ error, requiredMethods }, { status: 403 });
   }
-  const uiMethods = methods.map((method) => method === "duo" ? "duo_push" : method);
-  const { stepUpUi } = await import("./step-up-ui");
-  return Response.json({ error: "추가 인증이 필요합니다.", required: true, requiredMethods, methods, ui: stepUpUi(uiMethods, ["mfa_required"], false) }, { status: 403 });
+  const uiMethods = methods.map((method) => method === "duo" ? "duo_push" : method === "push" ? "workpass_push" : method);
+  const { stepUpUiFor } = await import("./step-up-ui");
+  const ui = await stepUpUiFor(env, userId, uiMethods, ["mfa_required"], {
+    allowBackup: !requiredMethods.length,
+    phoneHintForSession: typeof sessionToken === "string" ? sessionToken : undefined,
+  });
+  return Response.json({ error: "추가 인증이 필요해요.", required: true, requiredMethods, methods, ui: { ...ui, push: methods.includes("push") } }, { status: 403 });
 }

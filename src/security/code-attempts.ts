@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { insertAuditEvent } from "../audit/store";
 import { revokeBoundSession } from "./session-geo-binding";
 import { getStepUpChallenge } from "./step-up";
 
@@ -59,7 +60,7 @@ export async function beginCodeCheck(env: Env, bucket: string) {
         AND EXISTS (SELECT 1 FROM code_verification_attempts WHERE id = ? AND failed = 0 AND expires_at > ?)`)
         .bind(bucket, id, id, Date.now()).run();
     },
-    async wrong(owner?: ChallengeOwner): Promise<Response | null> {
+    async wrong(owner?: ChallengeOwner, codeUserId?: string | null): Promise<Response | null> {
       const at = Date.now();
       // Expire the streak together, 15 minutes after its last wrong answer.
       const result = await env.DB.prepare(`UPDATE code_verification_attempts SET failed = 1, expires_at = ?
@@ -69,6 +70,12 @@ export async function beginCodeCheck(env: Env, bucket: string) {
       if (!result.meta.changes) return codeLock(env, bucket);
       this.remaining = Math.max(0, CODE_FAILURE_LIMIT - result.meta.changes);
       if (this.remaining > 0) return null;
+      // Public sign-in can identify the owner only when a real code was issued.
+      const userId = codeUserId ?? /^(?:mfa|phone):(.+)$/.exec(bucket)?.[1];
+      if (userId) await insertAuditEvent(env, {
+        id: crypto.randomUUID(), actor_user_id: null, target_user_id: userId,
+        event_type: "authentication.code_locked", outcome: "failure", request_path: "/api/security/code-verification",
+      }).catch((error: unknown) => console.error("code lock audit failed", error instanceof Error ? error.name : "UnknownError"));
       if (owner && bucket === mfaBucket(owner.userId)) {
         if ("endPending" in owner) await owner.endPending();
         else if ((await getStepUpChallenge(env, owner.token, true)).state === "pending") {

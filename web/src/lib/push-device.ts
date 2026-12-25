@@ -1,5 +1,8 @@
 import { queryOptions } from '@tanstack/react-query'
-import { apiFetch } from '@/lib/api'
+import { ApiError, apiFetch } from '@/lib/api'
+import type { Delivery, DeviceKind, Via } from '@/lib/deliveries'
+import type { DeviceBrowser, DeviceOs } from '../../../src/users/device'
+import { isStandalone } from '@/lib/approval-place'
 
 /**
  * This browser as an approval device. Its private key lives in IndexedDB as a key object the browser never
@@ -7,8 +10,35 @@ import { apiFetch } from '@/lib/api'
  * localStorage; `migrateKeys` moves those over, once.
  */
 
-export type PushDevice = { id: string; label: string; createdAt: string; lastUsedAt: string | null }
-export type PushRequest = { id: string; options: number[]; nonce: string; contextLabel: string; createdAt: string; expiresAt: string }
+export type PushDevice = {
+  id: string
+  label: string
+  createdAt: string
+  lastUsedAt: string | null
+  kind?: DeviceKind
+  /** A phone or tablet: it approves. A computer enrolled before that rule is listed and approves nothing. */
+  usable?: boolean
+  os?: DeviceOs | null
+  browser?: DeviceBrowser | null
+  /** Registered in WorkPass added to an iPhone's home screen, whose storage is its own. */
+  standalone?: boolean
+  /** Notifications are on for it. */
+  push?: boolean
+  /** How it is told of a request, before any limit. */
+  via?: Via[]
+}
+export type PushRequest = {
+  id: string
+  options: number[]
+  nonce: string
+  contextLabel: string
+  createdAt: string
+  expiresAt: string
+  /** Where the sign-in comes from, as the sign-in history has it. Only for a session past its own second factor. */
+  origin?: { device: string | null; location: { city: string | null; region: string | null; country: string | null } } | null
+  deliveries?: Delivery[] | null
+}
+type DevicesAnswer = { devices: PushDevice[]; notifications?: { publicKey: string } | null; now?: string }
 
 export type KeyStore = {
   get(id: string): Promise<CryptoKey | undefined>
@@ -87,12 +117,44 @@ export async function localDeviceIds(): Promise<string[]> {
   }
 }
 
+/** A device enrolled before its kind and browser were kept says what it is, once, signed with its key. */
+async function settle(device: PushDevice, clockOffset: number, keys: KeyStore): Promise<PushDevice> {
+  try {
+    const signedAt = Date.now() + clockOffset
+    const signature = await signWithDevice(device.id, `workpass:push-details:v1:${device.id}:${signedAt}`, keys)
+    const answer = await apiFetch<{ device: PushDevice }>(`/api/mfa/push/devices/${encodeURIComponent(device.id)}/details`, {
+      method: 'POST', body: JSON.stringify({ signedAt, signature, touchPoints: navigator.maxTouchPoints ?? 0, standalone: isStandalone() }),
+    })
+    return answer.device
+  } catch {
+    return device
+  }
+}
+
+/** 403 while the session still owes its second factor: then no device is named (the sign-in screen asks /offer). */
 export const pushDevicesQuery = queryOptions({
   queryKey: ['push', 'devices'],
   queryFn: async () => {
-    const [{ devices }, local] = await Promise.all([apiFetch<{ devices: PushDevice[] }>('/api/mfa/push/devices'), localDeviceIds()])
-    return { devices, here: devices.find((device) => local.includes(device.id)) ?? null }
+    const [answer, local] = await Promise.all([apiFetch<DevicesAnswer>('/api/mfa/push/devices'), localDeviceIds()])
+    const clockOffset = answer.now ? Date.parse(answer.now) - Date.now() : 0
+    let { devices } = answer
+    const held = devices.find((device) => local.includes(device.id))
+    if (held && held.os === null) {
+      const settled = await settle(held, clockOffset, browserKeys)
+      devices = devices.map((device) => (device.id === settled.id ? settled : device))
+    }
+    return {
+      devices,
+      here: devices.find((device) => local.includes(device.id)) ?? null,
+      /** The key browsers subscribe with; null while the server sends no notifications. */
+      notifications: answer.notifications ?? null,
+      /** How far this browser's clock is off the server's, for what it signs with a time. */
+      clockOffset,
+      /** The ids this browser holds keys for, whoever they belong to. */
+      held: local,
+    }
   },
+  retry: (count, error) => !(error instanceof ApiError && error.status === 403) && count < 1,
 })
 
 /** Requests waiting for this person's answer. Only worth asking for on a browser that can answer. */
@@ -103,16 +165,25 @@ export const pushRequestsQuery = queryOptions({
 })
 
 /** Registers this browser. If its key cannot be kept, the registration is taken back: it could never answer. */
-export async function enrollThisBrowser(label: string, keys: KeyStore = browserKeys): Promise<void> {
+/**
+ * Registers this browser. If its key cannot be kept, the registration is taken back: it could never answer. Only
+ * a phone or tablet is taken (403 `phone_only`); an iPad, which says it is a Mac, shows by its touch points.
+ */
+export async function enrollThisBrowser(
+  label: string,
+  keys: KeyStore = browserKeys,
+  where: { touchPoints: number; standalone: boolean } = { touchPoints: navigator.maxTouchPoints ?? 0, standalone: isStandalone() },
+): Promise<PushDevice> {
   const pair = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
   const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey)
-  const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', { method: 'POST', body: JSON.stringify({ label, publicKeyJwk }) })
+  const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', { method: 'POST', body: JSON.stringify({ label, publicKeyJwk, ...where }) })
   try {
     await keys.put(device.id, pair.privateKey)
   } catch (error) {
     await apiFetch(`/api/mfa/push/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' })
     throw error
   }
+  return device
 }
 
 export async function revokeDevice(id: string, keys: KeyStore = browserKeys): Promise<void> {
@@ -131,6 +202,24 @@ function base64url(bytes: Uint8Array): string {
 }
 
 export class MissingKey extends Error {}
+
+/** `text` signed with this browser's key for `deviceId`, as the server reads it (base64url, raw r||s). */
+export async function signWithDevice(deviceId: string, text: string, keys: KeyStore = browserKeys): Promise<string> {
+  const key = await keys.get(deviceId)
+  if (!key) throw new MissingKey('No key for this device')
+  return base64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(text))))
+}
+
+/** Turns a sign-in down from a browser that holds no key: any signed-in session past its own second factor may. */
+export async function denyRequest(id: string): Promise<'denied'> {
+  await apiFetch(`/api/mfa/push/challenges/${encodeURIComponent(id)}/respond`, { method: 'POST', body: JSON.stringify({ action: 'deny' }) })
+  return 'denied'
+}
+
+/** Tells the phones and tablets of a sign-in again, under the same limits as the first time. */
+export function resendRequest(id: string): Promise<{ deliveries: Delivery[] }> {
+  return apiFetch(`/api/mfa/push/challenges/${encodeURIComponent(id)}/resend`, { method: 'POST', body: '{}' })
+}
 
 /** Answers with this browser's key. A wrong number turns the request down as well; the server says which it was. */
 export async function answerRequest(deviceId: string, request: PushRequest, number: number | null, keys: KeyStore = browserKeys): Promise<'approved' | 'denied'> {

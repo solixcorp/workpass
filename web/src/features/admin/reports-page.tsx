@@ -10,16 +10,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { apiFetch } from '@/lib/api'
 import { formatDateTime, formatWhen } from '@/lib/format'
-import { Day } from './list-parts'
 import { serverText, useUrlValue } from './people-data'
-
-type Report = { id: string; userId: string; name: string | null; email: string | null; summary: string; createdAt: string; status: 'open' | 'closed'; handledAt: string | null }
+import { ReportViewDialog, type Report } from './report-view-dialog'
 
 /** What people reported as not theirs, newest first. */
 export function ReportsPage() {
   const queryClient = useQueryClient()
   const [chosen, setStatus] = useUrlValue('status')
   const status = chosen === 'closed' ? 'closed' : 'open'
+  // In the address, so that the notification about a report opens it.
+  const [viewed, setViewed] = useUrlValue('report')
   const query = useQuery({
     queryKey: ['admin', 'reports', status],
     queryFn: () => apiFetch<{ reports: Report[] }>(`/api/admin/suspicious-reports?status=${status}`),
@@ -27,7 +27,8 @@ export function ReportsPage() {
   const close = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/suspicious-reports/${id}/close`, { method: 'POST', body: '{}' }),
     onSuccess: async () => {
-      toast.success('확인했어요. 신고한 사용자에게 알렸어요.')
+      toast.success('처리 완료로 바꿨어요. 신고한 사용자에게 알렸어요.')
+      setViewed(undefined)
       await queryClient.invalidateQueries({ queryKey: ['admin', 'reports'] })
       await queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] })
     },
@@ -69,49 +70,59 @@ export function ReportsPage() {
                 <TableHead>사용자</TableHead>
                 <TableHead className="max-md:hidden">내용</TableHead>
                 <TableHead className="max-md:hidden">신고</TableHead>
-                <TableHead className="w-px">
-                  <span className="sr-only">처리</span>
+                {status === 'closed' ? <TableHead className="max-md:hidden">처리</TableHead> : null}
+                <TableHead className="w-px max-md:hidden">
+                  <span className="sr-only">작업</span>
                 </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {query.data.reports.map((report) => {
                 const who = report.name ?? '삭제된 사용자'
+                const actions = (
+                  <>
+                    <Button variant="ghost" size="sm" className="max-md:h-10" aria-label={`${who} 신고 자세히 보기`} onClick={() => setViewed(report.id)}>
+                      자세히 보기
+                    </Button>
+                    {report.status === 'open' ? (
+                      <Button variant="outline" size="sm" className="max-md:h-10" aria-label={`${who} 신고 처리 완료`} disabled={close.isPending} onClick={() => close.mutate(report.id)}>
+                        처리 완료
+                      </Button>
+                    ) : null}
+                  </>
+                )
+                // The cells are centred on one line: the name's two lines, the words, the times and the buttons.
                 return (
                   <TableRow key={report.id}>
-                    <TableCell className="min-w-44 align-top whitespace-normal max-md:w-full">
+                    <TableCell className="min-w-44 whitespace-normal max-md:w-full max-md:py-3">
                       <Link to="/admin/users/$id" params={{ id: report.userId }} className="flex flex-col underline-offset-4 hover:underline">
                         <span className="font-medium text-ink">{who}</span>
                         <span className="text-xs break-all text-ink-3 md:break-normal">{report.email}</span>
                       </Link>
-                      {/* On a phone what was reported sits under the name. */}
+                      {/* A phone has one column: what was reported, when, and the buttons sit under the name. */}
                       <div className="mt-1.5 flex flex-col gap-1 md:hidden">
                         <span className="break-words text-ink-2">{report.summary}</span>
-                        <Day value={report.createdAt} className="text-xs text-ink-3" />
+                        <span className="text-xs text-ink-3 tabular-nums">
+                          {formatWhen(report.createdAt)} 신고{report.status === 'closed' && report.handledAt ? ` · ${formatWhen(report.handledAt)} 처리` : ''}
+                        </span>
+                        <div className="mt-1 flex flex-wrap items-center justify-end gap-2">{actions}</div>
                       </div>
                     </TableCell>
-                    <TableCell className="w-full align-top break-words whitespace-normal text-ink-2 max-md:hidden">{report.summary}</TableCell>
-                    <TableCell className="align-top whitespace-nowrap text-ink-2 tabular-nums max-md:hidden" title={formatDateTime(report.createdAt)}>
+                    <TableCell className="w-full break-words whitespace-normal max-md:hidden">
+                      <button type="button" className="text-left text-ink-2 underline-offset-4 outline-none hover:text-ink hover:underline focus-visible:shadow-(--ring)" onClick={() => setViewed(report.id)}>
+                        {report.summary}
+                      </button>
+                    </TableCell>
+                    <TableCell className="pr-6 text-ink-2 tabular-nums max-md:hidden" title={formatDateTime(report.createdAt)}>
                       {formatWhen(report.createdAt)}
                     </TableCell>
-                    <TableCell className="w-px align-top">
-                      <div className="flex flex-col items-end gap-1 md:flex-row md:justify-end md:gap-2">
-                        {/* What the account did around then is where a report is checked. */}
-                        <Button asChild variant="ghost" size="sm" className="max-md:h-10">
-                          <Link to="/admin/users/$id" params={{ id: report.userId }} search={{ tab: 'logs' } as never} aria-label={`${who} 활동 기록`}>
-                            활동 기록
-                          </Link>
-                        </Button>
-                        {report.status === 'open' ? (
-                          <Button variant="outline" size="sm" className="max-md:h-10" aria-label={`${who} 신고 처리 완료`} disabled={close.isPending} onClick={() => close.mutate(report.id)}>
-                            처리 완료
-                          </Button>
-                        ) : report.handledAt ? (
-                          <span className="px-2 text-xs whitespace-nowrap text-ink-3" title={formatDateTime(report.handledAt)}>
-                            {formatWhen(report.handledAt)} 처리
-                          </span>
-                        ) : null}
-                      </div>
+                    {status === 'closed' ? (
+                      <TableCell className="pr-6 text-ink-2 tabular-nums max-md:hidden" title={report.handledAt ? formatDateTime(report.handledAt) : undefined}>
+                        {report.handledAt ? formatWhen(report.handledAt) : '—'}
+                      </TableCell>
+                    ) : null}
+                    <TableCell className="w-px max-md:hidden">
+                      <div className="flex items-center justify-end gap-2">{actions}</div>
                     </TableCell>
                   </TableRow>
                 )
@@ -120,6 +131,7 @@ export function ReportsPage() {
           </Table>
         )}
       </div>
+      <ReportViewDialog id={viewed ?? null} closing={close.isPending} onClose={() => setViewed(undefined)} onHandle={(id) => close.mutate(id)} />
     </div>
   )
 }

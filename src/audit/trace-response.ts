@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
 import { auditContextForRequest, auditRequestContext, reportRequestFailure, requestFailureDetails } from "./request-context";
 import { insertAuditEvent } from "./store";
+import { startsSignIn } from "../security/unidentified-client";
 
 const WINDOW_MS = 60_000;
 const HOUR_MS = 60 * WINDOW_MS;
@@ -108,6 +109,8 @@ export function traceRequest(
   dispatch: () => Response | Promise<Response>,
 ): Promise<Response> {
   const state = auditContextForRequest(request);
+  state.beforeSession = startsSignIn(request.method, new URL(request.url).pathname, request.headers.get("cookie"));
+  if (execution) state.waitUntil = (work) => execution.waitUntil(work);
   return auditRequestContext.run(state, async () => {
     let response: Response;
     try {

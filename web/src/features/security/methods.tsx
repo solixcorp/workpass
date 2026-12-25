@@ -46,7 +46,9 @@ export function MethodRows() {
   const loading = enrollment.isPending || passkeys.loading || push.isPending || state.isPending
   const { lines, unavailable } = methodLines(view, {
     passkeys: passkeys.off ? 'off' : (passkeys.list?.length ?? null),
-    devices: push.data?.devices.length ?? null,
+    // Only phones and tablets approve; a computer enrolled before that rule is counted apart.
+    devices: push.data ? push.data.devices.filter((device) => device.usable !== false).length : null,
+    computers: push.data?.devices.filter((device) => device.usable === false).length ?? 0,
     passwordChangedAt: state.data?.passwordChangedAt ?? null,
   })
 

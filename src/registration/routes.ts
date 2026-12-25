@@ -6,7 +6,8 @@ import { createAuth } from "../auth/config";
 import { userIsActive } from "../security/issuance-guard";
 import { auditStandaloneOperation, insertAuditEvent } from "../audit/store";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
-import { issueActivationLink, activationUrl } from "../security/account-activation";
+import { issueActivationLink, activationUrl, linkMinutes } from "../security/account-activation";
+import { passwordLinkMail } from "../mail/messages";
 import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { getObjectAttributes, parseAttributesInput, setObjectAttributes, type AttributeSet } from "../objects/attributes";
 import { ensureRegistrationSchema } from "./schema";
@@ -69,7 +70,7 @@ async function createUser(env: Env, actor: string, email: string, name: string, 
   const link = await issueActivationLink({ env, userId: id, actorUserId: actor, deliveredTo: send ? email : null });
   if (send) {
     try {
-      await sendTransactionEmail(env, { to: email, subject: "WorkPass 비밀번호를 설정하세요", text: `${name}님, 안녕하세요.\n\n아래 링크에서 WorkPass 비밀번호를 설정할 수 있어요.\n\n${activationUrl(env, link.token)}\n\n요청한 적이 없다면 이 메일을 무시하세요.` });
+      await sendTransactionEmail(env, { to: email, ...passwordLinkMail(env, { url: activationUrl(env, link.token), minutes: linkMinutes(link), asked: false }) });
       await env.DB.prepare("UPDATE account_activation_tokens SET delivered_at = ? WHERE user_id = ? AND used_at IS NULL").bind(now, id).run();
     } catch { /* Link remains usable; a caller with an admin response can share it. */ }
   }

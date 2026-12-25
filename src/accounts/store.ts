@@ -330,7 +330,7 @@ export const INVITATION_DEFAULT_TTL_DAYS = 7;
 /** Create an opaque, unguessable join token bound to one account and role. */
 export async function createAccountInvitation(
   env: Env,
-  input: { accountId: string; role: "admin" | "member"; ttlDays: number; createdBy: string },
+  input: { accountId: string; role: "admin" | "member"; ttlDays: number; createdBy: string; deliverTo?: string },
 ): Promise<AccountInvitationRow> {
   const bytes = crypto.getRandomValues(new Uint8Array(INVITATION_TOKEN_BYTES));
   let token = "";
@@ -346,13 +346,13 @@ export async function createAccountInvitation(
     expiresAt: new Date(now.getTime() + Math.min(input.ttlDays, INVITATION_MAX_TTL_DAYS) * 24 * 60 * 60 * 1000).toISOString(),
     consumedAt: null,
     revokedAt: null,
-    deliverTo: null,
+    deliverTo: input.deliverTo ?? null,
     deliveredAt: null,
   };
   await env.DB.prepare(
-    `INSERT INTO account_invitations (id, token, account_id, role, created_by, created_at, expires_at, consumed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
-  ).bind(row.id, row.token, row.accountId, row.role, row.createdBy, row.createdAt, row.expiresAt).run();
+    `INSERT INTO account_invitations (id, token, account_id, role, created_by, created_at, expires_at, consumed_at, deliver_to)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+  ).bind(row.id, row.token, row.accountId, row.role, row.createdBy, row.createdAt, row.expiresAt, row.deliverTo).run();
   return row;
 }
 
@@ -383,23 +383,38 @@ export async function listAccountInvitations(
   return result.results;
 }
 
-/** Record the delivery recipient and time after a successful send attempt. */
+/** Record the recipient before sending so an email change can revoke an in-flight invitation. */
+export async function rememberAccountInvitationRecipient(env: Env, token: string, email: string): Promise<boolean> {
+  // Keep previous recipients too: a redelivery does not rotate the bearer token.
+  const [, written] = await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO account_invitation_recipients (email, token)
+      SELECT lower(deliver_to), token FROM account_invitations WHERE token = ? AND deliver_to IS NOT NULL AND revoked_at IS NULL`)
+      .bind(token),
+    env.DB.prepare(`INSERT INTO account_invitation_recipients (email, token)
+      SELECT lower(?), token FROM account_invitations WHERE token = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+      ON CONFLICT(email, token) DO UPDATE SET email = excluded.email`)
+      .bind(email, token, new Date().toISOString()),
+  ]);
+  return !!written?.meta.changes;
+}
+
+/** Record the last successful delivery. */
 export async function markAccountInvitationDelivered(
   env: Env,
   token: string,
   deliverTo: string,
 ): Promise<boolean> {
   const result = await env.DB.prepare(
-    "UPDATE account_invitations SET deliver_to = ?, delivered_at = ? WHERE token = ?",
+    "UPDATE account_invitations SET deliver_to = ?, delivered_at = ? WHERE token = ? AND revoked_at IS NULL",
   ).bind(deliverTo, new Date().toISOString(), token).run();
   return result.meta.changes === 1;
 }
 
 export async function revokeAccountInvitation(env: Env, token: string): Promise<boolean> {
   const removed = await env.DB.prepare(
-    "DELETE FROM account_invitations WHERE token = ? AND consumed_at IS NULL",
-  ).bind(token).run();
-  return removed.meta.changes === 1;
+    "DELETE FROM account_invitations WHERE token = ? AND consumed_at IS NULL RETURNING 1 AS revoked",
+  ).bind(token).first<{ revoked: number }>();
+  return removed !== null;
 }
 
 export async function getInvitationById(env: Env, accountId: string, id: string): Promise<AccountInvitationRow | null> {
@@ -417,7 +432,7 @@ export async function revokeInvitationById(env: Env, accountId: string, id: stri
 }
 
 /** Atomically replace an unconsumed invitation, preserving its original duration. */
-export async function reissueInvitation(env: Env, old: AccountInvitationRow, actor: string): Promise<AccountInvitationRow | null> {
+export async function reissueInvitation(env: Env, old: AccountInvitationRow, actor: string, deliverTo?: string): Promise<AccountInvitationRow | null> {
   const bytes = crypto.getRandomValues(new Uint8Array(INVITATION_TOKEN_BYTES));
   const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const now = new Date();
@@ -425,9 +440,9 @@ export async function reissueInvitation(env: Env, old: AccountInvitationRow, act
   const id = crypto.randomUUID();
   const results = await env.DB.batch([
     env.DB.prepare(`INSERT INTO account_invitations (id, token, account_id, role, created_by, created_at, expires_at, deliver_to)
-      SELECT ?, ?, account_id, role, ?, ?, ?, deliver_to FROM account_invitations
+      SELECT ?, ?, account_id, role, ?, ?, ?, COALESCE(?, deliver_to) FROM account_invitations
       WHERE id = ? AND account_id = ? AND consumed_at IS NULL AND revoked_at IS NULL`)
-      .bind(id, token, actor, now.toISOString(), new Date(now.getTime() + duration).toISOString(), old.id, old.accountId),
+      .bind(id, token, actor, now.toISOString(), new Date(now.getTime() + duration).toISOString(), deliverTo ?? null, old.id, old.accountId),
     env.DB.prepare(`UPDATE account_invitations SET revoked_at = ? WHERE id = ? AND account_id = ?
       AND consumed_at IS NULL AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM account_invitations WHERE id = ?)`)
       .bind(now.toISOString(), old.id, old.accountId, id),

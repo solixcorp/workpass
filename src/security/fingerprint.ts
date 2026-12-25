@@ -14,15 +14,45 @@ import { revokeTrustedDevice } from "./trusted-device-store";
 
 export type FingerprintMode = "disabled" | "enforce";
 
+/** A three-step rating the provider gives some signals. */
+export type SignalConfidence = "low" | "medium" | "high";
+
+/** Counts for the last 5 minutes, hour and day; null where the provider gave none. */
+export type VelocityCounts = { m5: number | null; h1: number | null; h24: number | null };
+
+/**
+ * One verified identification. A signal that is `undefined` was not provided:
+ * absent, null, or (for a Smart Signal the Free plan does not include) in a
+ * shape we do not know. It is never read as "no".
+ */
 export interface FingerprintEvent {
   eventId: string;
   visitorId: string;
-  confidence: number;
+  /** null: the provider sent no confidence score. The device is then not taken as known. */
+  confidence: number | null;
   timestamp: number;
   bot?: "bad" | "good" | "not_detected";
   suspectScore?: number;
   replayed: boolean;
-  tampering: boolean;
+  tampering?: boolean;
+  tamperingConfidence?: SignalConfidence;
+  tamperingAnomalyScore?: number;
+  antiDetectBrowser?: boolean;
+  vpnConfidence?: SignalConfidence;
+  vpnOriginTimezone?: string;
+  vpnOriginCountry?: string;
+  vpnOriginCountryConfidence?: SignalConfidence;
+  vpnMethods?: Partial<Record<"timezone_mismatch" | "public_vpn" | "auxiliary_mobile" | "os_mismatch" | "relay" | "ml_prediction", boolean>>;
+  proxyConfidence?: SignalConfidence;
+  proxyType?: "residential" | "data_center" | "unknown";
+  proxyProvider?: string;
+  velocity?: Partial<Record<"events" | "ip_events" | "distinct_ip" | "distinct_country" | "distinct_linked_id" | "distinct_ip_by_linked_id" | "distinct_visitor_id_by_linked_id", VelocityCounts>>;
+  visitorFound?: boolean;
+  firstSeenAt?: number;
+  lastSeenAt?: number;
+  place?: { countryName?: string; region?: string; city?: string; timezone?: string; accuracyKm?: number };
+  asnName?: string;
+  browser?: { name?: string; version?: string; os?: string; osVersion?: string; device?: string };
   vpn?: boolean;
   proxy?: boolean;
   incognito?: boolean;
@@ -296,6 +326,12 @@ export async function verifyFingerprintEvent(input: {
   } catch {
     return { event: null, error: "invalid_event" };
   }
+  // Fingerprint billed it whatever we make of it below. (Deferred import: the usage module reads the mode from here.)
+  // A request the dashboard's filters dropped carries an event id and nothing else, and is not billed.
+  if (plainObject(raw) && raw.event_id === input.eventId && plainObject(raw.identification) && typeof raw.identification.visitor_id === "string") {
+    const at = typeof raw.timestamp === "number" ? raw.timestamp : Date.now();
+    await import("./device-check-usage").then(({ countIdentification }) => countIdentification(input.env, input.eventId!, at));
+  }
   const parsed = parseEvent(raw);
   if (!parsed || parsed.eventId !== input.eventId) {
     return { event: null, error: "invalid_event" };
@@ -442,6 +478,26 @@ async function cameFromCompanyNetwork({ env, event, request }: { env: Env; event
   return seen.matched && (!request || (await matchCorporateNetwork(env, { request })).matched);
 }
 
+const HARD_SIGNALS: ReadonlySet<string> = new Set([
+  "bot_detected",
+  "tor_network_detected",
+  "ip_blocklisted",
+  "datacenter_ip_detected",
+  "tampering_detected",
+  "impossible_travel",
+]);
+
+/** From the reasons to the verdict, the same for a Fingerprint event and for the open-source fallback. */
+export function decideRiskAction(env: Env, reasons: string[], onCompanyNetwork: boolean, isPrivilegedUser: boolean): { action: FingerprintRisk["action"]; networkTier: NetworkTier } {
+  if (reasons.some((reason) => HARD_SIGNALS.has(reason))) return { action: "deny", networkTier: "tier3_hostile" };
+  if (reasons.some((reason) => reason !== "untrusted_device" && !INFORMATIONAL_REASONS.has(reason))) {
+    return { action: "step_up", networkTier: "tier2_degraded" };
+  }
+  const networkTier: NetworkTier = onCompanyNetwork ? "tier0_corporate" : "tier1_clean";
+  const exempt = onCompanyNetwork && !isPrivilegedUser && env.MFA_EXEMPT_CORPORATE_NETWORK !== "off";
+  return { action: !exempt && reasons.includes("untrusted_device") ? "step_up" : "allow", networkTier };
+}
+
 export async function evaluateFingerprintRisk(input: {
   env: Env;
   userId: string;
@@ -492,9 +548,10 @@ export async function evaluateFingerprintRisk(input: {
     .bind(input.userId, visitorDigest, now.toISOString())
     .first<{ id: string }>();
 
-  if (input.event.confidence < minimumConfidence) {
+  if (input.event.confidence !== null && input.event.confidence < minimumConfidence) {
     reasons.push("low_identification_confidence");
-  } else if (!trustedDevice) {
+  } else if (!trustedDevice || input.event.confidence === null) {
+    // Without a score the provider does not say it is this device: like one not seen before.
     reasons.push("untrusted_device");
   }
 
@@ -574,27 +631,7 @@ export async function evaluateFingerprintRisk(input: {
     }
   }
 
-  const hardSignals = new Set([
-    "bot_detected",
-    "tor_network_detected",
-    "ip_blocklisted",
-    "datacenter_ip_detected",
-    "tampering_detected",
-    "impossible_travel",
-  ]);
-  let action: FingerprintRisk["action"] = "allow";
-  let networkTier: NetworkTier;
-  if (reasons.some((reason) => hardSignals.has(reason))) {
-    action = "deny";
-    networkTier = "tier3_hostile";
-  } else if (reasons.some((reason) => reason !== "untrusted_device" && !INFORMATIONAL_REASONS.has(reason))) {
-    action = "step_up";
-    networkTier = "tier2_degraded";
-  } else {
-    networkTier = onCompanyNetwork ? "tier0_corporate" : "tier1_clean";
-    const exempt = onCompanyNetwork && !input.isPrivilegedUser && input.env.MFA_EXEMPT_CORPORATE_NETWORK !== "off";
-    if (!exempt && reasons.includes("untrusted_device")) action = "step_up";
-  }
+  const { action, networkTier } = decideRiskAction(input.env, reasons, onCompanyNetwork, input.isPrivilegedUser === true);
 
   let trustedDeviceRevoked = false;
   if (action === "deny" && trustedDevice?.id && input.userId) {
@@ -616,7 +653,7 @@ export async function evaluateFingerprintRisk(input: {
     action,
     reasons,
     visitorDigest,
-    trustedDeviceId: trustedDevice?.id ?? null,
+    trustedDeviceId: input.event.confidence === null ? null : trustedDevice?.id ?? null,
     countryCode: input.event.countryCode,
     networkDigest,
     networkTier,
@@ -646,7 +683,7 @@ export function fingerprintSignalSnapshot(event: FingerprintEvent): Record<strin
     confidence: event.confidence,
     suspectScore: event.suspectScore ?? null,
     bot: event.bot ?? null,
-    tampering: event.tampering,
+    tampering: event.tampering ?? null,
     vpn: event.vpn ?? null,
     proxy: event.proxy ?? null,
     incognito: event.incognito ?? null,
@@ -710,28 +747,107 @@ export async function recordFingerprintObservation(input: {
   ]);
 }
 
+/**
+ * The Free plan leaves these Smart Signals out (fingerprint.com/pricing). They
+ * may come absent, null or in a shape we do not know; each of those reads as
+ * not provided and never refuses the event. A signal the plan includes still
+ * refuses the event when it has the wrong type, as it always did, because
+ * reading it as "no" would let a device through on a broken answer.
+ */
+export const SIGNALS_NOT_ON_FREE_PLAN = ["bot", "incognito", "virtual_machine", "rare_device", "privacy_settings", "simulator"] as const;
+
+const MALFORMED = Symbol("malformed");
+const absent = (value: unknown): value is null | undefined => value === undefined || value === null;
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/** v3 nested `{ vpn: { vpn: true } }` and v4 flat `vpn: true` both read the same. */
+function unnest(value: unknown, name: string): unknown {
+  return plainObject(value) ? value[name] : value;
+}
+
+function includedFlag(value: unknown): boolean | undefined | typeof MALFORMED {
+  if (absent(value)) return undefined;
+  return typeof value === "boolean" ? value : MALFORMED;
+}
+
+function excludedFlag(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+/** Descriptive details: wrong shapes read as not provided, they decide nothing. */
+function text(value: unknown, max = 80): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+}
+
+function level(value: unknown): SignalConfidence | undefined {
+  return value === "low" || value === "medium" || value === "high" ? value : undefined;
+}
+
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function instant(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+const VELOCITY_KEYS = ["events", "ip_events", "distinct_ip", "distinct_country", "distinct_linked_id", "distinct_ip_by_linked_id", "distinct_visitor_id_by_linked_id"] as const;
+const VPN_METHODS = ["timezone_mismatch", "public_vpn", "auxiliary_mobile", "os_mismatch", "relay", "ml_prediction"] as const;
+
+function parseVelocity(value: unknown): FingerprintEvent["velocity"] {
+  if (!plainObject(value)) return undefined;
+  const result: NonNullable<FingerprintEvent["velocity"]> = {};
+  for (const key of VELOCITY_KEYS) {
+    const data = value[key];
+    if (!plainObject(data)) continue;
+    const counts = { m5: count(data["5_minutes"]), h1: count(data["1_hour"]), h24: count(data["24_hours"]) };
+    if (counts.m5 !== null || counts.h1 !== null || counts.h24 !== null) result[key] = counts;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+function parseVpnMethods(value: unknown): FingerprintEvent["vpnMethods"] {
+  if (!plainObject(value)) return undefined;
+  const result: NonNullable<FingerprintEvent["vpnMethods"]> = {};
+  for (const key of VPN_METHODS) if (typeof value[key] === "boolean") result[key] = value[key] as boolean;
+  return Object.keys(result).length ? result : undefined;
+}
+
+function parseBrowser(record: Record<string, unknown>): FingerprintEvent["browser"] {
+  const details = plainObject(record.browser_details) ? record.browser_details : {};
+  const browser = {
+    name: text(details.browser_name, 40),
+    version: text(details.browser_full_version, 40) ?? text(details.browser_major_version, 40),
+    os: text(details.os, 40) ?? text(record.os, 40),
+    osVersion: text(details.os_version, 40) ?? text(record.os_version, 40),
+    device: text(details.device, 60) ?? text(record.device, 60),
+  };
+  return Object.values(browser).some((entry) => entry !== undefined) ? browser : undefined;
+}
+
 function parseEvent(value: unknown): FingerprintEvent | null {
-  if (!value || typeof value !== "object") return null;
-  const record = value as Record<string, unknown>;
+  if (!plainObject(value)) return null;
+  const record = value;
   const identification = record.identification;
-  if (!identification || typeof identification !== "object") return null;
-  const identificationRecord = identification as Record<string, unknown>;
-  const confidence = identificationRecord.confidence;
-  if (!confidence || typeof confidence !== "object") return null;
-  const confidenceScore = (confidence as Record<string, unknown>).score;
+  if (!plainObject(identification)) return null;
+  // The score is optional in the v4 schema; without it the device is not taken as known.
+  let confidenceScore: number | null = null;
+  if (!absent(identification.confidence)) {
+    if (!plainObject(identification.confidence)) return null;
+    const score = identification.confidence.score;
+    if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 1) return null;
+    confidenceScore = score;
+  }
   const timestamp = record.timestamp;
   const eventUrl = record.url;
-  const visitorId = identificationRecord.visitor_id;
+  const visitorId = identification.visitor_id;
   const eventId = record.event_id;
   if (
     typeof eventId !== "string" ||
     eventId.length === 0 ||
     typeof visitorId !== "string" ||
     visitorId.length === 0 ||
-    typeof confidenceScore !== "number" ||
-    !Number.isFinite(confidenceScore) ||
-    confidenceScore < 0 ||
-    confidenceScore > 1 ||
     typeof timestamp !== "number" ||
     !Number.isSafeInteger(timestamp) ||
     typeof eventUrl !== "string"
@@ -757,81 +873,85 @@ function parseEvent(value: unknown): FingerprintEvent | null {
   } catch {
     return null;
   }
-  const ipInfo = record.ip_info;
+  const ipInfo = absent(record.ip_info) ? undefined : record.ip_info;
+  if (ipInfo !== undefined && !plainObject(ipInfo)) return null;
   let countryCode: string | null = null;
   let latitude: number | null = null;
   let longitude: number | null = null;
   let asnV4: string | undefined;
   let asnV6: string | undefined;
+  let asnName: string | undefined;
   let datacenterIp: boolean | undefined;
+  let place: FingerprintEvent["place"];
   // Inspect both address families independently of the geolocation selection.
-  if (ipInfo && typeof ipInfo === "object") {
-    const ipRecord = ipInfo as Record<string, unknown>;
+  if (ipInfo) {
     for (const version of ["v4", "v6"] as const) {
-      const network = ipRecord[version];
-      if (network === undefined) continue;
-      if (!network || typeof network !== "object" || Array.isArray(network)) return null;
-      const fields = network as Record<string, unknown>;
-      if (fields.asn !== undefined && typeof fields.asn !== "string") return null;
-      if (fields.datacenter_result !== undefined && typeof fields.datacenter_result !== "boolean") return null;
-      if (version === "v4") asnV4 = fields.asn as string | undefined;
-      else asnV6 = fields.asn as string | undefined;
-      if (fields.datacenter_result === true) datacenterIp = true;
-      else if (fields.datacenter_result === false && datacenterIp === undefined) datacenterIp = false;
+      const network = ipInfo[version];
+      if (absent(network)) continue;
+      if (!plainObject(network)) return null;
+      if (!absent(network.asn) && typeof network.asn !== "string") return null;
+      if (!absent(network.datacenter_result) && typeof network.datacenter_result !== "boolean") return null;
+      const asn = typeof network.asn === "string" ? network.asn : undefined;
+      if (version === "v4") asnV4 = asn;
+      else asnV6 = asn;
+      asnName ??= text(network.asn_name);
+      if (network.datacenter_result === true) datacenterIp = true;
+      else if (network.datacenter_result === false && datacenterIp === undefined) datacenterIp = false;
     }
-  }
-  if (ipInfo && typeof ipInfo === "object") {
-    const ipRecord = ipInfo as Record<string, unknown>;
-    for (const version of ["v4", "v6"]) {
-      const network = ipRecord[version];
-      if (!network || typeof network !== "object") continue;
-      const geolocation = (network as Record<string, unknown>).geolocation;
-      if (!geolocation || typeof geolocation !== "object") continue;
-      const locationRecord = geolocation as Record<string, unknown>;
-      const code = locationRecord.country_code;
+    for (const version of ["v4", "v6"] as const) {
+      const network = ipInfo[version];
+      if (!plainObject(network) || !plainObject(network.geolocation)) continue;
+      const location = network.geolocation;
+      const code = location.country_code;
       if (typeof code === "string" && (/^[A-Z]{2}$/.test(code) || code === "T1")) {
         countryCode = code;
       }
-      latitude = parseCoordinate(locationRecord.latitude, 90);
-      longitude = parseCoordinate(locationRecord.longitude, 180);
+      latitude = parseCoordinate(location.latitude, 90);
+      longitude = parseCoordinate(location.longitude, 180);
+      const subdivision = Array.isArray(location.subdivisions) && plainObject(location.subdivisions[0]) ? location.subdivisions[0] : null;
+      const accuracy = count(location.accuracy_radius);
+      place = {
+        countryName: text(location.country_name),
+        region: text(subdivision?.name),
+        city: text(location.city_name),
+        timezone: text(location.timezone, 64),
+        ...(accuracy !== null ? { accuracyKm: accuracy } : {}),
+      };
       if (countryCode) break;
     }
   }
-  const suspectScore = typeof record.suspect_score === "number"
-    ? record.suspect_score
-    : undefined;
-  if (
-    record.suspect_score !== undefined &&
-    (suspectScore === undefined || !Number.isFinite(suspectScore) || suspectScore < 0 || suspectScore > 100)
-  ) {
-    return null;
+  let suspectScore: number | undefined;
+  if (!absent(record.suspect_score)) {
+    const score = record.suspect_score;
+    if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100) return null;
+    suspectScore = score;
   }
   const ipAddress = typeof record.ip_address === "string" ? record.ip_address : null;
 
-  const bot = record.bot;
-  if (bot !== undefined && bot !== "bad" && bot !== "good" && bot !== "not_detected") {
-    return null;
+  const bot = record.bot === "bad" || record.bot === "good" || record.bot === "not_detected" ? record.bot : undefined;
+  const included: Record<string, boolean | undefined> = {};
+  for (const flag of ["replayed", "tampering", "developer_tools", "high_activity_device"] as const) {
+    const parsed = includedFlag(record[flag]);
+    if (parsed === MALFORMED) return null;
+    included[flag] = parsed;
   }
-  for (const flag of ["replayed", "tampering", "incognito", "developer_tools", "privacy_settings", "simulator", "rare_device", "high_activity_device"] as const) {
-    if (record[flag] !== undefined && typeof record[flag] !== "boolean") return null;
+  for (const name of ["vpn", "proxy"] as const) {
+    if (Array.isArray(record[name])) return null;
+    const parsed = includedFlag(unnest(record[name], name));
+    if (parsed === MALFORMED) return null;
+    included[name] = parsed;
   }
-  const nestedFlags: Record<string, boolean | undefined> = {};
-  for (const name of ["vpn", "proxy", "virtual_machine"] as const) {
-    const value = record[name];
-    if (value === undefined || typeof value === "boolean") {
-      nestedFlags[name] = value;
-    } else if (value && typeof value === "object" && !Array.isArray(value)) {
-      const flag = (value as Record<string, unknown>)[name];
-      if (flag !== undefined && typeof flag !== "boolean") return null;
-      nestedFlags[name] = flag as boolean | undefined;
-    } else return null;
-  }
-  const blocklist = record.ip_blocklist;
-  if (blocklist !== undefined && (!blocklist || typeof blocklist !== "object" || Array.isArray(blocklist))) return null;
-  const blocklistRecord = (blocklist ?? {}) as Record<string, unknown>;
+  const blocklist = absent(record.ip_blocklist) ? {} : record.ip_blocklist;
+  if (!plainObject(blocklist)) return null;
   for (const flag of ["tor_node", "attack_source", "email_spam"] as const) {
-    if (blocklistRecord[flag] !== undefined && typeof blocklistRecord[flag] !== "boolean") return null;
+    const parsed = includedFlag(blocklist[flag]);
+    if (parsed === MALFORMED) return null;
+    included[flag] = parsed;
   }
+  const proxyDetails = plainObject(record.proxy_details) ? record.proxy_details : {};
+  const proxyType = proxyDetails.proxy_type;
+  const tamperingDetails = plainObject(record.tampering_details) ? record.tampering_details : {};
+  const anomaly = tamperingDetails.anomaly_score;
 
   return {
     eventId,
@@ -840,20 +960,38 @@ function parseEvent(value: unknown): FingerprintEvent | null {
     timestamp,
     bot,
     suspectScore,
-    replayed: record.replayed === true,
-    tampering: record.tampering === true,
-    vpn: nestedFlags.vpn,
-    proxy: nestedFlags.proxy,
-    virtualMachine: nestedFlags.virtual_machine,
-    incognito: record.incognito as boolean | undefined,
-    developerTools: record.developer_tools as boolean | undefined,
-    privacySettings: record.privacy_settings as boolean | undefined,
-    simulator: record.simulator as boolean | undefined,
-    rareDevice: record.rare_device as boolean | undefined,
-    highActivityDevice: record.high_activity_device as boolean | undefined,
-    torNode: blocklistRecord.tor_node as boolean | undefined,
-    attackSource: blocklistRecord.attack_source as boolean | undefined,
-    emailSpam: blocklistRecord.email_spam as boolean | undefined,
+    replayed: included.replayed === true,
+    tampering: included.tampering,
+    tamperingConfidence: level(record.tampering_confidence),
+    tamperingAnomalyScore: typeof anomaly === "number" && Number.isFinite(anomaly) && anomaly >= 0 && anomaly <= 1 ? anomaly : undefined,
+    antiDetectBrowser: excludedFlag(tamperingDetails.anti_detect_browser),
+    vpn: included.vpn,
+    vpnConfidence: level(record.vpn_confidence),
+    vpnOriginTimezone: text(record.vpn_origin_timezone, 64),
+    vpnOriginCountry: text(record.vpn_origin_country, 16),
+    vpnOriginCountryConfidence: level(record.vpn_origin_country_confidence),
+    vpnMethods: parseVpnMethods(record.vpn_methods),
+    proxy: included.proxy,
+    proxyConfidence: level(record.proxy_confidence),
+    proxyType: proxyType === "residential" || proxyType === "data_center" || proxyType === "unknown" ? proxyType : undefined,
+    proxyProvider: text(proxyDetails.provider),
+    virtualMachine: excludedFlag(unnest(record.virtual_machine, "virtual_machine")),
+    incognito: excludedFlag(record.incognito),
+    developerTools: included.developer_tools,
+    privacySettings: excludedFlag(record.privacy_settings),
+    simulator: excludedFlag(record.simulator),
+    rareDevice: excludedFlag(record.rare_device),
+    highActivityDevice: included.high_activity_device,
+    torNode: included.tor_node,
+    attackSource: included.attack_source,
+    emailSpam: included.email_spam,
+    velocity: parseVelocity(record.velocity),
+    visitorFound: excludedFlag(identification.visitor_found),
+    firstSeenAt: instant(identification.first_seen_at),
+    lastSeenAt: instant(identification.last_seen_at),
+    place,
+    asnName,
+    browser: parseBrowser(record),
     asnV4,
     asnV6,
     datacenterIp,

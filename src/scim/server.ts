@@ -17,6 +17,7 @@ import type { Context } from "hono";
 import type { Env } from "../env";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { auditStandaloneOperation } from "../audit/store";
+import { noteAuditClient } from "../audit/request-context";
 import {
   getObjectAttributes,
   parseAttributesInput,
@@ -26,6 +27,7 @@ import {
 import { scheduleScimAttributeSync, scheduleScimDeactivation } from "./executor";
 import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
 import { emitAttributeChangedEvent } from "../ssf/attribute-events";
+import { inboundScimEnabled } from "../users/profile-lock";
 
 export const inboundScimRoutes = new Hono<{ Bindings: Env }>();
 
@@ -43,18 +45,13 @@ interface ScimUserRow {
   name: string;
   email: string;
   username: string | null;
+  usernameSelfAssigned: number;
   /** SQLite boolean: 0/1 from (banned IS NULL OR banned = 0). */
   active: number;
   role: string | null;
 }
 
-function scimConfig(env: Env): { ok: boolean } {
-  return {
-    ok: env.ENABLE_INBOUND_SCIM === "true" &&
-      typeof env.INBOUND_SCIM_BEARER_TOKEN === "string" &&
-      env.INBOUND_SCIM_BEARER_TOKEN.length >= 32,
-  };
-}
+const scimUsername = "COALESCE(CASE WHEN profile_username_self_assigned = 0 THEN username END, email)";
 
 function unauthorized(): Response {
   return Response.json(
@@ -77,7 +74,7 @@ function userToScim(row: ScimUserRow, attributes?: Record<string, AttributeValue
   return {
     schemas: hasAttributes ? [...USER_SCHEMAS, CUSTOM_ATTRIBUTES_URN] : USER_SCHEMAS,
     id: row.id,
-    userName: row.username ?? row.email,
+    userName: (row.usernameSelfAssigned ? null : row.username) ?? row.email,
     name: { formatted: row.name },
     emails: [{ value: row.email, primary: true, type: "work" }],
     active: row.active === 1,
@@ -107,17 +104,16 @@ async function replaceScimAttributes(env: Env, userId: string, attributes: Recor
 
 async function loadUser(env: Env, id: string): Promise<ScimUserRow | null> {
   const row = await env.DB.prepare(
-    `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active, role
+    `SELECT id, name, email, username, profile_username_self_assigned AS usernameSelfAssigned, (banned IS NULL OR banned = 0) AS active, role
      FROM "user" WHERE id = ? LIMIT 1`,
   ).bind(id).first<ScimUserRow>();
   return row ?? null;
 }
 
-async function findUserByEmail(env: Env, email: string): Promise<ScimUserRow | null> {
+async function findUserByEmail(env: Env, email: string): Promise<{ id: string } | null> {
   const row = await env.DB.prepare(
-    `SELECT id, name, email, username, (banned IS NULL OR banned = 0) AS active, role
-     FROM "user" WHERE lower(email) = lower(?) LIMIT 1`,
-  ).bind(email).first<ScimUserRow>();
+    `SELECT id FROM "user" WHERE lower(email) = lower(?) LIMIT 1`,
+  ).bind(email).first<{ id: string }>();
   return row ?? null;
 }
 
@@ -128,6 +124,13 @@ function scimError(status: ScimErrorStatus, detail: string): Response {
     { schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], status, detail },
     { status: Number(status) },
   );
+}
+
+function identifierConflict(error: unknown): Response {
+  if (error instanceof Error && /profile (?:email|username) conflict|UNIQUE constraint failed: user\.(?:email|username)\b/i.test(error.message)) {
+    return scimError("409", "The user's email or userName conflicts with an existing or reserved identifier");
+  }
+  throw error;
 }
 
 function isAdministrator(row: ScimUserRow): boolean {
@@ -181,15 +184,10 @@ async function scimReactivate(env: Env, userId: string, now: string): Promise<vo
  * address is unverified, links issued to the old one are void, and the
  * self-service password link refuses to mail it.
  */
-async function recordScimEmailChange(env: Env, userId: string, email: string, now: string): Promise<void> {
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE "user" SET emailVerified = 0 WHERE id = ?`).bind(userId),
-    env.DB.prepare("UPDATE account_activation_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL").bind(now, userId),
-    env.DB.prepare(
-      `INSERT INTO unconfirmed_email_changes (user_id, email, source, changed_at) VALUES (?, ?, 'scim', ?)
-       ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, source = excluded.source, changed_at = excluded.changed_at`,
-    ).bind(userId, email, now),
-  ]);
+function recordScimEmailChange(env: Env, userId: string, email: string, now: string): D1PreparedStatement {
+  return env.DB.prepare(`INSERT INTO unconfirmed_email_changes (user_id, email, source, changed_at)
+    SELECT ?, ?, 'scim', ? WHERE changes() = 1 ON CONFLICT(user_id) DO UPDATE
+    SET email = excluded.email, source = excluded.source, changed_at = excluded.changed_at`).bind(userId, email, now);
 }
 
 interface ParsedNewUser {
@@ -224,11 +222,12 @@ const SCIM_PATH = "/scim/v2";
 inboundScimRoutes.use(`${SCIM_PATH}/*`, async (context, next) => {
   // Disabled or under-configured: the endpoint does not exist, so the
   // integrations console's "off" is what a caller actually sees.
-  if (!scimConfig(context.env).ok) return context.notFound();
+  if (!inboundScimEnabled(context.env)) return context.notFound();
   // RFC 7644 §4: discovery endpoints are unauthenticated.
   if (!new URL(context.req.url).pathname.startsWith(`${SCIM_PATH}/ServiceProviderConfig`)) {
     const denied = await requireScimToken(context);
     if (denied) return denied;
+    noteAuditClient("scim-inbound", "SCIM 프로비저닝");
   }
   context.header("Cache-Control", "no-store");
   await next();
@@ -254,10 +253,12 @@ inboundScimRoutes.get(`${SCIM_PATH}/Users`, async (context) => {
   }
   const startIndex = Math.max(1, Number(url.searchParams.get("startIndex") ?? "1") || 1);
   const count = Math.min(200, Math.max(1, Number(url.searchParams.get("count") ?? "100") || 100));
-  const where = eqMatch ? (eqMatch[1]!.toLowerCase() === "username" ? " WHERE lower(COALESCE(username, email)) = lower(?)" : " WHERE lower(email) = lower(?)") : activeMatch ? " WHERE (banned IS NULL OR banned = 0) = ?" : "";
+  const where = eqMatch ? ` WHERE lower(${eqMatch[1]!.toLowerCase() === "username" ? scimUsername : "email"}) = lower(?)` : activeMatch ? " WHERE (banned IS NULL OR banned = 0) = ?" : "";
   const params: (string | number)[] = eqMatch ? [eqMatch[2]!] : activeMatch ? [activeMatch[1]!.toLowerCase() === "true" ? 1 : 0] : [];
-  const rows = await context.env.DB.prepare(`SELECT id, name, email, username, role, (banned IS NULL OR banned = 0) AS active FROM "user"${where} ORDER BY createdAt ASC LIMIT ? OFFSET ?`).bind(...params, count, startIndex - 1).all<ScimUserRow>();
+  const rows = await context.env.DB.prepare(`SELECT id, name, email, username, role, profile_username_self_assigned AS usernameSelfAssigned,
+    (banned IS NULL OR banned = 0) AS active FROM "user"${where} ORDER BY createdAt ASC LIMIT ? OFFSET ?`).bind(...params, count, startIndex - 1).all<ScimUserRow>();
   const total = await context.env.DB.prepare(`SELECT COUNT(*) AS count FROM "user"${where}`).bind(...params).first<{ count: number }>();
+  if (eqMatch && (total?.count ?? 0) > 1) return scimError("409", "More than one user matches this identifier");
   return context.json({
     schemas: LIST_SCHEMAS,
     totalResults: total?.count ?? 0,
@@ -297,10 +298,14 @@ inboundScimRoutes.post(`${SCIM_PATH}/Users`, async (context) => {
     }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    await context.env.DB.prepare(
-      `INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, username, role)
-       VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
-    ).bind(id, parsed.name, parsed.email, now, now, parsed.username, "user").run();
+    try {
+      await context.env.DB.prepare(
+        `INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, username, role)
+         VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+      ).bind(id, parsed.name, parsed.email, now, now, parsed.username, "user").run();
+    } catch (error) {
+      return { response: identifierConflict(error) };
+    }
     if (attributes.attributes !== null) {
       await setObjectAttributes(context.env, "user", id, attributes.attributes, null);
       await scheduleScimAttributeSync(context.env, id).catch(() => undefined);
@@ -339,15 +344,20 @@ inboundScimRoutes.put(`${SCIM_PATH}/Users/:id`, async (context) => {
       if (clash) return { response: scimError("409", "A user with this email already exists") };
     }
     const now = new Date().toISOString();
-    await context.env.DB.prepare(
-      `UPDATE "user" SET name = ?, email = ?, updatedAt = ? WHERE id = ?`,
-    ).bind(
-      parsed?.name ?? row.name,
-      parsed?.email ?? row.email,
-      now,
-      row.id,
-    ).run();
-    if (newEmail !== null) await recordScimEmailChange(context.env, row.id, newEmail, now);
+    const clearAlias = newEmail !== null && row.username?.toLowerCase() === row.email.toLowerCase();
+    const update = context.env.DB.prepare(`UPDATE "user" SET name = ?, email = ?, updatedAt = ?,
+      emailVerified = CASE WHEN ? THEN 0 ELSE emailVerified END,
+      username = CASE WHEN ? THEN NULL ELSE username END, "displayUsername" = CASE WHEN ? THEN NULL ELSE "displayUsername" END,
+      profile_username_self_assigned = CASE WHEN ? THEN 0 ELSE profile_username_self_assigned END
+      WHERE id = ? AND email = ? AND username IS ?`)
+      .bind(parsed?.name ?? row.name, parsed?.email ?? row.email, now, Number(newEmail !== null),
+        Number(clearAlias), Number(clearAlias), Number(clearAlias), row.id, row.email, row.username);
+    try {
+      const [written] = await context.env.DB.batch([update, ...(newEmail === null ? [] : [recordScimEmailChange(context.env, row.id, newEmail, now)])]);
+      if (!written?.meta.changes) return { response: scimError("409", "The user's sign-in identifiers changed during the update") };
+    } catch (error) {
+      return { response: identifierConflict(error) };
+    }
     if (active === false) await scimDeactivate(context.env, row.id, now);
     else if (active === true && row.active !== 1) await scimReactivate(context.env, row.id, now);
     if (attributes.attributes !== null) {
@@ -375,6 +385,7 @@ inboundScimRoutes.patch(`${SCIM_PATH}/Users/:id`, async (context) => {
     let active: boolean | null = null;
     let name = row.name;
     let username = row.username;
+    let usernameAssigned = false;
     let email = row.email;
     let profileChanged = false;
     let attributesPatch: Record<string, AttributeValue> | null | undefined = undefined;
@@ -387,7 +398,7 @@ inboundScimRoutes.patch(`${SCIM_PATH}/Users/:id`, async (context) => {
           const key = path.toLowerCase();
           const formatted = key === "name" && value && typeof value === "object" ? (value as { formatted?: unknown }).formatted : value;
           if ((key === "name" || key === "name.formatted" || key === "displayname") && typeof formatted === "string" && formatted.trim()) { name = formatted.trim(); profileChanged = true; }
-          if (key === "username" && typeof value === "string" && value.trim()) { username = value.trim(); profileChanged = true; }
+          if (key === "username" && typeof value === "string" && value.trim()) { username = value.trim(); usernameAssigned = true; profileChanged = true; }
           if (key === "emails" && Array.isArray(value)) {
             const candidate = value.find((entry) => entry && typeof entry.value === "string")?.value;
             if (typeof candidate !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate.trim())) return { response: scimError("400", "Invalid email") };
@@ -416,9 +427,22 @@ inboundScimRoutes.patch(`${SCIM_PATH}/Users/:id`, async (context) => {
     }
     const now = new Date().toISOString();
     if (profileChanged) {
-      if (email.toLowerCase() !== row.email.toLowerCase() && await findUserByEmail(context.env, email)) return { response: scimError("409", "A user with this email already exists") };
-      await context.env.DB.prepare('UPDATE "user" SET name = ?, username = ?, email = ?, updatedAt = ? WHERE id = ?').bind(name, username, email, now, row.id).run();
-      if (email.toLowerCase() !== row.email.toLowerCase()) await recordScimEmailChange(context.env, row.id, email, now);
+      const emailChanged = email.toLowerCase() !== row.email.toLowerCase();
+      if (emailChanged && await findUserByEmail(context.env, email)) return { response: scimError("409", "A user with this email already exists") };
+      if (emailChanged && username?.toLowerCase() === row.email.toLowerCase()) username = null;
+      const change = context.env.DB.prepare(`UPDATE "user" SET name = ?, username = ?, email = ?, updatedAt = ?,
+        emailVerified = CASE WHEN ? THEN 0 ELSE emailVerified END,
+        "displayUsername" = CASE WHEN ? THEN ? ELSE "displayUsername" END,
+        profile_username_self_assigned = CASE WHEN ? THEN 0 ELSE profile_username_self_assigned END
+        WHERE id = ? AND email = ? AND username IS ?`)
+        .bind(name, username, email, now, Number(emailChanged), Number(username !== row.username), username,
+          Number(usernameAssigned || username !== row.username), row.id, row.email, row.username);
+      try {
+        const [written] = await context.env.DB.batch([change, ...(emailChanged ? [recordScimEmailChange(context.env, row.id, email, now)] : [])]);
+        if (!written?.meta.changes) return { response: scimError("409", "The user's sign-in identifiers changed during the update") };
+      } catch (error) {
+        return { response: identifierConflict(error) };
+      }
     }
     if (active === false) await scimDeactivate(context.env, row.id, now);
     else if (active === true && row.active !== 1) await scimReactivate(context.env, row.id, now);

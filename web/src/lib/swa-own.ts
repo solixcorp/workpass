@@ -5,8 +5,9 @@ import { swaVaultBody, SwaVaultError, type SwaVault, type SwaVaultDraft } from '
 type Call = <T>(path: string, init?: RequestInit) => Promise<T>
 
 /** The site a person's SWA app belongs to; null when the app has no address to go by. */
-export function swaSite(app: Pick<PortalApplication, 'protocol' | 'launchUrl'>): string | null {
+export function swaSite(app: Pick<PortalApplication, 'protocol' | 'launchUrl' | 'swaOrigin'>): string | null {
   if (app.protocol !== 'swa' || !app.launchUrl) return null
+  if (app.swaOrigin) return app.swaOrigin
   try {
     return new URL(app.launchUrl).origin
   } catch {

@@ -1,6 +1,10 @@
 /** The profile fields an administrator keeps for a user, beyond name and e-mail. */
 
 import type { Env } from "../env";
+import { insertAuditEvent } from "../audit/store";
+import { notifySecurity } from "./notifications";
+import { byAdmin, factorRemoved, phoneFactor } from "./security-notices";
+import { groupRuleSnapshot } from "../groups/rules-engine";
 
 export interface ProfileField {
   key: string;
@@ -110,22 +114,47 @@ export async function readTelegramUsername(env: Env, userId: string): Promise<st
  * differs from the stored one: a different number is unverified again, the
  * same number keeps its verification. A phone the database refuses (taken by
  * another user) returns "phone_conflict" after the first statement has run.
+ * A verified number receives sign-in codes, so its owner hears when it goes.
  */
-export async function writeUserColumns(env: Env, userId: string, update: ProfileUpdate): Promise<"ok" | "phone_conflict"> {
+type PhoneSnapshot = { phoneNumber: string | null; verified: number | null };
+
+/** `ruleSnapshot`: a self-service name change commits only while the group rule inputs it was checked against still hold. */
+export async function writeUserColumns(
+  env: Env, userId: string, update: ProfileUpdate, actorUserId: string, previousPhone?: PhoneSnapshot, ruleSnapshot?: string,
+): Promise<"ok" | "phone_conflict" | "stale"> {
   const db = env.DB;
   const now = new Date().toISOString();
   const sets: string[] = [];
   const values: unknown[] = [];
   if (update.name !== undefined) { sets.push("name = ?"); values.push(update.name); }
   if (update.telegramUsername !== undefined) { sets.push('"telegramUsername" = ?'); values.push(update.telegramUsername); }
-  if (sets.length) await db.prepare(`UPDATE "user" SET ${sets.join(", ")}, "updatedAt" = ? WHERE id = ?`).bind(...values, now, userId).run();
+  if (sets.length) {
+    const guard = ruleSnapshot === undefined ? "" : ` AND ${groupRuleSnapshot} = ?`;
+    const written = await db.prepare(`UPDATE "user" SET ${sets.join(", ")}, "updatedAt" = ? WHERE id = ?${guard}`)
+      .bind(...values, now, userId, ...(ruleSnapshot === undefined ? [] : [ruleSnapshot])).run();
+    if (ruleSnapshot !== undefined && written.meta.changes !== 1) return "stale";
+  }
   if (update.phoneNumber !== undefined) {
-    const current = await db.prepare('SELECT "phoneNumber" AS phoneNumber FROM "user" WHERE id = ?').bind(userId).first<{ phoneNumber: string | null }>();
-    if ((current?.phoneNumber ?? null) !== update.phoneNumber) {
+    const current = previousPhone ?? await db.prepare('SELECT "phoneNumber" AS phoneNumber, "phoneNumberVerified" AS verified FROM "user" WHERE id = ?').bind(userId).first<PhoneSnapshot>();
+    if (current && current.phoneNumber !== update.phoneNumber) {
+      const change = db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 0, "updatedAt" = ? WHERE id = ? AND "phoneNumber" IS ? AND "phoneNumberVerified" IS ?')
+        .bind(update.phoneNumber, now, userId, current.phoneNumber, current.verified);
       try {
-        await db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 0, "updatedAt" = ? WHERE id = ?').bind(update.phoneNumber, now, userId).run();
-      } catch {
-        return "phone_conflict";
+        const result = current.phoneNumber && current.verified
+          ? (await insertAuditEvent(env, {
+            id: crypto.randomUUID(), actor_user_id: actorUserId, target_user_id: userId,
+            event_type: "identity.user.phone_removed", outcome: "success",
+            request_path: actorUserId === userId ? "/api/me/profile" : "/api/admin/users/:id/profile",
+          }, [change], { sql: "changes() = 1" }))[0]
+          : await change.run();
+        if (!result?.meta.changes) return "phone_conflict";
+      } catch (error) {
+        if (error instanceof Error && /UNIQUE constraint failed: user\.phoneNumber/i.test(error.message)) return "phone_conflict";
+        throw error;
+      }
+      if (current?.phoneNumber && current.verified) {
+        const notice = factorRemoved(phoneFactor(current.phoneNumber));
+        await notifySecurity(env, userId, actorUserId === userId ? notice : byAdmin(notice));
       }
     }
   }
@@ -147,7 +176,7 @@ export function validateProfile(body: unknown): ProfileUpdate | { error: string 
   if (value.phoneNumber !== undefined) {
     const phone = normalizePhoneNumber(value.phoneNumber);
     if (phone === null || (phone !== undefined && /^010\d{8}$/.test(phone))) out.phoneNumber = phone;
-    else return { error: "휴대전화 번호는 01012345678처럼 010으로 시작하는 숫자 11자리로 넣으세요." };
+    else return { error: "휴대폰 번호는 01012345678처럼 010으로 시작하는 숫자 11자리로 넣으세요." };
   }
   if (value.telegramUsername !== undefined) {
     const handle = normalizeTelegramUsername(value.telegramUsername);

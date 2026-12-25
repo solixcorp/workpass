@@ -30,10 +30,10 @@ function isSelector(value: string): boolean {
 }
 
 /** The person's own account at a site WorkPass signs them in to. */
-export function SwaVaultDialog({ name, site, onClose }: { name: string; site: string; onClose: () => void }) {
+export function SwaVaultDialog({ name, site, applicationId, onClose }: { name: string; site: string; applicationId?: string; onClose: () => void }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
-  const app = useQuery({ queryKey: ['me', 'swa-app-id', site], queryFn: () => swaAppId(site), staleTime: Infinity, retry: false })
+  const app = useQuery({ queryKey: ['me', 'swa-app-id', site], queryFn: () => swaAppId(site), initialData: applicationId, staleTime: Infinity, retry: false })
   const path = `/api/swa/vault/${encodeURIComponent(app.data ?? '')}`
   const key = ['me', 'swa-vault', site]
   // Always read again when opened, so the form never starts from an entry changed elsewhere.

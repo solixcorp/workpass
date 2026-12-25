@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { passwordWaitText } from '@/lib/password-wait'
 import {
   confirmCurrentPassword,
   newPasswordProblem,
@@ -55,6 +56,7 @@ export function ChangePasswordDialog({ open, onOpenChange, email }: { open: bool
     setPending(false)
     setCurrent('')
     if (result.outcome === 'ok' && result.session) setSession(result.session)
+    else if (result.outcome === 'rate_limited') setFailure(passwordWaitText(result.retryAfter))
     else setFailure(FAILURE[result.outcome === 'ok' ? 'unavailable' : result.outcome])
   }
 

@@ -11,6 +11,7 @@ import { bindSessionNetwork } from '../security/session-geo-binding';
 import { userIsActive } from '../security/issuance-guard';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
 import { insertAuditEvent } from '../audit/store';
+import { noteAuditSession } from '../audit/request-context';
 import { openStepUpChallenge, riskSecondFactors, usableSecondFactors } from '../security/step-up';
 import { callbackUrl, listProviders, loadProvider, openSecret, publicProvider, type ProviderRow } from './store';
 
@@ -63,6 +64,7 @@ export async function finishFederatedLogin(
     await bindSessionNetwork({ env: c.env, sessionToken: session.token, userId, request: c.req.raw });
     if (exemption?.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption);
     await markUsed();
+    noteAuditSession({ id: userId }, session, true);
     const audit = (eventType: string) => insertAuditEvent(c.env, {
       id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId,
       event_type: eventType, outcome: 'success', request_path: c.req.path,
@@ -193,8 +195,10 @@ federationProtocolRoutes.get('/auth/federation/:slug/callback', async c => {
       const now = new Date().toISOString();
       const statements = [];
       if (!existing) statements.push(c.env.DB.prepare('INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)').bind(userId,typeof claims.name === 'string' && claims.name.trim() ? claims.name.slice(0,200) : email,email,1,'user',0,now,now));
-      statements.push(c.env.DB.prepare('INSERT INTO federated_identities (id,provider_id,subject,user_id,email,created_at,last_used_at) VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(),p.id,claims.sub,userId,email,now,now));
-      await c.env.DB.batch(statements);
+      statements.push(c.env.DB.prepare(`INSERT INTO federated_identities (id,provider_id,subject,user_id,email,created_at,last_used_at)
+        SELECT ?, ?, ?, id, ?, ?, ? FROM "user" WHERE id = ? AND lower(email) = ? AND role IS ? AND COALESCE(banned, 0) = 0`)
+        .bind(crypto.randomUUID(), p.id, claims.sub, email, now, now, userId, email, existing ? existing.role : "user"));
+      if (!(await c.env.DB.batch(statements)).at(-1)?.meta.changes) return denied();
     }
     return await finishFederatedLogin(c, userId, flow.r, headers, () =>
       c.env.DB.prepare('UPDATE federated_identities SET last_used_at = ? WHERE provider_id = ? AND subject = ?')

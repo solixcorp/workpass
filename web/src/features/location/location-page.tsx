@@ -6,6 +6,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { resumableRequest } from '@/lib/authorize-url'
+import { appOpeningPage } from '@/lib/app-opening'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { CLOCK_WRONG, shareLocation, type ShareOutcome } from '@/lib/location'
 
@@ -34,7 +35,8 @@ export function LocationPage() {
     setPending(true)
     const outcome = await shareLocation(loginConfig?.fingerprint ?? null)
     if (outcome === 'ok') {
-      window.location.assign(resumableRequest(redirect) ?? '/')
+      // Not into the history: Back from the app must not ask for the position again.
+      window.location.replace(appOpeningPage(redirect) ?? resumableRequest(redirect) ?? '/')
       return
     }
     setPending(false)

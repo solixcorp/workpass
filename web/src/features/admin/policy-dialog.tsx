@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRightIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -304,7 +305,7 @@ function PolicyForm({
                 </p>
               ) : null}
               <details open={Boolean(start.asns || start.maxDistanceKm || start.checkImpossibleTravel)}>
-                <summary className="cursor-pointer py-1 text-[13px] text-ink-2">고급 설정</summary>
+                <DisclosureSummary className="py-1 text-[13px] text-ink-2">고급 설정</DisclosureSummary>
                 <FieldGroup className="pt-3">
                   {text('asns', '허용할 통신망 번호', { placeholder: '4766, 9318', mono: true, hint: 'ASN 번호예요. 위 나라가 아니어도 이 통신망이면 통과해요.' })}
                   {number('maxDistanceKm', '평소 위치에서 허용할 거리', 'km', '비워 두면 거리를 보지 않아요.')}
