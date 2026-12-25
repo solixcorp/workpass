@@ -1,7 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
-import { QRCodeSVG } from 'qrcode.react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
@@ -12,18 +10,18 @@ import { ApiError } from '@/lib/api'
 import { thisBrowser } from '@/lib/approval-place'
 import { toldText } from '@/lib/deliveries'
 import { formatDateTime, formatDay } from '@/lib/format'
-import { browserName, pageAddress } from '@/lib/open-in-browser'
+import { browserName } from '@/lib/open-in-browser'
 import { pushDevicesQuery, revokeDevice, type PushDevice } from '@/lib/push-device'
 import {
   hasSubscription, notifySupport, permission, platformOf, sendTestNotification, turnOnNotifications, UNBLOCK,
 } from '@/lib/push-notify'
 import { LoadError, MethodFrame, Registered } from './method-page'
-import { EnrollDialog } from './push-enroll-dialog'
 import { HomeScreenSteps } from './home-screen-steps'
-import { useReverification } from './reverify'
+import { usePcPairing } from './pairing/use-pc-pairing'
+import { PhonePairing, StartFromComputer } from './pairing/phone-pairing'
 import { ROW_BUTTON, RowMenu, Rows, SubRow } from './row'
 
-const NOT_ANY_MORE = '이 기기로는 더 이상 승인할 수 없어요. 휴대폰을 등록하세요.'
+const NOT_ANY_MORE = '이 기기로는 더 이상 승인할 수 없어요. 컴퓨터에서 휴대폰을 등록하세요.'
 
 /** "Safari · 문자와 알림으로 알려요"; the app installed on the device needs no browser's name. */
 function howTold(device: PushDevice): string {
@@ -42,8 +40,8 @@ function testError(cause: unknown): string {
 
 /**
  * The phones and tablets that may answer a sign-in or an app's request. WorkPass opens on
- * their request by itself (approvals/waiting.ts). A computer is no approval device: on one this page says how to
- * register the phone instead.
+ * their request by itself (approvals/waiting.ts). A computer is no approval device: a phone is registered from one,
+ * with the phone beside it (pairing/). On the phone this page carries that pairing on.
  */
 export function PushDevicesPage() {
   const queryClient = useQueryClient()
@@ -51,23 +49,8 @@ export function PushDevicesPage() {
   const data = query.data
   const [browser] = useState(() => thisBrowser())
   const computer = browser.kind === 'computer'
-  const [adding, setAdding] = useState(false)
   const [target, setTarget] = useState<PushDevice | null>(null)
-  const reverify = useReverification()
-  const navigate = useNavigate()
-
-  // The QR code's address (`&add=1`) goes straight to registering this device.
-  const offered = useRef(false)
-  useEffect(() => {
-    if (offered.current || !data || !new URLSearchParams(window.location.search).has('add')) return
-    offered.current = true
-    // Out of the address, so that going back or reloading does not open it again.
-    void navigate({ to: '/security', search: { view: 'push' } as never, replace: true })
-    if (computer || data.here) return
-    // Where notifications cannot arrive the dialog only says what to do first: no need to prove anything for that.
-    if (notifySupport() === 'ok') void reverify.ask(() => setAdding(true))
-    else setAdding(true)
-  }, [data, computer, navigate, reverify])
+  const pairing = usePcPairing()
 
   const revoke = useMutation({
     mutationFn: (id: string) => revokeDevice(id),
@@ -125,8 +108,7 @@ export function PushDevicesPage() {
 
   const dialogs = (
     <>
-      {reverify.dialog}
-      {adding ? <EnrollDialog notifications={data?.notifications ?? null} onClose={() => setAdding(false)} /> : null}
+      {computer ? pairing.dialog : null}
       <ConfirmDialog
         open={target !== null}
         title="이 승인 기기를 해제할까요?"
@@ -141,57 +123,56 @@ export function PushDevicesPage() {
   )
 
   const here = data?.here ?? null
+  const registered = data ? (
+    <Registered title="등록한 기기" empty={devices.length ? null : '아직 없어요.'}>
+      {list}
+    </Registered>
+  ) : query.error ? (
+    <LoadError text="승인 기기를 불러오지 못했어요." query={query} />
+  ) : (
+    <Skeleton className="h-32 rounded-lg" />
+  )
   return (
     <MethodFrame
       view="push"
       title="승인 기기"
       description="다른 곳에서 로그인할 때 휴대폰이나 태블릿에 뜨는 숫자를 눌러 확인해요."
       actions={
-        // Not on a computer, and not when this browser is one of them already.
-        data && !here && !computer ? (
-          <Button className={ROW_BUTTON} onClick={() => void reverify.ask(() => setAdding(true))}>
-            이 기기 등록
+        computer ? (
+          <Button className={ROW_BUTTON} onClick={pairing.start}>
+            {pairing.resumable ? '등록 이어서 하기' : '내 기기 등록하기'}
           </Button>
         ) : null
       }
     >
-      {computer ? <PhoneOnly /> : null}
-      {!computer && here?.usable !== false && here && data?.notifications ? (
-        <ThisBrowserNotifications device={here} publicKey={data.notifications.publicKey} clockOffset={data.clockOffset} />
-      ) : null}
-      {data ? (
-        <Registered title="등록한 기기" empty={devices.length ? null : '아직 없어요.'}>
-          {list}
-        </Registered>
-      ) : query.error ? (
-        <LoadError text="승인 기기를 불러오지 못했어요." query={query} />
+      {computer ? (
+        <>
+          <FromComputer />
+          {registered}
+        </>
       ) : (
-        <Skeleton className="h-32 rounded-lg" />
+        // The pairing shows by itself, whatever the list says: the list can still be owed a check of this phone's own.
+        <PhonePairing>
+          {here?.usable !== false && here && data?.notifications ? (
+            <ThisBrowserNotifications device={here} publicKey={data.notifications.publicKey} clockOffset={data.clockOffset} />
+          ) : null}
+          {here ? null : <StartFromComputer installed={thisBrowser().standalone} />}
+          {registered}
+        </PhonePairing>
       )}
       {dialogs}
     </MethodFrame>
   )
 }
 
-/** On a computer: approving happens on the phone, so this is how to get there. The QR code holds the plain address. */
-function PhoneOnly() {
-  const address = pageAddress(location.origin, 'devices')
+/** On a computer: approving happens on the phone, which is registered from here with the phone beside it. */
+function FromComputer() {
   return (
-    <section aria-labelledby="push-phone-only" className="flex flex-wrap items-center gap-x-6 gap-y-4 rounded-lg border px-4 py-4">
-      <div className="flex min-w-0 flex-1 basis-64 flex-col gap-2 break-keep">
-        <h2 id="push-phone-only" className="text-md font-semibold tracking-[-0.01em] text-ink">승인은 휴대폰이나 태블릿에서만 해요</h2>
-        <ol className="flex list-decimal flex-col gap-1 pl-5 text-[13px] text-pretty text-ink-2">
-          <li>휴대폰에서 WorkPass를 여세요. 휴대폰 카메라로 이 코드를 찍으면 이 페이지가 열려요.</li>
-          <li>로그인한 뒤 ‘이 기기 등록’을 누르고 알림을 허용하세요.</li>
-          <li>그다음부터는 로그인할 때 이 화면의 숫자를 휴대폰에서 누르면 돼요.</li>
-        </ol>
-      </div>
-      <figure className="flex flex-col items-center gap-1.5">
-        <div className="rounded-md border bg-white p-2.5">
-          <QRCodeSVG value={address} size={112} aria-hidden="true" />
-        </div>
-        <figcaption className="text-[12px] wrap-anywhere text-ink-3">{address.replace(/^https?:\/\//, '')}</figcaption>
-      </figure>
+    <section aria-labelledby="push-from-computer" className="flex flex-col gap-2 rounded-lg border px-4 py-4 break-keep">
+      <h2 id="push-from-computer" className="text-md font-semibold tracking-[-0.01em] text-ink">승인은 휴대폰이나 태블릿에서 해요</h2>
+      <p className="text-[13px] text-pretty text-ink-2">
+        ‘내 기기 등록하기’를 누르고 휴대폰을 옆에 두세요. 휴대폰으로 QR 코드를 찍고 앱을 설치한 뒤, 이 화면에 나오는 틀에 휴대폰을 대면 등록돼요.
+      </p>
     </section>
   )
 }

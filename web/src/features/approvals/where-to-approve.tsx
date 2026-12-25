@@ -79,10 +79,14 @@ export function WhereToApprove({ here, path }: { here: Here; path: OpenPath }) {
   }
   if (here.state === 'none') {
     return here.computer
-      ? box('승인은 휴대폰이나 태블릿에서만 할 수 있어요', '휴대폰에서 WorkPass를 열고 보안 > 승인 기기에서 등록하세요. 휴대폰 카메라로 아래 코드를 찍으면 그 페이지가 열려요.', <Qr address={pageAddress(location.origin, 'devices')} />)
-      : box('이 기기를 승인 기기로 등록하세요', '등록하면 여기서 숫자를 눌러 승인할 수 있어요.', (
+      ? box('승인은 휴대폰이나 태블릿에서만 할 수 있어요', '승인 기기 페이지에서 ‘내 기기 등록하기’를 누르고 휴대폰을 옆에 두면 등록할 수 있어요.', (
         <Button variant="outline" size="lg" asChild>
           <Link to="/security" search={{ view: 'push' }}>승인 기기 등록</Link>
+        </Button>
+      ))
+      : box('이 기기를 승인 기기로 등록하세요', '등록은 컴퓨터에서 시작해요. 컴퓨터의 보안 > 승인 기기에서 ‘내 기기 등록하기’를 누르세요.', (
+        <Button variant="outline" size="lg" asChild>
+          <Link to="/security" search={{ view: 'push' }}>등록 방법 보기</Link>
         </Button>
       ))
   }

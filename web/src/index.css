@@ -593,3 +593,12 @@ body[data-dock] [data-sonner-toaster][data-y-position='bottom'] {
         bottom: calc(84px + env(safe-area-inset-bottom)) !important;
     }
 }
+
+/* Pairing a phone (src/features/security/pairing/): a still light around the phone's outline on the dark stage.
+   It is the same through every colour and never moves. */
+.pairing-silhouette {
+    filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.35)) drop-shadow(0 0 28px rgb(255 255 255 / 0.10));
+}
+.pairing-range {
+    accent-color: #e8e8ea;
+}

@@ -10,6 +10,7 @@ import { installOffered, installSteps, justInstalled, promptInstall, snooze, sno
 import { openLink } from '@/lib/open-in-browser'
 import { pushDevicesQuery } from '@/lib/push-device'
 import { notifySupport } from '@/lib/push-notify'
+import { pairingShowing, subscribePairing } from '@/features/security/pairing/showing'
 
 /** On a phone or tablet in a browser: asks to install WorkPass as an app, until it is or the person says later. */
 export function InstallBanner() {
@@ -18,7 +19,8 @@ export function InstallBanner() {
   const [steps, setSteps] = useState(false)
   const offered = useSyncExternalStore(subscribeInstall, installOffered)
   const installed = useSyncExternalStore(subscribeInstall, justInstalled)
-  if (here.kind === 'computer') return null
+  const pairing = useSyncExternalStore(subscribePairing, pairingShowing)
+  if (here.kind === 'computer' || pairing) return null
   // The installed app keeps keys of its own: registering has to happen in it.
   if (here.standalone) return <RegisterBanner />
   if (later || installed) return null
@@ -79,10 +81,10 @@ function RegisterBanner() {
       <SmartphoneIcon />
       <AlertTitle>이 기기를 승인 기기로 등록하세요</AlertTitle>
       <AlertDescription>
-        <p>등록하면 다른 곳에서 로그인할 때 여기서 승인해요.</p>
+        <p>등록은 컴퓨터에서 시작해요. 컴퓨터의 보안 &gt; 승인 기기에서 ‘내 기기 등록하기’를 누르세요.</p>
         <div className="mt-2 flex gap-2">
           <Button size="sm" className="max-md:min-h-10" asChild>
-            <Link to="/security" search={{ view: 'push', add: 1 } as never}>등록하기</Link>
+            <Link to="/security" search={{ view: 'push' }}>자세히 보기</Link>
           </Button>
           <Button size="sm" variant="ghost" className="max-md:min-h-10" onClick={() => {
             snooze(14, Date.now(), REGISTER_LATER)
