@@ -13,6 +13,7 @@ import { PAIRING_POLL_MS, pairingApi, pairingFailure, type PairingStatus, type R
 import { createAlignmentDetector, startCamera, type CameraFacing, type CameraFailure, type CameraSample } from '@/lib/pairing/camera'
 import { createColourDecoder, type DecodeProgress } from '@/lib/pairing/colours'
 import { dropPairingLink, heldPairingLink } from '@/lib/pairing/link'
+import { outlineFor } from '@/lib/pairing/outline'
 import { initialPhonePairing, isTerminal, phonePhase, reducePhonePairing, type PhonePhase } from '@/lib/pairing/state'
 import { enrollThisBrowser } from '@/lib/push-device'
 import { platformOf, subscribe, UNBLOCK } from '@/lib/push-notify'
@@ -440,8 +441,8 @@ function CameraStep({ phase, status, camera, decode, aim, ios, facing, opening, 
   } else if (phase === 'align') {
     title = '화면의 틀에 뒷면 카메라를 대세요'
     text = aim === 'close' ? '좋아요. 그대로 두세요.'
-      : aim === 'far' ? '조금 더 가까이 대세요. 카메라가 틀에 닿아도 괜찮아요.'
-        : `${place} 컴퓨터 화면의 초록색 틀 안에 붙이세요.`
+      : aim === 'far' ? '조금 더 가까이 대거나 카메라를 초록색 안쪽으로 옮기세요. 카메라가 화면에 닿아도 괜찮아요.'
+        : `${place} ${status.phone && outlineFor(status.phone).lens && !front ? '컴퓨터 화면의 휴대폰 그림에 있는 동그라미에 붙이세요.' : '컴퓨터 화면의 초록색 틀 안에 붙이세요.'}`
     if (front) title = '화면의 틀에 앞면 카메라를 대세요'
   } else if (phase === 'await_colours') {
     title = '그대로 들고 계세요'

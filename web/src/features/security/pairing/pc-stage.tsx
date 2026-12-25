@@ -15,7 +15,7 @@ import { outlineFor, readOutlineScale, saveOutlineScale, type PairingOutline } f
 import type { PcPhase } from '@/lib/pairing/state'
 import { IPHONE_NAMES } from '../../../../../src/users/device-model'
 import { ENDED, RETRY, minutesLeft, pcFailure } from './messages'
-import { TOTAL_FRAMES, type Ended, type Problem, type StagedStatus } from './pc-shared'
+import { ALIGNMENT, TOTAL_FRAMES, type Ended, type Problem, type StagedStatus } from './pc-shared'
 import { PhoneSilhouette } from './phone-silhouette'
 import { useWakeLock } from './wake-lock'
 
@@ -173,7 +173,9 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onCanc
   const outline = outlineFor(phone, scale, model)
   const frozen = phase === 'start_round' || phase === 'playing' || phase === 'waiting_for_read'
   const showField = !ended || !settled
-  const aligned = status.state !== 'position'
+  // Placing ends once the phone is aligned. Back in `position` after a missed round, it starts again only when the
+  // alignment colour is back, after the last played colour has been held: one change to the field, not two.
+  const aligned = status.state !== 'position' || field.colour !== ALIGNMENT
   useWakeLock(!ended)
 
   const [full, setFull] = useState(() => document.fullscreenElement !== null)
@@ -239,7 +241,8 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onCanc
 
           <div className="relative flex shrink-0 items-center justify-center">
             {showField ? (
-              <PhoneSilhouette outline={outline} colour={field.colour} fadeMs={field.fadeMs}>
+              <PhoneSilhouette outline={outline} colour={field.colour} fadeMs={field.fadeMs} covered={aligned}>
+                {aligned ? null : <LensRing outline={outline} />}
                 {aligned ? null : (
                   // Below the middle, well away from where the lens goes: the camera reads the colour, never this.
                   <p className="pointer-events-none absolute inset-x-[14%] top-[52%] text-center text-[17px] leading-[1.45] font-semibold text-pretty break-keep text-white [text-shadow:0_1px_2px_rgb(0_0_0/0.25)]">
@@ -284,7 +287,23 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onCanc
   )
 }
 
-/** Where the rear lens goes, said beside the outline at its height: nothing is drawn inside the field. */
+/**
+ * Where the rear lens goes: a thin ring around the spot while the phone is placed. It goes once the phone reports
+ * alignment, so nothing but colour is under the lens while the code plays. The middle of the ring is colour.
+ */
+function LensRing({ outline }: { outline: PairingOutline }) {
+  if (!outline.lens) return null
+  const size = 9 * outline.widthPx / outline.widthMm
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute rounded-full border-[1.5px] border-white/85"
+      style={{ width: size, height: size, left: outline.lens.x * outline.widthPx - size / 2, top: outline.lens.y * outline.heightPx - size / 2 }}
+    />
+  )
+}
+
+/** Where the rear lens goes, also said beside the outline at its height. */
 function LensHint({ outline }: { outline: PairingOutline }) {
   const lens = outline.lens
   if (!lens) {

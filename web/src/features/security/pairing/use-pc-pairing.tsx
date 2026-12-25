@@ -138,9 +138,14 @@ export function usePcPairing() {
     const round: Round = { attempt: status.attempt, round: status.round }
     const signal = stop.current.signal
     const before = playing.current
+    // Leaving `position` changes the field (the artwork or the sentence goes). A second passes before the first colour,
+    // so that change never adds to the player's own within any one second.
+    const changedAt = performance.now()
     playing.current = (async () => {
       await before.catch(() => undefined)
       await player.settle()
+      const gap = changedAt + 1_000 - performance.now()
+      if (gap > 0) await new Promise((resolve) => window.setTimeout(resolve, gap))
       if (signal.aborted) return
       const reply = await pairingApi.play(status.id, round, signal).catch(() => null)
       if (!reply || signal.aborted) return
