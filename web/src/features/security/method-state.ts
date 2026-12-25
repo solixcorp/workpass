@@ -18,6 +18,9 @@ export const codesBy = (view: Pick<EnrollmentView, 'methods'>): Codes => (method
 
 export const codesLabel = (by: Codes) => (by === 'sms' ? '문자 코드' : '이메일 코드')
 
+/** The page where the next step is taken. */
+export const stepView = (step: NextStep, by: Codes) => (step === 'otp' && by === 'sms' ? 'sms' : step)
+
 export function nextLabel(step: NextStep, by: Codes): string {
   if (step === 'otp') return `${codesLabel(by)} 설정`
   return { totp: '인증 앱 설정', hotp: '보안 토큰 등록', passkey: '패스키 추가' }[step]
@@ -59,7 +62,12 @@ export type Unavailable = { label: string; why: string }
 /** `view` is null when it could not be read: the rest is still shown. */
 export function methodLines(
   view: View | null,
-  { passkeys, devices, computers = 0, passwordChangedAt, now }: { passkeys: Count; devices: number | null; computers?: number; passwordChangedAt: string | null; now?: Date },
+  { passkeys, devices, computers = 0, passwordChangedAt, phone = null, now }: {
+    passkeys: Count; devices: number | null; computers?: number; passwordChangedAt: string | null
+    /** `null` when it could not be read: codes are then one line, by whichever way they go. */
+    phone?: { verified: boolean; smsAvailable: boolean } | null
+    now?: Date
+  },
 ): { lines: MethodLine[]; unavailable: Unavailable[] } {
   const lines: MethodLine[] = []
   const unavailable: Unavailable[] = []
@@ -72,12 +80,21 @@ export function methodLines(
   if (view) {
     const factors = [
       { key: 'totp', label: '인증 앱', on: isOn(view, 'totp') ? '사용 중' : null },
-      { key: 'otp', label: codesLabel(codesBy(view)), on: isOn(view, 'otp') ? '사용 중' : null },
+      { key: 'otp', label: phone ? '이메일 코드' : codesLabel(codesBy(view)), on: isOn(view, 'otp') ? '사용 중' : null },
       { key: 'hotp', label: '보안 토큰', on: view.hotpTokens.length ? tokensHint(view.hotpTokens, whyNot(view, 'hotp') !== null) : null },
       { key: 'duo', label: 'Duo', on: null },
     ] as const
     for (const { key, label, on } of factors) {
       if (!methodOf(view, key)) continue
+      // Codes by text always have a line of their own, also while the number still has to be confirmed.
+      if (key === 'otp' && phone) {
+        const name = '휴대폰으로 코드 받기'
+        const why = methodOf(view, 'otp')?.state === 'blocked' ? '관리자가 막았어요.' : phone.smsAvailable ? null : '회사에서 아직 준비하지 않았어요.'
+        const used = phone.verified && isOn(view, 'otp')
+        if (why && used) lines.push({ view: 'sms', label: name, hint: '켜져 있지만 지금은 쓸 수 없어요' })
+        else if (why) unavailable.push({ label: name, why })
+        else lines.push({ view: 'sms', label: name, hint: used ? '사용 중' : phone.verified ? NOT_SET : '휴대폰 번호 확인이 필요해요' })
+      }
       const why = whyNot(view, key)
       // Blocked, and the account still has it: its page is where it can be turned off or deleted.
       if (why && on) lines.push({ view: key, label, hint: key === 'hotp' ? on : '켜져 있지만 관리자가 막았어요' })

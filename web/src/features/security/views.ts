@@ -4,10 +4,10 @@ import type { MfaMethodKey } from '@/lib/mfa'
  * The pages behind the security page. They share its address (`/security?view=…`): it is the one address
  * somebody who still has to set up a second factor may open, and setting it up happens on one of them.
  */
-export type MethodView = MfaMethodKey | 'passkey' | 'password' | 'push'
+export type MethodView = MfaMethodKey | 'sms' | 'passkey' | 'password' | 'push'
 export type SecurityView = MethodView | 'devices' | 'device' | 'trusted' | 'apps' | 'servers' | 'lockdown' | 'checkup'
 
-export const METHOD_VIEWS: readonly MethodView[] = ['passkey', 'password', 'totp', 'otp', 'hotp', 'duo', 'push']
+export const METHOD_VIEWS: readonly MethodView[] = ['passkey', 'password', 'totp', 'sms', 'otp', 'hotp', 'duo', 'push']
 const VIEWS: readonly SecurityView[] = [...METHOD_VIEWS, 'devices', 'device', 'trusted', 'apps', 'servers', 'lockdown', 'checkup']
 
 /** The page in the address, and which one of its kind. Anything unknown is the security page itself. */

@@ -9,6 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { debugOn } from '@/features/auth/debug/link'
 import { queryClient, router } from './router'
 import { startDeviceHint } from '@/lib/device-hint'
+import { startInstall } from '@/lib/install'
 import { initTheme } from '@/lib/theme'
 import './index.css'
 
@@ -21,6 +22,7 @@ if (import.meta.hot) {
 
 initTheme()
 startDeviceHint()
+startInstall()
 
 /** Development builds only, with ?debug=1 (features/auth/debug/link.ts). */
 const DebugPanel = import.meta.env.DEV && debugOn() ? lazy(() => import('@/features/auth/debug/debug-panel')) : null

@@ -438,6 +438,20 @@ export function LoginPage() {
         show(() => setStepUp(challenge))
         return
       }
+      // This session still owes the second factor its sign-in asked for (a page opened again, or back from
+      // another provider): ask for it rather than calling the application closed.
+      const reason = (cause.body as { reason?: string } | null)?.reason
+      if (reason === 'step_up_required' || reason === 'mfa_required') {
+        const open = await attempt
+          .request((signal) => apiFetch<{ required: boolean; ui?: StepUpUi }>('/api/security/step-up/challenge', { signal }))
+          .catch((failure: unknown) => refuse(failure, messages.current?.unavailable))
+        const owed = open.required ? open.ui : undefined
+        if (owed?.methods.length) {
+          await attempt.answered()
+          show(() => setStepUp(owed))
+          return
+        }
+      }
       // Not allowed: say so on the first step, where another account can be used.
       const next = await attempt
         .request((signal) => idxIntrospect(oq, { signal }), REPEAT)
@@ -527,9 +541,9 @@ export function LoginPage() {
       throw new Refusal({ text: failed ?? '', place: 'box' })
     })
     const proof = await deviceEvent(attempt, 'login.passkey')
-    await attempt
+    const answer = await attempt
       .request((signal) =>
-        apiFetch('/api/auth/passkey/verify-authentication', {
+        apiFetch<{ stepUpChallenge?: StepUpRequirement } | null>('/api/auth/passkey/verify-authentication', {
           method: 'POST',
           signal,
           body: JSON.stringify({
@@ -548,6 +562,13 @@ export function LoginPage() {
       : null
     rememberPasskeyWorked()
     setPasskeyWorked(true)
+    // A new or risky device: signed in, but a second factor is owed before any app opens.
+    const owed = answer?.stepUpChallenge
+    if (owed?.required) {
+      await attempt.answered()
+      show(() => setStepUp(owed.ui))
+      return
+    }
     return attempt.next(afterSignIn)
   }
 

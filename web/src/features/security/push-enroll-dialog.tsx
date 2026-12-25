@@ -10,10 +10,10 @@ import { Spinner } from '@/components/ui/spinner'
 import { ApiError } from '@/lib/api'
 import { thisBrowser } from '@/lib/approval-place'
 import { iphoneChoices, pickIphone, readDevice } from '@/lib/device-hint'
-import { enrollName, whatIsRegistered } from '@/lib/enroll-text'
+import { whatIsRegistered } from '@/lib/enroll-text'
 import { enrollThisBrowser } from '@/lib/push-device'
 import { notifySupport, platformOf, subscribe, UNBLOCK } from '@/lib/push-notify'
-import { browserVersion, deviceModel } from '../../../../src/users/device-model'
+import { browserVersion, deviceModel, IPHONE_NAMES } from '../../../../src/users/device-model'
 import { HomeScreenSteps } from './home-screen-steps'
 
 /** The person, or the browser, did not allow notifications: nothing was registered. */
@@ -43,6 +43,8 @@ function enrollError(cause: unknown): string {
 
 /** An iPhone whose owner does not know which: the name it has without a model. */
 const UNSURE = 'iPhone'
+/** Not a model: asks for the whole list, for a phone whose enlarged display looks like another's. */
+const OTHERS = 'others'
 
 /**
  * Registers this device. Requests arrive as notifications, so the one tap asks for them first and nothing is
@@ -69,14 +71,13 @@ export function EnrollDialog({ notifications, onClose }: { notifications: { publ
     return () => { live = false }
   }, [here])
 
-  const label = model && enrollName(here, model)
   const browser = browserVersion(navigator.userAgent, here.browser)
   const enroll = useMutation({
     mutationFn: async () => {
       // The browser asks only while the tap is fresh: before anything that waits.
       const subscription = notifications ? await subscribe(notifications.publicKey).catch(() => 'failed' as const) : null
       if (typeof subscription === 'string') throw new NotAllowed(subscription)
-      return enrollThisBrowser(label, subscription)
+      return enrollThisBrowser(model, subscription)
     },
     onSuccess: async () => {
       if (choices && model !== UNSURE) pickIphone(model)
@@ -88,7 +89,7 @@ export function EnrollDialog({ notifications, onClose }: { notifications: { publ
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (label && !enroll.isPending) enroll.mutate()
+    if (model && !enroll.isPending) enroll.mutate()
   }
 
   const computer = here.kind === 'computer'
@@ -105,7 +106,7 @@ export function EnrollDialog({ notifications, onClose }: { notifications: { publ
                 ? '승인 요청은 알림으로 오는데 이 iOS에서는 알림을 받을 수 없어요. 설정 > 일반 > 소프트웨어 업데이트에서 iOS를 업데이트한 뒤 다시 등록하세요.'
                 : '승인 요청은 알림으로 오는데 이 브라우저는 알림을 받을 수 없어요. Chrome이나 삼성 인터넷에서 WorkPass를 열고 등록하세요.'}</DialogDescription>
           </DialogHeader>
-          {home ? <HomeScreenSteps browser={here.browser} /> : null}
+          {home ? <HomeScreenSteps here={here} /> : null}
           <DialogFooter>
             <Button type="button" onClick={onClose}>확인</Button>
           </DialogFooter>
@@ -134,11 +135,12 @@ export function EnrollDialog({ notifications, onClose }: { notifications: { publ
               {choices === undefined ? <Skeleton className="h-10 w-full" aria-label="기종을 확인하고 있어요" /> : choices ? (
                 <Field>
                   <FieldLabel htmlFor="push-device-model">iPhone 기종</FieldLabel>
-                  <Select value={model} onValueChange={setModel}>
+                  <Select value={model} onValueChange={(value) => value === OTHERS ? setChoices([...IPHONE_NAMES]) : setModel(value)}>
                     <SelectTrigger id="push-device-model" className="w-full"><SelectValue placeholder="기종을 고르세요" /></SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
                         {choices.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+                        {choices.length < IPHONE_NAMES.length ? <SelectItem value={OTHERS}>다른 기종 보기</SelectItem> : null}
                         <SelectItem value={UNSURE}>잘 모르겠어요</SelectItem>
                       </SelectGroup>
                     </SelectContent>
@@ -154,7 +156,7 @@ export function EnrollDialog({ notifications, onClose }: { notifications: { publ
               {computer ? '닫기' : '취소'}
             </Button>
             {computer ? null : (
-              <Button type="submit" disabled={enroll.isPending || !label}>
+              <Button type="submit" disabled={enroll.isPending || !model}>
                 {enroll.isPending ? <Spinner data-icon="inline-start" /> : null}
                 등록
               </Button>

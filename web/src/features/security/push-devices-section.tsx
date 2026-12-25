@@ -24,10 +24,10 @@ import { ROW_BUTTON, RowMenu, Rows, SubRow } from './row'
 
 const NOT_ANY_MORE = '이 기기로는 더 이상 승인할 수 없어요. 휴대폰을 등록하세요.'
 
-/** "Safari · 문자와 알림으로 알려요" / "홈 화면 WorkPass · 알림으로 알려요". */
+/** "Safari · 문자와 알림으로 알려요"; the app installed on the device needs no browser's name. */
 function howTold(device: PushDevice): string {
   if (device.usable === false) return NOT_ANY_MORE
-  const where = device.standalone ? '홈 화면 WorkPass' : device.browser ? browserName(device.browser) : null
+  const where = !device.standalone && device.browser ? browserName(device.browser) : null
   const told = toldText(device.via ?? ['open'])
   return where ? `${where} · ${told}` : told
 }
@@ -259,7 +259,7 @@ function ThisBrowserNotifications({ device, publicKey, clockOffset }: { device: 
         </Button>
       ) : null}
       {state === 'blocked' ? <p className="text-[13px] text-pretty break-keep text-ink-2">{UNBLOCK[platformOf(navigator.userAgent, navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent))]}</p> : null}
-      {state === 'home-screen' ? <HomeScreenSteps browser={thisBrowser().browser} /> : null}
+      {state === 'home-screen' ? <HomeScreenSteps here={thisBrowser()} /> : null}
     </section>
   )
 }

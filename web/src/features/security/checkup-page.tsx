@@ -35,7 +35,7 @@ import {
 import { Facts } from './facts'
 import { devicesQuery, isActiveDevice, trustedDevicesQuery } from './lists'
 import { LoadError, NextLink } from './method-page'
-import { codesBy, codesLabel, isOn, methodOf, nextLabel } from './method-state'
+import { codesBy, codesLabel, isOn, methodOf, nextLabel, stepView } from './method-state'
 import { usePasskeys } from './passkey-query'
 import { ROW_BUTTON, Rows } from './row'
 import { deviceName, devicesOf, type Device, type KindKey } from './sessions'
@@ -399,7 +399,7 @@ function useSignIn(): Section {
         />
         {view && attention && sign!.next ? (
           <div className="flex flex-col self-end max-sm:self-stretch">
-            <NextLink step={sign!.next} label={nextLabel(sign!.next, codesBy(view))} tone="warn" />
+            <NextLink step={stepView(sign!.next, codesBy(view))} label={nextLabel(sign!.next, codesBy(view))} tone="warn" />
           </div>
         ) : (
           <Action attention={false}>로그인 방법 보기</Action>

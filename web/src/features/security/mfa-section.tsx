@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, CopyIcon } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { CheckIcon, CopyIcon, DownloadIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
@@ -25,6 +26,8 @@ import { opaqueConfirmPassword } from '@/lib/opaque'
 import { passwordWaitText } from '@/lib/password-wait'
 import { formatDateTime, formatDay } from '@/lib/format'
 import { enrollmentKey, type EnrollmentView } from '@/lib/mfa'
+import { sessionQuery } from '@/lib/queries'
+import { savePdf, saveText } from './backup-file'
 import { useWithPush } from '@/features/auth/use-with-push'
 import { TwoFactorForm } from '@/features/auth/two-factor-form'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
@@ -354,13 +357,14 @@ function CodeInput({ id, value, onChange }: { id: string; value: string; onChang
   )
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
+      className={className}
       onClick={async () => {
         await navigator.clipboard.writeText(text).catch(() => undefined)
         setCopied(true)
@@ -374,6 +378,8 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 }
 
 function BackupCodes({ view, codes }: { view: EnrollmentView; codes: string[] }) {
+  const { data: session } = useQuery(sessionQuery)
+  const sheet = () => ({ codes, account: session?.user.email ?? null, madeAt: formatDateTime(new Date().toISOString()) })
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
@@ -385,8 +391,17 @@ function BackupCodes({ view, codes }: { view: EnrollmentView; codes: string[] })
           <li key={code}>{code}</li>
         ))}
       </ul>
-      <div>
-        <CopyButton text={codes.join('\n')} label={view.labels.copy} />
+      {/* The window cannot be opened again: a file is the sure way to keep them. */}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" className="max-md:min-h-10" onClick={() => saveText(sheet())}>
+          <DownloadIcon data-icon="inline-start" />
+          TXT 저장
+        </Button>
+        <Button type="button" variant="outline" size="sm" className="max-md:min-h-10" onClick={() => savePdf(sheet()).catch(() => toast.error('PDF를 만들지 못했어요. TXT로 저장해 주세요.'))}>
+          <DownloadIcon data-icon="inline-start" />
+          PDF 저장
+        </Button>
+        <CopyButton text={codes.join('\n')} label={view.labels.copy} className="max-md:min-h-10" />
       </div>
     </div>
   )

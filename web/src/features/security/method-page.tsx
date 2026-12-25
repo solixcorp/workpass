@@ -9,7 +9,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { activitySearch } from '@/features/me/activity-period'
 import { enrollmentQuery } from '@/lib/mfa'
-import { codesBy, methodOf, nextLabel } from './method-state'
+import { codesBy, methodOf, nextLabel, stepView } from './method-state'
 import { protection, type NextStep } from './protection'
 import { ROW_BUTTON } from './row'
 import type { MethodView } from './views'
@@ -30,7 +30,7 @@ export function StateCard({ tone, title, text, action }: { tone: 'ok' | 'warn'; 
 }
 
 /** Leads to the page where the suggested method is set up. */
-export function NextLink({ step, label, tone }: { step: NextStep; label: string; tone: 'ok' | 'warn' }) {
+export function NextLink({ step, label, tone }: { step: NextStep | 'sms'; label: string; tone: 'ok' | 'warn' }) {
   return (
     <Button variant={tone === 'warn' ? 'default' : 'outline'} className={ROW_BUTTON} asChild>
       <Link to="/security" search={{ view: step } as never}>
@@ -64,9 +64,9 @@ function Owed({ view }: { view: MethodView }) {
   }
   const { tone, title, text, next } = protection(data, null)
   if (!next) return <StateCard tone={tone} title={title} text={text} />
-  const here = (view === 'totp' || view === 'otp' || view === 'hotp') && methodOf(data, view)?.state === 'available'
+  const here = view !== 'passkey' && view !== 'password' && view !== 'push' && methodOf(data, view === 'sms' ? 'otp' : view)?.state === 'available'
   if (here) return <StateCard tone={tone} title={title} text="설정을 마치면 앱을 열 수 있어요." />
-  return <StateCard tone={tone} title={title} text="이 방법으로는 마칠 수 없어요. 다른 방법을 설정하세요." action={<NextLink step={next} label={nextLabel(next, codesBy(data))} tone={tone} />} />
+  return <StateCard tone={tone} title={title} text="이 방법으로는 마칠 수 없어요. 다른 방법을 설정하세요." action={<NextLink step={stepView(next, codesBy(data))} label={nextLabel(next, codesBy(data))} tone={tone} />} />
 }
 
 /** A page behind one of the rows: the way back, what the method is, and how it stands. */

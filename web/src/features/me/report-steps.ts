@@ -120,7 +120,7 @@ export function heldMethods({ passkeys, view, devices }: { passkeys: ReadonlyArr
     ...view.hotpTokens.map((token): Held => ({ id: token.id, view: 'hotp', name: token.label, addedAt: at(token.createdAt) })),
     ...devices.map((device): Held => ({ id: device.id, view: 'push', name: device.label, addedAt: at(device.createdAt) })),
     ...(isOn(view, 'totp') ? [{ id: 'totp', view: 'totp', name: '인증 앱', addedAt: null } as const] : []),
-    ...(isOn(view, 'otp') ? [{ id: `otp:${codesBy(view)}`, view: 'otp', name: codesLabel(codesBy(view)), addedAt: null } as const] : []),
+    ...(isOn(view, 'otp') ? [{ id: `otp:${codesBy(view)}`, view: codesBy(view) === 'sms' ? 'sms' : 'otp', name: codesLabel(codesBy(view)), addedAt: null } as const] : []),
   ]
   return held.sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? ''))
 }

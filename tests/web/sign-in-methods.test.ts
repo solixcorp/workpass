@@ -34,6 +34,17 @@ describe("the list of ways to sign in", () => {
     expect(unavailable).toEqual(["Duo"]);
   });
 
+  test("codes by text have their own line, also while the number is not confirmed", () => {
+    const phone = (verified: boolean, smsAvailable = true) => ({ phone: { verified, smsAvailable } });
+    const unconfirmed = lines(view({ totp: "enrolled", otp: "enrolled" }), phone(false));
+    expect(unconfirmed.order).toEqual(["passkey", "password", "totp", "sms", "otp", "hotp", "push"]);
+    expect(unconfirmed.hints).toMatchObject({ sms: "휴대폰 번호 확인이 필요해요", otp: "사용 중" });
+    expect(lines(view(), phone(true)).hints.sms).toBe("설정하지 않았어요");
+    expect(lines(view({ otp: "enrolled" }), phone(true)).hints.sms).toBe("사용 중");
+    expect(lines(view(), phone(false, false)).unavailable).toContain("휴대폰으로 코드 받기");
+    expect(lines(view({ otp: "blocked" }), phone(true)).unavailable).toContain("휴대폰으로 코드 받기");
+  });
+
   test("tells none from not read, and says nothing of a password never changed", () => {
     expect(lines(view()).hints).toMatchObject({ passkey: "아직 없어요", push: "아직 없어요", password: null });
     expect(lines(view(), { passkeys: null, devices: null }).hints).toMatchObject({ passkey: "불러오지 못했어요", push: "불러오지 못했어요" });

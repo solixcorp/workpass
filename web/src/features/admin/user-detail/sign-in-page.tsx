@@ -162,7 +162,7 @@ export function SignInPage() {
           </Facts>
         ) : (
           <p className="border-y px-2 py-2.5 text-[13px] text-ink-2">
-            {query.data.address ? '이 로그인 때 받은 주소 정보가 없어요. 조회가 꺼져 있었거나 ip.net.coffee가 답하지 않았어요.' : '내부 주소라 조회하지 않았어요.'}
+            {query.data.address ? '이 로그인 때 받은 주소 정보가 없어요. 조회가 꺼져 있었거나 외부 조회 서비스가 답하지 않았어요.' : '내부 주소라 조회하지 않았어요.'}
           </p>
         )}
       </Section>

@@ -1,5 +1,5 @@
 import type { DeviceBrowser } from '../../../src/users/device'
-import { deviceAndBrowser, homeScreenApp } from '@/lib/open-in-browser'
+import { deviceAndBrowser } from '@/lib/open-in-browser'
 
 /**
  * How the approval devices (phones and tablets) are told of a request (src/mfa/approval-delivery.ts), in words. The
@@ -36,14 +36,13 @@ export function toldText(via: readonly Via[]): string {
 
 /** "내 iPhone의 Safari에 문자와 알림을 보냈어요.": where one request went, for a browser that cannot approve. */
 export function sentLine(delivery: Delivery): string {
-  const where = delivery.standalone ? homeScreenApp(delivery.label) : deviceAndBrowser(delivery.label, delivery.browser)
+  const where = delivery.standalone ? delivery.label : deviceAndBrowser(delivery.label, delivery.browser)
   const sent = delivery.via.filter((item): item is Channel => item !== 'open')
   const missed = (delivery.missed ?? []).map((item) => `${notSent(item)}.`).join(' ')
   // A text goes to the phone's number, not to a browser: only a notification names where it shows.
   const lead = sent.length === 2 ? `${delivery.label}에 문자와 알림을 보냈어요.`
     : sent[0] === 'sms' ? `${delivery.label}에 문자를 보냈어요.`
       : sent[0] === 'push' ? `${where}에 알림을 보냈어요.`
-        : delivery.standalone ? `${delivery.label.includes('홈 화면') ? delivery.label : `${delivery.label}의 홈 화면`}에서 WorkPass를 열면 보여요.`
-          : `${where}에서 WorkPass를 열면 보여요.`
+        : `${where}에서 WorkPass를 열면 보여요.`
   return missed ? `${lead} ${missed}` : lead
 }

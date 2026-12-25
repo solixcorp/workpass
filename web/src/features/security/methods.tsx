@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { BellRingIcon, ChevronDownIcon, KeyRoundIcon, MailIcon, MessageSquareIcon, MicrochipIcon, MonitorSmartphoneIcon, RectangleEllipsisIcon, SmartphoneIcon, type LucideIcon } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
-import { securityStateQuery } from '@/lib/me'
+import { myProfileQuery, securityStateQuery } from '@/lib/me'
 import { enrollmentQuery } from '@/lib/mfa'
 import { pushDevicesQuery } from '@/lib/push-device'
-import { CodesPage, DuoPage, TokensPage } from './factor-pages'
+import { CodesPage, DuoPage, PhoneCodesPage, TokensPage } from './factor-pages'
 import { LoadError, NextLink, StateCard } from './method-page'
-import { codesBy, methodLines, nextLabel } from './method-state'
+import { codesBy, methodLines, nextLabel, stepView } from './method-state'
 import { usePasskeys } from './passkey-query'
 import { PasskeysPage } from './passkeys'
 import { PasswordPage } from './password-page'
@@ -19,6 +19,7 @@ const ICON: Record<MethodView, LucideIcon> = {
   passkey: KeyRoundIcon,
   password: RectangleEllipsisIcon,
   totp: SmartphoneIcon,
+  sms: MessageSquareIcon,
   otp: MailIcon,
   hotp: MicrochipIcon,
   duo: BellRingIcon,
@@ -33,7 +34,7 @@ export function AccountState() {
   if (!data) return error ? null : <Skeleton className="h-19 rounded-lg" />
   if (!data.mustEnroll && passkeys.loading) return <Skeleton className="h-19 rounded-lg" />
   const { tone, title, text, next } = protection(data, passkeys.list?.length ?? null)
-  return <StateCard tone={tone} title={title} text={text} action={next ? <NextLink step={next} label={nextLabel(next, codesBy(data))} tone={tone} /> : null} />
+  return <StateCard tone={tone} title={title} text={text} action={next ? <NextLink step={stepView(next, codesBy(data))} label={nextLabel(next, codesBy(data))} tone={tone} /> : null} />
 }
 
 /** Every way to sign in and how it stands, each opening its own page. */
@@ -42,14 +43,16 @@ export function MethodRows() {
   const passkeys = usePasskeys()
   const push = useQuery(pushDevicesQuery)
   const state = useQuery(securityStateQuery)
+  const profile = useQuery(myProfileQuery)
   const view = enrollment.data ?? null
-  const loading = enrollment.isPending || passkeys.loading || push.isPending || state.isPending
+  const loading = enrollment.isPending || passkeys.loading || push.isPending || state.isPending || profile.isPending
   const { lines, unavailable } = methodLines(view, {
     passkeys: passkeys.off ? 'off' : (passkeys.list?.length ?? null),
     // Only phones and tablets approve; a computer enrolled before that rule is counted apart.
     devices: push.data ? push.data.devices.filter((device) => device.usable !== false).length : null,
     computers: push.data?.devices.filter((device) => device.usable === false).length ?? 0,
     passwordChangedAt: state.data?.passwordChangedAt ?? null,
+    phone: profile.data ? { verified: profile.data.phoneVerified, smsAvailable: profile.data.smsAvailable } : null,
   })
 
   return (
@@ -64,7 +67,7 @@ export function MethodRows() {
           {view ? null : <LoadError text="2차 인증 방법을 불러오지 못했어요." query={enrollment} />}
           <Rows>
             {lines.map((line) => (
-              <LinkRow key={line.view} icon={line.view === 'otp' && view && codesBy(view) === 'sms' ? MessageSquareIcon : ICON[line.view]} title={line.label} hint={line.hint} search={{ view: line.view }} />
+              <LinkRow key={line.view} icon={line.view === 'otp' && view && !profile.data && codesBy(view) === 'sms' ? MessageSquareIcon : ICON[line.view]} title={line.label} hint={line.hint} search={{ view: line.view }} />
             ))}
           </Rows>
           {unavailable.length ? (
@@ -93,5 +96,6 @@ export function MethodPage({ view }: { view: MethodView }) {
   if (view === 'password') return <PasswordPage />
   if (view === 'push') return <PushDevicesPage />
   if (view === 'hotp') return <TokensPage />
+  if (view === 'sms') return <PhoneCodesPage />
   return view === 'duo' ? <DuoPage /> : <CodesPage method={view} />
 }

@@ -295,7 +295,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "ip-info",
     type: "enum",
     label: "외부 서비스에서 IP 주소 정보 받기",
-    description: "로그인한 사람의 IP 주소를 외부 서비스 ip.net.coffee에 보내서 통신사, 회선 종류, VPN 여부 같은 정보를 받아 와요. 주소만 보내고 이름이나 메일은 보내지 않아요. 관리자만 보고, 로그인을 막거나 허용하는 데는 쓰지 않아요. 끄면 더 보내지 않고, 이미 받은 정보는 그대로 보여요.",
+    description: "로그인한 사람의 IP 주소를 외부 조회 서비스에 보내서 통신사, 회선 종류, VPN 여부 같은 정보를 받아 와요. 주소만 보내고 이름이나 메일은 보내지 않아요. 관리자만 보고, 로그인을 막거나 허용하는 데는 쓰지 않아요. 끄면 더 보내지 않고, 이미 받은 정보는 그대로 보여요.",
     default: "on",
     options: [
       { value: "on", label: "켜짐" },

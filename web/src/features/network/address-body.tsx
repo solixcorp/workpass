@@ -42,7 +42,7 @@ function Empty({ part, checking, what }: { part: Part<unknown>; checking: boolea
   if (part.state === 'unsupported') return <Nothing>IPv6 주소는 {what} 자료가 없어요.</Nothing>
   if (checking) return <Skeleton className="h-10 w-full rounded-md" />
   const why = part.failure ? FAILURE_TEXT[part.failure] : null
-  return <Nothing>{why ? `ip.net.coffee가 ${why}. 나중에 다시 확인해요.` : '아직 받은 정보가 없어요.'}</Nothing>
+  return <Nothing>{why ? `외부 조회 서비스가 ${why}. 나중에 다시 확인해요.` : '아직 받은 정보가 없어요.'}</Nothing>
 }
 
 function Bar({ share, className }: { share: number; className?: string }) {
@@ -339,9 +339,9 @@ export function AddressBody({ ip, report, headless = false }: { ip: string; repo
         {!report.lookupOn ? (
           <Alert role="note"><AlertDescription>설정에서 외부 조회가 꺼져 있어요. 전에 받아 둔 정보만 보여요.</AlertDescription></Alert>
         ) : report.pausedUntil ? (
-          <Alert role="note"><AlertDescription>ip.net.coffee가 요청을 받지 않아서 {formatWhen(report.pausedUntil)}까지 묻지 않아요. 받아 둔 정보를 보여 줘요.</AlertDescription></Alert>
+          <Alert role="note"><AlertDescription>외부 조회 서비스가 요청을 받지 않아서 {formatWhen(report.pausedUntil)}까지 묻지 않아요. 받아 둔 정보를 보여 줘요.</AlertDescription></Alert>
         ) : sections.lookup.state === 'stale' && sections.lookup.failure ? (
-          <Alert role="note"><AlertDescription>ip.net.coffee가 {FAILURE_TEXT[sections.lookup.failure] ?? '답하지 않았어요'}. {ageText(sections.lookup.fetchedAt)}에 받은 정보를 보여 줘요.</AlertDescription></Alert>
+          <Alert role="note"><AlertDescription>외부 조회 서비스가 {FAILURE_TEXT[sections.lookup.failure] ?? '답하지 않았어요'}. {ageText(sections.lookup.fetchedAt)}에 받은 정보를 보여 줘요.</AlertDescription></Alert>
         ) : null}
       </div>
 

@@ -65,6 +65,26 @@ test("OIDC denies a session with an open step-up challenge", async () => {
   expect(await response?.json()).toEqual({ error: "access_denied", reason: "step_up_required" });
 });
 
+// What the sign-in page reads to ask for the second factor instead of saying the application is closed.
+test("a continuation held back by a risk challenge says so, and the challenge names what answers it", async () => {
+  const app = await startApp();
+  // An account with no factor of its own answers with a code by mail, so mail has to be set up.
+  Object.assign(app.env, { MAIL_PROVIDER: "cloudflare", MAIL_FROM: "noreply@auth.test", EMAIL: { async send() { return { messageId: "m" }; } } });
+  const { clientId } = await app.makeApp("wiki", CALLBACK);
+  const authorize = await app.call(authorizePath(clientId));
+  const signed = new URL(authorize.headers.get("location")!, ORIGIN).search.slice(1);
+  const session = adminSession(app);
+  expect(await openStepUpChallenge({
+    env: app.env, userId: app.adminId, sessionToken: session.session.token, reasons: ["untrusted_device"], requestPath: "/api/auth/passkey/verify-authentication",
+  })).toBe(true);
+  const continued = await app.call("/api/auth/oauth2/continue", { postLogin: true, oauth_query: signed });
+  expect(continued.status).toBe(403);
+  expect(await continued.json()).toMatchObject({ reason: "step_up_required" });
+  const open = await (await app.call("/api/security/step-up/challenge")).json() as { required: boolean; ui: { methods: unknown[] } };
+  expect(open.required).toBe(true);
+  expect(open.ui.methods.length).toBeGreaterThan(0);
+});
+
 test("OIDC rejects claims outside the client's registered scopes at authorize and consent", async () => {
   const app = await startApp();
   const { clientId } = await app.makeApp("wiki", CALLBACK, { scopes: ["openid"] });

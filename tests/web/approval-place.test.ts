@@ -3,7 +3,7 @@ import { deviceDetails } from "../../src/users/device";
 import { notificationsMessage } from "../../src/mfa/push-routes";
 import { approvalPlace, thisBrowser, type Registered } from "../../web/src/lib/approval-place";
 import { sentLine, toldText, viaText } from "../../web/src/lib/deliveries";
-import { enrollName, whatIsRegistered } from "../../web/src/lib/enroll-text";
+import { whatIsRegistered } from "../../web/src/lib/enroll-text";
 import { browserName, deviceAndBrowser, OPEN_PATHS, openLink, pageAddress } from "../../web/src/lib/open-in-browser";
 import { notificationsText, notifySupport, platformOf } from "../../web/src/lib/push-notify";
 
@@ -197,20 +197,14 @@ describe("where a request went, in words (web/src/lib/deliveries.ts)", () => {
     expect(sentLine({ label: "내 iPhone", kind: "phone", browser: "safari", via: ["sms", "push"] })).toBe("내 iPhone에 문자와 알림을 보냈어요.");
     expect(sentLine({ label: "내 iPhone", kind: "phone", browser: "safari", via: ["sms"] })).toBe("내 iPhone에 문자를 보냈어요.");
     expect(sentLine({ label: "회사 태블릿", kind: "tablet", browser: "chrome", via: ["push"] })).toBe("회사 태블릿의 Chrome에 알림을 보냈어요.");
-    expect(sentLine({ label: "내 iPhone", kind: "phone", standalone: true, via: ["push"] })).toBe("내 iPhone의 홈 화면 WorkPass에 알림을 보냈어요.");
-    // The default name of the home-screen app says so already: not twice.
-    expect(sentLine({ label: "내 iPhone (홈 화면)", kind: "phone", standalone: true, via: ["open"] })).toBe("내 iPhone (홈 화면)에서 WorkPass를 열면 보여요.");
-    expect(sentLine({ label: "내 iPhone", kind: "phone", standalone: true, via: ["open"] })).toBe("내 iPhone의 홈 화면에서 WorkPass를 열면 보여요.");
+    // The installed app goes by the device's name alone.
+    expect(sentLine({ label: "내 iPhone", kind: "phone", standalone: true, via: ["push"] })).toBe("내 iPhone에 알림을 보냈어요.");
+    expect(sentLine({ label: "내 iPhone", kind: "phone", standalone: true, via: ["open"] })).toBe("내 iPhone에서 WorkPass를 열면 보여요.");
     expect(sentLine({ label: "내 iPhone", kind: "phone", browser: "safari", via: ["open"], missed: ["sms"] })).toBe("내 iPhone의 Safari에서 WorkPass를 열면 보여요. 문자는 보내지 못했어요.");
   });
 });
 
 describe("registering an approval device", () => {
-  test("the default name never makes up an iPhone's model", () => {
-    expect(enrollName(at(UA.iphoneSafari), "iPhone 15 Pro")).toBe("iPhone 15 Pro");
-    expect(enrollName(at(UA.iphoneSafari, { standalone: true }), "iPhone 15 Pro")).toBe("iPhone 15 Pro (홈 화면)");
-  });
-
   test("it is this device, approving in the browser it was registered in", () => {
     expect(whatIsRegistered(at(UA.iphoneSafari, { standalone: true }))).toBe("이 기기를 승인 기기로 등록해요.");
     expect(whatIsRegistered(at(UA.androidSamsung))).toContain("승인은 삼성 인터넷에서 해요.");

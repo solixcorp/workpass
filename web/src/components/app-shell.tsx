@@ -72,6 +72,7 @@ import { ListGestures } from '@/components/list-gestures'
 import { SelectionKeys } from '@/components/selection-bar'
 import { WaitingRequest } from '@/features/approvals/waiting-request'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
+import { InstallBanner } from '@/features/install/install-banner'
 
 /** `also` is a page reached from this one, under which it stays marked. */
 type NavItem = { to: string; label: string; icon: typeof AppWindowIcon; exact?: boolean; also?: string }
@@ -326,7 +327,7 @@ export function AppShell() {
           <SidebarMenu>
             {place ? (
               <SidebarMenuItem>
-                <p title={`${place}에서 접속 중`} className="flex h-8 min-w-0 items-center gap-2 px-2 text-xs text-ink-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+                <p title={`${place}에서 접속 중`} className="flex h-9 min-w-0 items-center gap-2 px-2 text-sm text-ink-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
                   <MapPinIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
                   <span className="flex min-w-0 group-data-[collapsible=icon]:sr-only">
                     <span className="truncate">{place}</span>
@@ -344,8 +345,8 @@ export function AppShell() {
                       <AvatarFallback className="text-[10px]">{initials(user?.name, user?.email)}</AvatarFallback>
                     </Avatar>
                     <div className="flex min-w-0 flex-col gap-0.5 leading-tight">
-                      <span className="truncate">{user?.name}</span>
-                      <span className="truncate text-xs text-ink-3">{user?.email}</span>
+                      <span className="truncate text-[15px]">{user?.name}</span>
+                      <span className="truncate text-[13px] text-ink-3">{user?.email}</span>
                     </div>
                     <ChevronsUpDownIcon className="ml-auto size-4! text-ink-3!" />
                   </SidebarMenuButton>
@@ -393,6 +394,7 @@ export function AppShell() {
           <StepUpBanner />
           <WaitingRequest />
           <ProgressiveProfileBannerOrDialog />
+          <InstallBanner />
           {/* Keyed by the path so each page fades and rises in on navigation, as in Obelisk. */}
           <div key={pathname} className="route-in flex min-w-0 flex-1 flex-col">
             <Outlet />

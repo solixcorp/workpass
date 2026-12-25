@@ -1506,6 +1506,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await addColumns(env, "mfa_push_devices", "push_endpoint TEXT", "push_p256dh TEXT", "push_auth TEXT", "push_saved_at TEXT",
     "device_kind TEXT CHECK (device_kind IS NULL OR device_kind IN ('phone', 'tablet', 'computer'))",
     "device_os TEXT", "device_browser TEXT", "device_standalone INTEGER");
+  // Names were once given " (홈 화면)" for the installed app; the model alone is the name now.
+  await env.DB.prepare("UPDATE mfa_push_devices SET label = substr(label, 1, instr(label, ' (홈 화면)') - 1) WHERE label LIKE '% (홈 화면)'").run();
   await ensureX509Schema(env);
   await ensureAdvancedOidcSchema(env);
   await ensureJwtBearerSchema(env);
