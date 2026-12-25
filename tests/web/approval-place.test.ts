@@ -3,7 +3,7 @@ import { deviceDetails } from "../../src/users/device";
 import { notificationsMessage } from "../../src/mfa/push-routes";
 import { approvalPlace, thisBrowser, type Registered } from "../../web/src/lib/approval-place";
 import { sentLine, toldText, viaText } from "../../web/src/lib/deliveries";
-import { pretendingPhone } from "../../web/src/lib/approval-place";
+import { onComputer, pretendingPhone } from "../../web/src/lib/approval-place";
 import { whatIsRegistered } from "../../web/src/lib/enroll-text";
 import { browserName, deviceAndBrowser, OPEN_PATHS, openLink, pageAddress } from "../../web/src/lib/open-in-browser";
 import { notificationsText, notifySupport, platformOf } from "../../web/src/lib/push-notify";
@@ -252,5 +252,15 @@ describe("a computer showing itself as a phone", () => {
     expect(pretendingPhone({ ...seen, touchCallout: false, platform: "MacIntel", renderer: "" })).toBeTrue();
     expect(pretendingPhone({ ...android, platform: "MacIntel" })).toBeTrue();
     expect(pretendingPhone({ ...android, renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11)" })).toBeTrue();
+  });
+});
+
+describe("the installed app on a computer", () => {
+  test("a computer is one, a phone is not, nor a large tablet asking for desktop sites", () => {
+    expect(onComputer({ kind: "computer" }, "Win32", 0)).toBeTrue();
+    expect(onComputer({ kind: "computer" }, "MacIntel", 0)).toBeTrue();
+    expect(onComputer({ kind: "computer" }, "Linux x86_64", 5)).toBeTrue();
+    expect(onComputer({ kind: "phone" }, "iPhone", 5)).toBeFalse();
+    expect(onComputer({ kind: "computer" }, "Linux aarch64", 10)).toBeFalse();
   });
 });

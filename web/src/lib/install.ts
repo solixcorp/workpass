@@ -1,5 +1,5 @@
 import { iosVersion } from '../../../src/users/device-model'
-import type { ThisBrowser } from '@/lib/approval-place'
+import { onComputer, thisBrowser, type ThisBrowser } from '@/lib/approval-place'
 import { browserName } from '@/lib/open-in-browser'
 
 /**
@@ -29,7 +29,11 @@ export const justInstalled = () => installed
 /** Called once, before the first render: the offer comes early and only once. */
 export function startInstall(): void {
   const ua = navigator.userAgent
-  if (!/Android|iPhone|iPad|iPod/.test(ua) && !(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return
+  // The app is for phones and tablets: without its manifest a computer's browser offers no install.
+  if (onComputer(thisBrowser(), navigator.platform, navigator.maxTouchPoints)) {
+    document.querySelector('link[rel="manifest"]')?.remove()
+    return
+  }
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault()
     offer = event as InstallOffer

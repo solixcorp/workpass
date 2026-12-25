@@ -88,6 +88,14 @@ export function thisBrowser(probe?: { userAgent: string; touchPoints: number; st
   return { ...details, ...(!probe && lookedThrough() ? { kind: 'computer' as const } : {}), standalone }
 }
 
+/**
+ * A computer's browser, not a phone or a tablet that asks for desktop sites (a large Android tablet does: its
+ * system still says ARM). WorkPass is not used as an installed app on one (features/install/desktop-app-gate.tsx).
+ */
+export function onComputer(here: Pick<ThisBrowser, 'kind'>, platform: string, touchPoints: number): boolean {
+  return here.kind === 'computer' && !(touchPoints > 1 && /Linux (?:arm|aarch)/.test(platform))
+}
+
 /** A registered approval device, as GET /api/mfa/push/devices lists it. */
 export type Registered = {
   id: string
