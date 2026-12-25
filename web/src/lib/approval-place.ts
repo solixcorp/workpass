@@ -29,13 +29,63 @@ export function isStandalone(): boolean {
   )
 }
 
+export type Seen = {
+  userAgent: string
+  touchPoints: number
+  /** Whether the engine knows `-webkit-touch-callout`: WebKit on iOS and iPadOS only. */
+  touchCallout: boolean
+  platform: string
+  /** The graphics chip the page draws with, where it is told. */
+  renderer: string
+}
+
+/**
+ * A computer showing itself as a phone, as a browser's device emulation does: an "iPhone" that is not WebKit on iOS,
+ * or an "Android" with a computer's system or graphics. It gets the computer's screens (src/mfa/device-kind.ts has
+ * the server's half).
+ */
+export function pretendingPhone(seen: Seen): boolean {
+  if (/iPhone|iPad|iPod/.test(seen.userAgent) || (/Macintosh/.test(seen.userAgent) && seen.touchPoints > 1)) return !seen.touchCallout
+  if (/Android/.test(seen.userAgent)) {
+    return /^(?:Win|Mac)/.test(seen.platform) || /SwiftShader|llvmpipe|GeForce|Radeon|Direct3D|Apple M\d|Intel/i.test(seen.renderer)
+  }
+  return false
+}
+
+let pretended: boolean | undefined
+
+function lookedThrough(): boolean {
+  if (pretended !== undefined) return pretended
+  let renderer = ''
+  if (/Android/.test(navigator.userAgent)) {
+    try {
+      const gl = document.createElement('canvas').getContext('webgl')
+      const info = gl?.getExtension('WEBGL_debug_renderer_info')
+      if (gl && info) renderer = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+      gl?.getExtension('WEBGL_lose_context')?.loseContext()
+    } catch {
+      // Told nothing: taken at its word.
+    }
+  }
+  pretended = pretendingPhone({
+    userAgent: navigator.userAgent,
+    touchPoints: navigator.maxTouchPoints ?? 0,
+    touchCallout: typeof CSS === 'undefined' || CSS.supports('-webkit-touch-callout', 'none'),
+    platform: navigator.platform ?? '',
+    renderer,
+  })
+  return pretended
+}
+
 /** This browser, the way the server reads the enrolling one (src/users/device.ts), with what only the page knows. */
-export function thisBrowser(probe: { userAgent: string; touchPoints: number; standalone: boolean } = {
-  userAgent: navigator.userAgent,
-  touchPoints: navigator.maxTouchPoints ?? 0,
-  standalone: isStandalone(),
-}): ThisBrowser {
-  return { ...deviceDetails(probe.userAgent, { touchPoints: probe.touchPoints }), standalone: probe.standalone }
+export function thisBrowser(probe?: { userAgent: string; touchPoints: number; standalone: boolean }): ThisBrowser {
+  const { userAgent, touchPoints, standalone } = probe ?? {
+    userAgent: navigator.userAgent,
+    touchPoints: navigator.maxTouchPoints ?? 0,
+    standalone: isStandalone(),
+  }
+  const details = deviceDetails(userAgent, { touchPoints })
+  return { ...details, ...(!probe && lookedThrough() ? { kind: 'computer' as const } : {}), standalone }
 }
 
 /** A registered approval device, as GET /api/mfa/push/devices lists it. */

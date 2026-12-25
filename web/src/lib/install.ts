@@ -64,18 +64,18 @@ export async function promptInstall(): Promise<boolean> {
 
 const LATER = 'workpass:install-later'
 
-export function snoozed(now = Date.now()): boolean {
+export function snoozed(now = Date.now(), key = LATER): boolean {
   try {
-    return Number(localStorage.getItem(LATER)) > now
+    return Number(localStorage.getItem(key)) > now
   } catch {
     return false
   }
 }
 
 /** "나중에": not asked again for this many days. */
-export function snooze(days = 14, now = Date.now()): void {
+export function snooze(days = 14, now = Date.now(), key = LATER): void {
   try {
-    localStorage.setItem(LATER, String(now + days * 24 * 60 * 60 * 1000))
+    localStorage.setItem(key, String(now + days * 24 * 60 * 60 * 1000))
   } catch {
     // A private window is asked again next time.
   }

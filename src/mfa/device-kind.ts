@@ -5,6 +5,10 @@
  * well. The account's own holder can fake either; this is a rule of use. What keeps others out is still the device's
  * key and the number seen on the other screen.
  *
+ * A browser's own device emulation (a computer showing itself as a phone) is seen through by what it sends besides
+ * the User-Agent (`pretending`), here and in the page (web/src/lib/approval-place.ts). Somebody who writes their own
+ * requests can still leave that out: a web page cannot prove what it runs on.
+ *
  * A device enrolled before the kind was kept has none stored: until it shows itself (POST
  * /api/mfa/push/devices/:id/details) its name decides, the same way here and in SQL. Unknown counts as a computer.
  */
@@ -41,7 +45,23 @@ export const usable = (kind: DeviceKind): boolean => kind === "phone" || kind ==
 /** The answering browser: `mac` may be an iPad, which only a device enrolled as a tablet is taken to be. */
 export type Answering = "phone" | "tablet" | "mac" | "computer";
 
-export function answeringFrom(userAgent: string | null | undefined): Answering {
+/**
+ * Whether the request's client hints give its User-Agent away. Chromium sends them (on HTTPS), WebKit never does: an
+ * iPhone or iPad that sends one is Chromium on a computer. On Android they name Android.
+ */
+export function pretending(headers: { get(name: string): string | null }): boolean {
+  const userAgent = headers.get("user-agent") ?? "";
+  const platform = headers.get("sec-ch-ua-platform");
+  if (/iPhone|iPad|iPod/.test(userAgent)) return platform !== null || headers.get("sec-ch-ua") !== null;
+  // An iPad says it is a Mac; a Mac that runs Chromium is a computer whatever else it says.
+  if (/Macintosh/.test(userAgent)) return platform !== null;
+  if (/Android/.test(userAgent)) return platform !== null && platform !== '"Android"';
+  return false;
+}
+
+export function answeringFrom(headers: { get(name: string): string | null }): Answering {
+  if (pretending(headers)) return "computer";
+  const userAgent = headers.get("user-agent");
   const details = deviceDetails(userAgent);
   if (details.kind !== "computer") return details.kind;
   return details.os === "macos" ? "mac" : "computer";

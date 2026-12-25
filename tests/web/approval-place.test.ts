@@ -3,6 +3,7 @@ import { deviceDetails } from "../../src/users/device";
 import { notificationsMessage } from "../../src/mfa/push-routes";
 import { approvalPlace, thisBrowser, type Registered } from "../../web/src/lib/approval-place";
 import { sentLine, toldText, viaText } from "../../web/src/lib/deliveries";
+import { pretendingPhone } from "../../web/src/lib/approval-place";
 import { whatIsRegistered } from "../../web/src/lib/enroll-text";
 import { browserName, deviceAndBrowser, OPEN_PATHS, openLink, pageAddress } from "../../web/src/lib/open-in-browser";
 import { notificationsText, notifySupport, platformOf } from "../../web/src/lib/push-notify";
@@ -145,8 +146,8 @@ describe("where a request can be approved (web/src/lib/approval-place.ts)", () =
 describe("links into another browser (web/src/lib/open-in-browser.ts)", () => {
   test("only our origin and the fixed paths", () => {
     expect(pageAddress("https://auth.solixllc.com/evil/path?x=1#y", "approvals")).toBe("https://auth.solixllc.com/a");
-    expect(pageAddress(ORIGIN, "devices")).toBe("https://auth.solixllc.com/security?view=push");
-    expect(Object.values(OPEN_PATHS)).toEqual(["/a", "/ciba", "/security?view=push"]);
+    expect(pageAddress(ORIGIN, "devices")).toBe("https://auth.solixllc.com/security?view=push&add=1");
+    expect(Object.values(OPEN_PATHS)).toEqual(["/a", "/ciba", "/security?view=push&add=1"]);
     expect(openLink("ios", "chrome", "https://auth.solixllc.com/a?next=https://evil.example", "ciba")).toBe("googlechromes://auth.solixllc.com/ciba");
   });
 
@@ -235,5 +236,21 @@ describe("notifications on this browser (web/src/lib/push-notify.ts)", () => {
     expect(platformOf(UA.androidSamsung)).toBe("android");
     expect(platformOf(UA.macSafari)).toBe("mac-safari");
     expect(platformOf(UA.windowsChrome)).toBe("other");
+  });
+});
+
+describe("a computer showing itself as a phone", () => {
+  const seen = { userAgent: UA.iphoneSafari, touchPoints: 5, touchCallout: true, platform: "iPhone", renderer: "Apple GPU" };
+  const android = { userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36", touchPoints: 5, touchCallout: false, platform: "Linux armv81", renderer: "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)" };
+
+  test("real phones are taken at their word", () => {
+    expect(pretendingPhone(seen)).toBeFalse();
+    expect(pretendingPhone(android)).toBeFalse();
+  });
+
+  test("a browser's device emulation is not", () => {
+    expect(pretendingPhone({ ...seen, touchCallout: false, platform: "MacIntel", renderer: "" })).toBeTrue();
+    expect(pretendingPhone({ ...android, platform: "MacIntel" })).toBeTrue();
+    expect(pretendingPhone({ ...android, renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11)" })).toBeTrue();
   });
 });

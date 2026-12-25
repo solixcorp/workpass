@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { QRCodeSVG } from 'qrcode.react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
@@ -53,6 +54,20 @@ export function PushDevicesPage() {
   const [adding, setAdding] = useState(false)
   const [target, setTarget] = useState<PushDevice | null>(null)
   const reverify = useReverification()
+  const navigate = useNavigate()
+
+  // The QR code's address (`&add=1`) goes straight to registering this device.
+  const offered = useRef(false)
+  useEffect(() => {
+    if (offered.current || !data || !new URLSearchParams(window.location.search).has('add')) return
+    offered.current = true
+    // Out of the address, so that going back or reloading does not open it again.
+    void navigate({ to: '/security', search: { view: 'push' } as never, replace: true })
+    if (computer || data.here) return
+    // Where notifications cannot arrive the dialog only says what to do first: no need to prove anything for that.
+    if (notifySupport() === 'ok') void reverify.ask(() => setAdding(true))
+    else setAdding(true)
+  }, [data, computer, navigate, reverify])
 
   const revoke = useMutation({
     mutationFn: (id: string) => revokeDevice(id),

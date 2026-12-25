@@ -19,7 +19,7 @@ import {
   deliverApprovalRequest, offerLine, placeOf, pushTo, requestsLeft, signInNotice, signInTarget, storedDeliveries, takeRequest,
   textablePhone, textsNeeded, usableDevices, usualVia, withinBudget, type ApprovalNotice,
 } from "./approval-delivery";
-import { answeringFrom, kindOf, mayApprove, mayApproveSql, usable } from "./device-kind";
+import { answeringFrom, kindOf, mayApprove, mayApproveSql, pretending, usable } from "./device-kind";
 import { pushEndpoint, subscriptionKeys, vapidKeys, type SubscriptionKeys } from "./web-push";
 import { endOlderRequests, wasReplaced } from "./one-request";
 import { hashSessionToken } from "../users/login-history";
@@ -120,7 +120,8 @@ pushMfaRoutes.post("/mfa/push/devices", async (c) => {
   if (!label || label.length > 64 || !key) return fail("Invalid device", 400);
   // An iPad reads as a Mac; the touch points it reports tell it apart (a Mac has none).
   const details = deviceDetails(c.req.header("user-agent"), { touchPoints: touchPoints(input?.touchPoints) });
-  if (!usable(details.kind)) return phoneOnly("Only a phone or a tablet can be an approval device");
+  // A Mac that reports touch points is taken for an iPad; one that sends client hints is not.
+  if (!usable(details.kind) || pretending(c.req.raw.headers)) return phoneOnly("Only a phone or a tablet can be an approval device");
   const told = await vapidKeys(c.env) ? await subscriptionOf(input?.subscription) : undefined;
   if (told === null) return Response.json({ error: "Notifications have to be allowed on the device", reason: "notifications_required" }, { status: 400 });
   // Added to an iPhone's home screen, WorkPass keeps storage apart from Safari's: a key there is that app's alone.
@@ -390,7 +391,7 @@ pushMfaRoutes.post("/mfa/push/challenges/:id/respond", async (c) => {
   if (await owesSecondFactor(c.env, auth.session, auth.token)) return fail("이 기기에서 추가 인증을 먼저 마쳐야 답할 수 있어요.", 403);
   if (challenge.status !== "pending" || challenge.expires_at <= new Date().toISOString()) return fail("Challenge unavailable", 409);
   const deviceId = signed ? input.deviceId as string : null;
-  const answering = answeringFrom(c.req.header("user-agent"));
+  const answering = answeringFrom(c.req.raw.headers);
   if (deviceId) {
     const device = await c.env.DB.prepare("SELECT public_key_jwk FROM mfa_push_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
       .bind(deviceId, auth.userId).first<{ public_key_jwk: string }>();

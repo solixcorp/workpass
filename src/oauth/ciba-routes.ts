@@ -292,7 +292,7 @@ cibaRoutes.post("/api/ciba/decide", async (context) => {
       // Only a phone or tablet approves, answering from a browser that says it is one (src/mfa/device-kind.ts).
       const kind = await provenDeviceKind(env, session.user.id, deviceId, context.req.header("user-agent"));
       if (!kind) return deviceRefusal(context, "no_device");
-      if (!mayApprove(kind, answeringFrom(context.req.header("user-agent")))) return context.json({ error: "access_denied", reason: "phone_only" }, 403, FORM_HEADERS);
+      if (!mayApprove(kind, answeringFrom(context.req.raw.headers))) return context.json({ error: "access_denied", reason: "phone_only" }, 403, FORM_HEADERS);
       const subject = `oidc:${target.clientId}`;
       if (target.clientId !== await workpassClientId(env)) {
         const check = await gateAppOpening(env, request, session, subject, {
@@ -330,7 +330,7 @@ cibaRoutes.post("/api/ciba/decide", async (context) => {
   let decided: "approved" | "denied" | null;
   try {
     decided = await decideCibaRequest(env, requestId, session.user.id,
-      approve ? { number: number!, deviceId: deviceId!, sessionToken: session.session.token, answering: answeringFrom(context.req.header("user-agent")) } : null,
+      approve ? { number: number!, deviceId: deviceId!, sessionToken: session.session.token, answering: answeringFrom(context.req.raw.headers) } : null,
       session.session.id, openingMethod);
     // The statement requires the device and the factor again: a device revoked or a check owed since they were
     // looked at above approves nothing, and the request stays open.

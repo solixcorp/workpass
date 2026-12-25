@@ -3,6 +3,7 @@
  * notification, or else by text, within limits, honestly when something did not go out, never with the number, and only
  * phones and tablets approve.
  */
+import { pretending } from "../../src/mfa/device-kind";
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import worker from "../../src/index";
@@ -351,6 +352,15 @@ describe("telling the devices of a sign-in", () => {
     expect((await start({ deviceId: crypto.randomUUID() })).status).toBe(409);
     expect((await start({ deviceId: spare.id, here: [spare.id] })).status).toBe(409);
     expect((await call(`/api/mfa/push/devices/${spare.id}`, { method: "DELETE" })).status).toBe(200);
+  });
+
+  test("a computer's device emulation registers nothing", () => {
+    const says = (headers: Record<string, string>) => pretending(new Headers(headers));
+    expect(says({ "user-agent": UA.iphone })).toBeFalse();
+    expect(says({ "user-agent": UA.iphone, "sec-ch-ua": '"Chromium";v="143"' })).toBeTrue();
+    expect(says({ "user-agent": UA.iphone, "sec-ch-ua-platform": '"iOS"' })).toBeTrue();
+    expect(says({ "user-agent": UA.android, "sec-ch-ua-platform": '"Android"' })).toBeFalse();
+    expect(says({ "user-agent": UA.android, "sec-ch-ua-platform": '"macOS"' })).toBeTrue();
   });
 
   test("an account starts only so many sign-in requests, and the screen can say so before", async () => {

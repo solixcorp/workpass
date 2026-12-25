@@ -1,4 +1,6 @@
-import { DownloadIcon } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { DownloadIcon, SmartphoneIcon } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -6,6 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { thisBrowser } from '@/lib/approval-place'
 import { installOffered, installSteps, justInstalled, promptInstall, snooze, snoozed, subscribeInstall } from '@/lib/install'
 import { openLink } from '@/lib/open-in-browser'
+import { pushDevicesQuery } from '@/lib/push-device'
+import { notifySupport } from '@/lib/push-notify'
 
 /** On a phone or tablet in a browser: asks to install WorkPass as an app, until it is or the person says later. */
 export function InstallBanner() {
@@ -14,7 +18,10 @@ export function InstallBanner() {
   const [steps, setSteps] = useState(false)
   const offered = useSyncExternalStore(subscribeInstall, installOffered)
   const installed = useSyncExternalStore(subscribeInstall, justInstalled)
-  if (here.kind === 'computer' || here.standalone || later || installed) return null
+  if (here.kind === 'computer') return null
+  // The installed app keeps keys of its own: registering has to happen in it.
+  if (here.standalone) return <RegisterBanner />
+  if (later || installed) return null
 
   const ios = here.os === 'ios' || here.os === 'ipados'
   const elsewhere = here.inApp ? openLink(here.os, ios ? 'safari' : 'chrome', window.location.origin, 'devices') : null
@@ -57,5 +64,34 @@ export function InstallBanner() {
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+const REGISTER_LATER = 'workpass:register-later'
+
+/** In the installed app on a phone or tablet that approves nothing yet: the way to register it. */
+function RegisterBanner() {
+  const [later, setLater] = useState(() => snoozed(Date.now(), REGISTER_LATER))
+  const { data } = useQuery({ ...pushDevicesQuery, enabled: !later })
+  if (later || !data || data.here || notifySupport() !== 'ok') return null
+  return (
+    <Alert role="status">
+      <SmartphoneIcon />
+      <AlertTitle>이 기기를 승인 기기로 등록하세요</AlertTitle>
+      <AlertDescription>
+        <p>등록하면 다른 곳에서 로그인할 때 여기서 승인해요.</p>
+        <div className="mt-2 flex gap-2">
+          <Button size="sm" className="max-md:min-h-10" asChild>
+            <Link to="/security" search={{ view: 'push', add: 1 } as never}>등록하기</Link>
+          </Button>
+          <Button size="sm" variant="ghost" className="max-md:min-h-10" onClick={() => {
+            snooze(14, Date.now(), REGISTER_LATER)
+            setLater(true)
+          }}>
+            나중에
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
   )
 }

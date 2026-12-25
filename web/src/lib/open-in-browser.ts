@@ -16,7 +16,7 @@ import type { DeviceBrowser, DeviceOs } from '../../../src/users/device'
  * A scheme the phone does not know does nothing at all, so the page offers the address to copy as well.
  */
 
-export const OPEN_PATHS = { approvals: '/a', ciba: '/ciba', devices: '/security?view=push' } as const
+export const OPEN_PATHS = { approvals: '/a', ciba: '/ciba', devices: '/security?view=push&add=1' } as const
 export type OpenPath = keyof typeof OPEN_PATHS
 
 const IOS: Partial<Record<DeviceBrowser, (url: URL) => string | null>> = {
