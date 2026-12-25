@@ -215,4 +215,3 @@ export function usePcPairing() {
 
   return { start, dialog, resumable: active && !open }
 }
-

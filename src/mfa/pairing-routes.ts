@@ -263,4 +263,3 @@ pushPairingRoutes.post(`${path}/:id/cancel`, async (c) => {
     .bind(row.id, now, now)]);
   return updated(c, row, changed!.meta.changes);
 });
-

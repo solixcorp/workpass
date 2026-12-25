@@ -27,4 +27,3 @@ export function useDeviceModel() {
   }, [here])
   return { model, setModel, choices, setChoices }
 }
-
