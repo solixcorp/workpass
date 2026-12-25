@@ -340,6 +340,19 @@ describe("telling the devices of a sign-in", () => {
     expect(pushes().map(({ url }) => url)).toEqual([reader.endpoint]);
   });
 
+  test("a request sent to a picked device goes there alone", async () => {
+    const spare = (await enroll("두 번째 폰", UA.android)).device!;
+    await subscribe(spare, "https://fcm.googleapis.com/fcm/send/picked-endpoint", UA.android);
+    const { status, answer } = await start({ deviceId: spare.id });
+    expect(status).toBe(201);
+    expect(answer.deliveries.map(({ label }) => label)).toEqual(["두 번째 폰"]);
+    expect(pushes().map(({ url }) => url)).toEqual(["https://fcm.googleapis.com/fcm/send/picked-endpoint"]);
+    // Not one that is not the person's, nor one this browser holds itself.
+    expect((await start({ deviceId: crypto.randomUUID() })).status).toBe(409);
+    expect((await start({ deviceId: spare.id, here: [spare.id] })).status).toBe(409);
+    expect((await call(`/api/mfa/push/devices/${spare.id}`, { method: "DELETE" })).status).toBe(200);
+  });
+
   test("an account starts only so many sign-in requests, and the screen can say so before", async () => {
     for (let index = 0; index < 5; index += 1) expect((await start()).status).toBe(201);
     const over = await call("/api/mfa/push/challenges", { method: "POST", body: {}, as: "laptop", userAgent: UA.windows });
@@ -355,7 +368,7 @@ describe("the method on the sign-in screen", () => {
     owe("laptop");
     try {
       const offer = await (await call("/api/mfa/push/offer", { method: "POST", body: { here: [] }, as: "laptop", userAgent: UA.windows })).json();
-      expect(offer).toEqual({ offer: { line: "내 iPhone에 알림을 보내요" } });
+      expect(offer).toEqual({ offer: { line: "내 iPhone에 알림을 보내요", devices: [{ id: phone.id, label: "내 iPhone", kind: "phone" }] } });
       const same = await (await call("/api/mfa/push/offer", { method: "POST", body: { here: [phone.id] }, as: "laptop" })).json() as { offer: { unavailable: string } };
       expect(same.offer.unavailable).toBeTruthy();
     } finally { settle("laptop"); }

@@ -281,7 +281,9 @@ pushMfaRoutes.post("/mfa/push/offer", async (c) => {
   const told = others.map((device) => ({ label: device.label, kind: kindOf(device), push: vapid !== null && !!device.push_endpoint }));
   const texts = phone !== null && textsNeeded(told);
   const line = offerLine(told.map(({ label, kind, push }) => ({ label, via: usualVia(kind, push, texts) })));
-  return c.json({ offer: { line, ...(wait > 0 ? { unavailable: `요청을 너무 많이 보냈어요. ${minutes(wait)} 뒤에 다시 쓸 수 있어요.` } : {}) } });
+  // Each by name, so the screen can send to the one in the person's hand.
+  const choices = others.map((device) => ({ id: device.id, label: device.label, kind: kindOf(device) }));
+  return c.json({ offer: { line, devices: choices, ...(wait > 0 ? { unavailable: `요청을 너무 많이 보냈어요. ${minutes(wait)} 뒤에 다시 쓸 수 있어요.` } : {}) } });
 });
 
 pushMfaRoutes.post("/mfa/push/challenges", async (c) => {
@@ -294,6 +296,11 @@ pushMfaRoutes.post("/mfa/push/challenges", async (c) => {
   if (!devices.length) return c.json({ error: APPROVAL_DEVICE_REQUIRED.message, reason: APPROVAL_DEVICE_REQUIRED.code }, 409);
   const here = heldHere(input.here);
   if (devices.every((device) => here.includes(device.id))) return c.json({ error: SAME_APPROVAL_DEVICE, reason: "same_approval_device" }, 409);
+  // The one device the person chose to be told, when they chose. Any of theirs may still answer, as before.
+  const chosen = typeof input.deviceId === "string" ? input.deviceId : undefined;
+  if (chosen !== undefined && !devices.some((device) => device.id === chosen && !here.includes(device.id))) {
+    return c.json({ error: "그 기기로는 보낼 수 없어요. 화면을 새로 고쳐 다시 고르세요.", reason: "device_unavailable" }, 409);
+  }
   const opening = c.req.header(OPENING_HEADER);
   if (opening !== undefined && !openingId.test(opening)) return fail("Invalid app opening", 400);
   // Each request may text a phone: an account starts only so many.
@@ -317,7 +324,7 @@ pushMfaRoutes.post("/mfa/push/challenges", async (c) => {
     await c.env.DB.batch([c.env.DB.prepare("INSERT INTO mfa_push_challenges (id, user_id, session_token, correct_number, options_json, challenge_nonce, context_label, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)").bind(id, auth.userId, auth.token, number, JSON.stringify(values), nonce, contextLabel, createdAt, expiresAt), ...replaced]);
   }
   // The number stays on this screen. The devices are told only that a sign-in waits, and which one.
-  const deliveries = await deliverApprovalRequest(c.env, { userId: auth.userId, notice: signInNotice(c.req.raw), target: signInTarget(c.env, id), skip: here });
+  const deliveries = await deliverApprovalRequest(c.env, { userId: auth.userId, notice: signInNotice(c.req.raw), target: signInTarget(c.env, id), skip: here, only: chosen });
   return c.json({ challengeId: id, number, expiresAt, deliveries }, 201);
 });
 

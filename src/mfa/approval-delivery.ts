@@ -286,9 +286,11 @@ export async function deliverApprovalRequest(env: Env, input: {
   notice: ApprovalNotice;
   target: DeliveryTarget;
   skip?: readonly string[];
+  /** Tell this device alone: the one the person picked on the sign-in screen. */
+  only?: string;
 }): Promise<Delivery[]> {
   try {
-    const devices = (await usableDevices(env, input.userId)).filter((device) => !input.skip?.includes(device.id));
+    const devices = (await usableDevices(env, input.userId)).filter((device) => !input.skip?.includes(device.id) && (!input.only || device.id === input.only));
     if (!devices.length) {
       await input.target.record([]);
       return [];

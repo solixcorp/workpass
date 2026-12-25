@@ -168,7 +168,9 @@ describe("offering the approval", () => {
   test("named for a phone or tablet, with where the request goes", () => {
     const [, method] = withPush(ui, { line }).methods;
     expect(method).toMatchObject({ label: "휴대폰이나 태블릿에서 숫자 누르기", description: line });
-    expect(method!.send?.hint).toStartWith(line);
+    // The row says where it goes; the step itself has a button for each device.
+    const devices = [{ id: "a", label: "iPhone 14", kind: "phone" as const }, { id: "b", label: "Galaxy S25", kind: "phone" as const }];
+    expect(withPush(ui, { line, devices }).methods[1]!.devices).toEqual(devices);
     expect(method!.unavailable).toBeUndefined();
   });
 

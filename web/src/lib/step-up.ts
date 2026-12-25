@@ -1,3 +1,6 @@
+/** An approval device a request can be sent to. */
+export type PushChoice = { id: string; label: string; kind: 'phone' | 'tablet' | 'computer' }
+
 export type StepUpMethodUi = {
   key: 'totp' | 'sms' | 'email' | 'backup_code' | 'hotp' | 'duo_push' | 'passkey' | 'workpass_push'
   label: string
@@ -6,6 +9,8 @@ export type StepUpMethodUi = {
   unavailable?: string
   fieldLabel: string
   input: 'otp6' | 'text' | 'push' | 'passkey' | 'number'
+  /** For an approval on a phone or tablet: each gets its own button. */
+  devices?: PushChoice[]
   send?: {
     label: string
     hint: string

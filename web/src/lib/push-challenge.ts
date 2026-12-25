@@ -1,6 +1,6 @@
 import { ApiError, apiFetch } from '@/lib/api'
 import type { Delivery } from '@/lib/deliveries'
-import type { StepUpMethodUi, StepUpUi } from '@/lib/step-up'
+import type { StepUpMethodUi, StepUpUi, PushChoice } from '@/lib/step-up'
 
 /**
  * Approval on another device, from the side that asks for it: a number is shown here and pressed there
@@ -38,7 +38,7 @@ export const PUSH_METHOD: StepUpMethodUi = {
  * goes ("내 휴대폰으로 문자를 보내요"), `unavailable` why it cannot be used now (this very phone, or too many
  * requests). Null: none is registered, so there is no such method.
  */
-export type PushOffer = { line: string; unavailable?: string } | null
+export type PushOffer = { line: string; unavailable?: string; devices?: PushChoice[] } | null
 
 /**
  * Add delivery details to the app's method or add the method to a sign-in screen that allows it.
@@ -51,7 +51,8 @@ export function withPush(ui: StepUpUi, offer: PushOffer): StepUpUi {
     ...base,
     // The row reads the same wherever the method comes from (an owner's wording).
     label: PUSH_METHOD.label,
-    ...(offer.line ? { description: offer.line, send: { label: base.send?.label ?? '승인 요청 보내기', hint: `${offer.line}. 이 화면에 나오는 숫자를 그 기기에서 누르세요.` } } : {}),
+    ...(offer.line ? { description: offer.line, send: { label: base.send?.label ?? '승인 요청 보내기', hint: '이 화면에 나오는 숫자를 그 기기에서 누르세요.' } } : {}),
+    ...(offer.devices?.length ? { devices: offer.devices } : {}),
     ...(offer.unavailable ? { unavailable: offer.unavailable } : {}),
   }
   return { ...ui, methods: existing ? ui.methods.map((entry) => entry === existing ? method : entry) : [...ui.methods, method] }
@@ -76,10 +77,13 @@ export function clockText(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-/** `here`: the approval devices this browser holds keys for. It cannot answer its own request, so they are not told. */
-export function requestPush(contextLabel: string, signal: AbortSignal, appOpening?: string, here: readonly string[] = []): Promise<PushChallenge> {
+/**
+ * `here`: the approval devices this browser holds keys for. It cannot answer its own request, so they are not told.
+ * `deviceId`: the one device to tell, as the person picked it.
+ */
+export function requestPush(contextLabel: string, signal: AbortSignal, appOpening?: string, here: readonly string[] = [], deviceId?: string): Promise<PushChallenge> {
   return apiFetch('/api/mfa/push/challenges', {
-    method: 'POST', body: JSON.stringify({ contextLabel, ...(here.length ? { here } : {}) }), signal,
+    method: 'POST', body: JSON.stringify({ contextLabel, ...(here.length ? { here } : {}), ...(deviceId ? { deviceId } : {}) }), signal,
     headers: appOpening ? { 'X-WorkPass-App-Opening': appOpening } : undefined,
   })
 }

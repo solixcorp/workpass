@@ -25,7 +25,7 @@ type Sent = PushChallenge & { lifetime: number }
 function sendError(cause: unknown): string {
   if (cause instanceof ApiError && cause.status === 409) {
     const reason = (cause.body as { reason?: string } | null)?.reason
-    if (reason === 'same_approval_device' || reason === 'approval_device_required') return cause.message
+    if (reason === 'same_approval_device' || reason === 'approval_device_required' || reason === 'device_unavailable') return cause.message
     return '요청이 끝났어요. 앱을 다시 열어 주세요.'
   }
   if (cause instanceof ApiError && cause.status === 429) {
@@ -92,11 +92,13 @@ export function PushApproval({
     onApproved()
   }, [status, busy, onApproved])
 
-  function send() {
-    attempts.start(`${name}:send`, async (attempt) => {
+  const control = (deviceId?: string) => (deviceId ? `${name}:send:${deviceId}` : `${name}:send`)
+
+  function send(deviceId?: string) {
+    attempts.start(control(deviceId), async (attempt) => {
       const here = await localDeviceIds()
       const challenge = await attempt
-        .request((signal) => requestPush(thisDevice(), signal, appOpening, here))
+        .request((signal) => requestPush(thisDevice(), signal, appOpening, here, deviceId))
         .catch((cause: unknown) => refuse(cause, sendError(cause)))
       await attempt.answered()
       setStatus('pending')
@@ -108,8 +110,22 @@ export function PushApproval({
   }
 
   const waiting = sent !== null && status === 'pending'
-  const sendButton = (label: string) => (
-    <ActionButton state={state} attempts={attempts} name={`${name}:send`} label={label} type="button" size="lg" className="w-full" onPress={send} />
+  // One button for each device, by its name; without the names, one that tells them all.
+  const devices = method.devices ?? []
+  const sendButtons = (fallback: string) => devices.length ? (
+    <div className="flex flex-col gap-2">
+      {devices.map((device, index) => {
+        // Two of the same model are told apart by their order.
+        const same = devices.slice(0, index).filter((other) => other.label === device.label).length
+        const label = same ? `${device.label} (${same + 1})` : device.label
+        return (
+          <ActionButton key={device.id} state={state} attempts={attempts} name={control(device.id)} label={`${label}에 보내기`} type="button" size="lg"
+            variant={index ? 'outline' : 'default'} icon={device.kind === 'tablet' ? <TabletIcon /> : <SmartphoneIcon />} className="w-full" onPress={() => send(device.id)} />
+        )
+      })}
+    </div>
+  ) : (
+    <ActionButton state={state} attempts={attempts} name={control()} label={fallback} type="button" size="lg" className="w-full" onPress={() => send()} />
   )
 
   return (
@@ -120,13 +136,13 @@ export function PushApproval({
       </p>
       {!sent ? (
         <>
-          <FieldDescription>{method.send?.hint}</FieldDescription>
-          {sendButton(method.send?.label ?? method.label)}
+          <p className="text-center text-[15px] leading-[1.6] text-ink break-keep">{method.send?.hint}</p>
+          {sendButtons(method.send?.label ?? method.label)}
         </>
       ) : waiting ? (
         <div ref={panel} tabIndex={-1} role="group" aria-label="승인을 기다리는 중" className="flex flex-col gap-3 outline-none">
           <div className="flex flex-col items-center gap-1 rounded-lg bg-tint px-4 py-5 text-center">
-            <span className="text-[13px] text-ink-2">다른 기기에서 이 숫자를 누르세요</span>
+            <span className="text-[15px] text-ink break-keep">{deliveries.length === 1 ? `${deliveries[0]!.label}에서` : '다른 기기에서'} 이 숫자를 누르세요</span>
             <span className="text-[56px] leading-[1.15] font-semibold tracking-[0.02em] text-ink tabular-nums">{sent.number}</span>
             <TimeLeft key={sent.challengeId} lifetime={sent.lifetime} />
           </div>
@@ -134,10 +150,10 @@ export function PushApproval({
             <p className="text-[13px] leading-[1.55] text-ink-2 break-keep">연결이 고르지 않아서 승인됐는지 계속 확인하고 있어요. 요청은 그대로 있어요.</p>
           ) : deliveries.length ? (
             <section aria-label="승인 요청을 받을 기기" className="flex flex-col gap-1.5">
-              <h3 className="text-[13px] font-medium text-ink-2">승인 요청을 받을 기기</h3>
+              <h3 className="text-sm font-medium text-ink-2">승인 요청을 받을 기기</h3>
               <ul className="flex flex-col divide-y rounded-lg border">
                 {deliveries.map((delivery, index) => (
-                  <li key={index} className="flex min-h-10 items-center gap-2.5 px-3 py-2 text-[13px]">
+                  <li key={index} className="flex min-h-10 items-center gap-2.5 px-3 py-2 text-sm">
                     {delivery.kind === 'tablet' ? <TabletIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2" /> : <SmartphoneIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2" />}
                     <span className="min-w-0 flex-1 break-keep">
                       <span className="font-medium wrap-anywhere text-ink">{delivery.label}</span>
@@ -168,7 +184,7 @@ export function PushApproval({
               {status === 'denied' ? '다른 숫자를 눌러도 거절돼요. 새 요청을 보내면 숫자도 새로 나와요.' : replaced ? '승인 요청은 한 번에 하나만 열려 있어요. 이 화면에서 로그인하려면 새 요청을 보내세요.' : '새 요청을 보내고 3분 안에 숫자를 누르세요.'}
             </AlertDescription>
           </Alert>
-          {sendButton('새 요청 보내기')}
+          {sendButtons('새 요청 보내기')}
         </>
       )}
     </Field>
