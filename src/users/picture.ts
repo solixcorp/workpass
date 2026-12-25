@@ -185,6 +185,11 @@ export async function storePicture(env: Env, userId: string, bytes: Uint8Array, 
   return { ok: true, picture: url };
 }
 
+/** For an account that is gone: the object goes too, if it is that user's. */
+export async function discardPicture(env: Env, userId: string, previous: string | null): Promise<void> {
+  if (env.PROFILE_PICTURES) await retire(env.PROFILE_PICTURES, userId, previous);
+}
+
 /** Clears the user's picture and retires the object it pointed at. Succeeds when there was none. */
 export async function removePicture(env: Env, userId: string): Promise<{ ok: true } | { ok: false; reason: PictureFailure }> {
   const bucket = env.PROFILE_PICTURES;

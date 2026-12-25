@@ -608,6 +608,15 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   // Fresh-reverification gate for adding any second factor: the acting
   // session must re-prove its password AND a second verification inside a
   // short window. One row per session; nothing here satisfies app policies.
+  // An administrator's asking to remove a user: the second check that allows it has to be newer than this.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS user_removal_intents (
+      session_token TEXT PRIMARY KEY NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      target_user_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+  ).run();
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS mfa_enroll_gates (
       session_token TEXT PRIMARY KEY NOT NULL,

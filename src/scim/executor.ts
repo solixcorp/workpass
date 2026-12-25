@@ -115,8 +115,8 @@ async function listEnabledAppScimTargets(env: Env): Promise<AppScimTarget[]> {
   }
 }
 
-/** Drain queued SCIM operations: claimed oldest-first, capped per run. */
-export async function dispatchPendingScimOperations(env: Env, maxOperations = 50): Promise<number> {
+/** Every target operations can be sent to now: the deployment's and each enabled application's. */
+async function scimConfigs(env: Env): Promise<Map<string, ScimExecutorConfig>> {
   const configs = new Map<string, ScimExecutorConfig>();
   const globalConfig = loadScimExecutorConfig(env);
   if (globalConfig) configs.set(globalConfig.targetId, globalConfig);
@@ -130,6 +130,48 @@ export async function dispatchPendingScimOperations(env: Env, maxOperations = 50
       configs.set(targetId, { targetId, target: { baseUrl: row.base_url, bearerToken: token, allowLoopbackHttp } });
     } catch { /* unreadable credentials must never be sent */ }
   }
+  return configs;
+}
+
+/**
+ * The targets in use where this user's account may still be on: a mapping whose last operation is not a
+ * deactivation that succeeded. A target that was switched off is not counted, as nothing can be sent to it.
+ */
+export async function scimAccountsStillOn(env: Env, userId: string): Promise<string[]> {
+  const inUse = new Set((await listEnabledAppScimTargets(env)).map((row) => `app:${row.slug}`));
+  const shared = loadScimExecutorConfig(env)?.targetId;
+  if (shared) inUse.add(shared);
+  const { results } = await env.DB.prepare(`SELECT m.target_id AS targetId FROM scim_user_mappings m WHERE m.user_id = ?1
+    AND COALESCE((SELECT o.operation || ':' || o.status FROM scim_operations o WHERE o.target_id = m.target_id AND o.user_id = ?1
+      ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1), '') != 'deactivate:succeeded'`).bind(userId).all<{ targetId: string }>();
+  return results.map((row) => row.targetId).filter((target) => inUse.has(target));
+}
+
+/** Deactivate the user's remote accounts now rather than at the next run. Returns the targets still on. */
+export async function turnOffScimAccounts(env: Env, userId: string): Promise<string[]> {
+  const on = await scimAccountsStillOn(env, userId);
+  if (!on.length) return on;
+  const configs = await scimConfigs(env);
+  const { createScimOperation } = await import("./operations");
+  for (const targetId of on) {
+    const config = configs.get(targetId);
+    if (!config) continue;
+    // Null when another operation is under way: that one decides, and the person asks again after it.
+    const id = await createScimOperation(env, { targetId, userId, operation: "deactivate" });
+    if (!id) continue;
+    try {
+      await executeScimOperation(env, config, id);
+    } catch (error) {
+      console.error("SCIM deactivation before removal failed", { operationId: id, name: error instanceof Error ? error.name : "UnknownError" });
+      await finishScimOperation(env, id, "failed").catch(() => undefined);
+    }
+  }
+  return scimAccountsStillOn(env, userId);
+}
+
+/** Drain queued SCIM operations: claimed oldest-first, capped per run. */
+export async function dispatchPendingScimOperations(env: Env, maxOperations = 50): Promise<number> {
+  const configs = await scimConfigs(env);
   if (!configs.size || maxOperations <= 0) return 0;
   const pending = await env.DB.prepare(
     `SELECT id, target_id FROM scim_operations WHERE status = 'pending' AND target_id IN (${[...configs.keys()].map(() => "?").join(",")}) ORDER BY created_at ASC, id ASC LIMIT ?`,
