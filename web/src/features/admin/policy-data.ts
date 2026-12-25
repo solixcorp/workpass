@@ -17,6 +17,11 @@ export const bindingsQuery = queryOptions({
   queryFn: async () => (await apiFetch<{ bindings: Binding[] }>('/api/admin/policy-bindings')).bindings,
 })
 
+export const notificationRulesQuery = queryOptions({
+  queryKey: rulesKey,
+  queryFn: async () => (await apiFetch<{ rules: NotificationRule[] }>('/api/admin/notification-rules')).rules,
+})
+
 export const rulesOf = (bindings: readonly Binding[], rule: string) => bindings.filter((binding) => binding.target === 'notification_rule' && binding.targetRef === rule)
 
 /**

@@ -110,6 +110,7 @@ describe("scoped sign-in places", () => {
     expect((await call(url, { method: "PUT", body: { placeIds: [place.id], mode: "enforce" } })).status).toBe(200);
     expect((await authorize(BUSAN)).headers.get("location")).toContain("access_denied");
     expect((await authorize(SEOUL)).headers.get("location")).not.toContain("access_denied");
+    await db.prepare("INSERT INTO saml_service_providers (id, entity_id, acs_url, signing_certificate) VALUES ('saml-app', 'https://saml.example/id', 'https://saml.example/acs', '')").run();
     await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, created_by, created_at, updated_at) VALUES (?, ?, ?, 'saml', ?, ?, '2026-01-01', '2026-01-01')").bind("saml-app", "saml-app", "SAML App", "https://saml.example/id", adminId).run();
     const samlUrl = `/api/admin/location/apps/${encodeURIComponent("saml:https://saml.example/id")}`;
     expect((await call(samlUrl, { method: "PUT", body: { placeIds: [place.id], mode: "enforce" } })).status).toBe(200);

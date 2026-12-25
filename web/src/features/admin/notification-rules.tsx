@@ -23,16 +23,8 @@ import { ROW_BUTTON, RowMenu, Rows } from '@/features/security/row'
 import { ApiError, apiFetch } from '@/lib/api'
 import { koreanText, nameProblem } from '@/lib/governance'
 import type { Binding, NotificationRule, Policy, Transport } from '@/lib/policies'
-import { bindingsKey, rulesKey, rulesOf } from './policy-data'
+import { bindingsKey, notificationRulesQuery, rulesKey, rulesOf } from './policy-data'
 import { destinations, freeName, summary } from './policy-logic'
-
-export function useNotificationRules(enabled = true) {
-  return useQuery({
-    queryKey: rulesKey,
-    enabled,
-    queryFn: async () => (await apiFetch<{ rules: NotificationRule[] }>('/api/admin/notification-rules')).rules,
-  })
-}
 
 /** What a notice is sent for, as one line; null when nothing is chosen, so nothing is ever sent. */
 function sentFor(rule: NotificationRule, bindings: readonly Binding[], policies: readonly Policy[]) {
@@ -51,7 +43,7 @@ function sentFor(rule: NotificationRule, bindings: readonly Binding[], policies:
 /** Who is told when something happens, and about what. */
 export function NotificationRules({ bindings, policies, onPick }: { bindings: readonly Binding[]; policies: readonly Policy[]; onPick: (rule: string) => void }) {
   const queryClient = useQueryClient()
-  const { data, isPending, error } = useNotificationRules()
+  const { data, isPending, error } = useQuery(notificationRulesQuery)
   const [adding, setAdding] = useState(false)
   const [doomed, setDoomed] = useState<NotificationRule | null>(null)
 

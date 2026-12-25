@@ -17,11 +17,11 @@ import type { Binding, NotificationRule, Policy } from '@/lib/policies'
 import { getPicked, useSelectAll, visibleRowIds } from '@/lib/selection'
 import { useAdminAccess } from '@/lib/use-admin-access'
 import { appRowsQuery } from './governance-data'
-import { NotificationRules, useNotificationRules } from './notification-rules'
+import { NotificationRules } from './notification-rules'
 import { BindingsBulkBar, PoliciesBulkBar } from './policies-bulk-bar'
 import { ApplyDialog } from './policy-apply-dialog'
 import { AdvancedBindings } from './policy-bindings-advanced'
-import { bindingsKey, bindingsQuery, policiesKey, policiesQuery } from './policy-data'
+import { bindingsKey, bindingsQuery, notificationRulesQuery, policiesKey, policiesQuery } from './policy-data'
 import { PolicyDialog, RecipeList, type PolicyDialogState } from './policy-dialog'
 import { bindingPolicy, KINDS, lockWarning, placesLine, placesOf, placeText, RECIPES, summary, type AppRow, type Place } from './policy-logic'
 
@@ -81,7 +81,7 @@ function ReadOnly() {
 function Manage() {
   const policies = useQuery(policiesQuery)
   const bindings = useQuery(bindingsQuery)
-  const rules = useNotificationRules()
+  const rules = useQuery(notificationRulesQuery)
   const apps = useQuery(appRowsQuery)
   const [dialog, setDialog] = useState<PolicyDialogState>(null)
   const [applying, setApplying] = useState<Policy | null>(null)

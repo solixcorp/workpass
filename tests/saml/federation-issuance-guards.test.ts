@@ -4,6 +4,7 @@ import type { Env } from "../../src/env";
 import { ensureAccountLifecycleGuards } from "../../src/db/account-lifecycle";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
 import { recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
+import { PROOF_COOKIE, recordLocationProof } from "../../src/security/location-policy";
 import { createTestD1 } from "../test-d1";
 import { addApprovalDevice } from "../oauth/ciba-device";
 import { buildCertificateDer, derToPem, fromBase64Url } from "./saml-x509";
@@ -361,6 +362,193 @@ describe("browser application openings", () => {
     expect(issued.headers.get("location")).toStartWith(`${SWA_ORIGIN}/login#wp_swa_grant=`);
     expect((await resumeOpening(swa)).status).toBe(410);
   });
+});
+
+describe("application location proof on resuming a browser sign-in", () => {
+  const allowedPlace = { name: "Synthetic A", latitude: 0, longitude: -141, radiusM: 500 };
+  const otherPlace = { name: "Synthetic B", latitude: 0, longitude: -142, radiusM: 500 };
+  const locationAdmin = "/api/admin/location";
+  const rulePath = (binding: string, slug?: string) => `${locationAdmin}/apps/${encodeURIComponent(binding)}${slug ? `?app=${slug}` : ""}`;
+  const setRule = (binding: string, ids: string[], mode = "enforce", slug?: string) =>
+    call(rulePath(binding, slug), { method: "PUT", as: "admin", body: { placeIds: ids, mode } });
+  const adminApp = (slug: string, protocol: string, binding: string, launchUrl?: string) =>
+    call("/api/admin/applications", { method: "POST", as: "admin", body: { slug, name: slug, protocol, binding, launchUrl } });
+  const adminView = async () => (await call(locationAdmin, { as: "admin" })).json<{
+    applications: Array<{ subject: string; name: string; slug: string }>;
+    appRules: Array<{ subject: string; mode: string; placeIds: string[] }>;
+  }>();
+
+  async function browserProof(place = allowedPlace) {
+    const proof = await recordLocationProof(env, { request: new Request(ORIGIN), userId, accuracyM: 20, ...place });
+    if (!proof.ok) throw new Error("Test place proof was rejected");
+    jars.user.set(PROOF_COOKIE, proof.token);
+  }
+
+  async function withPlaces(testPlaces: (id: string) => Promise<void>) {
+    try {
+      const policy = await call(`${locationAdmin}/policy`, { method: "PUT", as: "admin", body: { mode: "off", signal: "browser", networkMarginKm: 0, maxAccuracyM: 1000, exemptGroups: [] } });
+      expect(policy.status).toBe(200);
+      const ids = [];
+      for (const place of [allowedPlace, otherPlace]) {
+        const response = await call(`${locationAdmin}/places`, { method: "POST", as: "admin", body: place });
+        expect(response.status).toBe(201);
+        ids.push((await response.json<{ place: { id: string } }>()).place.id);
+      }
+      await testPlaces(ids[0]!);
+    } finally {
+      jars.user.delete(PROOF_COOKIE);
+      for (const table of ["location_app_rules", "location_proofs", "location_places", "location_policy"]) {
+        await db.prepare(`DELETE FROM ${table}`).run();
+      }
+    }
+  }
+
+  async function expectNewProof(path: string) {
+    const offered = await resumeOpening(path);
+    expect(offered.status).toBe(303);
+    const url = new URL(offered.headers.get("location")!, ORIGIN);
+    expect(url.pathname).toBe("/location");
+    expect(url.searchParams.get("redirect")).toBe(`/verify-device?opening=${path.split("/").at(-1)}`);
+    expect((await resumeOpening(path)).status).toBe(409);
+  }
+
+  test("SAML POST preserves its form, waits for renewed proof, and issues only once", () => withPlaces(async (id) => {
+    expect((await adminApp("location-saml", "saml", SP.entity)).status).toBe(201);
+    expect((await setRule(`saml:${SP.entity}`, [id])).status).toBe(200);
+    await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 0 WHERE id = ?").bind(SP.id).run();
+    try {
+      const submit = (passive = false) => call("/saml/sso", { method: "POST", headers: documentHeaders,
+        body: new URLSearchParams({ SAMLRequest: btoa(authnRequest(passive)), RelayState: "synthetic + / state" }) });
+      const passive = await submit(true);
+      expect(passive.status).toBe(403);
+      expect(passive.headers.get("location")).toBeNull();
+      const path = openingPath(await submit());
+      expect(await (await checkOpening(path)).json()).toMatchObject({ state: "location_required" });
+      await browserProof();
+      expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+      await db.prepare("UPDATE location_proofs SET expires_at = '2000-01-01'").run();
+      await expectNewProof(path);
+      await browserProof();
+      expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+      const issued = await resumeOpening(path);
+      expect(issued.status).toBe(200);
+      expect(await issued.text()).toContain('name="RelayState" value="synthetic + / state"');
+      expect((await resumeOpening(path)).status).toBe(410);
+    } finally {
+      await db.prepare("UPDATE saml_service_providers SET want_authn_requests_signed = 1 WHERE id = ?").bind(SP.id).run();
+    }
+  }));
+
+  test("WS-Fed withholds the token if the replacement proof is for another place", () => withPlaces(async (id) => {
+    expect((await adminApp("location-wsfed", "wsfed", REALM)).status).toBe(201);
+    expect((await setRule(`wsfed:${REALM}`, [id])).status).toBe(200);
+    const signedOut = await call(wsfedPath(), { headers: documentHeaders, as: "anon" });
+    expect(new URL(signedOut.headers.get("location")!, ORIGIN).pathname).toBe("/auth/login");
+    await browserProof();
+    const path = openingPath(await call(wsfedPath("synthetic context"), { headers: documentHeaders }));
+    expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+    jars.user.delete(PROOF_COOKIE);
+    await expectNewProof(path);
+    await browserProof(otherPlace);
+    const denied = await checkOpening(path);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "location_denied" });
+    expect((await resumeOpening(path)).status).toBe(403);
+
+    await browserProof();
+    const next = openingPath(await call(wsfedPath("synthetic context"), { headers: documentHeaders }));
+    expect(await (await checkOpening(next)).json()).toMatchObject({ state: "ready" });
+    expect(await (await resumeOpening(next)).text()).toContain('name="wctx" value="synthetic context"');
+  }));
+
+  test("SWA observes or blocks by exact origin and resumes its launch after renewing proof", () => withPlaces(async (id) => {
+    const slug = "location-swa";
+    const launch = `${SWA_ORIGIN}/login`;
+    const subject = `swa:${SWA_ORIGIN}`;
+    expect((await adminApp(slug, "swa", SWA_ORIGIN, launch)).status).toBe(201);
+    expect((await call(`/api/admin/applications/${slug}/enable`, { method: "POST", as: "admin" })).status).toBe(200);
+    expect((await adminView()).applications).toContainEqual({ subject, name: slug, slug });
+    expect((await setRule(subject, [id], "observe", slug)).status).toBe(200);
+    expect((await swaGrant()).status).toBe(201);
+    expect((await setRule(subject, [id], "enforce", slug)).status).toBe(200);
+    expect((await adminView()).appRules).toContainEqual(expect.objectContaining({ subject, placeIds: [id], mode: "enforce" }));
+    expect((await swaGrant()).status).toBe(403);
+    await browserProof();
+    const path = openingPath(await call(`/api/swa/launch/${slug}`, { headers: documentHeaders }));
+    expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+    jars.user.delete(PROOF_COOKIE);
+    await expectNewProof(path);
+    await browserProof();
+    expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+    const issued = await resumeOpening(path);
+    expect(issued.status).toBe(303);
+    expect(issued.headers.get("location")).toStartWith(`${launch}#wp_swa_grant=`);
+    expect((await resumeOpening(path)).status).toBe(410);
+
+    const grant = await call("/api/swa/grants", { method: "POST", body: { origin: SWA_ORIGIN }, headers: { "Sec-Fetch-Mode": "cors" } });
+    expect(grant.status).toBe(428);
+    const { openingId } = await grant.json<{ openingId: string }>();
+    const jsonPath = `/api/security/app-openings/${openingId}`;
+    expect(await (await checkOpening(jsonPath)).json()).toMatchObject({ state: "ready", delivery: "json" });
+    jars.user.delete(PROOF_COOKIE);
+    const resumeGrant = () => call(`${jsonPath}/resume`, { method: "POST", body: {} });
+    const verify = await resumeGrant();
+    expect(verify.status).toBe(428);
+    expect(await verify.json()).toMatchObject({ state: "location_required", verificationUrl: `/location?redirect=%2Fverify-device%3Fopening%3D${openingId}` });
+    await browserProof();
+    expect(await (await checkOpening(jsonPath)).json()).toMatchObject({ state: "ready" });
+    expect((await resumeGrant()).status).toBe(201);
+  }));
+
+  test("an app-scoped write refuses stale SWA bindings even when another app shares the old origin", () => withPlaces(async (id) => {
+    const old = `swa:${SWA_ORIGIN}`;
+    const slug = "bound-swa";
+    const nextOrigin = "https://other.swa.test";
+    const next = `swa:${nextOrigin}`;
+    const update = (body: object) => call(`/api/admin/applications/${slug}`, { method: "PATCH", as: "admin", body });
+    expect((await call("/api/admin/swa-applications", { method: "POST", as: "admin", body: { name: "Other", origin: nextOrigin } })).status).toBe(201);
+    const provider = await db.prepare("SELECT id FROM swa_applications WHERE origin = ?").bind(nextOrigin).first<{ id: string }>();
+    expect((await adminApp(slug, "swa", SWA_ORIGIN)).status).toBe(201);
+    expect((await adminApp("shared-swa-location", "swa", SWA_ORIGIN)).status).toBe(201);
+    expect((await setRule(old, [id], "enforce", slug)).status).toBe(200);
+    expect((await update({ name: "Renamed" })).status).toBe(200);
+    expect((await adminView()).applications).toContainEqual({ slug, subject: old, name: "Renamed" });
+    expect((await update({ binding: nextOrigin })).status).toBe(200);
+    expect((await adminView()).applications).toContainEqual({ slug, subject: next, name: "Renamed" });
+    expect((await setRule(old, [id], "observe", slug)).status).toBe(404);
+    expect((await call(rulePath(old, slug), { method: "DELETE", as: "admin" })).status).toBe(404);
+    expect((await adminView()).appRules).toContainEqual(expect.objectContaining({ subject: old, mode: "enforce" }));
+    expect((await setRule(next, [id], "observe", slug)).status).toBe(200);
+    expect((await call(rulePath(next, slug), { method: "DELETE", as: "admin" })).status).toBe(200);
+    expect((await call(`/api/admin/swa-applications/${provider!.id}`, { method: "DELETE", as: "admin" })).status).toBe(200);
+    expect((await adminView()).applications.some((app) => app.slug === slug)).toBe(false);
+    expect((await setRule(next, [id], "observe", slug)).status).toBe(404);
+    expect((await call(`/api/admin/applications/${slug}`, { method: "DELETE", as: "admin" })).status).toBe(200);
+    expect((await setRule(next, [id], "observe", slug)).status).toBe(404);
+  }));
+
+  test("OIDC resumes the original authorize request after renewed proof", () => withPlaces(async (id) => {
+    const callback = "https://oidc.guard.test/callback";
+    const created = await call("/api/admin/oidc-clients", { method: "POST", as: "admin", body: { name: "Location OIDC", applicationType: "web", redirectUris: [callback] } });
+    expect(created.status).toBe(201);
+    const { client } = await created.json<{ client: { clientId: string } }>();
+    const slug = "location-oidc";
+    expect((await adminApp(slug, "oidc", client.clientId)).status).toBe(201);
+    expect((await call(`/api/admin/applications/${slug}/enable`, { method: "POST", as: "admin" })).status).toBe(200);
+    expect((await setRule(`oidc:${client.clientId}`, [id])).status).toBe(200);
+    await browserProof();
+    const authorize = `/api/auth/oauth2/authorize?${new URLSearchParams({ client_id: client.clientId, redirect_uri: callback,
+      scope: "openid", response_type: "code", state: "synthetic-state", code_challenge: "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq", code_challenge_method: "S256" })}`;
+    const path = openingPath(await call(authorize, { headers: documentHeaders }));
+    expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+    jars.user.delete(PROOF_COOKIE);
+    await expectNewProof(path);
+    await browserProof();
+    expect(await (await checkOpening(path)).json()).toMatchObject({ state: "ready" });
+    const issued = await resumeOpening(path);
+    expect(issued.status).toBe(302);
+    expect(new URL(issued.headers.get("location")!, ORIGIN).pathname).toBe("/consent");
+  }));
 });
 
 describe("issuance withheld", () => {

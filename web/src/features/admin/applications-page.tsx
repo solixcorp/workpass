@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { CopyIcon, PencilIcon, PlusIcon, PowerIcon, PowerOffIcon, SlidersHorizontalIcon, Trash2Icon } from 'lucide-react'
-import { useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page'
@@ -62,7 +62,7 @@ export function ApplicationsPage() {
   const policies = can('PUT', '/api/admin/app-access-policies')
   const [pendingDelete, setPendingDelete] = useState<AdminApplication | null>(null)
   const [pendingOff, setPendingOff] = useState<AdminApplication | null>(null)
-  const [policyApp, setPolicyApp] = useState<ComponentProps<typeof AppPolicyDialog>['app']>(null)
+  const [policySlug, setPolicySlug] = useState<string | null>(null)
   const [editing, setEditing] = useState<AdminApplication | null>(null)
   // The search and the choices stay in the address, so coming back from an app finds the list as it was.
   const [term = '', setTerm] = useUrlValue('q')
@@ -257,7 +257,7 @@ export function ApplicationsPage() {
                           정보 편집
                         </DropdownMenuItem>
                         {policies ? (
-                          <DropdownMenuItem onSelect={() => setPolicyApp(app)}>
+                          <DropdownMenuItem onSelect={() => setPolicySlug(app.slug)}>
                             <SlidersHorizontalIcon />
                             로그인 조건
                           </DropdownMenuItem>
@@ -297,7 +297,7 @@ export function ApplicationsPage() {
         )}
       </div>
 
-      <AppPolicyDialog app={policyApp} onClose={() => setPolicyApp(null)} />
+      <AppPolicyDialog app={all.find((app) => app.slug === policySlug) ?? null} onClose={() => setPolicySlug(null)} />
       <ApplicationEditDialog app={editing} onClose={() => setEditing(null)} />
 
       <ConfirmDialog

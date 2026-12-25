@@ -161,7 +161,14 @@ export async function passOpening(id: string, signal: AbortSignal, { call, event
           return { at: 'leaving' }
         }
         // Without the signal: once it is sent it counts, whether or not this page is still there.
-        return { at: 'answered', answer: await call(here(stage.resumeUrl), { method: 'POST', body: '{}' }).catch((error: unknown) => { throw new AnswerFailed(error) }) }
+        try {
+          return { at: 'answered', answer: await call(here(stage.resumeUrl), { method: 'POST', body: '{}' }) }
+        } catch (error) {
+          const next = error instanceof ApiError && error.status === 428 ? error.body as Partial<Stage> | null : null
+          if (next?.state !== 'location_required' || typeof next.verificationUrl !== 'string') throw new AnswerFailed(error)
+          go(here(next.verificationUrl))
+          return { at: 'leaving' }
+        }
       default:
         throw new Error('Unknown stage')
     }
@@ -221,7 +228,7 @@ const at = (code: string, text: string): Words => ({ ...REFUSED[code]!, text })
 /** What the check found, for as far as the person can do something about it. The first known one is said. */
 const FOUND: Array<[code: string, signals: string[], words: Words]> = [
   ['location_denied', ['no_signal'], at('location_denied', `지금 있는 곳을 확인하지 못했어요. 위치 서비스를 켜거나 회사 네트워크에 연결한 뒤 ${again}`)],
-  ['location_denied', ['needs_browser'], at('location_denied', `위치를 공유하지 않아서 있는 곳을 확인하지 못했어요. 브라우저에서 위치 권한을 허용한 뒤 ${again}`)],
+  ['location_denied', ['needs_browser'], at('location_denied', '허용된 장소인지 확인하지 못했어요. 지정된 장소에서 브라우저의 위치 권한을 허용한 뒤 다시 열어 주세요.')],
   ['location_denied', ['no_places'], at('location_denied', '이 앱을 열 수 있는 장소가 아직 정해지지 않았어요. 관리자에게 문의하세요.')],
   ['device_posture_denied', ['device_not_managed'], at('device_posture_denied', `회사에 등록된 기기가 아니에요. 회사 기기로 ${again}`)],
   ['device_posture_denied', ['disk_not_encrypted'], at('device_posture_denied', `디스크 암호화가 꺼져 있어요. FileVault나 BitLocker를 켜고 잠시 뒤 ${again}`)],

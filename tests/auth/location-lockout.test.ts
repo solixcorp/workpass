@@ -260,8 +260,9 @@ describe("location changes and the administrator who makes them", () => {
     await add(place("Seoul"));
     const other = await add(place("Busan", busan));
     expect((await policy("enforce")).status).toBe(200);
-    await db.prepare("INSERT OR IGNORE INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES ('wiki', 'wiki', 'Wiki', 'oidc', 'wiki-client', 1, ?, '2026-01-01', '2026-01-01')").bind(adminId).run();
-    expect((await appRule("oidc:wiki-client", [other], "enforce")).status).toBe(200);
+    const { client } = await json(await call("/api/admin/oidc-clients", { method: "POST", body: { name: "Wiki", applicationType: "web", redirectUris: ["https://wiki.example.test/callback"] } }));
+    await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES ('wiki', 'wiki', 'Wiki', 'oidc', ?, 1, ?, '2026-01-01', '2026-01-01')").bind(client.clientId, adminId).run();
+    expect((await appRule(`oidc:${client.clientId}`, [other], "enforce")).status).toBe(200);
     expect((await edit(other, place("Busan", { ...busan, enabled: false }))).status).toBe(200);
   });
 

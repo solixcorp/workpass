@@ -19,17 +19,21 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import { ApiError, apiFetch } from '@/lib/api'
+import type { Place } from '@/features/location/types'
+import { locationQuery } from '@/features/location/use-location'
+import { ApiError, apiFetch, NetworkError } from '@/lib/api'
 import { assignmentKey } from '@/lib/integrations'
 import {
   appAccessQuery,
   rulesApart,
+  rulesKeyOf,
   subjectsOf,
   tightens,
   type AccessPolicy,
   type MfaMethod,
   type PolicyApp,
 } from './app-access'
+import { AppLocationCondition, type PlaceDraft, type PlaceRule } from './app-location-condition'
 import { frequencyOf, secondsOf } from './mfa-frequency'
 import { MfaFrequencyField } from './mfa-frequency-field'
 import { MfaMethodsField } from './mfa-methods-field'
@@ -51,6 +55,39 @@ const DEFAULT_POLICY = (subject: string): AccessPolicy => ({
   groups: [],
   requiredAccount: null,
 })
+
+type PolicyChanges = { policy: AccessPolicy | null; location?: { subject: string; rule: PlaceRule | null } }
+type LocationCondition = { subject: string; places: Place[]; rule: PlaceRule | null }
+
+function locationRulePath(subject: string, slug: string) {
+  return `/api/admin/location/apps/${encodeURIComponent(subject)}?${new URLSearchParams({ app: slug })}`
+}
+
+function samePlaceRule(before: PlaceRule | null, after: PlaceRule | null) {
+  if (!before || !after) return before === after
+  return before.mode === after.mode && before.placeIds.length === after.placeIds.length && before.placeIds.every((id) => after.placeIds.includes(id))
+}
+
+class ConditionChangeError extends Error {
+  readonly partial: boolean
+
+  constructor(cause: unknown, partial: boolean, action: '저장' | '삭제') {
+    const detail = cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message
+      : cause instanceof NetworkError ? `${action} 결과를 확인하지 못했어요.` : `${action}하지 못했어요.`
+    super(partial ? `조건 중 일부를 ${action}했어요. ${detail}` : detail)
+    this.partial = partial
+  }
+}
+
+async function applyChanges(steps: Array<() => Promise<unknown>>, action: '저장' | '삭제') {
+  for (const [index, step] of steps.entries()) {
+    try {
+      await step()
+    } catch (cause) {
+      throw new ConditionChangeError(cause, index > 0, action)
+    }
+  }
+}
 
 /**
  * What the form starts from. Only one of the two copies may be there, and what is enforced is what the gate reads.
@@ -82,23 +119,41 @@ function Toggle({ id, label, hint, checked, onChange }: { id: string; label: str
 /** How someone must have signed in to open the app. Who may open it is set on the app's own page. */
 export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const { portal: subject, connection, gate } = app ? subjectsOf(app) : { portal: '', connection: null, gate: null }
-  const [asking, setAsking] = useState<AccessPolicy | null>(null)
+  const { portal: subject, connection, gate, location: locationSubject } = app ? subjectsOf(app) : { portal: '', connection: null, gate: null, location: null }
+  const [asking, setAsking] = useState<{ subject: string; gate: string | null; changes: PolicyChanges } | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [clearing, setClearing] = useState(false)
+  const [clearing, setClearing] = useState<{ subject: string; gate: string | null; location: string | null } | null>(null)
 
   const stored = useQuery({ ...appAccessQuery(app ?? { slug: '', name: '', protocol: 'bookmark' }), enabled: app !== null })
+  const view = useQuery({ ...locationQuery, enabled: locationSubject !== null })
+  const location: LocationCondition | null = locationSubject && !view.error && view.data?.applications?.some((candidate) => candidate.slug === app?.slug && candidate.subject === locationSubject)
+    ? { subject: locationSubject, places: view.data.places, rule: view.data.appRules?.find((rule) => rule.subject === locationSubject) ?? null }
+    : null
 
   // Groups are part of these rules: the row that says who may use the app reads them too.
-  const refresh = () =>
-    Promise.all([['admin', 'app-policy', subject], assignmentKey(app?.slug ?? '')].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+  const refresh = () => Promise.all([
+    ['admin', 'app-policy', subject],
+    assignmentKey(app?.slug ?? ''),
+    ...(locationSubject ? [locationQuery.queryKey] : []),
+  ].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+
+  async function reportFailure(cause: ConditionChangeError) {
+    setFailure(cause.message)
+    if (cause.partial) await refresh()
+  }
 
   const save = useMutation({
-    // The gate first: a failure in between leaves the app shown to someone who cannot enter, not the other way round.
-    mutationFn: async (policy: AccessPolicy) => {
-      for (const target of gate ? [gate, subject] : [subject]) {
-        await apiFetch('/api/admin/app-access-policies', { method: 'PUT', body: JSON.stringify({ ...policy, subject: target }) })
+    mutationFn: ({ policy, location }: PolicyChanges) => {
+      const steps: Array<() => Promise<unknown>> = []
+      if (location) {
+        const path = locationRulePath(location.subject, app!.slug)
+        const { rule } = location
+        steps.push(() => apiFetch(path, rule ? { method: 'PUT', body: JSON.stringify(rule) } : { method: 'DELETE' }))
       }
+      if (policy) for (const target of gate ? [gate, subject] : [subject]) {
+        steps.push(() => apiFetch('/api/admin/app-access-policies', { method: 'PUT', body: JSON.stringify({ ...policy, subject: target }) }))
+      }
+      return applyChanges(steps, '저장')
     },
     onSuccess: async () => {
       setAsking(null)
@@ -106,49 +161,84 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
       await refresh()
       close()
     },
-    onError: (cause: unknown) => {
+    onError: (cause: ConditionChangeError) => {
       setAsking(null)
-      setFailure(cause instanceof ApiError && /[가-힣]/.test(cause.message) ? cause.message : '저장하지 못했어요.')
+      return reportFailure(cause)
     },
   })
 
   const clear = useMutation({
-    mutationFn: async () => {
+    mutationFn: () => {
       const { policy, atGate } = stored.data!
+      const steps: Array<() => Promise<unknown>> = []
       for (const target of [policy, atGate]) {
-        if (target) await apiFetch(`/api/admin/app-access-policies/${encodeURIComponent(target.subject)}`, { method: 'DELETE' })
+        if (target) steps.push(() => apiFetch(`/api/admin/app-access-policies/${encodeURIComponent(target.subject)}`, { method: 'DELETE' }))
       }
+      if (location) steps.push(() => apiFetch(locationRulePath(location.subject, app!.slug), { method: 'DELETE' }))
+      return applyChanges(steps, '삭제')
     },
     onSuccess: async () => {
-      setClearing(false)
-      toast.success('조건을 모두 지웠어요. 로그인한 모든 사용자가 열 수 있어요.')
+      setClearing(null)
+      toast.success('조건을 모두 지웠어요.')
       await refresh()
       close()
     },
-    onError: () => {
-      setClearing(false)
-      setFailure('지우지 못했어요.')
+    onError: (cause: ConditionChangeError) => {
+      setClearing(null)
+      return reportFailure(cause)
     },
   })
 
-  function submit(next: AccessPolicy) {
+  function submit(next: AccessPolicy, placeRule: PlaceRule | null | undefined) {
+    if (busy) return
     setFailure(null)
-    if (tightens(stored.data?.atGate ?? stored.data?.policy ?? null, next)) setAsking(next)
-    else save.mutate(next)
+    const policy = apart || rulesKeyOf(initial) !== rulesKeyOf(next) ? next : null
+    const changes: PolicyChanges = { policy, ...(location && placeRule !== undefined ? { location: { subject: location.subject, rule: placeRule } } : {}) }
+    const placeTightens = placeRule?.mode === 'enforce' && (location?.rule?.mode !== 'enforce' || location.rule.placeIds.some((id) => !placeRule.placeIds.includes(id)))
+    if ((policy && tightens(atGate ?? inPortal, policy)) || placeTightens) setAsking({ subject, gate, changes })
+    else save.mutate(changes)
+  }
+
+  function confirmSave() {
+    if (!asking) return
+    const { changes } = asking
+    if (asking.subject !== subject || asking.gate !== gate || (changes.location && changes.location.subject !== location?.subject)) {
+      setAsking(null)
+      setFailure('앱이나 로그인 연결이 바뀌었어요. 조건을 다시 골라 주세요.')
+      return
+    }
+    save.mutate(changes)
+  }
+
+  function confirmClear() {
+    if (!clearing) return
+    if (!canClear || clearing.subject !== subject || clearing.gate !== gate || clearing.location !== (location?.subject ?? null)) {
+      setClearing(null)
+      setFailure('조건이 바뀌었어요. 다시 확인해 주세요.')
+      return
+    }
+    clear.mutate()
   }
 
   function close() {
+    setAsking(null)
+    setClearing(null)
     setFailure(null)
     onClose()
   }
 
   const busy = save.isPending || clear.isPending
   const { policy: inPortal = null, atGate = null } = stored.data ?? {}
+  const initial = startOf(subject, inPortal, atGate)
   const apart = app !== null && rulesApart(app, inPortal, atGate)
+  const locationNote = !locationSubject ? null : view.error ? '장소 조건을 불러오지 못했어요.'
+    : !view.data ? '장소 조건을 불러오고 있어요.' : !location ? '이 앱에는 장소 조건을 정할 수 없어요.' : null
+  const canClear = !!stored.data && (!locationSubject || (!!view.data && !view.error))
   const note = app?.protected
     ? '여기서 정한 조건은 앱 목록에 보이는지만 정해요. WorkPass 로그인 자체의 조건은 정책 메뉴에서 정하세요.'
     : connection && !gate
-      ? '이 앱의 식별 값에 특수 문자가 있어서 로그인 조건은 저장할 수 없어요. 여기서 정한 조건은 앱 목록에 보이는지만 정해요.'
+      ? location ? '실제 로그인에는 장소 조건만 적용돼요. 다른 조건은 앱 목록에 보이는지만 정해요.'
+        : '이 앱의 식별 값에 특수 문자가 있어서 로그인 조건은 저장할 수 없어요. 여기서 정한 조건은 앱 목록에 보이는지만 정해요.'
       : apart
         ? '지금은 앱 목록에 보이는 조건과 실제로 로그인할 때의 조건이 서로 달라요. 저장하면 둘 다 아래 내용으로 맞춰요.'
         : null
@@ -170,20 +260,26 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
         ) : (
           // Read again, it starts again: the form must never save an older copy over what is stored now.
           <PolicyForm
-            key={`${subject}:${stored.dataUpdatedAt}`}
-            initial={startOf(subject, inPortal, atGate)}
+            key={JSON.stringify([subject, gate, locationSubject, stored.dataUpdatedAt])}
+            initial={initial}
             methods={stored.data.methods}
             // Without a sign-in of its own there is no moment at which the app could ask.
             asks={gate !== null}
             note={note}
+            location={location}
+            locationNote={locationNote}
+            busy={busy}
             failure={failure}
             onSubmit={submit}
           />
         )}
 
         <DialogFooter className="sm:justify-between">
-          {inPortal || atGate ? (
-            <Button type="button" variant="destructive-ghost" disabled={busy} onClick={() => setClearing(true)}>
+          {inPortal || atGate || location?.rule ? (
+            <Button type="button" variant="destructive-ghost" disabled={busy || !canClear} onClick={() => {
+              setFailure(null)
+              setClearing({ subject, gate, location: location?.subject ?? null })
+            }}>
               모든 조건 지우기
             </Button>
           ) : (
@@ -200,13 +296,13 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
           </div>
         </DialogFooter>
         <ConfirmDialog
-          open={clearing}
+          open={clearing !== null}
           title={`${app?.name ?? ''}의 조건을 모두 지울까요?`}
-          description="로그인 조건과 그룹 제한이 모두 사라지고, 로그인한 모든 사용자가 쓸 수 있어요."
+          description="이 앱에 추가한 로그인 조건과 그룹 제한을 지워요."
           confirmLabel="지우기"
           pending={clear.isPending}
-          onConfirm={() => clear.mutate()}
-          onCancel={() => setClearing(false)}
+          onConfirm={confirmClear}
+          onCancel={() => setClearing(null)}
         />
         <ConfirmDialog
           open={asking !== null}
@@ -214,7 +310,7 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
           description="지금 이 앱을 쓰는 사람 중 새 조건에 맞지 않는 사람은 열 수 없게 돼요."
           confirmLabel="저장"
           pending={save.isPending}
-          onConfirm={() => asking && save.mutate(asking)}
+          onConfirm={confirmSave}
           onCancel={() => setAsking(null)}
         />
       </DialogContent>
@@ -222,19 +318,24 @@ export function AppPolicyDialog({ app, onClose }: { app: PolicyApp | null; onClo
   )
 }
 
-function PolicyForm({ initial, methods: mfaMethods, asks, note, failure, onSubmit }: {
+function PolicyForm({ initial, methods: mfaMethods, asks, note, location, locationNote, busy, failure, onSubmit }: {
   initial: AccessPolicy
   methods: MfaMethod[]
   asks: boolean
   note: string | null
+  location: LocationCondition | null
+  locationNote: string | null
+  busy: boolean
   failure: string | null
-  onSubmit: (policy: AccessPolicy) => void
+  onSubmit: (policy: AccessPolicy, rule: PlaceRule | null | undefined) => void
 }) {
   const [draft, setDraft] = useState(initial)
   const storedMinutes = initial.sessionTtlSeconds ? String(Math.round(initial.sessionTtlSeconds / 60)) : ''
   const [ttlMinutes, setTtlMinutes] = useState(storedMinutes)
   const [frequency, setFrequency] = useState(() => frequencyOf(initial.mfaMaxAgeSeconds))
-  const [problem, setProblem] = useState<{ about: 'methods' | 'frequency' | 'ttl'; text: string } | null>(null)
+  const [problem, setProblem] = useState<{ about: 'methods' | 'frequency' | 'ttl' | 'location'; text: string } | null>(null)
+  const [locationEdit, setLocationEdit] = useState<PlaceDraft | null>(null)
+  const locationDraft = locationEdit ?? { enabled: !!location?.rule, placeIds: location?.rule?.placeIds ?? [], mode: location?.rule?.mode ?? 'enforce' }
   const methods = new Set(draft.allowedMethods.split(',').filter(Boolean))
   const says = (about: NonNullable<typeof problem>['about']) => (problem?.about === about ? problem.text : null)
 
@@ -273,7 +374,16 @@ function PolicyForm({ initial, methods: mfaMethods, asks, note, failure, onSubmi
       }
       sessionTtlSeconds = value * 60
     }
-    onSubmit({ ...draft, sessionTtlSeconds, mfaMaxAgeSeconds })
+    let placeRule: PlaceRule | null | undefined
+    if (locationEdit) {
+      if (!location) return setProblem({ about: 'location', text: '앱의 장소 조건을 다시 불러와 주세요.' })
+      const edited = locationDraft.enabled ? { placeIds: locationDraft.placeIds, mode: locationDraft.mode } : null
+      if (!samePlaceRule(location.rule, edited)) {
+        if (edited && !edited.placeIds.length) return setProblem({ about: 'location', text: '장소를 하나 이상 골라 주세요.' })
+        placeRule = edited
+      }
+    }
+    onSubmit({ ...draft, sessionTtlSeconds, mfaMaxAgeSeconds }, placeRule)
   }
 
   return (
@@ -313,6 +423,13 @@ function PolicyForm({ initial, methods: mfaMethods, asks, note, failure, onSubmi
         {draft.requireMfa ? (
           <MfaMethodsField methods={mfaMethods} value={draft.mfaMethods} onChange={(methods) => update({ mfaMethods: methods })} />
         ) : null}
+
+        {location ? (
+          <AppLocationCondition places={location.places} draft={locationDraft} busy={busy} problem={says('location')} onChange={(next) => {
+            setLocationEdit(next)
+            if (problem?.about === 'location') setProblem(null)
+          }} />
+        ) : locationNote ? <FieldDescription>{says('location') ?? locationNote}</FieldDescription> : null}
 
         <details open={draft.enforcementMode === 'observe' || Boolean(ttlMinutes)}>
           <DisclosureSummary className="py-1 text-[13px] text-ink-2">고급 설정</DisclosureSummary>

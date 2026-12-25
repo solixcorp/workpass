@@ -43,13 +43,15 @@ export const FALLBACK_MFA_METHODS: MfaMethod[] = [
  */
 export function subjectsOf(app: PolicyApp) {
   const connection = app.protected ? null : gateSubject(app.protocol, app.binding)
-  return { portal: `app:${app.slug}`, connection, gate: canHoldRules(connection) ? connection : null }
+  const gate = canHoldRules(connection) ? connection : null
+  const location = app.protocol === 'swa' ? connection : ['oidc', 'saml', 'wsfed'].includes(app.protocol) ? gate : null
+  return { portal: `app:${app.slug}`, connection, gate, location }
 }
 
 export function appAccessQuery(app: PolicyApp) {
   const { portal, gate } = subjectsOf(app)
   return queryOptions({
-    queryKey: ['admin', 'app-policy', portal],
+    queryKey: ['admin', 'app-policy', portal, gate],
     queryFn: async () => {
       const { policies, availableMfaMethods } = await apiFetch<{ policies: AccessPolicy[]; availableMfaMethods?: MfaMethod[] }>('/api/admin/app-access-policies')
       return {

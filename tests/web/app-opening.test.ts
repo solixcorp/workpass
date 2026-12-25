@@ -95,6 +95,13 @@ describe("passing through to an app", () => {
     await expect(server(json, refuse(409, {})).walk()).rejects.toBeInstanceOf(AnswerFailed);
   });
 
+  test("a held JSON submission can ask for location again without having issued an answer", async () => {
+    const verificationUrl = `/location?${new URLSearchParams({ redirect: `/verify-device?opening=${id}` })}`;
+    const { did, walk } = server({ ...ready, delivery: "json" }, refuse(428, { state: "location_required", verificationUrl }));
+    expect(await walk()).toEqual({ at: "leaving" });
+    expect(did).toEqual(["GET", "POST /resume {}", `go ${verificationUrl}`]);
+  });
+
   test("a page that is gone sends nothing more, and no other site is ever opened", async () => {
     const gone = new AbortController();
     gone.abort();

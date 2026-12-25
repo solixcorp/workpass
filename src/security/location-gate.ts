@@ -5,6 +5,8 @@ import { evaluateLocation, loadLocationPolicy, type LocationVerdict, type Locati
 import { notifySecurity } from "../users/notifications";
 import { revokeBoundSession } from "./session-geo-binding";
 
+type LocationAudit = "all" | "browser-denial";
+
 /**
  * Check a sign-in against the place policy and leave an audit event when it
  * does not pass: `authentication.location.denied` when the policy enforces,
@@ -14,6 +16,7 @@ import { revokeBoundSession } from "./session-geo-binding";
 export async function locationGate(
   env: Env,
   input: { request: Request; userId: string | null; path: string; subject?: string },
+  audit: LocationAudit = "all",
 ): Promise<LocationVerdict> {
   let verdict: LocationVerdict;
   let policy: LocationPolicy | undefined;
@@ -24,7 +27,7 @@ export async function locationGate(
     const mode = policy?.mode ?? "enforce";
     return { allowed: mode !== "enforce", pass: false, mode, method: "none", needsBrowser: false, reason: "no_signal", placeName: null, distanceM: null };
   }
-  if (verdict.pass || verdict.mode === "off") return verdict;
+  if (verdict.pass || verdict.mode === "off" || (audit === "browser-denial" && (verdict.allowed || !verdict.needsBrowser))) return verdict;
   try {
     await insertAuditEvent(env, {
       id: crypto.randomUUID(),
@@ -42,10 +45,10 @@ export async function locationGate(
   return verdict;
 }
 
-export async function locationForApp(env: Env, input: { request: Request; userId: string; path: string; subject: string }): Promise<LocationVerdict> {
+export async function locationForApp(env: Env, input: { request: Request; userId: string; path: string; subject: string }, audit: LocationAudit = "all"): Promise<LocationVerdict> {
   const { subject, ...session } = input;
-  const verdict = await locationGate(env, session);
-  return verdict.allowed ? locationGate(env, { ...session, subject }) : verdict;
+  const verdict = await locationGate(env, session, audit);
+  return verdict.allowed ? locationGate(env, { ...session, subject }, audit) : verdict;
 }
 
 export async function notifyLocationDenied(env: Env, userId: string): Promise<void> {

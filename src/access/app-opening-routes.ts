@@ -33,6 +33,10 @@ import { acceptsAppMfaMethod, attachAppOpening, GATEWAY_OPENING_COOKIE, loadOpen
 type Redispatch = (request: Request, env: Env, context?: ExecutionContext) => Response | Promise<Response>;
 const json = (body: object, status = 200) => Response.json(body, { status, headers: openingHeaders });
 
+function openingLocationUrl(id: string): string {
+  return `/location?${new URLSearchParams({ redirect: `/verify-device?opening=${id}` })}`;
+}
+
 function withOpeningHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(openingHeaders)) headers.set(name, value);
@@ -265,8 +269,7 @@ export function appOpeningRoutes(dispatch: Redispatch) {
         const place = await locationForApp(env, { request: original, userId: session.user.id, path, subject: opening.subject });
         if (!place.allowed && place.needsBrowser && opening.state === "pending") {
           await env.DB.prepare("UPDATE app_openings SET state = 'awaiting_location' WHERE id = ? AND state = 'pending'").bind(id).run();
-          const redirect = `/verify-device?opening=${id}`;
-          return json({ state: "location_required", reason: place.reason, verificationUrl: `/location?${new URLSearchParams({ redirect })}` });
+          return json({ state: "location_required", reason: place.reason, verificationUrl: openingLocationUrl(id) });
         }
         if (place.allowed && body.fingerprintEventId && fingerprintMode(env) !== "disabled") {
           const budget = await consumeBudget(env, `app_opening_fingerprint:${session.user.id}`, 20, 60_000);
@@ -309,6 +312,24 @@ export function appOpeningRoutes(dispatch: Redispatch) {
       if (!resume) return state;
       if ((await state.clone().json<{ state?: string }>()).state !== "ready") {
         return state.ok ? openingError("opening_incomplete", 409) : state;
+      }
+      // The browser proof may expire or a rule may change during the device or MFA check.
+      // Keep the original request for another location check, especially for POST bindings.
+      if (/^(oidc|saml|wsfed|swa):/.test(opening.subject)) {
+        const path = new URL(original.url).pathname;
+        const place = await locationForApp(env, { request: original, userId: session.user.id, path, subject: opening.subject }, "browser-denial");
+        if (!place.allowed && place.needsBrowser) {
+          const network = await enforceAuthenticatedSessionGeoBinding(env, original, session);
+          if (network) return openingError(network.status === 401 ? "session_network_changed" : "verification_unavailable", network.status);
+          const held = await env.DB.prepare(`UPDATE app_openings SET state = 'awaiting_location'
+            WHERE id = ? AND state = 'checked' AND verified_method IS ? AND expires_at > ?`)
+            .bind(id, opening.verified_method, Date.now()).run();
+          if (held.meta.changes !== 1) return openingError("opening_incomplete", 409);
+          const verificationUrl = openingLocationUrl(id);
+          return opening.delivery === "json"
+            ? json({ state: "location_required", verificationUrl }, 428)
+            : new Response(null, { status: 303, headers: { ...openingHeaders, Location: verificationUrl } });
+        }
       }
       const nextState = opening.delivery === "gateway" ? "gateway_handoff" : "consumed";
       const used = await env.DB.prepare(`UPDATE app_openings SET state = ?, body = NULL

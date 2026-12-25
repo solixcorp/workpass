@@ -11,7 +11,7 @@ import {
 } from "./location-policy";
 import { consumeBudget } from "./rate-budget";
 import { createAuth } from "../auth/config";
-import { workpassClientId } from "../auth/workpass";
+import { WORKPASS_SLUG, workpassClientId } from "../auth/workpass";
 import { edgeClientIp, isLoopbackIp, normalizeCidr, parseAsnNumber } from "./cidr";
 import { issueLocationProofChallenge, openLocationProofEnvelope } from "./location-envelope";
 import { keptSessionCheck } from "./device-check-history";
@@ -27,10 +27,26 @@ locationAdminRoutes.use("/location/*", async (context, next) => {
 
 const MAX_PLACES = 100;
 
+const LOCATION_APPLICATIONS = `SELECT a.slug, a.name, a.binding, a.protocol || ':' || a.binding AS subject
+  FROM applications a
+  WHERE (a.protocol = 'oidc' AND EXISTS (
+    SELECT 1 FROM "oauthClient" c WHERE c.clientId = a.binding
+      AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.grantTypes) THEN c.grantTypes ELSE '[]' END) WHERE value = 'client_credentials')
+  )) OR (a.protocol = 'saml' AND EXISTS (SELECT 1 FROM saml_service_providers WHERE entity_id = a.binding))
+     OR (a.protocol = 'wsfed' AND EXISTS (SELECT 1 FROM wsfed_relying_parties WHERE realm = a.binding))
+     OR (a.protocol = 'swa' AND EXISTS (SELECT 1 FROM swa_applications WHERE origin = a.binding))`;
+
 async function locationApplications(env: Env) {
-  const rows = await env.DB.prepare("SELECT slug, name, protocol, binding FROM applications ORDER BY name, slug").all<{ slug: string; name: string; protocol: string; binding: string | null }>();
-  return rows.results.flatMap((app) => app.binding && ["oidc", "saml", "wsfed"].includes(app.protocol) && /^[A-Za-z0-9_.:\/-]{1,2000}$/.test(app.binding) ? [{ subject: `${app.protocol}:${app.binding}`, name: app.name, slug: app.slug }] : []);
+  const rows = await env.DB.prepare(`${LOCATION_APPLICATIONS} ORDER BY a.name, a.slug`).all<{ slug: string; name: string; subject: string; binding: string }>();
+  return rows.results.flatMap(({ subject, slug, name, binding }) => {
+    const supported = subject.startsWith("swa:") ? binding.length <= 256 : /^[A-Za-z0-9_.:\/-]{1,2000}$/.test(binding);
+    return supported ? [{ subject, slug, name }] : [];
+  });
 }
+
+// A dialog edits the subject it opened for this app. A second app can still use the old subject after rebinding.
+const LOCATION_APP_MATCH = `SELECT 1 FROM (${LOCATION_APPLICATIONS}) WHERE subject = ? AND (? IS NULL OR slug = ?)`;
+const missingLocationApp = () => Response.json({ error: "앱이나 로그인 연결이 바뀌었어요. 새로 고친 뒤 다시 골라 주세요." }, { status: 404 });
 
 const REMEDY = {
   policy: "이대로 바꾸면 나도 로그인할 수 없게 돼요. 지금 접속한 곳이 들어가는 장소를 먼저 추가하거나, 내 그룹을 예외로 정하거나, 로그인 제한을 끈 뒤에 다시 해 주세요.",
@@ -255,23 +271,38 @@ locationAdminRoutes.delete("/location/groups/:groupId", async (context) => {
 locationAdminRoutes.put("/location/apps/:encodedSubject", async (context) => {
   const admin = await requireAdministrator(context); if (admin instanceof Response) return admin;
   const subject = context.req.param("encodedSubject");
-  if (!(await locationApplications(context.env)).some((app) => app.subject === subject)) return context.json({ error: "앱을 찾을 수 없어요. 새로 고친 뒤 다시 골라 주세요." }, 404);
+  const slug = context.req.query("app") ?? null;
+  if (slug === WORKPASS_SLUG || !(await locationApplications(context.env)).some((app) => app.subject === subject && (slug === null || app.slug === slug))) return missingLocationApp();
   const body = await context.req.json().catch(() => null) as Record<string, unknown> | null;
   const ids = await checkedPlaceIds(context.env, body);
   if (!ids?.length || !["observe", "enforce"].includes(body?.mode as string)) return context.json({ error: "장소를 하나 이상 고르고, 장소 밖에서 열 때 어떻게 할지 정해 주세요." }, 400);
   const refused = await lockout(context, admin.userId, { appRule: { subject, rule: { placeIds: ids, mode: body!.mode as "observe" | "enforce" } } });
   if (refused) return context.json(refused, 409);
   return auditStandaloneOperation(context.env, "location.app_rule.update", context.req.path, async () => {
-    await context.env.DB.prepare("INSERT INTO location_app_rules (subject, place_ids, mode) VALUES (?, ?, ?) ON CONFLICT(subject) DO UPDATE SET place_ids = excluded.place_ids, mode = excluded.mode").bind(subject, JSON.stringify(ids), body!.mode).run();
-    return { response: Response.json({ subject, placeIds: ids, mode: body!.mode }), actorUserId: admin.userId, targetUserId: null };
+    const written = await context.env.DB.prepare(`INSERT INTO location_app_rules (subject, place_ids, mode)
+      SELECT ?, ?, ? WHERE EXISTS (${LOCATION_APP_MATCH})
+      ON CONFLICT(subject) DO UPDATE SET place_ids = excluded.place_ids, mode = excluded.mode`)
+      .bind(subject, JSON.stringify(ids), body!.mode, subject, slug, slug).run();
+    return { response: written.meta.changes ? Response.json({ subject, placeIds: ids, mode: body!.mode }) : missingLocationApp(), actorUserId: admin.userId, targetUserId: null };
   });
 });
 
 locationAdminRoutes.delete("/location/apps/:encodedSubject", async (context) => {
   const admin = await requireAdministrator(context); if (admin instanceof Response) return admin;
-  // Nothing to judge: an app without a rule opens from anywhere.
+  const subject = context.req.param("encodedSubject");
+  const slug = context.req.query("app");
+  if (slug === WORKPASS_SLUG) return missingLocationApp();
   return auditStandaloneOperation(context.env, "location.app_rule.delete", context.req.path, async () => {
-    await context.env.DB.prepare("DELETE FROM location_app_rules WHERE subject = ?").bind(context.req.param("encodedSubject")).run();
+    const db = context.env.DB;
+    if (slug === undefined) {
+      await db.prepare("DELETE FROM location_app_rules WHERE subject = ?").bind(subject).run();
+    } else {
+      const [match] = await db.batch([
+        db.prepare(LOCATION_APP_MATCH).bind(subject, slug, slug),
+        db.prepare(`DELETE FROM location_app_rules WHERE subject = ? AND EXISTS (${LOCATION_APP_MATCH})`).bind(subject, subject, slug, slug),
+      ]);
+      if (!match.results.length) return { response: missingLocationApp(), actorUserId: admin.userId, targetUserId: null };
+    }
     return { response: Response.json({ deleted: true }), actorUserId: admin.userId, targetUserId: null };
   });
 });
