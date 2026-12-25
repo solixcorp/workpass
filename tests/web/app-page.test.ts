@@ -25,9 +25,10 @@ describe("an app's conditions in words", () => {
   });
 
   test("the list and the sign-in gate are compared, except for WorkPass itself and links", () => {
-    expect(subjectsOf(wiki)).toEqual({ portal: "app:wiki", connection: "oidc:client-1", gate: "oidc:client-1" });
-    expect(subjectsOf({ ...wiki, protected: true }).gate).toBeNull();
-    expect(subjectsOf({ ...wiki, protocol: "bookmark", binding: null }).gate).toBeNull();
+    expect(subjectsOf(wiki)).toEqual({ portal: "app:wiki", connection: "oidc:client-1", gate: "oidc:client-1", location: "oidc:client-1" });
+    // The place rule follows the connection: none for WorkPass itself or a link.
+    expect(subjectsOf({ ...wiki, protected: true })).toMatchObject({ gate: null, location: null });
+    expect(subjectsOf({ ...wiki, protocol: "bookmark", binding: null })).toMatchObject({ gate: null, location: null });
     expect(rulesApart(wiki, policy(), null)).toBe(true);
     expect(rulesApart(wiki, policy(), policy({ subject: "oidc:client-1", allowedMethods: "passkey,password" }))).toBe(false);
     expect(rulesApart(wiki, policy(), policy({ requireMfa: true }))).toBe(true);
