@@ -103,7 +103,7 @@ test("OIDC journals the actual ID token and UserInfo, and scopes the admin views
     } } as D1Database;
     const result = await callWithWork({ ...app.env, DB: db }, `${main}/usage`, { Cookie: adminCookie });
     expect(result.status).toBe(200);
-    return { statements, result: await result.json() as { people: unknown[]; hasMore: boolean } };
+    return { statements, result: await result.json() as { people: unknown[]; total: number } };
   };
   const one = await countQueries();
   const time = new Date().toISOString();
@@ -117,7 +117,7 @@ test("OIDC journals the actual ID token and UserInfo, and scopes the admin views
   const many = await countQueries();
   expect(one.result.people).toHaveLength(1);
   expect(many.result.people).toHaveLength(20);
-  expect(many.result.hasMore).toBeTrue();
+  expect(many.result.total).toBe(26);
   expect(many.statements).toBe(one.statements);
 
   for (const role of ["auditor", "app_admin", "helpdesk"]) {
@@ -138,8 +138,10 @@ test("OIDC journals the actual ID token and UserInfo, and scopes the admin views
       expect(text).not.toContain("admin@handoff.test");
       expect(text).not.toContain("127.0.0.1");
       expect((await app.call(`${main}/disclosures?${person}`)).status).toBe(403);
+      expect((await app.call(`${main}/log`)).status).toBe(403);
     } else {
-      expect(text).toContain("admin@handoff.test");
+      const log = await app.call(`${main}/log?size=50`);
+      expect(await log.text()).toContain("admin@handoff.test");
       expect(await (await app.call(`${main}/disclosures?${person}`)).text()).not.toContain("admin@handoff.test");
     }
     expect((await app.call(`${main}/disclosures?${person}&values=1`)).status).toBe(403);
@@ -231,7 +233,11 @@ test("a portal bookmark counts openings and has no sign-in disclosures", async (
   expect(opened.headers.get("Location")).toBe(callback);
   await callWithWork(app.env, launch!, { Cookie: cookie, "Sec-Fetch-Site": "cross-site" });
   expect(await (await app.call("/api/admin/applications/saved-link/usage")).json()).toMatchObject({
-    totals: { openings30: 1, signIns30: 0, people30: 1 }, events: [expect.objectContaining({ kind: "opening", method: "bookmark", reason: null })],
+    totals: { openings30: 1, signIns30: 0, people30: 1 }, total: 1, events: [],
   });
+  const log = async (query = "") => await (await app.call(`/api/admin/applications/saved-link/log${query}`)).json() as { events: unknown[]; total: number; size: number };
+  expect(await log()).toMatchObject({ total: 1, page: 1, size: 20, events: [{ kind: "opening", method: "bookmark", reason: null, email: "admin@handoff.test" }] });
+  expect(await log("?kind=opening&q=HANDOFF&size=50")).toMatchObject({ total: 1, size: 50 });
+  for (const query of ["?kind=refused", "?q=nobody", "?page=2"]) expect((await log(query)).events).toEqual([]);
   expect(await (await app.call("/api/admin/applications/saved-link/disclosures")).json()).toEqual({ fields: [] });
 });

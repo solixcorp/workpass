@@ -5,12 +5,13 @@ import { requireAdministrator } from "../security/authorization";
 import { appActivityVisibility } from "../security/delegated-rbac";
 import { getApplication } from "./store";
 import { fieldLabel } from "./activity-labels";
-import { appEventsSql, appOpenAccessSql, appPeopleSql, appTotalsSql } from "./activity-queries";
+import { appEventsSql, appLogSql, appOpenAccessSql, appPeopleSql, appTotalsSql } from "./activity-queries";
 import { APP_RECORD_RETENTION_MS, openDisclosure, type DisclosureChannel } from "./disclosures";
 
 type AppContext = Context<{ Bindings: Env }, "/applications/:slug/usage" | "/applications/:slug/disclosures">;
 const DAY = 86_400_000;
 const PAGE_SIZE = 20;
+const PAGE_SIZES = [20, 50, 100];
 
 async function appAndActor(context: AppContext) {
   context.header("Cache-Control", "no-store");
@@ -54,28 +55,48 @@ appActivityRoutes.get("/applications/:slug/usage", async (context) => {
   const page = pageOf(context.req.query("page"));
   if (!visibility.people) {
     const totals = await totalsQuery.first<Totals>();
-    return context.json({ visibility, totals: { ...totals, lastAt: null }, people: [], events: [], page, hasMore: false, clientId: null });
+    return context.json({ visibility, totals: { ...totals, lastAt: null }, people: [], events: [], page, total: 0, clientId: null });
   }
 
   const args = [base[0], base[1], person, clientId] as const;
   const search = context.req.query("q")?.trim().slice(0, 128).toLowerCase() ?? "";
   const [totals, people, events] = await Promise.all([
     totalsQuery.first<Totals>(),
-    db.prepare(appPeopleSql).bind(...args, search, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE).all<Person>(),
-    db.prepare(appEventsSql).bind(...args).all(),
+    db.prepare(appPeopleSql).bind(...args, search, PAGE_SIZE, (page - 1) * PAGE_SIZE).all<Person & { total: number }>(),
+    // The last few of one person, for their dialog; the app's own are in the log.
+    person ? db.prepare(appEventsSql).bind(...args).all() : { results: [] },
   ]);
-  const shown = people.results.slice(0, PAGE_SIZE);
+  const shown = people.results.map(({ total: _total, ...row }) => row);
   const openAccess = shown.length ? (await db.prepare(appOpenAccessSql).bind(
     JSON.stringify(shown.map((row) => row.id)), clientId, new Date(now).toISOString(),
     JSON.stringify([...subjects, `app:${app.slug}`]), app.protocol === "saml" ? app.binding : null,
   ).all<{ id: string; kind: "token" | "consent" | "grant" | "session"; count: number; grantIds: string }>()).results : [];
-  return context.json({ visibility, totals, page, hasMore: people.results.length > PAGE_SIZE, clientId,
+  return context.json({ visibility, totals, page, total: people.results[0]?.total ?? 0, clientId,
     people: shown.map((row) => {
       const access = openAccess.filter((entry) => entry.id === row.id);
       const grants = visibility.values ? access.find((entry) => entry.kind === "grant") : undefined;
       return { ...row, access: Object.fromEntries(access.map((entry) => [entry.kind, entry.count])),
         ...(grants ? { grantIds: JSON.parse(grants.grantIds) as string[] } : {}) };
     }), events: events.results });
+});
+
+const LOG_KINDS = ["opening", "authorization", "issuance", "autofill", "refused"];
+
+/** Every use and refusal of the app, page by page: the log tab. */
+appActivityRoutes.get("/applications/:slug/log", async (context) => {
+  const scope = await appAndActor(context);
+  if (scope instanceof Response) return scope;
+  const { app, visibility, subjects } = scope;
+  if (!visibility.people) return context.json({ error: "사용자별 기록을 볼 수 없어요." }, 403);
+  const page = pageOf(context.req.query("page"));
+  const asked = Number(context.req.query("size"));
+  const size = PAGE_SIZES.includes(asked) ? asked : PAGE_SIZE;
+  const kind = context.req.query("kind") ?? "";
+  const search = context.req.query("q")?.trim().slice(0, 128).toLowerCase() ?? "";
+  const rows = await context.env.DB.prepare(appLogSql).bind(JSON.stringify(subjects), app.createdAt, null, app.protocol === "oidc" ? app.binding : null,
+    search, LOG_KINDS.includes(kind) ? kind : "", size, (page - 1) * size).all<Record<string, unknown> & { total: number }>();
+  // Past the last page there is no row to carry the count: the first page has it.
+  return context.json({ events: rows.results.map(({ total: _total, ...event }) => event), total: rows.results[0]?.total ?? 0, page, size });
 });
 
 type DisclosureRow = { subject: string; userId: string; channel: DisclosureChannel; digest: string;

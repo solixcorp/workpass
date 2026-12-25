@@ -90,7 +90,7 @@ describe("self service and overview", () => {
         .bind(id, adminId, new Date().toISOString(), ua).run();
     }
     const activity = await json(await call("/api/me/activity"));
-    expect(activity.logins[0]).toMatchObject({ device: "Windows Chrome", location: "Seoul, KR", count: 2, reported: false });
+    expect(activity.logins[0]).toMatchObject({ device: "Windows PC · Chrome 120", location: "Seoul, KR", count: 2, reported: false });
 
     const loginId = activity.logins[0].loginId as string;
     expect((await call("/api/me/suspicious-reports", { method: "POST", body: { loginId: "nope" } })).status).toBe(404);
@@ -118,7 +118,7 @@ describe("self service and overview", () => {
     // One report leads to the exact record: the sign-in's own event when the log has it, else the sign-in itself.
     const view = `/api/admin/suspicious-reports/${reports.reports[0].id}`;
     const alone = await json(await call(view));
-    expect(alone).toMatchObject({ report: { email: "admin@self.test", summary: expect.stringContaining("내가 아님") }, eventId: null, signIn: { ip: "198.51.100.7", device: "Windows Chrome", location: "Seoul, KR" } });
+    expect(alone).toMatchObject({ report: { email: "admin@self.test", summary: expect.stringContaining("내가 아님") }, eventId: null, signIn: { ip: "198.51.100.7", device: "Windows PC · Chrome 120", location: "Seoul, KR" } });
     const logSignIn = (id: string, ip: string, seconds: number) => db.prepare("INSERT INTO audit_events (id, occurred_at, actor_user_id, event_type, outcome, request_path, client_ip) VALUES (?, ?, ?, 'authentication.workpass.login', 'success', '/x', ?)")
       .bind(id, new Date(Date.parse(alone.at) + seconds * 1000).toISOString(), adminId, ip).run();
     await logSignIn("other-address", "198.51.100.8", 1);
@@ -217,7 +217,7 @@ describe("self service and overview", () => {
     const deviceB = logins.find((login) => login.digestTag === "b1b2c3d4");
     expect(deviceA).toMatchObject({ count: 2, location: "Busan, KR", digestTag: "a1b2c3d4" });
     expect(deviceB).toMatchObject({ count: 1, digestTag: "b1b2c3d4" });
-    expect(logins.find((login) => login.device === "Mac OS X Chrome" && login.digestTag === null)).toMatchObject({ count: 2, location: "Seoul, KR" });
+    expect(logins.find((login) => login.device === "Mac · Chrome 120" && login.digestTag === null)).toMatchObject({ count: 2, location: "Seoul, KR" });
   });
 
   test("asking for an app needs a message and reaches the administrators", async () => {

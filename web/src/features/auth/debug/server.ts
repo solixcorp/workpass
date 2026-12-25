@@ -177,6 +177,7 @@ export class DebugServer {
     if (outcome === 'offline') throw new TypeError('Failed to fetch')
     if (outcome === 'error') return says('Service unavailable', 503)
     if (outcome === 'limit') return json({ errorSummary: messages.rate_limited, reason: 'rate_limited' }, 429, { 'Retry-After': String(WAIT) })
+    if (outcome === 'misses') return says('세 번 틀려서 로그인을 처음부터 다시 시작해요.', 401, 'too_many_misses')
     if (outcome === 'expired') return says('세션이 만료되었습니다. 처음부터 다시 시도하세요.', 401)
     return null
   }
@@ -218,6 +219,7 @@ export class DebugServer {
       }
       case 'send': {
         const sms = body.channel === undefined ? String(body.stateHandle).includes('sms') : body.channel === 'sms'
+        if (outcome === 'mismatch') return says('번호가 맞지 않아요. 2번 더 틀리면 처음으로 돌아가요.', 400, 'last4_mismatch')
         return this.step(sms ? 'smsCode' : 'emailCode')
       }
       case 'verify':
@@ -245,7 +247,7 @@ export class DebugServer {
         this.simulated = this.enrolled = true
         return json({ ok: true })
       case 'second-send':
-        if (outcome === 'mismatch') return says(String(body.confirm).includes('@') ? '이 계정의 이메일과 맞지 않아요.' : '등록된 번호의 뒷자리와 맞지 않아요.', 400, 'destination_mismatch')
+        if (outcome === 'mismatch') return says(String(body.confirm).includes('@') ? '이메일이 맞지 않아요. 2번 더 틀리면 처음으로 돌아가요.' : '번호가 맞지 않아요. 2번 더 틀리면 처음으로 돌아가요.', 400, 'destination_mismatch')
         if (outcome === 'undeliverable') return says('지금은 코드를 보낼 수 없어요. 다른 방법으로 확인해 주세요.', 409, 'delivery_unavailable')
         this.simulated = true
         return json({ ok: true })

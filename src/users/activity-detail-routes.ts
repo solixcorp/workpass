@@ -38,12 +38,14 @@ async function findEntry(env: Env, userId: string, id: string): Promise<Entry | 
   if (typeof details.impersonatedBy === "string" || (event.actor !== null && event.actor !== userId)) return "others";
   if (details.serverRequest === true) return { at: event.at, ip: null, network: null, digest: null, method: null };
   if (event.actor === null && !event.category) return "others";
-  // An event does not name the browser; the sign-in it followed does.
+  // An event does not name the browser; the sign-in it followed does. Both are compared by their User-Agent.
+  const agent = (details.client as { userAgent?: unknown } | null | undefined)?.userAgent;
+  const browser = typeof agent === "string" ? describeDevice(agent).label : details.device;
   const before = await env.DB.prepare(
     `SELECT user_agent AS userAgent, visitor_digest AS digest FROM login_history
      WHERE user_id = ? AND ip = ? AND occurred_at <= ? AND visitor_digest IS NOT NULL ORDER BY occurred_at DESC LIMIT 10`,
   ).bind(userId, event.ip, event.at).all<{ userAgent: string | null; digest: string }>();
-  return { at: event.at, ip: event.ip, network: null, digest: before.results.find((row) => describeDevice(row.userAgent).label === details.device)?.digest ?? null, method: null };
+  return { at: event.at, ip: event.ip, network: null, digest: before.results.find((row) => describeDevice(row.userAgent).label === browser)?.digest ?? null, method: null };
 }
 
 activityDetailRoutes.get("/api/me/security-state", async (context) => {

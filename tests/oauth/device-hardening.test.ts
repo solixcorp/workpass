@@ -53,7 +53,7 @@ describe("device authorization endpoint", () => {
     expect(details.status).toBe(200);
     expect(details.headers.get("cache-control")).toBe("no-store");
     expect(await details.json()).toMatchObject({
-      client_name: "Team CLI", scopes: ["openid", "offline_access"], request_context: { device: "Linux", city: null, country: null },
+      client_name: "Team CLI", scopes: ["openid", "offline_access"], request_context: { device: "Linux PC", city: null, country: null },
     });
   });
 

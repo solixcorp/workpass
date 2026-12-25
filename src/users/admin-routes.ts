@@ -12,7 +12,8 @@ import type { Env } from "../env";
 import { requireAdministrator, requireSuperAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { describeDevice } from "./device";
-import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, writeUserColumns } from "./profile";
+import { deviceLabel } from "./device-model";
+import { PROFILE_FIELDS, readProfile, readTelegramUsername, validateProfile, vouchedPhone, vouchForPhone, writeUserColumns } from "./profile";
 import { pictureFailure, readPictureUpload, recognizedPicture, removePicture, storePicture } from "./picture";
 import { effectiveEntitlements } from "../entitlements/store";
 import { identityConflict, normalizeProfileEmail, normalizeProfileUsername, writeProfileIdentity } from "./profile-identity";
@@ -132,9 +133,9 @@ userDetailRoutes.get("/users/:id/devices", async (context) => {
      FROM trusted_devices WHERE user_id = ? ORDER BY last_seen_at DESC LIMIT 50`,
   ).bind(id).all<{ id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string; revokedAt: string | null }>());
   const readLogins = (browser: string) => db.prepare(
-    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, country, region, city, method, visitor_digest AS visitorDigest, ${browser} AS browserDigest
+    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, device_name AS deviceName, country, region, city, method, visitor_digest AS visitorDigest, ${browser} AS browserDigest
      FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100`,
-  ).bind(id).all<{ id: string; at: string; ip: string | null; userAgent: string | null; country: string | null; region: string | null; city: string | null; method: string | null; visitorDigest: string | null; browserDigest: string | null }>();
+  ).bind(id).all<{ id: string; at: string; ip: string | null; userAgent: string | null; deviceName: string | null; country: string | null; region: string | null; city: string | null; method: string | null; visitorDigest: string | null; browserDigest: string | null }>();
   const logins = await rows(readLogins("browser_digest").catch((error: unknown) => {
     if (error instanceof Error && /no such column/i.test(error.message)) return readLogins("NULL");
     throw error;
@@ -167,15 +168,15 @@ userDetailRoutes.get("/users/:id/devices", async (context) => {
     } else {
       // The page tells rows apart by `key`: for a browser, a value of its own rather than its digest.
       const key = login.browserDigest ? `browser:${await deviceRef(context.env, login.browserDigest)}` : group;
-      devices.set(group, { key, label, lastAt: login.at, location: place, ip: login.ip, count: 1, digests: login.visitorDigest ? [login.visitorDigest] : [] });
+      devices.set(group, { key, label: deviceLabel(login.userAgent, login.deviceName), lastAt: login.at, location: place, ip: login.ip, count: 1, digests: login.visitorDigest ? [login.visitorDigest] : [] });
     }
   }
   return context.json({
     devices: [...devices.values()],
-    sessions: sessions.map((s) => ({ id: s.id, ip: s.ip, device: describeDevice(s.userAgent).label, createdAt: s.createdAt, expiresAt: s.expiresAt, current: s.id === currentSession?.session.id })),
+    sessions: sessions.map((s) => ({ id: s.id, ip: s.ip, device: deviceLabel(s.userAgent, logins.find((login) => login.userAgent === s.userAgent && login.ip === s.ip)?.deviceName), createdAt: s.createdAt, expiresAt: s.expiresAt, current: s.id === currentSession?.session.id })),
     trusted,
     logins: logins.map((l) => ({
-      id: l.id, at: l.at, ip: l.ip, device: describeDevice(l.userAgent).label, method: l.method,
+      id: l.id, at: l.at, ip: l.ip, device: deviceLabel(l.userAgent, l.deviceName), method: l.method,
       location: [l.city, l.region, l.country].filter(Boolean).join(", ") || null,
       reported: reports.some((r) => r.loginId === l.id),
     })),
@@ -255,6 +256,7 @@ userDetailRoutes.get("/users/:id/profile", async (context) => {
   if (!user) return context.json({ error: "사용자를 찾을 수 없습니다." }, 404);
   return context.json({
     login: user.username ?? user.email, username: user.username, name: user.name, email: user.email, phoneNumber: user.phoneNumber,
+    phoneVerified: user.phoneVerified === 1, self: admin.userId === id,
     telegramUsername: await readTelegramUsername(context.env, id),
     picture: recognizedPicture(context.env, user.image),
     fields: await readProfile(context.env, id),
@@ -268,7 +270,7 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
   const id = context.req.param("id");
   const user = await userRow(context.env, id);
   if (!user) return context.json({ error: "사용자를 찾을 수 없습니다." }, 404);
-  const body = await context.req.json<{ email?: unknown; username?: unknown }>().catch(() => null);
+  const body = await context.req.json<{ email?: unknown; username?: unknown; phoneVerified?: unknown }>().catch(() => null);
   const checked = validateProfile(body);
   if ("error" in checked) return context.json({ error: checked.error }, 400);
   if (body?.email !== undefined || body?.username !== undefined) {
@@ -293,6 +295,10 @@ userDetailRoutes.put("/users/:id/profile", async (context) => {
     }
     if (await writeUserColumns(context.env, id, checked, admin.userId) === "phone_conflict") {
       return { response: Response.json({ error: "이 번호는 쓸 수 없습니다." }, { status: 409 }), actorUserId: admin.userId, targetUserId: id };
+    }
+    // The number the person already has, which the administrator says is theirs.
+    if (body?.phoneVerified === true && user.phoneNumber && checked.phoneNumber === user.phoneNumber && vouchedPhone(admin.userId, id, user.phoneNumber)) {
+      await vouchForPhone(context.env, id, user.phoneNumber);
     }
     if (checked.fields) {
       const merged = { ...(await readProfile(context.env, id)), ...checked.fields };

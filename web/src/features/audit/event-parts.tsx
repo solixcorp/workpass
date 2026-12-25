@@ -13,7 +13,7 @@ export function AuditEventOrigin({ event }: { event: AuditEvent }) {
 export function AuditEventDevice({ event }: { event: AuditEvent }) {
   const { client, knownDevice, unusual } = event
   const Icon = client?.kind === 'phone' ? SmartphoneIcon : client?.kind === 'tablet' ? TabletIcon : client?.kind === 'computer' ? LaptopIcon : null
-  const description = [client?.browser, client?.os].filter(Boolean).join(' · ') || client?.label
+  const description = client?.label
   const registeredName = knownDevice?.name !== client?.label ? knownDevice?.name : null
   return (
     <div className="min-w-0 space-y-0.5 wrap-anywhere">

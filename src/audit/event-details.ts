@@ -1,3 +1,4 @@
+import { deviceLabel, deviceModel } from "../users/device-model";
 import type { Env } from "../env";
 import { addressSpellings, checkPublicAddress } from "../network/ip-address";
 import { matchCorporatePlaces } from "../security/cidr";
@@ -58,7 +59,7 @@ function clientOf(context: Record<string, unknown>): (AuditClient & { label: str
   const userAgent = text(current.userAgent);
   if (userAgent) {
     return {
-      label, userAgent, browser: text(current.browser), browserVersion: text(current.browserVersion), os: text(current.os), osVersion: text(current.osVersion),
+      label: deviceLabel(userAgent, text(current.model)), model: text(current.model) ?? deviceModel(userAgent), userAgent, browser: text(current.browser), browserVersion: text(current.browserVersion), os: text(current.os), osVersion: text(current.osVersion),
       kind: current.kind === "phone" || current.kind === "tablet" || current.kind === "computer" ? current.kind : null,
       inApp: typeof current.inApp === "boolean" ? current.inApp : null,
     };

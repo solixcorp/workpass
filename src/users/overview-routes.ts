@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import { requireAdministrator, requireSuperAdministrator } from "../security/authorization";
 import { fingerprintMode } from "../security/fingerprint";
 import { smsOtpAvailable, usesKoreaAiTel } from "../sms/verification";
-import { describeDevice } from "./device";
+import { deviceLabel } from "./device-model";
 import { notifyUser } from "./notifications";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
@@ -155,8 +155,8 @@ overviewRoutes.get("/suspicious-reports/:id", async (context) => {
   const { subject, ...report } = found;
   // `login_id` holds a sign-in or an audit event of this person (src/users/me-routes.ts).
   const login = subject ? await db.prepare(
-    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, city, region, country, method FROM login_history WHERE id = ? AND user_id = ?`,
-  ).bind(subject, found.userId).first<{ id: string; at: string; ip: string | null; userAgent: string | null; city: string | null; region: string | null; country: string | null; method: string | null }>() : null;
+    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, device_name AS deviceName, city, region, country, method FROM login_history WHERE id = ? AND user_id = ?`,
+  ).bind(subject, found.userId).first<{ id: string; at: string; ip: string | null; userAgent: string | null; deviceName: string | null; city: string | null; region: string | null; country: string | null; method: string | null }>() : null;
   if (login) {
     const at = Date.parse(login.at);
     // The two records of one sign-in are written moments apart, from the same address.
@@ -166,7 +166,7 @@ overviewRoutes.get("/suspicious-reports/:id", async (context) => {
     ).bind(new Date(at - 10_000).toISOString(), new Date(at + 10_000).toISOString(), found.userId, found.userId, login.ip, login.at).first<{ id: string }>();
     return context.json({
       report, at: login.at, eventId: event?.id ?? null,
-      signIn: { ip: login.ip, device: describeDevice(login.userAgent).label, location: [login.city, login.region, login.country].filter(Boolean).join(", ") || null, method: login.method },
+      signIn: { ip: login.ip, device: deviceLabel(login.userAgent, login.deviceName), location: [login.city, login.region, login.country].filter(Boolean).join(", ") || null, method: login.method },
     });
   }
   const event = subject ? await db.prepare("SELECT id, occurred_at AS at FROM audit_events WHERE id = ?").bind(subject).first<{ id: string; at: string }>() : null;

@@ -15,7 +15,7 @@ import { auditStandaloneOperation } from "../audit/store";
 import type { Env } from "../env";
 import { requireAdministrator } from "../security/authorization";
 import { consumeBudgets } from "../security/rate-budget";
-import { describeDevice } from "../users/device";
+import { deviceLabel } from "../users/device-model";
 import { addressSpellings, checkPublicAddress, type CheckedAddress } from "./ip-address";
 import { judgeLists, type ListState } from "./dnsbl";
 import { addressSections, gather, ipLookupEnabled, kindsToAsk, PAGE_KINDS, snapshotOf, type AddressSnapshot } from "./ip-intel";
@@ -57,13 +57,13 @@ async function knownAddress(context: Ctx): Promise<{ address: Address; spellings
   return { address: checked, spellings };
 }
 
-interface SignInRow { id: string; userId: string; at: string; method: string | null; userAgent: string | null; name: string | null; email: string | null }
+interface SignInRow { id: string; userId: string; at: string; method: string | null; userAgent: string | null; deviceName: string | null; name: string | null; email: string | null }
 
 /** Who in the company signed in from the address, from our own sign-in history: newest first. */
 async function signInsFrom(env: Env, spellings: string[]) {
   const list = JSON.stringify(spellings);
   const rows = await env.DB.prepare(
-    `SELECT l.id, l.user_id AS userId, l.occurred_at AS at, l.method, l.user_agent AS userAgent, u.name, u.email
+    `SELECT l.id, l.user_id AS userId, l.occurred_at AS at, l.method, l.user_agent AS userAgent, l.device_name AS deviceName, u.name, u.email
      FROM login_history l LEFT JOIN "user" u ON u.id = l.user_id
      WHERE l.ip IN (SELECT value FROM json_each(?)) ORDER BY l.occurred_at DESC LIMIT 50`,
   ).bind(list).all<SignInRow>().then((result) => result.results).catch(() => [] as SignInRow[]);
@@ -75,7 +75,7 @@ async function signInsFrom(env: Env, spellings: string[]) {
     people: totals?.people ?? new Set(rows.map((row) => row.userId)).size,
     firstAt: totals?.firstAt ?? null,
     recent: rows.map((row) => ({
-      loginId: row.id, userId: row.userId, at: row.at, method: row.method, device: describeDevice(row.userAgent).label,
+      loginId: row.id, userId: row.userId, at: row.at, method: row.method, device: deviceLabel(row.userAgent, row.deviceName),
       name: row.name, email: row.email,
     })),
   };
@@ -269,7 +269,7 @@ networkAdminRoutes.post("/network/:address/ping", async (context) => {
 });
 
 type LoginRow = {
-  id: string; at: string; ip: string | null; userAgent: string | null; country: string | null; region: string | null; city: string | null;
+  id: string; at: string; ip: string | null; userAgent: string | null; deviceName: string | null; country: string | null; region: string | null; city: string | null;
   method: string | null; asn: number | null; organization: string | null;
 };
 
@@ -281,7 +281,7 @@ networkAdminRoutes.get("/users/:id/sign-ins/:loginId", async (context) => {
   const userId = context.req.param("id");
   const loginId = context.req.param("loginId");
   const read = (network: string) => db.prepare(
-    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, country, region, city, method, ${network}
+    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, device_name AS deviceName, country, region, city, method, ${network}
      FROM login_history WHERE id = ? AND user_id = ?`,
   ).bind(loginId, userId).first<LoginRow>();
   const row = await read("asn, as_organization AS organization").catch((error: unknown) => {
@@ -299,7 +299,7 @@ networkAdminRoutes.get("/users/:id/sign-ins/:loginId", async (context) => {
   const address = row.ip ? checkPublicAddress(row.ip) : null;
   return context.json({
     signIn: {
-      id: row.id, at: row.at, method: row.method, device: describeDevice(row.userAgent).label,
+      id: row.id, at: row.at, method: row.method, device: deviceLabel(row.userAgent, row.deviceName),
       location: [row.city, row.region, row.country].filter(Boolean).join(", ") || null,
       ip: row.ip, asn: row.asn, organization: row.organization, reported: reported !== null,
     },

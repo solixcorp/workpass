@@ -14,7 +14,7 @@ import { formatDateTime, formatDay } from '@/lib/format'
 import { browserName, pageAddress } from '@/lib/open-in-browser'
 import { pushDevicesQuery, revokeDevice, type PushDevice } from '@/lib/push-device'
 import {
-  hasSubscription, notifySupport, permission, platformOf, sendTestNotification, turnOffNotifications, turnOnNotifications, UNBLOCK,
+  hasSubscription, notifySupport, permission, platformOf, sendTestNotification, turnOnNotifications, UNBLOCK,
 } from '@/lib/push-notify'
 import { LoadError, MethodFrame, Registered } from './method-page'
 import { EnrollDialog } from './push-enroll-dialog'
@@ -40,8 +40,8 @@ function testError(cause: unknown): string {
 }
 
 /**
- * The phones and tablets that may answer a sign-in or an app's request. Their requests show at the top of the
- * security page (push-requests.tsx) and on /a. A computer is no approval device: on one this page says how to
+ * The phones and tablets that may answer a sign-in or an app's request. WorkPass opens on
+ * their request by itself (approvals/waiting.ts). A computer is no approval device: on one this page says how to
  * register the phone instead.
  */
 export function PushDevicesPage() {
@@ -82,7 +82,7 @@ export function PushDevicesPage() {
           title={
             <>
               {device.label}
-              {device.id === data?.here?.id ? <span className="text-ink-3"> · 이 브라우저</span> : null}
+              {device.id === data?.here?.id ? <span className="text-ink-3"> · 이 기기</span> : null}
             </>
           }
           hint={
@@ -111,7 +111,7 @@ export function PushDevicesPage() {
   const dialogs = (
     <>
       {reverify.dialog}
-      {adding ? <EnrollDialog notifications={data?.notifications ?? null} clockOffset={data?.clockOffset ?? 0} onClose={() => setAdding(false)} /> : null}
+      {adding ? <EnrollDialog notifications={data?.notifications ?? null} onClose={() => setAdding(false)} /> : null}
       <ConfirmDialog
         open={target !== null}
         title="이 승인 기기를 해제할까요?"
@@ -135,7 +135,7 @@ export function PushDevicesPage() {
         // Not on a computer, and not when this browser is one of them already.
         data && !here && !computer ? (
           <Button className={ROW_BUTTON} onClick={() => void reverify.ask(() => setAdding(true))}>
-            이 브라우저 등록
+            이 기기 등록
           </Button>
         ) : null
       }
@@ -167,7 +167,7 @@ function PhoneOnly() {
         <h2 id="push-phone-only" className="text-md font-semibold tracking-[-0.01em] text-ink">승인은 휴대폰이나 태블릿에서만 해요</h2>
         <ol className="flex list-decimal flex-col gap-1 pl-5 text-[13px] text-pretty text-ink-2">
           <li>휴대폰에서 WorkPass를 여세요. 휴대폰 카메라로 이 코드를 찍으면 이 페이지가 열려요.</li>
-          <li>로그인한 뒤 ‘이 브라우저 등록’을 누르세요.</li>
+          <li>로그인한 뒤 ‘이 기기 등록’을 누르고 알림을 허용하세요.</li>
           <li>그다음부터는 로그인할 때 이 화면의 숫자를 휴대폰에서 누르면 돼요.</li>
         </ol>
       </div>
@@ -183,7 +183,10 @@ function PhoneOnly() {
 
 type Notify = 'checking' | 'on' | 'off' | 'blocked' | 'home-screen' | 'none'
 
-/** Notifications for this browser, the approval device it is: on, off, blocked by the browser, or not possible here. */
+/**
+ * Notifications for this browser, the approval device it is: on, stopped or blocked by the browser, or not possible
+ * here. A device is registered with them, so there is no switch to turn them off: removing the device does that.
+ */
 function ThisBrowserNotifications({ device, publicKey, clockOffset }: { device: PushDevice; publicKey: string; clockOffset: number }) {
   const queryClient = useQueryClient()
   const [support] = useState(() => notifySupport())
@@ -201,14 +204,10 @@ function ThisBrowserNotifications({ device, publicKey, clockOffset }: { device: 
         : device.push && subscribed && allowed === 'granted' ? 'on' : 'off'
 
   const change = useMutation({
-    mutationFn: async (on: boolean) => {
-      if (!on) return turnOffNotifications({ deviceId: device.id, clockOffset }).then(() => 'off' as const)
-      return turnOnNotifications({ deviceId: device.id, publicKey, clockOffset })
-    },
+    mutationFn: () => turnOnNotifications({ deviceId: device.id, publicKey, clockOffset }),
     onSuccess: (result) => {
       setAllowed(permission())
       if (result === 'on') toast.success('알림을 켰어요.')
-      else if (result === 'off') toast.success('알림을 껐어요.')
       else if (result === 'dismissed') toast.info('알림을 허용하지 않았어요. 다시 누르면 또 물어봐요.')
     },
     onError: () => toast.error('알림 설정을 바꾸지 못했어요. 잠시 뒤 다시 시도하세요.'),
@@ -226,27 +225,23 @@ function ThisBrowserNotifications({ device, publicKey, clockOffset }: { device: 
   const hint: Record<Notify, string> = {
     checking: '확인하는 중이에요.',
     on: '로그인 승인 요청이 오면 WorkPass를 열지 않아도 알려 드려요.',
-    off: '켜면 WorkPass를 열지 않아도 요청이 오는 대로 알려 드려요.',
-    blocked: '브라우저에서 WorkPass 알림을 막아 뒀어요.',
+    off: '알림이 꺼져서 승인 요청이 오지 않아요. 다시 켜세요.',
+    blocked: '브라우저가 WorkPass 알림을 막고 있어서 승인 요청이 오지 않아요.',
     'home-screen': 'iPhone과 iPad에서는 홈 화면에 추가한 WorkPass에서만 알림을 받을 수 있어요.',
-    none: '이 브라우저는 알림을 받을 수 없어요. 문자나 WorkPass 화면으로 확인하세요.',
+    none: 'WorkPass를 열면 기다리는 요청이 바로 보여요.',
   }
   const pending = change.isPending ? <Spinner data-icon="inline-start" /> : null
   return (
     <section aria-labelledby="push-notify-title" className="flex flex-col gap-3">
-      <h2 id="push-notify-title" className="text-md font-semibold tracking-[-0.01em] text-ink">이 브라우저 알림</h2>
+      <h2 id="push-notify-title" className="text-md font-semibold tracking-[-0.01em] text-ink">이 기기 알림</h2>
       <Rows>
         <SubRow
           title={state === 'on' ? '알림 켜짐' : state === 'blocked' ? '알림이 막혀 있어요' : state === 'checking' ? '알림' : state === 'off' ? '알림 꺼짐' : '여기서는 알림을 받을 수 없어요'}
           hint={hint[state]}
           actions={
-            state === 'on' ? (
-              <Button variant="outline" className={ROW_BUTTON} disabled={change.isPending} onClick={() => change.mutate(false)}>
-                {pending}알림 끄기
-              </Button>
-            ) : state === 'off' ? (
+            state === 'off' ? (
               // The browser asks only from this tap: nothing waits before the question.
-              <Button className={ROW_BUTTON} disabled={change.isPending} onClick={() => change.mutate(true)}>
+              <Button className={ROW_BUTTON} disabled={change.isPending} onClick={() => change.mutate()}>
                 {pending}알림 켜기
               </Button>
             ) : state === 'blocked' ? (

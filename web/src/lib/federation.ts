@@ -103,7 +103,7 @@ export const rememberReturn = (returnTo: string, store = tab, now = Date.now()) 
 export type LoginRedirectError = 'denied' | 'oauth'
 
 /** The server may also end the session after a network change or too many incorrect codes. */
-export type SignInRefusal = LoginRedirectError | 'moved' | 'challenge_terminated'
+export type SignInRefusal = LoginRedirectError | 'moved' | 'challenge_terminated' | 'too_many_misses'
 
 /** The person was not let in: where to start the sign-in again. The next screen says why. */
 export function signInRefused(why: SignInRefusal, store = tab, now = Date.now()): string | null {
@@ -114,7 +114,7 @@ export function signInRefused(why: SignInRefusal, store = tab, now = Date.now())
 /** Why the last sign-in was refused, if this one follows such a one. Says so once. */
 export function takeRefused(store = tab, now = Date.now()): SignInRefusal | null {
   const why = take(store, REFUSED, now)
-  return why === 'denied' || why === 'oauth' || why === 'moved' || why === 'challenge_terminated' ? why : null
+  return why === 'denied' || why === 'oauth' || why === 'moved' || why === 'challenge_terminated' || why === 'too_many_misses' ? why : null
 }
 
 /** A name as a button can hold it. */

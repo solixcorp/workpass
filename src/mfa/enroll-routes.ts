@@ -207,7 +207,7 @@ export async function buildEnrollmentView(
       hotpName: "토큰 이름",
       hotpSecret: "토큰 키 (Base32)",
       hotpVerify: "토큰을 눌러 나온 6자리 코드",
-      otpDestination: phone ? "인증된 휴대폰" : "계정 이메일",
+      otpDestination: phone ? "인증된 휴대폰 번호" : "계정 이메일",
       otpEnabled: "일회용 코드를 켰습니다.",
     },
   };

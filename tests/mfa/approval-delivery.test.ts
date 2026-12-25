@@ -1,6 +1,6 @@
 /**
- * Telling the phones and tablets of a sign-in (src/mfa/approval-delivery.ts, src/mfa/push-routes.ts): by text
- * and by notification, within limits, honestly when something did not go out, never with the number, and only
+ * Telling the phones and tablets of a sign-in (src/mfa/approval-delivery.ts, src/mfa/push-routes.ts): by
+ * notification, or else by text, within limits, honestly when something did not go out, never with the number, and only
  * phones and tablets approve.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
@@ -18,6 +18,7 @@ import { notificationsMessage, pushMfaRoutes } from "../../src/mfa/push-routes";
 import { cleanupPushChallenges, COMPUTER_DEVICES_NOTICE } from "../../src/mfa/push-schema";
 import { generateVapidKeys } from "../../src/mfa/web-push";
 import { riskSecondFactors, usableSecondFactors } from "../../src/security/step-up";
+import { createCibaRequest, loadCibaRequest } from "../../src/oauth/ciba";
 import { createTestD1 } from "../test-d1";
 import { browserSubscription, decryptPush } from "./push-helpers";
 
@@ -89,7 +90,9 @@ type Device = { id: string; sign: (text: string) => Promise<string> };
 async function enroll(label: string, userAgent = UA.iphone, extra: Record<string, unknown> = {}, as = "phone"): Promise<{ status: number; device: Device | null; body: Record<string, unknown> }> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]) as CryptoKeyPair;
   const publicKeyJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
-  const response = await call("/api/mfa/push/devices", { method: "POST", body: { label, publicKeyJwk, ...extra }, userAgent, as });
+  // Each its own endpoint, unless the test says which.
+  const { endpoint, p256dh, auth } = await browserSubscription(`https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`);
+  const response = await call("/api/mfa/push/devices", { method: "POST", body: { label, publicKeyJwk, subscription: { endpoint, keys: { p256dh, auth } }, ...extra }, userAgent, as });
   const body = await response.json() as { device?: { id: string } } & Record<string, unknown>;
   const sign = async (text: string) => base64url(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(text))));
   return { status: response.status, device: body.device ? { id: body.device.id, sign } : null, body };
@@ -97,7 +100,7 @@ async function enroll(label: string, userAgent = UA.iphone, extra: Record<string
 async function subscribe(device: Device, endpoint?: string, userAgent = UA.iphone) {
   const browser = await browserSubscription(endpoint);
   const signedAt = Date.now();
-  const signature = await device.sign(notificationsMessage(device.id, "on", signedAt, browser));
+  const signature = await device.sign(notificationsMessage(device.id, signedAt, browser));
   const response = await call(`/api/mfa/push/devices/${device.id}/notifications`, { method: "PUT", body: { endpoint: browser.endpoint, keys: { p256dh: browser.p256dh, auth: browser.auth }, signedAt, signature }, userAgent });
   return { response, browser };
 }
@@ -152,6 +155,34 @@ describe("only a phone or a tablet is an approval device", () => {
     sqlite.query("UPDATE mfa_push_devices SET revoked_at = 'x' WHERE id = ?").run(ipad.device!.id);
   });
 
+  test("nothing is registered until the browser's notifications are allowed; without VAPID keys there are none to ask for", async () => {
+    const count = () => (sqlite.query("SELECT COUNT(*) AS n FROM mfa_push_devices WHERE revoked_at IS NULL").get() as { n: number }).n;
+    const before = count();
+    for (const subscription of [undefined, null, {}, { endpoint: "https://evil.example/push", keys: { p256dh: reader.p256dh, auth: reader.auth } }, { endpoint: reader.endpoint, keys: { p256dh: "x", auth: reader.auth } }]) {
+      expect(await enroll("알림 없는 폰", UA.android, { subscription })).toMatchObject({ status: 400, body: { reason: "notifications_required" } });
+    }
+    expect(count()).toBe(before);
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]) as CryptoKeyPair;
+    const plain = { ...env, WEB_PUSH_VAPID_PUBLIC_KEY: undefined, WEB_PUSH_VAPID_PRIVATE_KEY: undefined } as Env;
+    const response = await app.request("/api/mfa/push/devices", {
+      method: "POST", headers: { Origin: ORIGIN, Cookie: sessions.get("phone")!.cookie, "User-Agent": UA.android, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "키 없는 서버", publicKeyJwk: await crypto.subtle.exportKey("jwk", pair.publicKey) }),
+    }, plain);
+    expect(response.status).toBe(201);
+    sqlite.query("UPDATE mfa_push_devices SET revoked_at = 'x' WHERE label = '키 없는 서버'").run();
+  });
+
+  test("a browser registered again takes its notifications along: the older device is not told a second time", async () => {
+    const endpoint = "https://fcm.googleapis.com/fcm/send/same-browser";
+    const { p256dh, auth } = await browserSubscription(endpoint);
+    const subscription = { endpoint, keys: { p256dh, auth } };
+    const older = (await enroll("같은 폰", UA.android, { subscription })).device!;
+    const newer = (await enroll("같은 폰", UA.android, { subscription })).device!;
+    const stored = (id: string) => (sqlite.query("SELECT push_endpoint FROM mfa_push_devices WHERE id = ?").get(id) as { push_endpoint: string | null }).push_endpoint;
+    expect([stored(older.id), stored(newer.id)]).toEqual([null, endpoint]);
+    for (const { id } of [older, newer]) sqlite.query("UPDATE mfa_push_devices SET revoked_at = 'x' WHERE id = ?").run(id);
+  });
+
   test("the list says what each is, never its endpoint", async () => {
     const response = await call("/api/mfa/push/devices");
     const text = await response.text();
@@ -159,7 +190,7 @@ describe("only a phone or a tablet is an approval device", () => {
     expect(text).not.toContain(reader.p256dh);
     const { devices, notifications } = JSON.parse(text) as { devices: Array<Record<string, unknown>>; notifications: { publicKey: string } };
     expect(notifications.publicKey).toBe(vapid.publicKey);
-    expect(devices.find((device) => device.id === phone.id)).toMatchObject({ kind: "phone", os: "ios", browser: "safari", usable: true, push: true, via: ["sms", "push"] });
+    expect(devices.find((device) => device.id === phone.id)).toMatchObject({ kind: "phone", os: "ios", browser: "safari", usable: true, push: true, via: ["push"] });
   });
 
   test("a session still owing its second factor is told no device names", async () => {
@@ -171,40 +202,64 @@ describe("only a phone or a tablet is an approval device", () => {
 });
 
 describe("telling the devices of a sign-in", () => {
-  test("a phone gets a text and a notification; the answer names it, nothing more", async () => {
+  test("a phone gets a notification and no text; the answer names it, nothing more", async () => {
     const { status, answer } = await start();
     expect(status).toBe(201);
-    expect(answer.deliveries).toEqual([{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["sms", "push"] }]);
+    expect(answer.deliveries).toEqual([{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["push"] }]);
     const raw = JSON.stringify(answer.deliveries);
     for (const secret of [phone.id, "fcm.googleapis.com", "5678", "010"]) expect(raw).not.toContain(secret);
 
-    const [text] = texts();
-    expect(texts()).toHaveLength(1);
-    expect(text!.to).toBe("01012345678");
-    expect(text!.text).toBe(approvalText(env));
-    expect(text!.code).toBeUndefined();
+    expect(texts()).toHaveLength(0);
     const [push] = pushes();
     expect(push!.url).toBe(reader.endpoint);
     const headers = push!.init.headers as Record<string, string>;
     expect(Number(headers.TTL)).toBeGreaterThan(170);
     expect(Number(headers.TTL)).toBeLessThanOrEqual(180);
-    expect(headers).toMatchObject({ Topic: "signin", Urgency: "high" });
+    expect(headers).toMatchObject({ Topic: "request", Urgency: "high" });
     const payload = JSON.parse(await decryptPush(push!.init.body as Uint8Array, reader.receiver)) as Record<string, unknown>;
     expect(Object.keys(payload).sort()).toEqual(["body", "expiresAt", "kind", "tag", "title", "url", "v"]);
-    expect(payload).toMatchObject({ kind: "sign_in", title: "로그인 승인 요청", url: "/a", tag: "workpass-sign_in" });
+    expect(payload).toMatchObject({ kind: "sign_in", title: "로그인 승인 요청", url: "/a", tag: "workpass-request" });
     expect(payload.expiresAt).toBe(Date.parse(answer.expiresAt));
-    // The number stays on the screen that signs in: not in the text, the notification, or anything stored for the pages.
+    // The number stays on the screen that signs in: not in the notification, or anything stored for the pages.
     const number = String(answer.number);
-    for (const words of [text!.text, String(payload.title), String(payload.body)]) expect(words).not.toMatch(new RegExp(`(^|\\D)${number}(\\D|$)`));
+    for (const words of [String(payload.title), String(payload.body)]) expect(words).not.toMatch(new RegExp(`(^|\\D)${number}(\\D|$)`));
     expect(sqlite.query("SELECT deliveries FROM mfa_push_challenges WHERE id = ?").get(answer.challengeId)).toEqual({ deliveries: JSON.stringify(answer.deliveries) });
   });
 
-  test("at most one text a minute: the next request says honestly that no text went out", async () => {
+  /** Runs with the phone's notifications off, and turns them on again. */
+  async function silent(run: () => Promise<void>) {
+    sqlite.query("UPDATE mfa_push_devices SET push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL WHERE id = ?").run(phone.id);
+    try { await run(); } finally { reader = (await subscribe(phone)).browser; }
+  }
+
+  test("a text goes out only where no phone has notifications, at most one a minute, and the answer says honestly", async () => {
+    await silent(async () => {
+      expect((await start()).answer.deliveries).toEqual([{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["sms"] }]);
+      const [text] = texts();
+      expect(text!.to).toBe("01012345678");
+      expect(text!.text).toBe(approvalText(env));
+      expect(text!.code).toBeUndefined();
+      expect((await start()).answer.deliveries).toEqual([{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["open"], missed: ["sms"] }]);
+      expect(texts()).toHaveLength(1);
+      expect(pushes()).toHaveLength(0);
+    });
+  });
+
+  test("one request at a time: the new one ends the one before, whose screen hears that it was replaced", async () => {
+    const poll = async (id: string) => (await call(`/api/mfa/push/challenges/${id}/poll`, { method: "POST", body: {}, as: "laptop", userAgent: UA.windows })).json() as Promise<{ status: string; replaced?: boolean }>;
+    const { answer: first } = await start();
+    const { answer: second } = await start();
+    const pending = await (await call("/api/mfa/push/challenges/pending")).json() as { challenges: Array<{ id: string }> };
+    expect(pending.challenges.map(({ id }) => id)).toEqual([second.challengeId]);
+    expect(await poll(first.challengeId)).toMatchObject({ status: "expired", replaced: true });
+    expect((await poll(second.challengeId)).replaced).toBeUndefined();
+    // An app's request takes its place the same way, and the other way round.
+    const userId = sessions.get("phone")!.userId;
+    const app1 = await createCibaRequest(env, { clientId: "cli-1", userId, scopes: ["openid"], bindingMessage: "" });
+    expect(await poll(second.challengeId)).toMatchObject({ status: "expired", replaced: true });
+    expect(await loadCibaRequest(env, app1.authReqId)).toMatchObject({ status: "pending" });
     await start();
-    const { answer } = await start();
-    expect(answer.deliveries).toEqual([{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["push"], missed: ["sms"] }]);
-    expect(texts()).toHaveLength(1);
-    expect(pushes()).toHaveLength(2);
+    expect(await loadCibaRequest(env, app1.authReqId)).toBeNull();
   });
 
   test("the text and the notification budgets: 1 a minute, 5 an hour, 10 a day; notifications looser", async () => {
@@ -237,12 +292,14 @@ describe("telling the devices of a sign-in", () => {
     }
   });
 
-  test("a provider that fails is not claimed: the waiting screen's next question gets the corrected list", async () => {
+  test("when no phone's notification can be handed over, the text goes out after all; what failed is not claimed", async () => {
+    answers.push = 500;
     answers.sms = 500;
     const { answer } = await start();
-    expect(answer.deliveries[0]!.via).toEqual(["sms", "push"]);
+    expect(answer.deliveries[0]!.via).toEqual(["push"]);
+    expect(texts()).toHaveLength(1);
     const poll = await (await call(`/api/mfa/push/challenges/${answer.challengeId}/poll`, { method: "POST", body: {}, as: "laptop", userAgent: UA.windows })).json() as { status: string; deliveries: unknown };
-    expect(poll).toEqual({ status: "pending", deliveries: [{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["push"], missed: ["sms"] }] });
+    expect(poll).toEqual({ status: "pending", deliveries: [{ label: "내 iPhone", kind: "phone", browser: "safari", via: ["open"], missed: ["sms", "push"] }] });
     // A provider's answer may repeat the number: only the kind of failure is logged.
     expect(JSON.stringify(logged)).not.toContain("01012345678");
   });
@@ -270,7 +327,7 @@ describe("telling the devices of a sign-in", () => {
       notice: { kind: "sign_in", title: "로그인 승인 요청", body: "", url: "/a" },
       target: { openUntil: async () => null, record: async (value) => { list.push(value); } },
     });
-    expect(delivered[0]!.via).toEqual(["sms", "push"]);
+    expect(delivered[0]!.via).toEqual(["push"]);
     expect(sent).toHaveLength(0);
   });
 
@@ -298,7 +355,7 @@ describe("the method on the sign-in screen", () => {
     owe("laptop");
     try {
       const offer = await (await call("/api/mfa/push/offer", { method: "POST", body: { here: [] }, as: "laptop", userAgent: UA.windows })).json();
-      expect(offer).toEqual({ offer: { line: "내 iPhone에 문자와 알림을 보내요" } });
+      expect(offer).toEqual({ offer: { line: "내 iPhone에 알림을 보내요" } });
       const same = await (await call("/api/mfa/push/offer", { method: "POST", body: { here: [phone.id] }, as: "laptop" })).json() as { offer: { unavailable: string } };
       expect(same.offer.unavailable).toBeTruthy();
     } finally { settle("laptop"); }
@@ -383,11 +440,11 @@ describe("approving needs a phone or tablet; turning down does not", () => {
   });
 });
 
-describe("notifications are the device's own to turn on and off", () => {
+describe("notifications are the device's own to turn on", () => {
   test("same origin, the device's signature, a time close to now, and the push services' hosts only", async () => {
     const browser = await browserSubscription();
     const signedAt = Date.now();
-    const signature = await phone.sign(notificationsMessage(phone.id, "on", signedAt, browser));
+    const signature = await phone.sign(notificationsMessage(phone.id, signedAt, browser));
     const body = { endpoint: browser.endpoint, keys: { p256dh: browser.p256dh, auth: browser.auth }, signedAt, signature };
     const put = (over: Record<string, unknown> = {}, as = "phone", origin = ORIGIN) => call(`/api/mfa/push/devices/${phone.id}/notifications`, { method: "PUT", body: { ...body, ...over }, as, origin });
     expect((await put({}, "phone", "https://evil.example")).status).toBe(403);
@@ -404,15 +461,12 @@ describe("notifications are the device's own to turn on and off", () => {
     reader = browser;
   });
 
-  test("turning off needs the signature too, and a test notification goes only where they are on", async () => {
-    const signedAt = Date.now();
-    const off = (signature: string) => call(`/api/mfa/push/devices/${phone.id}/notifications`, { method: "DELETE", body: { signedAt, signature } });
-    expect((await off(await phone.sign("nope"))).status).toBe(403);
+  test("a test notification goes only where they are on", async () => {
     const test1 = await call(`/api/mfa/push/devices/${phone.id}/notifications/test`, { method: "POST", body: {} });
     expect(await test1.json()).toEqual({ result: "sent" });
     const payload = JSON.parse(await decryptPush(pushes()[0]!.init.body as Uint8Array, reader.receiver)) as Record<string, unknown>;
     expect(payload).toMatchObject({ kind: "test", url: "/security?view=push" });
-    expect((await off(await phone.sign(notificationsMessage(phone.id, "off", signedAt)))).status).toBe(200);
+    sqlite.query("UPDATE mfa_push_devices SET push_endpoint = NULL WHERE id = ?").run(phone.id);
     expect((await call(`/api/mfa/push/devices/${phone.id}/notifications/test`, { method: "POST", body: {} })).status).toBe(409);
     reader = (await subscribe(phone)).browser;
   });

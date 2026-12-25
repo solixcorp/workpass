@@ -57,7 +57,7 @@ export function canCallAdminApi(session: Session, method: string, path: string):
   const roles = sessionRoles(session)
   if (roles.includes('admin')) return true
   const read = READ.includes(method)
-  if (/^\/api\/admin\/applications\/[^/]+\/(?:usage|disclosures)\/?$/.test(path)) {
+  if (/^\/api\/admin\/applications\/[^/]+\/(?:usage|log|disclosures)\/?$/.test(path)) {
     return read && (roles.includes('auditor') || roles.includes('app_admin'))
   }
   if (roles.includes('auditor') && read && under(path, ['audit', 'audit-events', 'usage', 'usage-snapshot', 'overview', 'users', 'directory-groups', 'applications', 'policies', 'integrations/status', 'access-requests', 'admin-roles', 'network'])) return true

@@ -8,7 +8,7 @@ import { hasAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gat
 import { mayOfferTrust } from "../../web/src/lib/trust-browser";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { generatePKCEPair } from "../oidc/oidc-crypto";
-import { harness, ORIGIN, PASSWORD, totpNow } from "./hardening-harness";
+import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow as codeNow } from "./hardening-harness";
 
 const config = getOpaqueConfig(OpaqueID.OPAQUE_P256);
 const wire = (bytes: number[]) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -35,6 +35,8 @@ interface Network {
 
 describe("network tiers at interactive authentication and issuance", () => {
   const h = harness({ OPAQUE_MASTER_KEY: btoa(String.fromCharCode(...new Uint8Array(32).fill(5))) });
+  // Many sign-ins within one code's time.
+  const totpNow = async (secret: string) => { await forgetUsedCodes(h.db); return codeNow(secret); };
   const { db } = h;
   let env: Env = h.env;
   let employeeId: string, employeeSecret: string, adminSecret: string;

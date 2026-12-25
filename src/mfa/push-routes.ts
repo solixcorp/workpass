@@ -7,6 +7,7 @@ import { userIsActive } from "../security/issuance-guard";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { satisfyPendingStepUpChallenges, sessionChallengeBlocks } from "../security/step-up";
 import { deviceDetails } from "../users/device";
+import { deviceLabel } from "../users/device-model";
 import { notifySecurity } from "../users/notifications";
 import { factorAdded, factorRemoved } from "../users/security-notices";
 import { loginRequiresSecondFactor } from "./policy";
@@ -15,11 +16,12 @@ import { mayEnrollFactor, sessionSatisfiesRequireMfa, type MfaCheckedSession } f
 import { base64url, decodeBase64url, findChallenge, provenDeviceKind, publicKey, randomNumber, verifyDeviceSignature } from "./push-store";
 import { OPENING_HEADER, openingId } from "../access/app-opening-store";
 import {
-  browserOf, deliverApprovalRequest, offerLine, placeOf, pushTo, requestsLeft, signInNotice, signInTarget, storedDeliveries, takeRequest,
-  textablePhone, usableDevices, usualVia, withinBudget, type ApprovalNotice,
+  deliverApprovalRequest, offerLine, placeOf, pushTo, requestsLeft, signInNotice, signInTarget, storedDeliveries, takeRequest,
+  textablePhone, textsNeeded, usableDevices, usualVia, withinBudget, type ApprovalNotice,
 } from "./approval-delivery";
 import { answeringFrom, kindOf, mayApprove, mayApproveSql, usable } from "./device-kind";
-import { pushEndpoint, subscriptionKeys, vapidKeys } from "./web-push";
+import { pushEndpoint, subscriptionKeys, vapidKeys, type SubscriptionKeys } from "./web-push";
+import { endOlderRequests, wasReplaced } from "./one-request";
 import { hashSessionToken } from "../users/login-history";
 
 export const pushMfaRoutes = new Hono<{ Bindings: Env }>();
@@ -79,15 +81,35 @@ pushMfaRoutes.get("/mfa/push/devices", async (c) => {
     textablePhone(c.env, auth.userId).catch(() => null),
   ]);
   // Without the pair nothing is offered; `now` lets a browser with a wrong clock sign a time the server accepts.
+  const devices = rows.results.map((row) => ({ ...row, push: vapid ? row.push : 0 }));
+  const texts = phone !== null && textsNeeded(devices.map((row) => ({ kind: kindOf(row), push: row.push === 1 })));
   return c.json({
-    devices: rows.results.map((row) => shownDevice({ ...row, push: vapid ? row.push : 0 }, phone !== null)),
+    devices: devices.map((row) => shownDevice(row, texts)),
     notifications: vapid ? { publicKey: vapid.publicKey } : null,
     now: new Date().toISOString(),
   });
 });
 
+/** What a browser subscribed with (`PushSubscription.toJSON()`), checked, or null. `said`: the endpoint as it spelled it. */
+async function subscriptionOf(value: unknown): Promise<({ endpoint: string; said: string } & SubscriptionKeys) | null> {
+  const input = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  const keys = input?.keys && typeof input.keys === "object" ? input.keys as Record<string, unknown> : null;
+  const endpoint = pushEndpoint(input?.endpoint);
+  const held = endpoint && keys ? await subscriptionKeys(keys.p256dh, keys.auth) : null;
+  return endpoint && held ? { endpoint, said: input!.endpoint as string, ...held } : null;
+}
+
+/** One browser, one recipient: whoever turned it on last on this browser gets its notifications. */
+const freeEndpoint = (env: Env, endpoint: string, keep: string) =>
+  env.DB.prepare("UPDATE mfa_push_devices SET push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE push_endpoint = ? AND id <> ? AND EXISTS (SELECT 1 FROM mfa_push_devices WHERE id = ?)")
+    .bind(endpoint, keep, keep);
+
 const touchPoints = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 64 ? value : 0);
 
+/**
+ * Registers this phone or tablet. Requests reach it as notifications, so while the server sends them a device comes
+ * with its subscription, which a browser gives only once the person has allowed them: without one nothing is stored.
+ */
 pushMfaRoutes.post("/mfa/push/devices", async (c) => {
   const origin = requireSameOrigin(c); if (origin) return origin;
   const auth = await authenticate(c); if (auth instanceof Response) return auth;
@@ -99,27 +121,30 @@ pushMfaRoutes.post("/mfa/push/devices", async (c) => {
   // An iPad reads as a Mac; the touch points it reports tell it apart (a Mac has none).
   const details = deviceDetails(c.req.header("user-agent"), { touchPoints: touchPoints(input?.touchPoints) });
   if (!usable(details.kind)) return phoneOnly("Only a phone or a tablet can be an approval device");
+  const told = await vapidKeys(c.env) ? await subscriptionOf(input?.subscription) : undefined;
+  if (told === null) return Response.json({ error: "Notifications have to be allowed on the device", reason: "notifications_required" }, { status: 400 });
   // Added to an iPhone's home screen, WorkPass keeps storage apart from Safari's: a key there is that app's alone.
   const standalone = input?.standalone === true ? 1 : 0;
   const id = crypto.randomUUID(), createdAt = new Date().toISOString();
   try {
     const results = await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: auth.userId, target_user_id: auth.userId, event_type: "mfa.push.device.enroll", outcome: "success", request_path: "/api/mfa/push/devices", event_context: { approvalDeviceId: id } }, [
-      c.env.DB.prepare(`INSERT INTO mfa_push_devices (id, user_id, label, public_key_jwk, key_thumbprint, created_at, device_kind, device_os, device_browser, device_standalone)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM mfa_push_devices WHERE user_id = ? AND revoked_at IS NULL) < 10`)
-        .bind(id, auth.userId, label, JSON.stringify(key.jwk), key.thumbprint, createdAt, details.kind, details.os, details.browser, standalone, auth.userId),
+      c.env.DB.prepare(`INSERT INTO mfa_push_devices (id, user_id, label, public_key_jwk, key_thumbprint, created_at, device_kind, device_os, device_browser, device_standalone, push_endpoint, push_p256dh, push_auth, push_saved_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM mfa_push_devices WHERE user_id = ? AND revoked_at IS NULL) < 10`)
+        .bind(id, auth.userId, label, JSON.stringify(key.jwk), key.thumbprint, createdAt, details.kind, details.os, details.browser, standalone,
+          told?.endpoint ?? null, told?.p256dh ?? null, told?.auth ?? null, told ? createdAt : null, auth.userId),
     ], { sql: "changes() = 1" });
     if (!results[0]?.meta.changes) return fail("Device limit reached", 409);
   } catch { return fail("Device could not be enrolled", 409); }
+  // It is registered either way: an older device left with the same endpoint is told twice at worst.
+  if (told) await freeEndpoint(c.env, told.endpoint, id).run().catch(() => undefined);
   await notifySecurity(c.env, auth.userId, factorAdded(`승인 기기 · ${label}`));
   const phone = await textablePhone(c.env, auth.userId).catch(() => null);
-  return c.json({ device: shownDevice({ id, label, createdAt, lastUsedAt: null, device_kind: details.kind, device_os: details.os, device_browser: details.browser, device_standalone: standalone, push: 0 }, phone !== null) }, 201);
+  return c.json({ device: shownDevice({ id, label, createdAt, lastUsedAt: null, device_kind: details.kind, device_os: details.os, device_browser: details.browser, device_standalone: standalone, push: told ? 1 : 0 }, phone !== null) }, 201);
 });
 
-/** What a device signs to turn its notifications on or off: its own, at a time within ten minutes of the server's. */
-export function notificationsMessage(deviceId: string, action: "on" | "off", signedAt: number, subscription?: { endpoint: string; p256dh: string; auth: string }): string {
-  const base = `workpass:push-notify:v1:${deviceId}:${action}:${signedAt}`;
-  return subscription ? `${base}:${subscription.endpoint}:${subscription.p256dh}:${subscription.auth}` : base;
-}
+/** What a device signs to turn its notifications on again: its own, at a time within ten minutes of the server's. */
+export const notificationsMessage = (deviceId: string, signedAt: number, subscription: { endpoint: string; p256dh: string; auth: string }): string =>
+  `workpass:push-notify:v1:${deviceId}:on:${signedAt}:${subscription.endpoint}:${subscription.p256dh}:${subscription.auth}`;
 /** What a device enrolled before its kind was kept signs to say what it is. */
 export const detailsMessage = (deviceId: string, signedAt: number): string => `workpass:push-details:v1:${deviceId}:${signedAt}`;
 const SIGNED_WITHIN_MS = 10 * 60_000;
@@ -171,11 +196,9 @@ pushMfaRoutes.put("/mfa/push/devices/:id/notifications", async (c) => {
   const auth = await notificationsGate(c); if (auth instanceof Response) return auth;
   const deviceId = c.req.param("id");
   const input = await body(c);
-  const keys = input?.keys && typeof input.keys === "object" ? input.keys as Record<string, unknown> : null;
-  const endpoint = pushEndpoint(input?.endpoint);
-  const subscription = endpoint && keys ? await subscriptionKeys(keys.p256dh, keys.auth) : null;
+  const subscription = await subscriptionOf(input);
   const signedAt = signedTime(input?.signedAt);
-  if (!endpoint || !subscription) return fail("Invalid subscription", 400);
+  if (!subscription) return fail("Invalid subscription", 400);
   if (signedAt === null) return fail("Signed at another time", 400);
   const device = await c.env.DB.prepare("SELECT label, device_kind FROM mfa_push_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
     .bind(deviceId, auth.userId).first<{ label: string; device_kind: string | null }>();
@@ -183,33 +206,18 @@ pushMfaRoutes.put("/mfa/push/devices/:id/notifications", async (c) => {
   // A computer approves nothing, so it is told nothing either.
   if (!usable(kindOf(device))) return phoneOnly("Only a phone or a tablet gets approval notifications");
   // The browser's own endpoint is the one signed: what the URL parser made of it may differ in spelling.
-  const signed = notificationsMessage(deviceId, "on", signedAt, { endpoint: input!.endpoint as string, ...subscription });
+  const signed = notificationsMessage(deviceId, signedAt, { ...subscription, endpoint: subscription.said });
   const proof = await verifyDeviceSignature(c.env, auth.userId, deviceId, input?.signature, signed);
   if (proof === "no_device") return fail("Not found", 404);
   if (proof !== "valid") return fail("Invalid signature", 403);
   const now = new Date().toISOString();
   const [, saved] = await c.env.DB.batch([
-    // One browser, one recipient: whoever turned it on last on this browser gets its notifications.
-    c.env.DB.prepare("UPDATE mfa_push_devices SET push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE push_endpoint = ? AND id <> ?").bind(endpoint, deviceId),
+    freeEndpoint(c.env, subscription.endpoint, deviceId),
     c.env.DB.prepare("UPDATE mfa_push_devices SET push_endpoint = ?, push_p256dh = ?, push_auth = ?, push_saved_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
-      .bind(endpoint, subscription.p256dh, subscription.auth, now, deviceId, auth.userId),
+      .bind(subscription.endpoint, subscription.p256dh, subscription.auth, now, deviceId, auth.userId),
   ]);
   if (!saved?.meta.changes) return fail("Not found", 404);
   return c.json({ push: true });
-});
-
-pushMfaRoutes.delete("/mfa/push/devices/:id/notifications", async (c) => {
-  const auth = await notificationsGate(c); if (auth instanceof Response) return auth;
-  const deviceId = c.req.param("id");
-  const input = await body(c);
-  const signedAt = signedTime(input?.signedAt);
-  if (signedAt === null) return fail("Signed at another time", 400);
-  const proof = await verifyDeviceSignature(c.env, auth.userId, deviceId, input?.signature, notificationsMessage(deviceId, "off", signedAt));
-  if (proof === "no_device") return fail("Not found", 404);
-  if (proof !== "valid") return fail("Invalid signature", 403);
-  await c.env.DB.prepare("UPDATE mfa_push_devices SET push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE id = ? AND user_id = ?")
-    .bind(deviceId, auth.userId).run();
-  return c.json({ push: false });
 });
 
 /** A notification that asks nothing, to see that it arrives. Counts against the same limit as the real ones. */
@@ -270,7 +278,9 @@ pushMfaRoutes.post("/mfa/push/offer", async (c) => {
     vapidKeys(c.env),
     requestsLeft(c.env, auth.userId),
   ]);
-  const line = offerLine(others.map((device) => ({ label: device.label, via: usualVia(kindOf(device), vapid !== null && !!device.push_endpoint, phone !== null) })));
+  const told = others.map((device) => ({ label: device.label, kind: kindOf(device), push: vapid !== null && !!device.push_endpoint }));
+  const texts = phone !== null && textsNeeded(told);
+  const line = offerLine(told.map(({ label, kind, push }) => ({ label, via: usualVia(kind, push, texts) })));
   return c.json({ offer: { line, ...(wait > 0 ? { unavailable: `요청을 너무 많이 보냈어요. ${minutes(wait)} 뒤에 다시 쓸 수 있어요.` } : {}) } });
 });
 
@@ -294,16 +304,17 @@ pushMfaRoutes.post("/mfa/push/challenges", async (c) => {
   for (let i = values.length - 1; i > 0; i--) { const j = randomNumber(i + 1); [values[i], values[j]] = [values[j]!, values[i]!]; }
   const id = crypto.randomUUID(), createdAt = new Date().toISOString(), expiresAt = new Date(Date.now() + 180000).toISOString();
   const nonce = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const replaced = endOlderRequests(c.env, auth.userId, { signIn: id }, Date.parse(createdAt));
   if (opening !== undefined) {
-    const started = await c.env.DB.prepare(`INSERT INTO mfa_push_challenges
+    const [started] = await c.env.DB.batch([c.env.DB.prepare(`INSERT INTO mfa_push_challenges
       (id, user_id, session_token, correct_number, options_json, challenge_nonce, context_label, status, created_at, expires_at, app_opening_id)
       SELECT ?, user_id, session_token, ?, ?, ?, ?, 'pending', ?, ?, id FROM app_openings
       WHERE id = ? AND user_id = ? AND session_token = ? AND state = 'checked' AND expires_at > ?
         AND verified_method IS NULL AND instr(',' || offered_methods || ',', ',push,') > 0`)
-      .bind(id, number, JSON.stringify(values), nonce, contextLabel, createdAt, expiresAt, opening, auth.userId, auth.token, Date.now()).run();
-    if (started.meta.changes !== 1) return fail("Invalid app opening", 409);
+      .bind(id, number, JSON.stringify(values), nonce, contextLabel, createdAt, expiresAt, opening, auth.userId, auth.token, Date.now()), ...replaced]);
+    if (started!.meta.changes !== 1) return fail("Invalid app opening", 409);
   } else {
-    await c.env.DB.prepare("INSERT INTO mfa_push_challenges (id, user_id, session_token, correct_number, options_json, challenge_nonce, context_label, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)").bind(id, auth.userId, auth.token, number, JSON.stringify(values), nonce, contextLabel, createdAt, expiresAt).run();
+    await c.env.DB.batch([c.env.DB.prepare("INSERT INTO mfa_push_challenges (id, user_id, session_token, correct_number, options_json, challenge_nonce, context_label, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)").bind(id, auth.userId, auth.token, number, JSON.stringify(values), nonce, contextLabel, createdAt, expiresAt), ...replaced]);
   }
   // The number stays on this screen. The devices are told only that a sign-in waits, and which one.
   const deliveries = await deliverApprovalRequest(c.env, { userId: auth.userId, notice: signInNotice(c.req.raw), target: signInTarget(c.env, id), skip: here });
@@ -311,12 +322,12 @@ pushMfaRoutes.post("/mfa/push/challenges", async (c) => {
 });
 
 interface PendingRow { id: string; options_json: string; challenge_nonce: string; context_label: string; created_at: string; expires_at: string; session_token: string; deliveries: string | null }
-interface SignInRow { session_token_hash: string; user_agent: string | null; city: string | null; region: string | null; country: string | null }
+interface SignInRow { session_token_hash: string; user_agent: string | null; device_name: string | null; city: string | null; region: string | null; country: string | null }
 
 /** Where each of these sign-ins comes from, as the sign-in history has it (recorded when its password was proven). */
 async function signInsOf(env: Env, userId: string, tokens: string[]): Promise<Array<SignInRow | undefined>> {
   const hashes = await Promise.all(tokens.map((token) => hashSessionToken(token)));
-  const history = await env.DB.prepare(`SELECT session_token_hash, user_agent, city, region, country FROM login_history
+  const history = await env.DB.prepare(`SELECT session_token_hash, user_agent, device_name, city, region, country FROM login_history
     WHERE user_id = ? AND session_token_hash IN (SELECT value FROM json_each(?)) ORDER BY occurred_at ASC`)
     .bind(userId, JSON.stringify(hashes)).all<SignInRow>().catch(() => ({ results: [] as SignInRow[] }));
   const byHash = new Map(history.results.map((entry) => [entry.session_token_hash, entry]));
@@ -325,7 +336,7 @@ async function signInsOf(env: Env, userId: string, tokens: string[]): Promise<Ar
 
 pushMfaRoutes.get("/mfa/push/challenges/pending", async (c) => {
   const auth = await authenticate(c); if (auth instanceof Response) return auth;
-  const rows = await c.env.DB.prepare("SELECT id, options_json, challenge_nonce, context_label, created_at, expires_at, session_token, deliveries FROM mfa_push_challenges WHERE user_id = ? AND session_token <> ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 50").bind(auth.userId, auth.token, new Date().toISOString()).all<PendingRow>();
+  const rows = await c.env.DB.prepare("SELECT id, options_json, challenge_nonce, context_label, created_at, expires_at, session_token, deliveries FROM mfa_push_challenges WHERE user_id = ? AND session_token <> ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 1").bind(auth.userId, auth.token, new Date().toISOString()).all<PendingRow>();
   // Where another sign-in comes from, and where it was sent, only for a session that is past its own second factor.
   const told = rows.results.length > 0 && !await owesSecondFactor(c.env, auth.session, auth.token);
   const origins = told ? await signInsOf(c.env, auth.userId, rows.results.map((row) => row.session_token)) : [];
@@ -334,7 +345,7 @@ pushMfaRoutes.get("/mfa/push/challenges/pending", async (c) => {
     return {
       id: r.id, options: JSON.parse(r.options_json), nonce: r.challenge_nonce, contextLabel: r.context_label, createdAt: r.created_at, expiresAt: r.expires_at,
       ...(told ? {
-        origin: from ? { device: from.user_agent ? browserOf(from.user_agent) : null, location: { city: from.city, region: from.region, country: from.country } } : null,
+        origin: from ? { device: from.user_agent ? deviceLabel(from.user_agent, from.device_name) : null, location: { city: from.city, region: from.region, country: from.country } } : null,
         deliveries: storedDeliveries(r.deliveries),
       } : {}),
     };
@@ -351,7 +362,7 @@ pushMfaRoutes.post("/mfa/push/challenges/:id/resend", async (c) => {
   if (!challenge || challenge.session_token === auth.token) return fail("Not found", 404);
   if (challenge.status !== "pending" || challenge.expires_at <= new Date().toISOString()) return fail("Challenge unavailable", 409);
   const [from] = await signInsOf(c.env, auth.userId, [challenge.session_token]);
-  const where = [from?.user_agent ? browserOf(from.user_agent) : "", placeOf(from)].filter(Boolean).join(" · ");
+  const where = [from?.user_agent ? deviceLabel(from.user_agent, from.device_name) : "", placeOf(from)].filter(Boolean).join(" · ");
   const notice: ApprovalNotice = { ...signInNotice(c.req.raw), body: `${where || "다른 기기"}\n본인이 아니면 거절하세요.` };
   const deliveries = await deliverApprovalRequest(c.env, { userId: auth.userId, notice, target: signInTarget(c.env, challenge.id) });
   return c.json({ deliveries });
@@ -431,5 +442,5 @@ pushMfaRoutes.post("/mfa/push/challenges/:id/poll", async (c) => {
   if (status === "approved") await satisfyPendingStepUpChallenges(c.env, auth.userId, auth.token);
   // Corrected once a provider has answered: a text or notification that did not go out is no longer claimed.
   const deliveries = storedDeliveries(challenge.deliveries);
-  return c.json({ status, ...(deliveries ? { deliveries } : {}) });
+  return c.json({ status, ...(wasReplaced(challenge) ? { replaced: true } : {}), ...(deliveries ? { deliveries } : {}) });
 });

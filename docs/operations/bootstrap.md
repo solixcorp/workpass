@@ -180,7 +180,8 @@ source control, browser settings and command arguments.
 - Check the [KoreaAI Tel account](https://platform.koreaaitel.com/docs/getting-started) has an active
   subscription and an owned number. Confirm the Worker can reach the service from an allowed IP.
   Overseas SMS requests can return `403 overseas_ip_blocked`. An exception needs an approved fixed IP.
-- `SMS_PROVIDER=solapi` and the console SMS settings continue to control alerts and test messages.
+- `SMS_PROVIDER=koreaaitel` sends alerts and test messages through the same account (`KAT_ACCOUNT_ID`, `SMS_FROM`).
+  SMS settings saved in the console win over it until they are reset to the server settings there.
   Selecting `koreaaitel` without a key disables SMS codes, including MFA for verified phone users.
   `SMS_OTP_PROVIDER=delivery` explicitly selects WorkPass-generated codes via the general provider.
   If the selector is unset, a configured `KAT_API_KEY` selects Verify and older installations keep

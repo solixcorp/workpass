@@ -6,6 +6,7 @@ export type Person = { name: string; email: string } | null
 export const ORIGIN_LABELS = { person: '본인', admin: '관리자', impersonation: '관리자 대리 접속', client: '앱', system: 'WorkPass 자동', anonymous: '로그인 전', unknown: '기록 없음' } as const
 export type AuditOrigin = { kind: keyof typeof ORIGIN_LABELS; id?: string; name?: string }
 export type AuditClient = {
+  model?: string | null
   label: string | null
   browser: string | null
   os: string | null
@@ -85,9 +86,8 @@ export function auditSummary(event: AuditEvent, place: string | null): string {
     : origin?.kind === 'impersonation' ? `${origin.name ? `관리자 ${origin.name} 님의` : '관리자의'} 대리 접속으로`
     : origin?.kind === 'admin' ? `${administrator ? `관리자 ${administrator} 님의` : '관리자'} 계정으로`
     : name ? `${name} 님의 계정으로` : '이 요청으로'
-  const via = event.client?.browser ? `${event.client.browser}에서 `
-    : event.knownDevice?.name ? `‘${event.knownDevice.name}’에서 `
-    : event.client?.os ? `${event.client.os} 기기에서 ` : ''
+  const via = event.client?.label ? `${event.client.label.replace(' · ', ' ')}에서 `
+    : event.knownDevice?.name ? `‘${event.knownDevice.name}’에서 ` : ''
   const object = event.resource?.name ? `‘${event.resource.name}’ ` : ''
   const what = event.event_type === 'app.access_granted' && event.outcome === 'success' ? `${object}앱 접근이 처음 허용됐어요`
     : event.outcome === 'failure' ? `${object}${action}${DOING.test(action) ? '에' : ' 작업에'} 실패했어요`

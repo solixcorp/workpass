@@ -62,23 +62,6 @@ export async function requestOffer(here: readonly string[], signal?: AbortSignal
   return (await apiFetch<{ offer: PushOffer }>('/api/mfa/push/offer', { method: 'POST', body: JSON.stringify({ here }), signal })).offer
 }
 
-/** This browser in two words, the way the server names the signed-in devices ("Windows Chrome"). */
-export function browserLabel(userAgent: string): string {
-  const os = /Windows/i.test(userAgent) ? 'Windows'
-    : /iPhone|iPad|iPod/i.test(userAgent) ? 'iOS'
-      : /Android/i.test(userAgent) ? 'Android'
-        : /Mac OS X|Macintosh/i.test(userAgent) ? 'Mac'
-          : /Linux|X11/i.test(userAgent) ? 'Linux'
-            : ''
-  const browser = /Edg\//.test(userAgent) ? 'Edge'
-    : /OPR\/|Opera/.test(userAgent) ? 'Opera'
-      : /Firefox\/|FxiOS\//.test(userAgent) ? 'Firefox'
-        : /Chrome\/|CriOS\//.test(userAgent) ? 'Chrome'
-          : /Safari\//.test(userAgent) ? 'Safari'
-            : ''
-  return [os, browser].filter(Boolean).join(' ') || '알 수 없는 기기'
-}
-
 /**
  * How long the request is still open, by this device's clock. A clock that is wrong by minutes would call a
  * new request finished, so an impossible answer becomes the full time; the server decides in the end anyway.
@@ -101,8 +84,8 @@ export function requestPush(contextLabel: string, signal: AbortSignal, appOpenin
   })
 }
 
-/** The answer also says where the request went, once the providers have answered. */
-export function pollPush(id: string, signal: AbortSignal): Promise<{ status: PushStatus; deliveries?: Delivery[] }> {
+/** The answer also says where the request went, once the providers have answered. `replaced`: a newer request ended it. */
+export function pollPush(id: string, signal: AbortSignal): Promise<{ status: PushStatus; replaced?: boolean; deliveries?: Delivery[] }> {
   return apiFetch(`/api/mfa/push/challenges/${encodeURIComponent(id)}/poll`, { method: 'POST', body: '{}', signal })
 }
 

@@ -6,6 +6,7 @@ type Choice<T extends string = string> = [value: T, label: string]
 
 const FAILS: Choice[] = [['limit', '요청 너무 많음'], ['error', '서버 오류'], ['offline', '연결 끊김']]
 const EXPIRED: Choice = ['expired', '시간 만료']
+const MISSES: Choice = ['misses', '세 번 틀림']
 
 /** Every answer each request can get, the good one first. */
 export const OUTCOMES: Record<Op, Choice[]> = {
@@ -14,14 +15,14 @@ export const OUTCOMES: Record<Op, Choice[]> = {
   choose: [['ok', '열림'], EXPIRED, ...FAILS],
   password: [['ok', '맞음'], ['wrong', '틀림'], ['otp', '시도 많음 → OTP'], ['otp-device', '위험한 기기 → OTP'], ['denied', '계정 거부'], ['location', '허용 장소 밖'], ['unavailable', '로그인 불가'], ...FAILS],
   otp: [['ok', '맞음'], ['wrong', '틀림'], ['denied', '계정 거부'], ['location', '허용 장소 밖'], ...FAILS],
-  send: [['ok', '보냄'], EXPIRED, ...FAILS],
+  send: [['ok', '보냄'], ['mismatch', '번호가 다름'], MISSES, EXPIRED, ...FAILS],
   verify: [['ok', '맞음'], ['wrong', '틀림'], ['denied', '계정 거부'], ['location', '허용 장소 밖'], EXPIRED, ...FAILS],
   link: [['ok', '보냄'], EXPIRED, ...FAILS],
   passkey: [['ok', '확인됨'], ['cancel', '창을 닫음'], ['refused', '거부됨'], ['location', '허용 장소 밖'], ...FAILS],
   location: [['ok', '장소 안'], ['outside', '장소 밖'], ['blocked', '브라우저가 막음'], ['unavailable', '확인 불가'], ...FAILS],
   federation: [['ok', '이동'], ['gone', '없어진 서비스'], ['down', '서비스 연결 불가'], ['limit', '요청 너무 많음'], ['offline', '연결 끊김']],
   second: [['ok', '맞음'], ['wrong', '틀림'], ...FAILS],
-  'second-send': [['ok', '보냄'], ['mismatch', '번호·이메일이 다름'], ['undeliverable', '보낼 수 없음'], ...FAILS],
+  'second-send': [['ok', '보냄'], ['mismatch', '번호·이메일이 다름'], MISSES, ['undeliverable', '보낼 수 없음'], ...FAILS],
   'second-passkey': [['ok', '확인됨'], ['cancel', '창을 닫음'], ['refused', '거부됨'], ...FAILS],
   push: [['ok', '승인'], ['denied', '거절'], ...FAILS],
 }

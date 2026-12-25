@@ -312,15 +312,14 @@ describe("before any write", () => {
   });
 });
 
-describe("optional secrets that work only together", () => {
-  test("half of the notification pair live refuses the rollout; neither, or both, pass", async () => {
+describe("the notification pair, without which no approval device can be registered", () => {
+  test("refuses the rollout while either half is missing", async () => {
     const s = await make();
     expect(await s.run(["plan"])).toBe(0);
-    s.fake.secrets.add("WEB_PUSH_VAPID_PUBLIC_KEY");
-    s.out.length = 0;
-    await expectRefused(s, ["plan"], "secret WEB_PUSH_VAPID_PRIVATE_KEY is missing: WEB_PUSH_VAPID_PUBLIC_KEY and WEB_PUSH_VAPID_PRIVATE_KEY work only together");
-    s.fake.secrets.add("WEB_PUSH_VAPID_PRIVATE_KEY");
-    s.out.length = 0;
-    expect(await s.run(["plan"])).toBe(0);
+    for (const name of ["WEB_PUSH_VAPID_PRIVATE_KEY", "WEB_PUSH_VAPID_PUBLIC_KEY"]) {
+      s.fake.secrets.delete(name);
+      s.out.length = 0;
+      await expectRefused(s, ["plan"], name);
+    }
   });
 });

@@ -33,9 +33,9 @@ describe("the file of production secrets", () => {
     expect(needed({ ...vars, ENABLE_OAUTH1: "false" })).not.toContain("OAUTH1_MANAGEMENT_TOKEN");
   });
 
-  test("the notification pair: optional, both or neither, and a live pair is kept", () => {
+  test("the notification pair: needed, only together, and a live pair is kept", () => {
     const pair = "WEB_PUSH_VAPID_PUBLIC_KEY=pub\nWEB_PUSH_VAPID_PRIVATE_KEY=priv\n";
-    expect(needed({ ...vars })).not.toContain("WEB_PUSH_VAPID_PUBLIC_KEY");
+    expect(needed({ ...vars })).toEqual(expect.arrayContaining(["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"]));
     expect(plan("")).toMatchObject({ problems: [] });
     expect(plan(pair).send).toMatchObject({ WEB_PUSH_VAPID_PUBLIC_KEY: "pub", WEB_PUSH_VAPID_PRIVATE_KEY: "priv" });
     // Every browser's notifications are tied to the live key: a new pair would turn them all off.

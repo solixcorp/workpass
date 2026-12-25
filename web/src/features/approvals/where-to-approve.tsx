@@ -36,8 +36,8 @@ function heading(spots: Spot[], computer: boolean): { title: string; text: strin
   }
   if (first.kind === 'key-missing') {
     return {
-      title: '이 브라우저에는 승인 키가 없어요',
-      text: '승인 기기로 등록한 브라우저인데 승인 키가 남아 있지 않아요. 사이트 데이터를 지웠거나, 개인정보 보호 창이거나, 다른 프로필이면 그래요. 이 브라우저를 다시 등록하세요.',
+      title: '이 기기에 승인 키가 없어요',
+      text: '승인 기기로 등록했는데 승인 키가 남아 있지 않아요. 사이트 데이터를 지웠거나, 개인정보 보호 창이거나, 다른 프로필이면 그래요. 이 기기를 다시 등록하세요.',
     }
   }
   return {

@@ -14,21 +14,15 @@
 
 import type { Env } from "../env";
 import { mayApproveSql, type Answering } from "../mfa/device-kind";
+import { endOlderRequests } from "../mfa/one-request";
 
 export const CIBA_GRANT = "urn:openid:params:grant-type:ciba";
 
 /** Backchannel requests are short: the user must act within minutes. */
 export const CIBA_REQUEST_TTL_SECONDS = 300;
 export const CIBA_POLL_INTERVAL_SECONDS = 5;
-/**
- * One client cannot drown a user in pending approvals, nor hoard them across
- * users. The user cap is per (client, user): counted across clients, one
- * noisy client could keep a user from approving any other.
- */
-export const MAX_PENDING_CIBA_PER_USER = 5;
+/** One client cannot hoard pending approvals across users. One user has one at a time (src/mfa/one-request.ts). */
 const MAX_PENDING_CIBA_PER_CLIENT = 20;
-/** The approval page lists at most this many pending requests. */
-const MAX_LISTED_PENDING = 50;
 const MAX_BINDING_MESSAGE_LENGTH = 128;
 
 export interface CibaRequest {
@@ -123,8 +117,8 @@ export async function sha256Hex(value: string): Promise<string> {
 }
 
 /**
- * Create a backchannel authentication request. A user cap keeps the approval
- * page (and the notification surface) bounded; a client cap contains hoarding.
+ * Create a backchannel authentication request. It takes the place of whatever the
+ * person still had waiting; a client cap contains hoarding.
  */
 export async function createCibaRequest(
   env: Env,
@@ -134,28 +128,23 @@ export async function createCibaRequest(
   const verificationNumber = randomNumber();
   const options = numberChoices(verificationNumber);
   const now = Date.now();
-  // Both quotas are enforced atomically with insertion, excluding expired rows
-  // using the same millisecond units as the stored timestamps.
-  const result = await env.DB.prepare(
+  const id = await sha256Hex(authReqId);
+  // The quota is enforced atomically with insertion, excluding expired rows
+  // using the same millisecond units as the stored timestamps. The person's own
+  // earlier request is not counted: this one ends it.
+  const [result] = await env.DB.batch([env.DB.prepare(
     `INSERT INTO oauth_ciba_requests
        (auth_req_id_hash, client_id, user_id, scopes, binding_message, status,
         verification_number, number_options, interval_seconds, last_poll_at, created_at, expires_at)
      SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0, ?, ?
      WHERE (SELECT COUNT(*) FROM oauth_ciba_requests
-            WHERE client_id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?) < ?
-       AND (SELECT COUNT(*) FROM oauth_ciba_requests
-            WHERE client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
-  ).bind(await sha256Hex(authReqId), input.clientId, input.userId, JSON.stringify(input.scopes),
+            WHERE client_id = ? AND user_id <> ? AND status = 'pending' AND expires_at > ?) < ?`,
+  ).bind(id, input.clientId, input.userId, JSON.stringify(input.scopes),
     input.bindingMessage, verificationNumber, JSON.stringify(options), CIBA_POLL_INTERVAL_SECONDS, now, now + CIBA_REQUEST_TTL_SECONDS * 1000,
-    input.clientId, input.userId, now, MAX_PENDING_CIBA_PER_USER, input.clientId, now, MAX_PENDING_CIBA_PER_CLIENT).run();
-  if (!result.success || typeof result.meta?.changes !== "number") throw new Error("CIBA request storage failed");
-  if (result.meta.changes !== 1) {
-    // Diagnostic only: the INSERT above already refused issuance atomically.
-    const pendingForUser = await env.DB.prepare(
-      "SELECT COUNT(*) AS count FROM oauth_ciba_requests WHERE client_id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?",
-    ).bind(input.clientId, input.userId, now).first<{ count: number }>();
-    throw new CibaPendingLimit((pendingForUser?.count ?? 0) >= MAX_PENDING_CIBA_PER_USER ? "ciba_user_cap_reached" : "ciba_client_cap_reached");
-  }
+    input.clientId, input.userId, now, MAX_PENDING_CIBA_PER_CLIENT), ...endOlderRequests(env, input.userId, { app: id }, now)]);
+  if (!result?.success || typeof result.meta?.changes !== "number") throw new Error("CIBA request storage failed");
+  // Diagnostic only: the INSERT above already refused issuance atomically.
+  if (result.meta.changes !== 1) throw new CibaPendingLimit("ciba_client_cap_reached");
   return { authReqId, verificationNumber, expiresInSeconds: CIBA_REQUEST_TTL_SECONDS, intervalSeconds: CIBA_POLL_INTERVAL_SECONDS };
 }
 
@@ -214,14 +203,14 @@ export async function loadCibaRequest(env: Env, authReqId: string): Promise<Ciba
 }
 
 /**
- * Pending approvals for one user (the approval page). `deliveries`: how the approval devices were told, as stored
+ * The pending approval of one user (the approval page): the newest, and the only one. `deliveries`: how the approval devices were told, as stored
  * (src/mfa/approval-delivery.ts); only the owner's page shows it, never the client.
  */
 export async function listPendingCibaRequests(env: Env, userId: string): Promise<Array<CibaRequest & { id: string; deliveries: string | null }>> {
   const result = await env.DB.prepare(
     `SELECT auth_req_id_hash, deliveries, ${CIBA_COLUMNS} FROM oauth_ciba_requests
      WHERE user_id = ? AND status = 'pending' AND expires_at > ?
-     ORDER BY created_at ASC LIMIT ${MAX_LISTED_PENDING}`,
+     ORDER BY created_at DESC LIMIT 1`,
   ).bind(userId, Date.now()).all<CibaRow & { auth_req_id_hash: string; deliveries: string | null }>();
   return result.results.map((row) => ({ ...rowToRequest(row), id: row.auth_req_id_hash, deliveries: row.deliveries ?? null }));
 }

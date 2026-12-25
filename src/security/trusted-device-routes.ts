@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
 import { describeDevice } from "../users/device";
+import { deviceLabel } from "../users/device-model";
 import { auditStandaloneOperation } from "../audit/store";
 import { revokeTrustedDevices } from "./trusted-device-store";
 import { requireAdministrator, requireSameOrigin } from "./authorization";
@@ -82,7 +83,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
   const hashes = new Map(await Promise.all(sessions.map(async (item) => [item.token, await hashSessionToken(item.token)] as const)));
   const sessionHashes = [...hashes.values()];
   const readHistory = (browser: string) => context.env.DB.prepare(
-    `SELECT id, occurred_at, ip, user_agent, city, region, country, session_token_hash, visitor_digest, ${browser} AS browser_digest, asn, as_organization FROM login_history
+    `SELECT id, occurred_at, ip, user_agent, device_name, city, region, country, session_token_hash, visitor_digest, ${browser} AS browser_digest, asn, as_organization FROM login_history
      WHERE user_id = ? AND (
        session_token_hash IN (SELECT value FROM json_each(?)) OR
        id IN (SELECT id FROM login_history WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 100)
@@ -97,6 +98,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
     browser_digest: string | null;
     ip: string | null;
     user_agent: string | null;
+    device_name: string | null;
     city: string | null;
     region: string | null;
     country: string | null;
@@ -170,7 +172,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       current: item.token === session.session.token,
       ipAddress,
       userAgent: item.userAgent || linked?.user_agent || null,
-      label: device.label,
+      label: deviceLabel(item.userAgent || match?.user_agent, linked?.device_name ?? (match?.user_agent === item.userAgent ? match?.device_name : null)),
       location: match ? { city: match.city, region: match.region, country: match.country } : null,
       trust: {
         ...(observed
@@ -187,7 +189,7 @@ trustedDeviceRoutes.get("/sessions/overview", async (context) => {
       id: row.id,
       loginId: row.id,
       os: device.os,
-      label: device.label,
+      label: deviceLabel(row.user_agent, row.device_name),
       lastAt: row.occurred_at,
       firstSeenAt: (row.browser_digest ? firstSeen.byBrowser.get(row.browser_digest) : undefined)
         ?? (row.visitor_digest ? firstSeen.byDigest.get(row.visitor_digest) : firstSeen.byAgent.get(row.user_agent ?? "")) ?? row.occurred_at,
@@ -546,17 +548,17 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
   const target = sessions.find((item) => item.id === sessionId);
   if (!target) return context.json({ error: "Session not found" }, 404);
   const linked = await context.env.DB.prepare(
-    `SELECT visitor_digest, user_agent FROM login_history
+    `SELECT visitor_digest, user_agent, device_name FROM login_history
      WHERE user_id = ? AND session_token_hash = ? AND visitor_digest IS NOT NULL
      ORDER BY occurred_at DESC LIMIT 1`,
-  ).bind(session.user.id, await hashSessionToken(target.token)).first<{ visitor_digest: string; user_agent: string | null }>();
+  ).bind(session.user.id, await hashSessionToken(target.token)).first<{ visitor_digest: string; user_agent: string | null; device_name: string | null }>();
   if (!linked) {
     return context.json({ error: "이 기기는 기기 확인 기록이 없어 신뢰할 수 없습니다. 다시 로그인한 뒤 시도하세요." }, 409);
   }
   const observed = (await latestObservations(context.env, session.user.id, [linked.visitor_digest])).get(linked.visitor_digest);
   if (observed && showsDeviceRisk(observed.reasons)) return riskyDevice();
 
-  const label = describeDevice(target.userAgent ?? linked.user_agent).label.slice(0, 80);
+  const label = deviceLabel(target.userAgent ?? linked.user_agent, linked.device_name).slice(0, 80);
   return auditStandaloneOperation(
     context.env,
     "authentication.trusted_device.enroll",

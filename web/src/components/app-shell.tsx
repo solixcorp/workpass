@@ -70,6 +70,7 @@ import { BrandMark } from '@/components/brand-mark'
 import { NotificationBell } from '@/components/notification-bell'
 import { ListGestures } from '@/components/list-gestures'
 import { SelectionKeys } from '@/components/selection-bar'
+import { WaitingRequest } from '@/features/approvals/waiting-request'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
 
 /** `also` is a page reached from this one, under which it stays marked. */
@@ -390,6 +391,7 @@ export function AppShell() {
         </header>
         <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
+          <WaitingRequest />
           <ProgressiveProfileBannerOrDialog />
           {/* Keyed by the path so each page fades and rises in on navigation, as in Obelisk. */}
           <div key={pathname} className="route-in flex min-w-0 flex-1 flex-col">

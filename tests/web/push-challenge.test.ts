@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ApiError, NetworkError } from "../../web/src/lib/api";
 import {
-  browserLabel, clockText, EXPIRY_GRACE, lifetimeOf, POLL_EVERY, POLL_HIDDEN, POLL_LIMIT, PUSH_LIFETIME, PUSH_METHOD, watchPush, withPush, type PushStatus,
+  clockText, EXPIRY_GRACE, lifetimeOf, POLL_EVERY, POLL_HIDDEN, POLL_LIMIT, PUSH_LIFETIME, PUSH_METHOD, watchPush, withPush, type PushStatus,
 } from "../../web/src/lib/push-challenge";
 import { answerRequest, answerText, enrollThisBrowser, migrateKeys, MissingKey, OLD_PREFIX, type KeyStore } from "../../web/src/lib/push-device";
 import type { StepUpUi } from "../../web/src/lib/step-up";
@@ -191,12 +191,6 @@ describe("offering the approval", () => {
     expect(clockText(161)).toBe("2:41");
     expect(clockText(5)).toBe("0:05");
   });
-
-  test("the browser is named like the signed-in devices", () => {
-    expect(browserLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36 Edg/140.0")).toBe("Windows Edge");
-    expect(browserLabel("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile Safari/604.1")).toBe("iOS Safari");
-    expect(browserLabel("")).toBe("알 수 없는 기기");
-  });
 });
 
 describe("the key of this browser", () => {
@@ -246,7 +240,7 @@ describe("the key of this browser", () => {
       sent.push(`${init.method} ${path}`);
       return Response.json({ device: { id: "d1" } });
     }) as unknown as typeof fetch;
-    await expect(enrollThisBrowser("Mac", { ...store(), put: async () => { throw new Error("full"); } })).rejects.toThrow("full");
+    await expect(enrollThisBrowser("Mac", null, { ...store(), put: async () => { throw new Error("full"); } })).rejects.toThrow("full");
     expect(sent).toEqual(["POST /api/mfa/push/devices", "DELETE /api/mfa/push/devices/d1"]);
   });
 

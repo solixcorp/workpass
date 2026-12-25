@@ -134,6 +134,8 @@ test("new phone proof is required on both calls and impersonation cannot change 
   }
   expect(await h.db.prepare("SELECT 1 FROM phone_verifications WHERE user_id = ?").bind(person.id).first()).toBeNull();
   expect((await profile(person.id, { phoneNumber: "01011112222" })).status).toBe(200);
+  // A number from before administrators' numbers counted as verified.
+  await h.db.prepare('UPDATE "user" SET "phoneNumberVerified" = 0 WHERE id = ?').bind(person.id).run();
   expect((await h.admin.call("/api/auth/admin/impersonate-user", { method: "POST", body: { userId: person.id } })).status).toBe(200);
   try {
     await h.passwordProof(h.admin.token(), person.id);

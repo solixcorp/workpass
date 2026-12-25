@@ -9,7 +9,6 @@ import { CheckupPage } from './checkup-page'
 import { DevicePage, DeviceRows, DevicesPage, TrustedDevicesPage } from './devices'
 import { AccountState, MethodPage, MethodRows } from './methods'
 import { LockdownPage, OtherRows, ServersPage } from './others'
-import { PushRequests } from './push-requests'
 import { RecentActivity } from './recent-activity'
 import { LinkRow, Rows } from './row'
 import { isMethodView, securityView, type SecurityView } from './views'
@@ -31,7 +30,6 @@ export function SecurityPage() {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <PageHeader title="보안" description="계정이 안전한지 보고, 로그인 방법과 기기를 관리해요." />
       {/* What waits for an answer now, how safe the account is, what happened to it, then how and where one signs in. */}
-      <PushRequests />
       <Rows>
         <LinkRow icon={ListChecksIcon} title="보안 진단" hint="기기, 활동, 로그인 방법, 연결된 앱을 차례로 확인해요." search={{ view: 'checkup' }} />
       </Rows>

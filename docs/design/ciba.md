@@ -38,14 +38,16 @@ provider.
 2. The user is told by an in-app notice (`sign_in_request`, "승인 기기에서 앱 화면에
    보이는 숫자를 누르면 승인돼요."), linking to `/ciba?request=<digest>`, which
    opens that one request, and the approval devices are told as for a sign-in
-   (`src/mfa/approval-delivery.ts`): a phone by text when the person has a
-   verified number and SMS is set up, any phone or tablet with notifications on
-   by a Web Push notification ("<앱> 로그인 승인 요청", opening the same link).
+   (`src/mfa/approval-delivery.ts`): by a Web Push notification ("<앱> 로그인 승인 요청",
+   opening the same link), which every device is registered with; by a text to
+   the person's verified number only when no phone has notifications or none
+   could be handed to its push service.
    Nothing carries the number, nothing has an approve button, and the app's
    answer is the same whatever went out. Limits per person: texts 1 a minute,
    5 an hour, 10 a day; notifications 6 / 40 / 120. Best effort and after the
    response: a failure is logged without the number or endpoint, never fatal,
-   and `/ciba` always lists the pending requests. Where it went is stored with
+   and `/ciba` always shows the pending request. WorkPass itself opens on it on
+   an approval device (`web/src/features/approvals/waiting.ts`). Where it went is stored with
    the request (`deliveries`) and shown only to the owner's session past its
    own second factor. Nothing is mailed.
 
@@ -158,9 +160,12 @@ provider.
   previous release (14f74b3) keeps inserting, listing, deciding and redeeming
   on the new schema, and the new release only lets its rows be denied
   (`tests/oauth/ciba-rollback.test.ts`).
-- Caps: at most 5 pending requests per (client, user) and 20 per client;
-  past a cap the endpoint answers 429, not another request. The user cap is
-  per client so one noisy client cannot keep a user from approving others.
+- One request at a time per person, sign-ins and apps together (owner's rule,
+  2026-12, `src/mfa/one-request.ts`): a new one ends whatever still waited, and
+  the client that asked for the older one gets `invalid_grant` as after its
+  time. So whoever may start requests can end a pending one, within the rate
+  limits below; it approves nothing. At most 20 pending per client; past that
+  the endpoint answers 429, not another request.
 - Rate limits (10-minute fixed windows): 120 requests per client address
   (before client authentication), 120 per client, 20 per user and 10 per
   (client, user); past one the endpoint answers 429 `slow_down` with
@@ -215,8 +220,8 @@ write.
 
 ## Verification
 
-`tests/oauth/ciba.test.ts` (store: roundtrip, single-use, user cap and
-slot-freeing, cleanup, binding-message sanitization, wrong number, the deciding
+`tests/oauth/ciba.test.ts` (store: roundtrip, single-use, one request
+at a time, client cap, cleanup, binding-message sanitization, wrong number, the deciding
 statement's device and step-up conditions, decoy/correct distribution),
 `tests/oauth/approval-routes.test.ts` (decide route: no, foreign or revoked
 device, bad or replayed signature, signature for another request or number,

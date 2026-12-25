@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { edgeClientIp, parseAsnNumber } from "../security/cidr";
 import { describeDevice } from "./device";
+import { requestDevice } from "./device-model";
 import { noteSignIn } from "../network/ip-intel";
 import { notifySecurity } from "./notifications";
 
@@ -14,10 +15,10 @@ export async function hashSessionToken(token: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The network a sign-in came through, beside its address. Additive, for the sign-in history and what a person confirmed. */
+/** The network a sign-in came through, beside its address, and the device by its model (src/users/device-model.ts). Additive, for the sign-in history and what a person confirmed. */
 export async function ensureLoginDetails(env: Env): Promise<void> {
   const columns = await env.DB.prepare("PRAGMA table_info(login_history)").all<{ name: string }>();
-  for (const [name, type] of [["asn", "INTEGER"], ["as_organization", "TEXT"]] as const) {
+  for (const [name, type] of [["asn", "INTEGER"], ["as_organization", "TEXT"], ["device_name", "TEXT"]] as const) {
     if (!columns.results.some((column) => column.name === name)) await env.DB.prepare(`ALTER TABLE login_history ADD COLUMN ${name} ${type}`).run();
   }
   // "Yes, that was me": an entry of the person's own activity (a sign-in or an audit event) they looked at.
@@ -36,6 +37,7 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
   try {
     const cf = (request.cf ?? {}) as { country?: string; region?: string; city?: string; asn?: unknown; asOrganization?: unknown };
     const id = crypto.randomUUID();
+    const device = requestDevice(request.headers);
     try {
       const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
       const previous = await env.DB.prepare(
@@ -45,7 +47,7 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
       const label = describeDevice(request.headers.get("user-agent")).label;
       const known = previous.results.some((row) => row.occurred_at >= cutoff && ((visitorDigest !== null && row.visitorDigest === visitorDigest) || (row.country === (cf.country ?? null) && describeDevice(row.user_agent).label === label)));
       if (previous.results.length && !known && !told) {
-        await notifySecurity(env, userId, { kind: "security_new_device", title: "새 기기에서 로그인했습니다", body: `${label} · ${cf.country ?? "위치 알 수 없음"}`, link: "/activity", mail: { change: "new_device", visitorDigest } });
+        await notifySecurity(env, userId, { kind: "security_new_device", title: "새 기기에서 로그인했습니다", body: `${device.label} · ${cf.country ?? "위치 알 수 없음"}`, link: "/activity", mail: { change: "new_device", visitorDigest } });
       }
     } catch {
       // A history lookup must not prevent recording the sign-in.
@@ -60,8 +62,8 @@ export async function recordLogin(env: Env, request: Located, userId: string, me
       cf.country ?? null, cf.region ?? null, cf.city ?? null, method, sessionToken ? await hashSessionToken(sessionToken) : null, visitorDigest,
     ).run();
     // On its own: between a deployment and its migration the sign-in itself must still be kept.
-    await env.DB.prepare("UPDATE login_history SET asn = ?, as_organization = ? WHERE id = ?")
-      .bind(parseAsnNumber(cf.asn), typeof cf.asOrganization === "string" ? cf.asOrganization.slice(0, 120) || null : null, id).run().catch(() => undefined);
+    await env.DB.prepare("UPDATE login_history SET asn = ?, as_organization = ?, device_name = ? WHERE id = ?")
+      .bind(parseAsnNumber(cf.asn), typeof cf.asOrganization === "string" ? cf.asOrganization.slice(0, 120) || null : null, device.model, id).run().catch(() => undefined);
     // For administrators only, behind the response: the sign-in neither waits for it nor depends on it.
     noteSignIn(env, request, id, edgeClientIp(request.headers));
     return id;

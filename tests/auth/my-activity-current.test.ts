@@ -64,14 +64,14 @@ describe("current device in recent activity", () => {
   });
 
   test("marks only the matching device for each session, including older rows in a group", async () => {
-    for (const [cookie, expected, other] of [[cookieA, "Windows Chrome", "Mac OS X Safari"], [cookieB, "Mac OS X Safari", "Windows Chrome"]]) {
+    for (const [cookie, expected, other] of [[cookieA, "Windows PC · Chrome 120", "Mac · Safari 17"], [cookieB, "Mac · Safari 17", "Windows PC · Chrome 120"]]) {
       const response = await call("/api/me/activity", { headers: { Cookie: cookie! } });
       expect(response.status).toBe(200);
       const { logins } = await response.json() as { logins: Array<{ device: string; current: boolean; loginId: string }> };
       expect(logins.filter((login) => login.current).map((login) => login.device)).toEqual([expected]);
       expect(logins.find((login) => login.device === other)?.current).toBe(false);
       expect(logins.find((login) => login.loginId === "legacy-only")?.current).toBe(false);
-      expect(logins.find((login) => login.device === "Windows Chrome")?.loginId).toBe("legacy-a");
+      expect(logins.find((login) => login.device === "Windows PC · Chrome 120")?.loginId).toBe("legacy-a");
     }
   });
 

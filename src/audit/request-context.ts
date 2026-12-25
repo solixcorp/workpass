@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { describeDevice } from "../users/device";
+import { requestDevice } from "../users/device-model";
 import { generateTraceId } from "./trace-code";
 import type { ErrorKind } from "../pages/sign-in";
 import { edgeClientIp } from "../security/cidr";
@@ -94,7 +94,7 @@ export function auditContextForRequest(request: Request): AuditRequestState & { 
     traceId: generateTraceId(),
     ip: edgeClientIp(request.headers),
     geo: geo && Object.values(geo).some(Boolean) ? geo : null,
-    device: request.headers.get("user-agent") ? describeDevice(request.headers.get("user-agent")).label : null,
+    device: request.headers.get("user-agent") ? requestDevice(request.headers).label : null,
     client: auditClientOf(request.headers),
     request,
   };

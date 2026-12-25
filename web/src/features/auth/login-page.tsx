@@ -115,6 +115,7 @@ const REQUEST_LOST = '로그인 요청을 확인하지 못했어요. 다시 로�
 const REFUSED: Record<SignInRefusal, string> = {
   denied: FEDERATION_DENIED, oauth: REQUEST_LOST, moved: SESSION_MOVED,
   challenge_terminated: '인증 코드를 5번 잘못 입력해 로그인이 종료됐어요. 15분 뒤 다시 로그인하세요.',
+  too_many_misses: '번호나 이메일을 세 번 틀려서 처음으로 돌아왔어요. 다시 로그인해 주세요.',
 }
 const SMART_CARD_REFUSED = '스마트카드로 로그인할 수 없어요. 카드가 꽂혀 있는지 확인하거나 다른 방법으로 로그인하세요.'
 const FEDERATION_DOWN = '외부 로그인에 연결할 수 없어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.'
@@ -683,6 +684,10 @@ export function LoginPage() {
       next = await attempt.request((signal) => idxSendCode(idx.stateHandle, to, signal))
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 401) return startOver(attempt, identifier)
+      if (cause instanceof ApiError && (cause.body as { code?: unknown } | null)?.code === 'last4_mismatch') {
+        setValues({})
+        throw new Refusal({ text: cause.message, place: 'box', focus: true })
+      }
       return refuse(cause, messages.current?.unavailable)
     }
     await attempt.answered()

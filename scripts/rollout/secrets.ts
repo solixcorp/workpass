@@ -24,7 +24,7 @@ const FEATURES: Record<string, string> = {
 /** Tokens the Worker only takes with 32 bytes or more. */
 export const LONG_TOKENS: ReadonlySet<string> = new Set(Object.values(FEATURES));
 
-/** Optional secrets that work only together: one without the other leaves the feature off (src/mfa/web-push.ts). */
+/** Secrets that work only together: one without the other leaves the feature off (src/mfa/web-push.ts). */
 export const PAIRS: ReadonlyArray<readonly [string, string]> = [["WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"]];
 
 /** What is wrong when one of a pair is there without the other. */
@@ -39,6 +39,8 @@ export function needed(vars: Record<string, string>): string[] {
     "AUTH_SECRET", "OPAQUE_MASTER_KEY", "AEAD_SEALING_KEY",
     "SAML_IDP_ENTITY_ID", "SAML_IDP_SIGNING_CERTIFICATE", "SAML_IDP_SIGNING_PRIVATE_KEY",
     "FINGERPRINT_PUBLIC_API_KEY", "FINGERPRINT_SERVER_API_KEY",
+    // An approval device is registered with its notifications, which need the pair.
+    "WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY",
     ...(MAIL[vars.MAIL_PROVIDER ?? ""] ?? []),
     ...(SMS[vars.SMS_PROVIDER ?? ""] ?? []),
     ...(vars.SMS_OTP_PROVIDER === "koreaaitel" ? ["KAT_API_KEY"] : []),

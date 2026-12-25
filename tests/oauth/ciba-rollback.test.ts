@@ -97,16 +97,8 @@ describe("back on the previous release", () => {
 });
 
 describe("forward again", () => {
-  test("the new release migrates and approves its own requests as before", async () => {
+  test("the new release migrates; a request the previous one wrote can only be turned down", async () => {
     expect((await migrate("new")).status).toBe(200);
-    const request = await ask("new");
-    const listed = ((await (await on("new", "/api/ciba/pending")).json()) as { requests: Array<{ id: string; numbers: string[] }> }).requests;
-    expect(listed.find((item) => item.id === request.id)?.numbers).toContain(request.verification_number);
-    expect(await (await on("new", "/api/ciba/decide", { body: await phone.approve(request.id, request.verification_number!), headers: PHONE })).json()).toEqual({ status: "approved" });
-    expect((await poll("new", request.auth_req_id)).status).toBe(200);
-  });
-
-  test("a request the previous release wrote can only be turned down", async () => {
     const listed = ((await (await on("new", "/api/ciba/pending")).json()) as { requests: Array<{ id: string; numbers: string[] }> }).requests;
     expect(listed.find((item) => item.id === pendingFromPrevious.id)?.numbers).toEqual([]);
     for (const number of ["10", "47", "99"]) {
@@ -115,5 +107,13 @@ describe("forward again", () => {
     }
     expect(status(pendingFromPrevious.id)).toBe("pending");
     expect(await (await on("new", "/api/ciba/decide", { body: { request: pendingFromPrevious.id, decision: "deny" } })).json()).toEqual({ status: "denied" });
+  });
+
+  test("it approves its own requests as before", async () => {
+    const request = await ask("new");
+    const listed = ((await (await on("new", "/api/ciba/pending")).json()) as { requests: Array<{ id: string; numbers: string[] }> }).requests;
+    expect(listed.find((item) => item.id === request.id)?.numbers).toContain(request.verification_number);
+    expect(await (await on("new", "/api/ciba/decide", { body: await phone.approve(request.id, request.verification_number!), headers: PHONE })).json()).toEqual({ status: "approved" });
+    expect((await poll("new", request.auth_req_id)).status).toBe(200);
   });
 });

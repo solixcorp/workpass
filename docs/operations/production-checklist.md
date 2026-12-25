@@ -340,7 +340,7 @@ from discovery. Full flow and limits in `docs/design/ciba.md`.
   (client_secret_basic/post over the hashed-secret storage), `login_hint`
   resolves to exactly one email **or** username (ambiguity, unknown and banned
   identities all answer `unknown_user_id`), `binding_message` sanitized to
-  128 chars, caps: 5 pending per user / 20 per client.
+  128 chars, one pending request per person (a new one ends the older), 20 per client.
 - Approval: the answer to the app contains `verification_number`, which **the
   app must show on its screen**; `/ciba` offers it among two decoys and the
   person taps the same one on a registered approval device (보안 → 승인 기기),
@@ -350,27 +350,28 @@ from discovery. Full flow and limits in `docs/design/ciba.md`.
   people who should use CIBA apps need one registered first. Only a phone or
   tablet is one (see "Approval devices" below). Any signed-in browser of the
   person may deny. The person is told by an in-app notice and, on their phone
-  and tablets, by text and notification (best-effort); nothing is mailed.
+  and tablets, by notification, or else by text (best-effort); nothing is mailed.
 
 ## Approval devices: texts and notifications (2026-12)
 
-- Secrets, optional: `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`.
+- Secrets, needed: `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`.
+  A phone or tablet is registered only once its person allows notifications.
   Make them once with `bun run webpush:keygen` (prints the two lines, writes
-  nothing), paste them into `.env.prod`, `bun run env:push`. Both or neither:
-  `env:check` and the rollout refuse half a pair. **Never replace a live
+  nothing), paste them into `.env.prod`, `bun run env:push`. `env:check`
+  and the rollout refuse while one is missing. **Never replace a live
   pair**: every browser's notifications are tied to its public key, and a new
   one turns them all off until each person turns them on again. `env:push`
-  keeps a live pair for that reason. Without the pair the Worker runs as
-  before; phones are told by text only and no screen offers notifications.
+  keeps a live pair for that reason. Without the pair the Worker
+  still runs, but phones register without notifications and are told by text only.
 - Texts go out through `SMS_PROVIDER` (wrangler.jsonc), to verified numbers,
-  only for a person with a phone registered as approval device: at most 1 a
-  minute, 5 an hour, 10 a day per person. Check one: sign in on a computer,
-  pick "휴대전화나 태블릿에서 숫자 누르기"; the phone gets
+  only for a person with a phone registered as approval device, and only when
+  none of their phones can be notified: at most 1 a minute, 5 an hour, 10 a day
+  per person. Such a phone gets
   `[Solix Corporation] 로그인 승인 요청` with `https://auth.solixllc.com/a`.
-- Notifications: on the phone, 보안 → 승인 기기 → 알림 켜기, then
-  "테스트 알림 보내기". On an iPhone only WorkPass added to the home screen
+- Notifications: on the phone, 보안 → 승인 기기 → 이 기기 등록, allow them,
+  then "테스트 알림 보내기". On an iPhone only WorkPass added to the home screen
   can get them (Safari → 공유 → 홈 화면에 추가, then sign in there and register
-  that one too). The push services are reached directly: `fcm.googleapis.com`,
+  there). The push services are reached directly: `fcm.googleapis.com`,
   `updates.push.services.mozilla.com`, `*.push.apple.com`,
   `*.notify.windows.com`. `curl -sI $ORIGIN/sw.js` must show
   `cache-control: no-cache` and the CSP; `$ORIGIN/manifest.webmanifest`

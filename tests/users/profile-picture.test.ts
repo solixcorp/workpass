@@ -588,7 +588,7 @@ describe("profile pictures", () => {
     expect((await json(await h.admin(`/api/admin/users/${ids.ana}/profile`))).picture).toBeNull();
     expect((await json(await h.admin(`/api/admin/users/${ids.ana}/detail`))).user.picture).toBeNull();
     expect(Object.keys(me).sort()).toEqual(["editable", "email", "fields", "login", "name", "phoneNumber", "phoneVerified", "picture", "smsAvailable", "telegramUsername", "twoFactorEnabled"]);
-    expect(Object.keys((await json(await h.admin(`/api/admin/users/${ids.ana}/profile`)))).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername", "username"]);
+    expect(Object.keys((await json(await h.admin(`/api/admin/users/${ids.ana}/profile`)))).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "phoneVerified", "picture", "schema", "self", "telegramUsername", "username"]);
     expect(b.calls).toEqual([]);
   });
 });

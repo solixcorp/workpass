@@ -46,21 +46,20 @@ async function settled(count: number) {
 }
 
 describe("an app's request", () => {
-  test("the app's answer is the same as before, and the phone is told by text and notification, without the number", async () => {
+  test("the app's answer is the same as before, and the phone is told by a notification alone, without the number", async () => {
     sent.length = 0;
     const response = await ask();
     expect(response.status).toBe(200);
     const issued = await response.json() as Record<string, string>;
     expect(Object.keys(issued).sort()).toEqual(["auth_req_id", "expires_in", "interval", "verification_number"]);
-    await settled(2);
-    const text = sent.find(({ url }) => url.startsWith(HOOK));
+    await settled(1);
+    expect(sent.map(({ url }) => url)).toEqual([reader.endpoint]);
     const push = sent.find(({ url }) => url === reader.endpoint);
-    expect(JSON.parse(String(text!.init.body))).toMatchObject({ to: "01099998888", text: expect.stringContaining("로그인 승인 요청\n본인 아니면 거절\nhttp://127.0.0.1:8787/a") });
     const payload = JSON.parse(await decryptPush(push!.init.body as Uint8Array, reader.receiver)) as Record<string, string>;
     const id = await sha256Hex(issued.auth_req_id!);
-    expect(payload).toMatchObject({ kind: "ciba", title: "Payroll 로그인 승인 요청", url: `/ciba?request=${id}`, tag: "workpass-ciba" });
-    expect((push!.init.headers as Record<string, string>).Topic).toBe("ciba");
-    for (const words of [JSON.parse(String(text!.init.body)).text, payload.title, payload.body]) expect(words).not.toContain(issued.verification_number);
+    expect(payload).toMatchObject({ kind: "ciba", title: "Payroll 로그인 승인 요청", url: `/ciba?request=${id}`, tag: "workpass-request" });
+    expect((push!.init.headers as Record<string, string>).Topic).toBe("request");
+    for (const words of [payload.title, payload.body]) expect(words).not.toContain(issued.verification_number);
     // The in-app notice carries no number either.
     const notices = app.sqlite.query("SELECT title, body FROM user_notifications WHERE kind = 'sign_in_request'").all() as Array<{ title: string; body: string }>;
     expect(JSON.stringify(notices)).not.toContain(issued.verification_number);
@@ -68,7 +67,7 @@ describe("an app's request", () => {
 
   test("the approval page says where it went, only past the second factor; the app is never told", async () => {
     const listed = await (await app.call("/api/ciba/pending")).json() as { requests: Array<{ deliveries?: unknown }> };
-    expect(listed.requests[0]!.deliveries).toEqual([{ label: "Test phone", kind: "phone", via: ["sms", "push"] }]);
+    expect(listed.requests[0]!.deliveries).toEqual([{ label: "Test phone", kind: "phone", via: ["push"] }]);
     const token = decodeURIComponent([...app.jar].find(([key]) => key.endsWith("session_token"))![1]).split(".")[0]!;
     app.sqlite.query("INSERT INTO session_step_up_requirements (session_token, user_id, reasons, request_path, created_at, challenge_expires_at) VALUES (?, ?, '[]', '/t', ?, '2999-01-01T00:00:00.000Z')").run(token, app.adminId, new Date().toISOString());
     try {
@@ -83,7 +82,7 @@ describe("an app's request", () => {
     sent.length = 0;
     const listed = await (await app.call("/api/ciba/pending")).json() as { requests: Array<{ id: string }> };
     const again = await app.call(`/api/ciba/requests/${listed.requests[0]!.id}/resend`, {});
-    expect(await again.json()).toEqual({ deliveries: [{ label: "Test phone", kind: "phone", via: ["push"], missed: ["sms"] }] });
+    expect(await again.json()).toEqual({ deliveries: [{ label: "Test phone", kind: "phone", via: ["push"] }] });
     await settled(1);
     expect(sent.map(({ url }) => url)).toEqual([reader.endpoint]);
     expect((await app.call(`/api/ciba/requests/${listed.requests[0]!.id}/resend`, {}, { Origin: "https://evil.example" })).status).toBe(403);

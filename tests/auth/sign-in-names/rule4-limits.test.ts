@@ -87,6 +87,7 @@ describe("second factor", () => {
     expect((await browser.call("/api/auth/two-factor/verify-totp", { method: "POST", body: { code: await totpNow(secret) } })).status).toBe(200);
     // Another session of the account has no sign-in waiting.
     const other = h.browser();
+    await h.db.prepare("DELETE FROM app_opening_totp_uses").run();
     expect((await signIn(other, account.email, PASSWORD, { enroll: false, authenticatorCode: await totpNow(secret) })).offer?.credentialIdentifiers).toEqual(["r4after"]);
     expect(await (await offer(other)).json()).toEqual({});
     const answer = await (await offer(browser)).json() as { signInNames?: { ticket: string; credentialIdentifiers: string[] } };

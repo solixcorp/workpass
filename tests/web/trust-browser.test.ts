@@ -125,7 +125,7 @@ describe("registering it with the server", () => {
 
   test("the device is trusted, under the name the sessions have", async () => {
     expect(await run()).toBeTrue();
-    expect(await devices()).toMatchObject([{ label: "Mac OS X Chrome", revoked_at: null }]);
+    expect(await devices()).toMatchObject([{ label: "Mac · Chrome 140", revoked_at: null }]);
   });
 });
 

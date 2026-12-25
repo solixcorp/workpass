@@ -5,9 +5,11 @@
  * `login.allow_sms_code`). A code is no stronger than a password, so a WorkPass
  * policy that no longer accepts passwords gains no codes either.
  *
- * Nothing here may tell whether an address has an account: asking for a code is
- * answered the same for everyone, the lookup and the delivery happen after the
- * answer, and a wrong, used, expired or never sent code is one and the same no.
+ * Nothing here may tell whether an address has an account: asking for a code by
+ * email is answered the same for everyone, the lookup and the delivery happen
+ * after the answer, and a wrong, used, expired or never sent code is one and the
+ * same no. A text first needs the last four digits of the phone: an address
+ * without an account is told they are wrong, like any other wrong digits.
  */
 
 import type { Env } from "../env";
@@ -93,6 +95,13 @@ export async function loginCodeBudget(env: Env, identifier: string, ip: string):
     if (!budget?.allowed) return budget;
   }
   return { allowed: true, count: 0, retryAfter: 0 };
+}
+
+/** Whether these are the last digits of the phone a text would go to. `userId` is for the audit log only. */
+export async function matchLoginPhone(env: Env, identifier: string, last4: string): Promise<{ matches: boolean; userId: string | null }> {
+  const account = await eligible(env, identifier, "sms");
+  const digits = account?.phone?.replace(/\D/g, "").slice(-4) ?? "----";
+  return { matches: constantTimeTokenMatches(last4, digits), userId: account?.id ?? null };
 }
 
 /**

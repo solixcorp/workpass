@@ -34,7 +34,7 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Env } from "../env";
 import { edgeClientIp } from "../security/cidr";
-import { consumeBudget, requestClientIp } from "../security/rate-budget";
+import { consumeBudget, requestClientIp, resetBudget } from "../security/rate-budget";
 import { sealString, unsealString } from "../crypto/sealed";
 import { loadAppAccessPolicy } from "../access/policies";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
@@ -42,7 +42,8 @@ import { fingerprintMode } from "../security/fingerprint";
 import { fallbackState, QUOTA_CODES, RATE_CODES, recordRefusal } from "../security/device-check-usage";
 import { keepSignedInAllowed } from "./login-session";
 import { afterAnswer, secondsToNextMinute } from "./opaque-routes";
-import { deliverLoginCode, identifierKey, loginCodeBudget, loginCodeChannels, redeemLoginCode } from "./login-codes";
+import { deliverLoginCode, identifierKey, loginCodeBudget, loginCodeChannels, matchLoginPhone, redeemLoginCode } from "./login-codes";
+import { LAST4_TRIES, last4Missed, TOO_MANY_LAST4 } from "../mfa/otp-destination";
 import { beginCodeCheck, codeLock } from "../security/code-attempts";
 import { evaluateOpaqueLoginGate } from "./opaque-login";
 import { issueLogin } from "./issue-login";
@@ -129,6 +130,8 @@ const POLICY_METHOD_TO_KEY: Record<string, AuthenticatorKey> = {
 interface StatePayload {
   v: 1;
   exp: number;
+  /** Names this sign-in from its first screen on, so that its wrong phone digits are counted together. */
+  sid?: string;
   identifier?: string;
   /** A code that was asked for, whether or not one went out. */
   code?: { id: string; channel: OtpChannel; last4?: string };
@@ -650,7 +653,7 @@ idxRoutes.post("/idp/idx/introspect", enforceEntryNetwork, async (context) => {
   }
   const body = await jsonBody(context);
   const request = await authorizationRequest(context.env, body.oauthQuery);
-  const { handle, expiresAt } = await sealState(context.env, {});
+  const { handle, expiresAt } = await sealState(context.env, { sid: crypto.randomUUID() });
   // The same for everyone (nothing here depends on an account), so it reveals nothing about one.
   if (body.skipLocation !== true) {
     const policy = await loadLocationPolicy(context.env);
@@ -667,7 +670,7 @@ idxRoutes.post("/idp/idx/cancel", async (context) => {
     const failure = errorBody(OUTCOME_MESSAGES.rate_limited, 429);
     return context.json(failure.body, failure.status);
   }
-  const { handle, expiresAt } = await sealState(context.env, {});
+  const { handle, expiresAt } = await sealState(context.env, { sid: crypto.randomUUID() });
   return context.json(await identifyResponse(context.env, handle, expiresAt));
 });
 
@@ -688,7 +691,7 @@ idxRoutes.post("/idp/idx/identify", enforceEntryNetwork, async (context) => {
     return context.json(failure.body, failure.status);
   }
   const keys = await authenticatorsFor(context.env, identifier);
-  const next = await sealState(context.env, { identifier });
+  const next = await sealState(context.env, { sid: state.sid, identifier });
   return context.json(await authenticatorResponse(context.env, next.handle, next.expiresAt, identifier, keys));
 });
 
@@ -704,7 +707,7 @@ idxRoutes.post("/idp/idx/challenge", enforceEntryNetwork, async (context) => {
     return context.json(failure.body, failure.status);
   }
   const keys = await authenticatorsFor(context.env, state.identifier);
-  const next = await sealState(context.env, { identifier: state.identifier });
+  const next = await sealState(context.env, { sid: state.sid, identifier: state.identifier });
 
   // No authenticator chosen: present the choice again ("try another way").
   const chosen = body.authenticator && typeof body.authenticator === "object"
@@ -722,9 +725,9 @@ idxRoutes.post("/idp/idx/challenge", enforceEntryNetwork, async (context) => {
   return context.json(await authenticatorResponse(context.env, next.handle, next.expiresAt, state.identifier, keys, { selected, withApp }));
 });
 
-/** The step that takes a code. It says the same whether or not one is on its way. */
-async function codeResponse(env: Env, identifier: string, code: NonNullable<StatePayload["code"]>) {
-  const { handle, expiresAt } = await sealState(env, { identifier, code });
+/** The step that takes a code. For an email address it says the same whether or not one is on its way. */
+async function codeResponse(env: Env, sid: string | undefined, identifier: string, code: NonNullable<StatePayload["code"]>) {
+  const { handle, expiresAt } = await sealState(env, { sid, identifier, code });
   const origin = new URL(env.AUTH_BASE_URL).origin;
   const sms = code.channel === "sms";
   return {
@@ -746,7 +749,7 @@ async function codeResponse(env: Env, identifier: string, code: NonNullable<Stat
           action: "verify-code",
           fields: [{
             name: "code", kind: "code", label: "6자리 코드", autocomplete: "one-time-code", required: true,
-            hint: sms ? "번호가 맞으면 문자가 가요. 3분 안에 입력하세요." : "등록된 이메일이면 코드가 가요. 3분 안에 입력하세요.",
+            hint: sms ? "문자를 보냈어요. 3분 안에 입력하세요." : "등록된 이메일이면 코드가 가요. 3분 안에 입력하세요.",
           }],
           submit: { label: "확인" },
           alternatives: [
@@ -791,6 +794,27 @@ idxRoutes.post("/idp/idx/code/send", enforceProofNetwork, async (context) => {
     return refuse("코드를 너무 많이 요청했어요. 잠시 후 다시 시도하거나 다른 방법으로 로그인하세요.", 429);
   }
 
+  // The digits must be right to go on. An address without an account, or without a phone, gets the same no, so only
+  // someone who knows the digits learns anything; the budget above caps the guesses for one address.
+  if (channel === "sms" && body.channel !== undefined) {
+    const key = `login_last4:${state.sid}`;
+    // Counted before comparing, so that guesses sent at the same time all count.
+    const tries = state.sid ? await consumeBudget(env, key, LAST4_TRIES, STATE_TTL_MS * 6) : null;
+    if (!tries) return state.sid ? context.json({ error: OUTCOME_MESSAGES.unavailable }, 503) : refuse("세션이 만료되었습니다. 처음부터 다시 시도하세요.", 401);
+    const over = () => context.json({ ...errorBody(TOO_MANY_LAST4, 401).body, code: "too_many_misses" }, 401);
+    if (!tries.allowed) return over();
+    const target = await matchLoginPhone(env, identifier, last4 as string);
+    if (!target.matches) {
+      await afterAnswer(context, insertAuditEvent(env, {
+        id: crypto.randomUUID(), actor_user_id: null, target_user_id: target.userId, event_type: "authentication.code.requested",
+        outcome: "failure", request_path: "/idp/idx/code/send", client_ip: edgeClientIp(context.req.raw.headers), event_context: { method: channel, reason: "destination_mismatch" },
+      }).catch(() => undefined));
+      if (tries.count >= LAST4_TRIES) return over();
+      return context.json({ ...errorBody(last4Missed(tries.count), 400).body, code: "last4_mismatch" }, 400);
+    }
+    await resetBudget(env, key);
+  }
+
   const code = { id: crypto.randomUUID(), channel, ...(channel === "sms" ? { last4: last4 as string } : {}) } satisfies StatePayload["code"];
   await afterAnswer(context, deliverLoginCode(env, { ...code, identifier })
     .catch((error: unknown) => {
@@ -802,7 +826,7 @@ idxRoutes.post("/idp/idx/code/send", enforceProofNetwork, async (context) => {
       id: crypto.randomUUID(), actor_user_id: null, target_user_id: userId, event_type: "authentication.code.requested",
       outcome: sent ? "success" : "failure", request_path: "/idp/idx/code/send", client_ip: edgeClientIp(context.req.raw.headers), event_context: { method: channel },
     })).catch(() => undefined));
-  return context.json(await codeResponse(env, identifier, code));
+  return context.json(await codeResponse(env, state.sid, identifier, code));
 });
 
 idxRoutes.post("/idp/idx/code/verify", enforceProofNetwork, async (context) => {

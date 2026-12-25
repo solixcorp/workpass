@@ -39,7 +39,7 @@ beforeAll(async () => {
   expect(client.status).toBe(201);
   clientId = ((await client.json()) as { id: string }).id;
 });
-beforeEach(async () => { await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run(); });
+beforeEach(async () => { await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run(); await h.db.prepare("DELETE FROM app_opening_totp_uses").run(); });
 
 test("the app's code is accepted once, also with the password before it", async () => {
   const now = await code();

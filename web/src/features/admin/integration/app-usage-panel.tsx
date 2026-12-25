@@ -1,13 +1,16 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useDeferredValue, useState } from 'react'
-import { Button } from '@/components/ui/button'
+import { Paginator } from '@/components/paginator'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { apiFetch } from '@/lib/api'
 import { formatWhen } from '@/lib/format'
 import { AppPersonDialog } from './app-usage-person'
-import { Channels, EventList, Place, RecordingEmpty, UsageSection, type DisclosureSummary, type Usage } from './app-usage-parts'
+import { Channels, Place, RecordingEmpty, UsageSection, type DisclosureSummary, type Usage } from './app-usage-parts'
 import { methodLabel } from './app-usage-labels'
+
+/** As the server pages them (src/applications/activity-routes.ts). */
+const PEOPLE_PER_PAGE = 20
 
 export function AppUsagePanel({ slug, bookmark, linkedPerson, clearLinkedPerson }: {
   slug: string
@@ -82,14 +85,7 @@ export function AppUsagePanel({ slug, bookmark, linkedPerson, clearLinkedPerson 
             ) : query ? <p className="border-y py-3 text-sm text-ink-2">검색에 맞는 사용자가 없어요.</p> : (
               <RecordingEmpty>{bookmark ? '포털에서 이 링크를 연 사용자가 여기에 표시돼요.' : '이 앱을 사용한 사용자와 마지막 사용 시각, 기기, 장소가 여기에 표시돼요.'}</RecordingEmpty>
             )}
-            {page > 1 || data.hasMore ? <div className="flex items-center justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={() => setPage(page - 1)} disabled={page === 1}>이전</Button>
-              <span className="px-1 text-xs tabular-nums text-ink-2">{page}쪽</span>
-              <Button variant="outline" size="sm" onClick={() => setPage(page + 1)} disabled={!data.hasMore}>다음</Button>
-            </div> : null}
-          </UsageSection>
-          <UsageSection title="최근 활동">
-            <EventList events={data.events} showPerson />
+            {data.total ? <Paginator page={page} pageSize={PEOPLE_PER_PAGE} total={data.total} onPage={setPage} /> : null}
           </UsageSection>
         </>
       ) : null}

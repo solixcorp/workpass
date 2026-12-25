@@ -107,9 +107,9 @@ describe('what the second round shows', () => {
     const event: AuditEvent = {
       id: 'event-25', occurred_at: '2026-12-25T00:00:00.000Z', event_type: 'app.access_granted', outcome: 'success', request_path: '/app',
       actor_user_id: 'u1', actor: { name: 'Avery Stone', email: 'avery@example.test' }, target_user_id: null, target: null, client_ip: null, event_context: null,
-      resource: { id: 'deleted-app', kind: 'app', name: '계산대 (테스트)' }, client: { label: 'Linux Chrome', browser: 'Chrome', os: 'Linux', kind: 'computer' },
+      resource: { id: 'deleted-app', kind: 'app', name: '계산대 (테스트)' }, client: { label: 'Linux PC · Chrome 143', browser: 'Chrome', os: 'Linux', kind: 'computer' },
     }
-    expect(auditSummary(event, '수원시, 대한민국')).toBe('Avery Stone 님의 계정으로 Chrome에서 ‘계산대 (테스트)’ 앱 접근이 처음 허용됐어요 · 수원시, 대한민국')
+    expect(auditSummary(event, '수원시, 대한민국')).toBe('Avery Stone 님의 계정으로 Linux PC Chrome 143에서 ‘계산대 (테스트)’ 앱 접근이 처음 허용됐어요 · 수원시, 대한민국')
     expect(auditSummary({ ...event, event_type: 'authentication.opaque.login', resource: null }, null)).toMatch(/로그인했어요\.$/)
     expect(auditSummary({ ...event, origin: { kind: 'client', name: '동기화' } }, null)).toStartWith('앱 동기화의 요청으로')
   })

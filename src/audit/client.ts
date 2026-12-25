@@ -1,16 +1,11 @@
 import { deviceDetails } from "../users/device";
+import { browserVersion, hintOf, iosVersion, requestDevice, validVersion } from "../users/device-model";
 
-const BROWSERS = {
-  safari: ["Safari", /Version\/([\d.]+)/], chrome: ["Chrome", /(?:CriOS|Chrome)\/([\d.]+)/],
-  firefox: ["Firefox", /(?:FxiOS|Firefox)\/([\d.]+)/], edge: ["Edge", /(?:EdgiOS|EdgA|Edg)\/([\d.]+)/],
-  samsung: ["Samsung Internet", /SamsungBrowser\/([\d.]+)/], whale: ["Whale", /Whale\/([\d.]+)/],
-  opera: ["Opera", /(?:OPR|OPT|OPiOS)\/([\d.]+)/], kakaotalk: ["카카오톡", /KAKAOTALK[ /]([\d.]+)/i],
-  naver: ["네이버 앱", /NAVER\(inapp;[^)]*;\s*([\d.]+)\)/i], line: ["LINE", /\bLine\/([\d.]+)/],
-  instagram: ["Instagram", /Instagram[ /]([\d.]+)/], facebook: ["Facebook", /FBAV\/([\d.]+)/],
-} as const;
 const SYSTEMS = { ios: "iOS", ipados: "iPadOS", android: "Android", windows: "Windows", macos: "macOS", chromeos: "ChromeOS", linux: "Linux" } as const;
 
 export interface AuditClient {
+  /** The device by its model, as closely as it is known (src/users/device-model.ts). */
+  model?: string | null;
   browser: string | null;
   browserVersion: string | null;
   os: string | null;
@@ -23,20 +18,23 @@ export interface AuditClient {
 export function auditClientOf(headers: Headers): AuditClient | null {
   const userAgent = headers.get("user-agent")?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
   if (!userAgent) return null;
-  const { os, browser, kind, inApp } = deviceDetails(userAgent);
+  const hint = hintOf(headers);
+  const { os, browser, kind, inApp } = deviceDetails(userAgent, { touchPoints: hint.touch });
   const webview = /; wv\)/.test(userAgent) || (os === "ios" || os === "ipados") && !browser && /AppleWebKit\//.test(userAgent);
-  const [browserName, browserPattern] = browser ? BROWSERS[browser] : [null, null];
-  // UA reduction freezes these OS fields; mapped Windows releases would also be guesses.
-  const version = os === "ios" || os === "ipados" ? /(?:CPU (?:iPhone )?OS|iPhone OS) ([\d_]+)/.exec(userAgent)?.[1]?.replaceAll("_", ".")
+  const ios = iosVersion(userAgent);
+  const named = browserVersion(userAgent, browser);
+  // The User-Agent freezes these fields; Chromium gives the real ones, where Windows counts its own way (13 and up is 11).
+  const version = os === "ios" || os === "ipados" ? (ios.sure ? ios.version : null)
+    : os === "windows" && hint.system ? (Number.parseInt(hint.system, 10) >= 13 ? "11" : "10")
+    : (os === "macos" || os === "android" || os === "chromeos") && hint.system ? hint.system.replace(/(?:\.0)+$/, "")
     : os === "macos" && !/Mac OS X 10[_.]15[_.]7\b/.test(userAgent) ? /Mac OS X ([\d_.]+)/.exec(userAgent)?.[1]?.replaceAll("_", ".")
     : os === "android" && !/Android 10; K\)/.test(userAgent) ? /Android ([\d.]+)/.exec(userAgent)?.[1]
     : os === "windows" ? /Windows NT ([5-6]\.\d+)\b/.exec(userAgent)?.[1]
     : null;
-  const rawVersion = validVersion(browserPattern?.exec(userAgent)?.[1]);
-  const browserVersion = rawVersion?.endsWith(".0.0.0") ? rawVersion.split(".")[0] : rawVersion;
   return {
-    browser: browserName,
-    browserVersion,
+    model: requestDevice(headers).model,
+    browser: named?.name ?? null,
+    browserVersion: named?.version ?? null,
     os: os ? SYSTEMS[os] : /(?:OpenHarmony|HarmonyOS)/i.test(userAgent) ? "HarmonyOS" : null,
     osVersion: validVersion(version),
     kind: os || /Tablet|PlayBook|Silk\/|Mobi|Windows Phone/.test(userAgent) ? kind : null,
@@ -44,6 +42,3 @@ export function auditClientOf(headers: Headers): AuditClient | null {
     userAgent: userAgent.slice(0, 300),
   };
 }
-
-const validVersion = (value: string | null | undefined) => value && /^\d{1,6}(?:\.\d{1,6}){0,4}$/.test(value) ? value : null;
-

@@ -473,7 +473,19 @@ export async function authProtocolResponse(request: Request, env: Env, path: str
     }
     return response;
   }
-  return auditAuthRequest(await stripUntrustedOAuthQuery(request), env);
+  const response = await auditAuthRequest(await stripUntrustedOAuthQuery(request), env);
+  return path === "/api/auth/oauth2/revoke" && request.method === "POST" ? revocationAnswer(response) : response;
+}
+
+/** What the provider says of a token it does not hold; the client was already let in by then. */
+const goneTokens = new Set<unknown>(["token not found", "Invalid access token", "opaque access token not found", "refresh token revoked"]);
+
+/** A token that is no longer there is what the app asked for: 200, not an error (RFC 7009, 2.2). Apps that sign out late would fail on it. */
+async function revocationAnswer(response: Response): Promise<Response> {
+  if (response.status !== 400) return response;
+  const body = await response.clone().json<{ error?: unknown; error_description?: unknown }>().catch(() => null);
+  return body?.error === "invalid_request" && goneTokens.has(body.error_description)
+    ? Response.json(null, { headers: { "Cache-Control": "no-store" } }) : response;
 }
 
 authRoutes.all("/api/auth/*", async (context) => {

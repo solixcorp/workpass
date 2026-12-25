@@ -10,6 +10,7 @@ import { auditStandaloneOperation, insertAuditEvent } from "../audit/store";
 import { auditClientGeo } from "../audit/request-context";
 import type { Env } from "../env";
 import { describeDevice } from "./device";
+import { deviceLabel } from "./device-model";
 import { categoryOfKind, notifyAdmins, notifySecurity } from "./notifications";
 import { factorAdded, factorRemoved, phoneFactor } from "./security-notices";
 import { sendPhoneCode, verifyPhoneCode } from "./phone-verification";
@@ -463,7 +464,7 @@ meRoutes.get("/api/me/activity", async (context) => {
   const since = range?.from ?? new Date(Date.now() - 30 * DAY_MS).toISOString();
   const until = range?.to ?? "9999";
   const loginQuery = db.prepare(
-    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, country, region, city, method, session_token_hash AS sessionTokenHash, visitor_digest AS visitorDigest
+    `SELECT id, occurred_at AS at, ip, user_agent AS userAgent, device_name AS deviceName, country, region, city, method, session_token_hash AS sessionTokenHash, visitor_digest AS visitorDigest
      FROM login_history WHERE user_id = ? ${range ? "AND occurred_at >= ? AND occurred_at < ?" : ""}
      ORDER BY occurred_at DESC LIMIT ${RANGE_ROWS}`,
   ).bind(me.userId, ...(range ? [range.from, range.to] : []));
@@ -483,7 +484,7 @@ meRoutes.get("/api/me/activity", async (context) => {
     return result.results;
   });
   const activity = await Promise.all([
-    read<{ id: string; at: string; ip: string | null; userAgent: string | null; country: string | null; region: string | null; city: string | null; method: string | null; sessionTokenHash: string | null; visitorDigest: string | null }>(loginQuery),
+    read<{ id: string; at: string; ip: string | null; userAgent: string | null; deviceName: string | null; country: string | null; region: string | null; city: string | null; method: string | null; sessionTokenHash: string | null; visitorDigest: string | null }>(loginQuery),
     read<{ id: string; at: string }>(reportQuery),
     read<{ id: string; at: string; type: string; outcome: string; actorId: string | null; ip: string | null; eventContext: string | null; category: ActivityCategory }>(eventQuery),
   ]).catch(() => null);
@@ -523,7 +524,7 @@ meRoutes.get("/api/me/activity", async (context) => {
       if (reportedAt && reportedAt > (existing.reportedAt ?? "")) existing.reportedAt = reportedAt;
       existing.current ||= login.sessionTokenHash === sessionHash;
     } else {
-      groups.set(key, { loginId: login.id, device: device.label, os: device.os, lastAt: login.at, location: place, ip: login.ip, count: 1, reported: reportedAt !== null, reportedAt, current: login.sessionTokenHash === sessionHash, digestTag: login.visitorDigest?.slice(0, 8) ?? null });
+      groups.set(key, { loginId: login.id, device: deviceLabel(login.userAgent, login.deviceName), os: device.os, lastAt: login.at, location: place, ip: login.ip, count: 1, reported: reportedAt !== null, reportedAt, current: login.sessionTokenHash === sessionHash, digestTag: login.visitorDigest?.slice(0, 8) ?? null });
     }
   }
 
@@ -564,10 +565,10 @@ meRoutes.post("/api/me/suspicious-reports", async (context) => {
   const db = context.env.DB;
   let where = "";
   if (loginId) {
-    const mine = await db.prepare("SELECT ip, user_agent AS userAgent, city, country, occurred_at AS at FROM login_history WHERE id = ? AND user_id = ?")
-      .bind(loginId, me.userId).first<{ ip: string | null; userAgent: string | null; city: string | null; country: string | null; at: string }>().catch(() => null);
+    const mine = await db.prepare("SELECT ip, user_agent AS userAgent, device_name AS deviceName, city, country, occurred_at AS at FROM login_history WHERE id = ? AND user_id = ?")
+      .bind(loginId, me.userId).first<{ ip: string | null; userAgent: string | null; deviceName: string | null; city: string | null; country: string | null; at: string }>().catch(() => null);
     if (!mine) return context.json({ error: "그 로그인 기록을 찾을 수 없습니다." }, 404);
-    where = `${describeDevice(mine.userAgent).label}, ${[mine.city, mine.country].filter(Boolean).join(", ") || mine.ip || "위치 알 수 없음"}`;
+    where = `${deviceLabel(mine.userAgent, mine.deviceName)}, ${[mine.city, mine.country].filter(Boolean).join(", ") || mine.ip || "위치 알 수 없음"}`;
   }
   if (eventId) {
     const mine = await db.prepare(`SELECT 1 AS n FROM audit_events e WHERE e.id = ?2 AND ${ACTIVITY_OWNER}`)

@@ -92,8 +92,8 @@ describe("user detail", () => {
        VALUES ('l1', ?, ?, '203.0.113.9', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36', 'KR', 'Incheon', 'Incheon', 'password')`,
     ).bind(adminId, new Date().toISOString()).run();
     const devices = await json(await call(`/api/admin/users/${adminId}/devices`));
-    expect(devices.devices[0]).toMatchObject({ label: "Mac OS X Chrome", location: "Incheon, Incheon, KR", count: 1 });
-    expect(devices.logins[0]).toMatchObject({ device: "Mac OS X Chrome", method: "password", reported: false });
+    expect(devices.devices[0]).toMatchObject({ label: "Mac · Chrome 120", location: "Incheon, Incheon, KR", count: 1 });
+    expect(devices.logins[0]).toMatchObject({ device: "Mac · Chrome 120", method: "password", reported: false });
     expect(devices.sessions.length).toBeGreaterThan(0);
 
     const auth = await json(await call(`/api/admin/users/${adminId}/authenticators`));

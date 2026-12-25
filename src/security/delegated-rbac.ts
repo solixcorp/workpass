@@ -21,7 +21,7 @@ const matches = (path: string, paths: string[]) => paths.some((base) => under(pa
 export function canAccessAdminSurface(roles: readonly string[], method: string, path: string): boolean {
   if (roles.includes("admin")) return true;
   const read = method === "GET" || method === "HEAD";
-  if (/^\/api\/admin\/applications\/[^/]+\/(?:usage|disclosures)\/?$/.test(path)) {
+  if (/^\/api\/admin\/applications\/[^/]+\/(?:usage|log|disclosures)\/?$/.test(path)) {
     return read && (roles.includes("auditor") || roles.includes("app_admin"));
   }
   // `network`: the address pages, for the same roles that read people's sign-in history.

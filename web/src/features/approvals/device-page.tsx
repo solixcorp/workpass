@@ -1,10 +1,10 @@
 import { useMutation } from '@tanstack/react-query'
-import { useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
+import { InputOTP, InputOTPGroup, InputOTPSeparator, InputOTPSlot } from '@/components/ui/input-otp'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch, NetworkError } from '@/lib/api'
 import { withParticle } from '@/features/notifications/notice'
@@ -22,6 +22,10 @@ type Pending = {
 
 const CODE_WARNING = '누군가 메시지나 전화로 알려 준 코드는 입력하거나 승인하지 마세요.'
 
+const CODE_LENGTH = 8
+/** The letters alone, however the code was written: "lhkz-tzsp" and "LHKZ TZSP" are one. */
+const lettersOf = (text: string) => text.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, CODE_LENGTH)
+
 /** "LHKZ-TZSP", as the device writes it, however it was typed here: the two are compared by eye. */
 const asShown = (code: string) => code.replace(/[\s-]/g, '').replace(/^(.{4})(.{4})$/, '$1-$2')
 
@@ -34,7 +38,7 @@ const asShown = (code: string) => code.replace(/[\s-]/g, '').replace(/^(.{4})(.{
 export function DevicePage() {
   const initial = new URLSearchParams(window.location.search).get('user_code') ?? ''
   const fromLink = initial.trim().length > 0
-  const [code, setCode] = useState(initial.toUpperCase())
+  const [code, setCode] = useState(() => lettersOf(initial))
   const [confirmed, setConfirmed] = useState(false)
   const [pending, setPending] = useState<(Pending & { code: string; expiresAt: number }) | null>(null)
   const [expired, setExpired] = useState(false)
@@ -86,7 +90,7 @@ export function DevicePage() {
   function submit(event: FormEvent) {
     event.preventDefault()
     setFailure(null)
-    if (code.trim() && !lookup.isPending) lookup.mutate(code.trim())
+    if (code.length === CODE_LENGTH && !lookup.isPending) lookup.mutate(code)
   }
 
   const from = pending?.request_context
@@ -159,8 +163,20 @@ export function DevicePage() {
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor="device-code">기기 코드</FieldLabel>
-              <Input id="device-code" className="font-mono" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} maxLength={16} autoFocus autoCapitalize="characters" spellCheck={false} />
-              <FieldDescription>
+              <InputOTP id="device-code" maxLength={CODE_LENGTH} value={code} onChange={(value) => { setFailure(null); setCode(lettersOf(value)) }}
+                pattern="^[A-Za-z0-9]*$" inputMode="text" pasteTransformer={lettersOf} autoFocus autoCapitalize="characters" autoComplete="off" data-1p-ignore
+                aria-invalid={failure ? true : undefined} aria-describedby="device-code-hint"
+                onComplete={(value: string) => { if (!lookup.isPending) lookup.mutate(lettersOf(value)) }}>
+                {[0, 4].map((from) => (
+                  <Fragment key={from}>
+                    {from ? <InputOTPSeparator /> : null}
+                    <InputOTPGroup>
+                      {[0, 1, 2, 3].map((index) => <InputOTPSlot key={index} index={from + index} className="font-mono uppercase" />)}
+                    </InputOTPGroup>
+                  </Fragment>
+                ))}
+              </InputOTP>
+              <FieldDescription id="device-code-hint">
                 {fromLink
                   ? '내 기기 화면에 보이는 코드와 같은지 확인하세요. 코드는 발급한 뒤 10분 동안 쓸 수 있어요.'
                   : '코드는 발급한 뒤 10분 동안 쓸 수 있어요.'}
@@ -174,7 +190,7 @@ export function DevicePage() {
             </Alert>
           ) : null}
           <div className="*:w-full">
-            <Button type="submit" size="lg" disabled={lookup.isPending || !code.trim()}>
+            <Button type="submit" size="lg" disabled={lookup.isPending || code.length < CODE_LENGTH}>
               {lookup.isPending ? <Spinner data-icon="inline-start" /> : null}
               계속
             </Button>

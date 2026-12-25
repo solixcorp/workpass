@@ -156,6 +156,7 @@ export function AuditEventFacts({ event: summary, onTrace }: { event: AuditEvent
       <Group title="기기와 브라우저" empty={!deviceRecorded && '이 기록에는 기기나 브라우저 정보가 남아 있지 않아요.'}>
         {knownDevice && knownDevice.kind !== 'browser' ? <Row label={KNOWN_DEVICE_LABELS[knownDevice.kind]}>{knownDevice.name}</Row> : null}
         {client ? <>
+          <Row label="기기">{client.model}</Row>
           <Row label="기기 종류">{client.kind ? KINDS[client.kind] : null}</Row>
           <Row label="브라우저">{[client.browser, client.browserVersion].filter(Boolean).join(' ')}</Row>
           <Row label="운영체제">{[client.os, client.osVersion].filter(Boolean).join(' ')}</Row>

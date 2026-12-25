@@ -80,7 +80,7 @@ describe("telegram username and profile writes", () => {
 
   test("1. the admin profile read has the contract's keys, and telegramUsername stays out of fields", async () => {
     const profile = await adminGet(adminId);
-    expect(Object.keys(profile).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "picture", "schema", "telegramUsername", "username"]);
+    expect(Object.keys(profile).sort()).toEqual(["email", "fields", "login", "name", "phoneNumber", "phoneVerified", "picture", "schema", "self", "telegramUsername", "username"]);
     expect(profile.fields).not.toHaveProperty("telegramUsername");
     expect((await adminPut(adminId, { fields: { telegramUsername: "Solix_dev" } })).status).toBe(400);
     expect((await stored(adminId))!.telegram).toBe("Solix_dev");
@@ -143,7 +143,7 @@ describe("telegram username and profile writes", () => {
     expect(await phoneState(anaId)).toMatchObject({ phoneNumber: null, verified: 0 });
   });
 
-  test("4. an admin save that resends the stored phone keeps it verified; a changed number resets it", async () => {
+  test("4. an admin save that resends the stored phone keeps it verified; a number set by the administrator counts as verified", async () => {
     expect((await adminPut(anaId, { phoneNumber: "01022223333", telegramUsername: "ana_tg1" })).status).toBe(200);
     await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 1 WHERE id = ?').bind(anaId).run();
     // Only the handle changes while the page sends the stored phone back.
@@ -155,10 +155,21 @@ describe("telegram username and profile writes", () => {
     // A phone-less save leaves verification alone.
     expect((await adminPut(anaId, { telegramUsername: "ana_tg3" })).status).toBe(200);
     expect((await stored(anaId))!.verified).toBe(1);
-    // A different number is unverified again; so is clearing it.
+    // Another number the administrator sets counts as verified; clearing it does not.
     expect((await adminPut(anaId, { phoneNumber: "01044445555" })).status).toBe(200);
-    expect(await stored(anaId)).toMatchObject({ phoneNumber: "01044445555", verified: 0 });
-    await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 1 WHERE id = ?').bind(anaId).run();
+    expect(await stored(anaId)).toMatchObject({ phoneNumber: "01044445555", verified: 1 });
+    // A number from before: verified only when the administrator says so, not by saving something else.
+    await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 0 WHERE id = ?').bind(anaId).run();
+    expect((await adminPut(anaId, { name: "Ana L", phoneNumber: "01044445555" })).status).toBe(200);
+    expect((await stored(anaId))!.verified).toBe(0);
+    expect((await adminPut(anaId, { phoneNumber: "01044445555", phoneVerified: true })).status).toBe(200);
+    expect((await stored(anaId))!.verified).toBe(1);
+    // Their own number an administrator proves with a code, like everyone.
+    expect((await adminPut(adminId, { phoneNumber: "01066667777", phoneVerified: true })).status).toBe(200);
+    expect((await stored(adminId))!.verified).toBe(0);
+    expect((await adminPut(adminId, { phoneNumber: "01066667777", phoneVerified: true })).status).toBe(200);
+    expect((await stored(adminId))!.verified).toBe(0);
+    expect((await adminPut(adminId, { phoneNumber: null })).status).toBe(200);
     expect((await adminPut(anaId, { phoneNumber: null })).status).toBe(200);
     expect(await stored(anaId)).toMatchObject({ phoneNumber: null, verified: 0 });
   });

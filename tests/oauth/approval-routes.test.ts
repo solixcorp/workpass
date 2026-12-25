@@ -170,15 +170,15 @@ for (const kind of ["device", "ciba"] as const) {
 
     if (kind === "ciba") test("a signature is good for its own request only, and only once", async () => {
       const f = await fixture(kind);
+      expect((await f.call()).status).toBe(200);
+      expect((await f.call()).status).toBe(409);
+      expect((await f.state())?.status).toBe("approved");
       const other = await createCibaRequest(f.env, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
       const otherId = await sha256Hex(other.authReqId);
       // This request's signature, posted for the other one (with the other's number, or this one's if it is offered there).
       const replayed = await f.call({ request: otherId, number: other.verificationNumber });
       expect(replayed.status).toBe(403);
       expect(await loadCibaRequest(f.env, other.authReqId)).toMatchObject({ status: "pending" });
-      expect((await f.call()).status).toBe(200);
-      expect((await f.call()).status).toBe(409);
-      expect((await f.state())?.status).toBe("approved");
     });
 
     if (kind === "ciba") test("a session that still owes a second factor cannot approve, even with the device", async () => {

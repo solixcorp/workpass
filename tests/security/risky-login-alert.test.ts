@@ -27,10 +27,10 @@ test("only blocking verdicts trigger an alert", () => {
 
 test("the message names the full IP, the place and a short device", () => {
   const ctx = describeAttempt(from(), new Date("2026-11-14T06:16:00Z"));
-  expect(ctx).toEqual({ ip: "211.108.12.34 (AS4766, Korea Telecom)", place: "Seoul, Korea", device: "Mac OS X Chrome", when: "2026-11-14 15:16 (한국 시간)" });
+  expect(ctx).toEqual({ ip: "211.108.12.34 (AS4766, Korea Telecom)", place: "Seoul, Korea", device: "Mac · Chrome 120", when: "2026-11-14 15:16 (한국 시간)" });
   const text = alertMessages({ AUTH_BASE_URL: "https://auth.solixllc.com" } as Env, ["bot_detected"], ctx);
   expect(text.mail.subject).toBe("봇으로 의심되는 로그인을 막았어요");
-  for (const part of ["211.108.12.34", "Seoul, Korea", "Mac OS X Chrome", "https://auth.solixllc.com/security"]) { expect(text.mail.text).toContain(part); expect(text.mail.html).toContain(part); }
+  for (const part of ["211.108.12.34", "Seoul, Korea", "Mac · Chrome 120", "https://auth.solixllc.com/security"]) { expect(text.mail.text).toContain(part); expect(text.mail.html).toContain(part); }
   // One SMS: what happened and what to do, nothing of where it came from.
   expect(text.sms).toBe("[WorkPass] 위험 로그인 막았어요\n본인 아니면 비번 변경\nhttps://auth.solixllc.com/security");
   expect(alertMessages({ AUTH_BASE_URL: "https://x.test" } as Env, ["tor_network_detected"], ctx).mail.text).toContain("Tor");

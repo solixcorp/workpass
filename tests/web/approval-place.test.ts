@@ -3,7 +3,7 @@ import { deviceDetails } from "../../src/users/device";
 import { notificationsMessage } from "../../src/mfa/push-routes";
 import { approvalPlace, thisBrowser, type Registered } from "../../web/src/lib/approval-place";
 import { sentLine, toldText, viaText } from "../../web/src/lib/deliveries";
-import { defaultName, whatIsRegistered } from "../../web/src/lib/enroll-text";
+import { enrollName, whatIsRegistered } from "../../web/src/lib/enroll-text";
 import { browserName, deviceAndBrowser, OPEN_PATHS, openLink, pageAddress } from "../../web/src/lib/open-in-browser";
 import { notificationsText, notifySupport, platformOf } from "../../web/src/lib/push-notify";
 
@@ -207,20 +207,13 @@ describe("where a request went, in words (web/src/lib/deliveries.ts)", () => {
 
 describe("registering an approval device", () => {
   test("the default name never makes up an iPhone's model", () => {
-    expect(defaultName(at(UA.iphoneSafari))).toBe("내 iPhone");
-    expect(defaultName(at(UA.iphoneSafari, { standalone: true }))).toBe("내 iPhone (홈 화면)");
-    expect(defaultName(at(UA.macSafari, { touchPoints: 5 }))).toBe("내 iPad");
-    expect(defaultName(at(UA.androidChrome), "SM-S918N")).toBe("내 SM-S918N");
-    expect(defaultName(at(UA.androidChrome))).toBe("내 휴대폰");
-    expect(defaultName(at(UA.androidTablet))).toBe("내 태블릿");
+    expect(enrollName(at(UA.iphoneSafari), "iPhone 15 Pro")).toBe("iPhone 15 Pro");
+    expect(enrollName(at(UA.iphoneSafari, { standalone: true }), "iPhone 15 Pro")).toBe("iPhone 15 Pro (홈 화면)");
   });
 
-  test("it says which of the two on an iPhone is registered", () => {
-    expect(whatIsRegistered(at(UA.iphoneSafari))).toStartWith("이 Safari를 승인 기기로 등록해요.");
-    expect(whatIsRegistered(at(UA.iphoneSafari))).toContain("알림은 홈 화면에 추가한 WorkPass에서만");
-    expect(whatIsRegistered(at(UA.iphoneSafari, { standalone: true }))).toStartWith("홈 화면에 추가한 WorkPass를 승인 기기로 등록해요.");
-    expect(whatIsRegistered(at(UA.iphoneSafari, { standalone: true }))).toContain("Safari에서도 따로 등록");
-    expect(whatIsRegistered(at(UA.androidSamsung))).toStartWith("이 브라우저(삼성 인터넷)를");
+  test("it is this device, approving in the browser it was registered in", () => {
+    expect(whatIsRegistered(at(UA.iphoneSafari, { standalone: true }))).toBe("이 기기를 승인 기기로 등록해요.");
+    expect(whatIsRegistered(at(UA.androidSamsung))).toContain("승인은 삼성 인터넷에서 해요.");
   });
 });
 

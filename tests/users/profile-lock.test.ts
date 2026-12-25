@@ -228,7 +228,7 @@ describe("self-service profile lock", () => {
     for (const field of FIELDS) await setting(KEYS[field], "off");
     const response = await adminPut(ids.ana, { name: "Ana By Admin", phoneNumber: "01044445555", telegramUsername: "@by_admin" });
     expect(response.status).toBe(200);
-    expect(await stored(ids.ana)).toEqual({ name: "Ana By Admin", phoneNumber: "01044445555", verified: 0, telegram: "by_admin" });
+    expect(await stored(ids.ana)).toEqual({ name: "Ana By Admin", phoneNumber: "01044445555", verified: 1, telegram: "by_admin" });
     expect((await selfPut({ name: "Back" })).status).toBe(403);
     await openAll();
   });
@@ -358,7 +358,7 @@ describe("self-service lock through the other routes", () => {
   const realFetch = globalThis.fetch;
   const texts: Array<{ to: string; code: string }> = [];
   const h = harness("lockphone", { MFA_SMS_WEBHOOK_URL: "https://sms.test/send" });
-  const { json, stored, setting, openAll, ids } = h;
+  const { db, json, stored, setting, openAll, ids } = h;
 
   beforeAll(async () => {
     await h.bootstrap();
@@ -371,6 +371,8 @@ describe("self-service lock through the other routes", () => {
 
   test("16. with the phone number closed, send-code and verify still verify the stored number", async () => {
     await h.adminPut(ids.ana, { phoneNumber: "01055556666", name: "Ana Phone", telegramUsername: "ana_phone" });
+    // A number from before administrators' numbers counted as verified.
+    await db.prepare('UPDATE "user" SET "phoneNumberVerified" = 0 WHERE id = ?').bind(ids.ana).run();
     await setting(KEYS.phoneNumber, "off");
     expect((await h.selfPut({ phoneNumber: "01011110000" })).status).toBe(403);
     const sent = await h.ana("/api/me/phone/send-code", { method: "POST", body: {} });

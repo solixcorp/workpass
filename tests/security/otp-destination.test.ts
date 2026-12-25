@@ -28,7 +28,14 @@ describe("one-time code destination", () => {
     await h.db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 1, "twoFactorEnabled" = 1 WHERE id = ?').bind("01012345678", userId).run();
   });
   afterAll(() => { globalThis.fetch = realFetch; });
-  const fresh = async () => { sent = []; await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run(); };
+  const signIn = async () => {
+    // With the factor on, this route's own sign-in would stop halfway, without a session.
+    await h.db.prepare('UPDATE "user" SET "twoFactorEnabled" = 0 WHERE id = ?').bind(userId).run();
+    await h.admin.signIn("destadmin");
+    await h.db.prepare('UPDATE "user" SET "twoFactorEnabled" = 1 WHERE id = ?').bind(userId).run();
+  };
+  /** No counts, and a session: a test may have ended the last one. */
+  const fresh = async () => { sent = []; await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run(); await signIn(); };
 
   test("nothing is sent without it, or when it does not match", async () => {
     await fresh();
@@ -44,6 +51,7 @@ describe("one-time code destination", () => {
       const text = await response.text();
       expect(text).toContain("destination_mismatch");
       expect(text).not.toMatch(/5678|destadmin/);
+      await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
     }
     expect(sent).toEqual([]);
   });
@@ -65,14 +73,38 @@ describe("one-time code destination", () => {
 
   test("ten tries an hour, including a guess that would match", async () => {
     await fresh();
-    for (let i = 0; i < 10; i += 1) expect((await send({ channel: "sms", confirm: String(1000 + i) })).status).toBe(400);
+    for (let i = 0; i < 10; i += 1) {
+      const last = i % 3 === 2;
+      expect((await send({ channel: "sms", confirm: String(1000 + i) })).status).toBe(last ? 401 : 400);
+      if (last) await signIn();
+    }
     const capped = await send({ channel: "sms", confirm: "5678" });
     expect(capped.status).toBe(429);
     expect(Number(capped.headers.get("Retry-After"))).toBeGreaterThan(0);
     expect(sent).toEqual([]);
   });
 
+  test("the third miss ends the session, and nothing in between gives new guesses", async () => {
+    await fresh();
+    const first = await send({ channel: "sms", confirm: "0001" });
+    expect(await first.json()).toEqual({ error: "번호가 맞지 않아요. 2번 더 틀리면 처음으로 돌아가요.", code: "destination_mismatch" });
+    // The right email address is no way around: the phone's misses stay counted.
+    expect((await send({ channel: "email", confirm: EMAIL })).status).toBe(200);
+    expect(((await (await send({ channel: "sms", confirm: "0002" })).json()) as { error: string }).error).toContain("1번 더 틀리면");
+    expect(await outcome(await send({ channel: "sms", confirm: "0003" }))).toEqual([401, "too_many_misses"]);
+    expect(await (await h.admin.call("/api/auth/get-session")).json()).toBeNull();
+    expect((await send({ channel: "sms", confirm: "5678" })).status).toBe(401);
+    expect(sent.map((one) => one.via)).toEqual(["mail"]);
+
+    // The right digits start the count again.
+    await fresh();
+    for (const confirm of ["0001", "0002"]) expect((await send({ channel: "sms", confirm })).status).toBe(400);
+    expect((await send({ channel: "sms", confirm: "5678" })).status).toBe(200);
+    expect((await send({ channel: "sms", confirm: "0001" })).status).toBe(400);
+  });
+
   test("the same fixed mask is used for international numbers, only in an opted-in screen for the verified account", async () => {
+    await fresh();
     const token = h.admin.token();
     const phone = 'UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = ? WHERE id = ?';
     const impersonator = 'UPDATE "session" SET "impersonatedBy" = ? WHERE token = ?';

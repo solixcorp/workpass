@@ -18,6 +18,7 @@ async function withAuthenticator(email: string, username: string) {
   expect((await signIn(browser, email, PASSWORD, { enroll: false })).finish?.status).toBe(200);
   const secret = await s.enrollTotp(browser);
   await s.resetLimits();
+  await h.db.prepare("DELETE FROM app_opening_totp_uses").run();
   return { account, secret };
 }
 

@@ -21,6 +21,7 @@ import { identifierKey } from "./login-codes";
 import { beginCodeCheck, clearCodeFailures, codeLock, mfaBucket } from "../security/code-attempts";
 import { alertRiskyLogin } from "../security/risky-login-alert";
 import { authenticatorAllowed, authenticatorCodeValid } from "../mfa/authenticator-code";
+import { releaseTotp, spendTotp, totpOnceKey } from "../access/app-opening-store";
 import {
   base64Decode,
   base64Encode,
@@ -506,8 +507,9 @@ opaqueRoutes.post("/api/opaque/auth/start", async (context) => {
     usable ? await recordDigest(usable.sealed) : null,
     base64Encode(new Uint8Array(parsed.request.serialize())),
   ).run();
-  if (authenticator && usable) {
-    await context.env.DB.prepare("UPDATE opaque_login_transcripts SET authenticator = 1 WHERE id = ?").bind(transcriptId).run();
+  if (authenticator && authenticatorCode && usable) {
+    await context.env.DB.prepare("UPDATE opaque_login_transcripts SET authenticator = 1, authenticator_use = ? WHERE id = ?")
+      .bind(await totpOnceKey(context.env, user!.id, authenticatorCode), transcriptId).run();
   }
 
   return Response.json({
@@ -546,7 +548,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
      RETURNING *`,
   ).bind(transcriptId, new Date().toISOString()).first<{
     user_id: string; client_identity: string; expected: string; fingerprint_event_id: string | null; authenticator?: number;
-    record_digest?: string | null; credential_request?: string | null;
+    authenticator_use?: string | null; record_digest?: string | null; credential_request?: string | null;
   }>().catch((error) => {
     reportRequestFailure(error, "opaque_auth_finish");
     return null;
@@ -629,6 +631,11 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     // and clear only the completed MFA failures on a successful proof.
     const check = await beginCodeCheck(context.env, mfaBucket(transcriptRow.user_id));
     if (check instanceof Response) return check;
+    // Another sign-in was opened with this code since the start: it is a wrong one now.
+    if (!transcriptRow.authenticator_use || !await spendTotp(context.env, transcriptRow.authenticator_use)) {
+      await check.cancel();
+      return opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 401);
+    }
     await check.success();
   }
   const response = await issueLogin(context, {
@@ -641,6 +648,7 @@ opaqueRoutes.post("/api/opaque/auth/finish", async (context) => {
     eventType: "authentication.opaque.login",
     unavailable: () => opaqueBadRequest(context, "The OPAQUE authentication could not be processed", 503),
   });
+  if (!response.ok && transcriptRow.authenticator_use) await releaseTotp(context.env, transcriptRow.authenticator_use);
   // For the address the tries were counted under, never the one this request names.
   if (response.ok) {
     // A change, reset or lockdown that committed while the session was being

@@ -62,10 +62,10 @@ export function writeMfaMethodProof(env: Env, token: string, userId: string, met
     .bind(token, userId, method, now);
 }
 
-async function totpUseDigest(env: Env, userId: string, code: string): Promise<string> {
+async function totpUseDigest(env: Env, userId: string, code: string, purpose = "app-opening-totp"): Promise<string> {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(JSON.stringify(["app-opening-totp", userId, code])));
+  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(JSON.stringify([purpose, userId, code])));
   return btoa(String.fromCharCode(...new Uint8Array(mac)));
 }
 
@@ -77,6 +77,31 @@ function writeTotpUse(env: Env, digest: string, now: number): D1PreparedStatemen
 export async function recordAcceptedTotp(env: Env, userId: string, code: string): Promise<void> {
   const digest = await totpUseDigest(env, userId, code);
   await writeTotpUse(env, digest, Date.now()).run();
+}
+
+/** The name one authenticator code of one account is kept under once it opened a sign-in; apart from the uses above. */
+export const totpOnceKey = (env: Env, userId: string, code: string): Promise<string> => totpUseDigest(env, userId, code, "totp-once");
+
+/** Whether that code already opened a sign-in in the 90 seconds it can count. */
+export async function totpSpent(env: Env, key: string): Promise<boolean> {
+  return await env.DB.prepare("SELECT 1 AS spent FROM app_opening_totp_uses WHERE digest = ? AND expires_at > ?").bind(key, Date.now()).first() !== null;
+}
+
+/**
+ * Spends an authenticator code, so one code opens one sign-in (RFC 6238, 5.2), also when two arrive
+ * together. False when it was spent before. Whoever spends it before knowing that it counts gives it
+ * back with `releaseTotp` when it did not.
+ */
+export async function spendTotp(env: Env, key: string): Promise<boolean> {
+  const now = Date.now();
+  const taken = await env.DB.prepare(`INSERT INTO app_opening_totp_uses (digest, expires_at) VALUES (?, ?)
+    ON CONFLICT(digest) DO UPDATE SET expires_at = excluded.expires_at WHERE app_opening_totp_uses.expires_at <= ?`)
+    .bind(key, now + 90_000, now).run();
+  return taken.meta.changes === 1;
+}
+
+export async function releaseTotp(env: Env, key: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM app_opening_totp_uses WHERE digest = ?").bind(key).run();
 }
 
 /** Called only by successful factor verifiers, with the opening selected before verification. */

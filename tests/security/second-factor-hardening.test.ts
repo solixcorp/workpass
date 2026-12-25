@@ -5,7 +5,7 @@ import { checkOidcAccess } from "../../src/access/oidc-gate";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
 import { workpassClientId } from "../../src/auth/workpass";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
-import { harness, totpNow } from "./hardening-harness";
+import { forgetUsedCodes, harness, totpNow } from "./hardening-harness";
 
 /**
  * A password-only session (OPAQUE login with a second factor still owed) used
@@ -18,6 +18,7 @@ import { harness, totpNow } from "./hardening-harness";
 describe("second factor owed by a password-only session", () => {
   const h = harness({ MFA_OTP_EMAIL_WEBHOOK_URL: "https://otp.test/send" });
   const attacker = h.browser();
+  const [second, third] = [h.browser(), h.browser()];
   let userId = "";
   let secret = "";
   const realFetch = globalThis.fetch;
@@ -27,7 +28,7 @@ describe("second factor owed by a password-only session", () => {
       String(input) === "https://otp.test/send" ? new Response(null, { status: 204 }) : realFetch(input, init)) as typeof fetch;
     userId = await h.setup();
     // Someone who knows only the password signs in before the owner adds an authenticator.
-    expect((await attacker.signIn("hardenadmin")).status).toBe(200);
+    for (const browser of [attacker, second, third]) expect((await browser.signIn("hardenadmin")).status).toBe(200);
     expect(await loginRequiresSecondFactor(h.env, userId)).toBeFalse();
 
     await grantEnrollGate(h.db);
@@ -83,6 +84,22 @@ describe("second factor owed by a password-only session", () => {
     const capped = await send();
     expect(capped.status).toBe(429);
     expect(capped.headers.get("Retry-After")).not.toBeNull();
+  });
+
+  test("an authenticator code counts once, also when two sign-ins send it together", async () => {
+    const code = await totpNow(secret);
+    const answer = (browser: typeof second) => browser.call("/api/auth/two-factor/verify-totp", { method: "POST", body: { code } });
+    await forgetUsedCodes(h.db);
+    // A wrong code is not kept: only what counted is.
+    expect((await second.call("/api/auth/two-factor/verify-totp", { method: "POST", body: { code: "invalid" } })).status).toBe(401);
+    expect(await h.db.prepare("SELECT COUNT(*) AS n FROM app_opening_totp_uses").first()).toEqual({ n: 0 });
+    expect((await Promise.all([answer(second), answer(third)])).map(({ status }) => status).sort()).toEqual([200, 409]);
+    const again = await answer(third);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: "code_used", message: expect.stringContaining("이미 쓴 코드예요") });
+    // Refusing it is not a wrong guess, and it opened nothing.
+    expect((await h.db.prepare("SELECT COUNT(*) AS n FROM code_verification_attempts WHERE failed = 1").first<{ n: number }>())!.n).toBe(0);
+    await forgetUsedCodes(h.db);
   });
 
   test("a confirmed authenticator's key is never shown again, and backup codes need reverification", async () => {

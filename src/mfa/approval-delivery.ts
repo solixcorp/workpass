@@ -1,9 +1,10 @@
 /**
  * Telling the approval devices that a request waits for them: a sign-in push (POST /api/mfa/push/challenges) or an
- * app's CIBA request. Only phones and tablets approve (src/mfa/device-kind.ts), so only they are told: a phone by
- * text when the person has a verified number and sending is set up, and by a notification when it has them on; a
- * tablet by a notification. One with neither shows the request when WorkPass is open there. A computer is told
- * nothing: there is nothing to press on it.
+ * app's CIBA request. Only phones and tablets approve (src/mfa/device-kind.ts), so only they are told: by
+ * a notification where they have them on, which takes the place of the one before it. A text goes to the person's
+ * verified number only when no phone of theirs has notifications, or when none could be handed to its push service.
+ * One with neither shows the request when WorkPass is open there. A computer is told nothing: there is nothing to
+ * press on it.
  *
  * Nothing sent carries the number to tap, and nothing sent can approve: that stays the device's signature of the
  * number seen on the other screen. Everything here is best effort, after the response, and never changes the
@@ -16,7 +17,8 @@ import type { Env } from "../env";
 import { budgetsSpent, consumeBudgets, type BudgetLimit } from "../security/rate-budget";
 import { organizationName } from "../settings/registry";
 import { sendSms, smsAvailable } from "../sms/provider";
-import { describeDevice, type DeviceBrowser } from "../users/device";
+import type { DeviceBrowser } from "../users/device";
+import { requestDevice } from "../users/device-model";
 import { oneLine } from "../users/where";
 import { kindOf, USABLE_SQL, type DeviceKind } from "./device-kind";
 import { sendWebPush, vapidKeys, type PushResult } from "./web-push";
@@ -138,15 +140,9 @@ export function placeOf(geo: { city?: unknown; country?: unknown } | null | unde
   return [city, country].filter(Boolean).join(", ");
 }
 
-/** "Windows Chrome", as the sign-in screens name a browser. */
-export function browserOf(userAgent: string | null | undefined): string {
-  const { label } = describeDevice(userAgent);
-  return label.replace("Mac OS X", "macOS");
-}
-
 export function signInNotice(request: Request): ApprovalNotice {
   const cf = (request as { cf?: unknown }).cf as { city?: unknown; country?: unknown } | undefined;
-  const where = [browserOf(request.headers.get("user-agent")), placeOf(cf)].filter(Boolean).join(" · ");
+  const where = [requestDevice(request.headers).label, placeOf(cf)].filter(Boolean).join(" · ");
   return { kind: "sign_in", title: "로그인 승인 요청", body: `${where}\n본인이 아니면 거절하세요.`, url: APPROVALS_PATH };
 }
 
@@ -229,14 +225,18 @@ export async function textablePhone(env: Env, userId: string): Promise<string | 
 }
 
 /**
- * How each device would be told now, before any limit: a phone by text (the number is the person's, so a tablet is
- * texted only through a phone of theirs), anything with notifications on by them. A computer is told nothing.
+ * How each device would be told now, before any limit: by a notification where they are on, else a phone by text
+ * (the number is the person's, so a tablet is texted only through a phone of theirs). `sms`: a text would go out,
+ * see `textsNeeded`. A computer is told nothing.
  */
 export function usualVia(kind: DeviceKind, push: boolean, sms: boolean): Via[] {
   if (kind === "computer") return [];
-  const via: Via[] = [...(kind === "phone" && sms ? ["sms" as const] : []), ...(push ? ["push" as const] : [])];
-  return via.length ? via : ["open"];
+  return [push ? "push" : kind === "phone" && sms ? "sms" : "open"];
 }
+
+/** A text only stands in for notifications: with them on one phone, none goes out. */
+export const textsNeeded = (devices: Array<{ kind: DeviceKind; push: boolean }>): boolean =>
+  !devices.some(({ kind, push }) => kind === "phone" && push);
 
 function deliveryOf(device: DeviceRow, via: Via[], missed: Channel[]): Delivery {
   return {
@@ -251,7 +251,7 @@ function listOf(devices: DeviceRow[], sent: { sms: boolean; push: boolean }, mea
   return devices.map((device) => {
     const via: Via[] = [];
     const missed: Channel[] = [];
-    if (kindOf(device) === "phone" && meant.sms) (sent.sms && !failed.sms ? via : missed).push("sms");
+    if (kindOf(device) === "phone" && meant.sms && !(device.push_endpoint && sent.push && !failed.push.has(device.id))) (sent.sms && !failed.sms ? via : missed).push("sms");
     if (device.push_endpoint && meant.push) (sent.push && !failed.push.has(device.id) ? via : missed).push("push");
     return deliveryOf(device, via, missed);
   });
@@ -267,9 +267,9 @@ export async function dropSubscription(env: Env, deviceId: string, endpoint: str
 export async function pushTo(env: Env, device: Pick<DeviceRow, "id" | "push_endpoint" | "push_p256dh" | "push_auth">, notice: ApprovalNotice & { expiresAt: number | null }, ttl: number): Promise<PushResult> {
   if (!device.push_endpoint || !device.push_p256dh || !device.push_auth) return "gone";
   const result = await sendWebPush(env, { endpoint: device.push_endpoint, p256dh: device.push_p256dh, auth: device.push_auth }, {
-    payload: { v: 1, kind: notice.kind, title: notice.title, body: notice.body, url: notice.url, tag: `workpass-${notice.kind}`, expiresAt: notice.expiresAt },
+    payload: { v: 1, kind: notice.kind, title: notice.title, body: notice.body, url: notice.url, tag: notice.kind === "test" ? "workpass-test" : "workpass-request", expiresAt: notice.expiresAt },
     ttl,
-    topic: notice.kind === "sign_in" ? "signin" : notice.kind,
+    topic: notice.kind === "test" ? "test" : "request",
     urgency: "high",
   });
   if (result === "gone") await dropSubscription(env, device.id, device.push_endpoint).catch(() => undefined);
@@ -297,11 +297,11 @@ export async function deliverApprovalRequest(env: Env, input: {
       devices.some((device) => kindOf(device) === "phone") ? textablePhone(env, input.userId) : null,
       devices.some((device) => device.push_endpoint) ? vapidKeys(env) : null,
     ]);
-    const meant = { sms: phone !== null, push: vapid !== null };
-    const sent = {
-      sms: meant.sms && await withinBudget(env, "sms", input.userId),
-      push: meant.push && await withinBudget(env, "push", input.userId),
-    };
+    const notified = devices.filter((device) => vapid !== null && device.push_endpoint && kindOf(device) === "phone");
+    const push = vapid !== null && await withinBudget(env, "push", input.userId);
+    // A text stands in for notifications: where no phone has them, or when they are over their limit.
+    const meant = { sms: phone !== null && !(push && notified.length), push: vapid !== null };
+    const sent = { sms: meant.sms && await withinBudget(env, "sms", input.userId), push };
     const failed = { sms: false, push: new Set<string>() };
     const first = listOf(devices, sent, meant, failed);
     await input.target.record(first);
@@ -313,13 +313,12 @@ export async function deliverApprovalRequest(env: Env, input: {
       const ttl = until === null ? 0 : Math.floor((until - Date.now()) / 1000);
       if (ttl <= 0) return;
       const jobs: Promise<unknown>[] = [];
-      if (sent.sms) {
-        jobs.push(sendSms(env, { to: phone!, text: approvalText(env) }).catch((error: unknown) => {
-          failed.sms = true;
-          // A provider's answer can repeat the number: only the kind of failure is logged.
-          console.error("approval text message failed", error instanceof Error ? error.name : "UnknownError");
-        }));
-      }
+      const text = () => sendSms(env, { to: phone!, text: approvalText(env) }).catch((error: unknown) => {
+        failed.sms = true;
+        // A provider's answer can repeat the number: only the kind of failure is logged.
+        console.error("approval text message failed", error instanceof Error ? error.name : "UnknownError");
+      });
+      if (sent.sms) jobs.push(text());
       if (sent.push) {
         for (const device of devices.filter((item) => item.push_endpoint)) {
           jobs.push(pushTo(env, device, { ...input.notice, expiresAt: until }, ttl).then((result) => {
@@ -328,6 +327,12 @@ export async function deliverApprovalRequest(env: Env, input: {
         }
       }
       await Promise.all(jobs);
+      // No phone got its notification: the text goes out after all.
+      if (phone !== null && sent.push && notified.length && notified.every((device) => failed.push.has(device.id))) {
+        meant.sms = true;
+        sent.sms = await withinBudget(env, "sms", input.userId);
+        if (sent.sms) await text();
+      }
       if (failed.sms || failed.push.size) await input.target.record(listOf(devices, sent, meant, failed));
     });
     return first;

@@ -3,7 +3,7 @@
 import type { Env } from "../env";
 import { insertAuditEvent } from "../audit/store";
 import { notifySecurity } from "./notifications";
-import { byAdmin, factorRemoved, phoneFactor } from "./security-notices";
+import { byAdmin, factorAdded, factorRemoved, phoneFactor } from "./security-notices";
 import { groupRuleSnapshot } from "../groups/rules-engine";
 
 export interface ProfileField {
@@ -111,8 +111,9 @@ export async function readTelegramUsername(env: Env, userId: string): Promise<st
 
 /**
  * Writes name and handle in one statement, then the phone, and only when it
- * differs from the stored one: a different number is unverified again, the
- * same number keeps its verification. A phone the database refuses (taken by
+ * differs from the stored one: a number an administrator sets for somebody
+ * else counts as verified (owner's rule, 2026-12), any other new number is
+ * unverified, the same number keeps what it was. A phone the database refuses (taken by
  * another user) returns "phone_conflict" after the first statement has run.
  * A verified number receives sign-in codes, so its owner hears when it goes.
  */
@@ -135,10 +136,11 @@ export async function writeUserColumns(
     if (ruleSnapshot !== undefined && written.meta.changes !== 1) return "stale";
   }
   if (update.phoneNumber !== undefined) {
+    const vouched = vouchedPhone(actorUserId, userId, update.phoneNumber);
     const current = previousPhone ?? await db.prepare('SELECT "phoneNumber" AS phoneNumber, "phoneNumberVerified" AS verified FROM "user" WHERE id = ?').bind(userId).first<PhoneSnapshot>();
     if (current && current.phoneNumber !== update.phoneNumber) {
-      const change = db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = 0, "updatedAt" = ? WHERE id = ? AND "phoneNumber" IS ? AND "phoneNumberVerified" IS ?')
-        .bind(update.phoneNumber, now, userId, current.phoneNumber, current.verified);
+      const change = db.prepare('UPDATE "user" SET "phoneNumber" = ?, "phoneNumberVerified" = ?, "updatedAt" = ? WHERE id = ? AND "phoneNumber" IS ? AND "phoneNumberVerified" IS ?')
+        .bind(update.phoneNumber, vouched, now, userId, current.phoneNumber, current.verified);
       try {
         const result = current.phoneNumber && current.verified
           ? (await insertAuditEvent(env, {
@@ -156,9 +158,25 @@ export async function writeUserColumns(
         const notice = factorRemoved(phoneFactor(current.phoneNumber));
         await notifySecurity(env, userId, actorUserId === userId ? notice : byAdmin(notice));
       }
+      if (vouched && update.phoneNumber) await notifySecurity(env, userId, byAdmin(factorAdded(phoneFactor(update.phoneNumber))));
     }
   }
   return "ok";
+}
+
+/**
+ * Whether a number counts as verified without a code: when an administrator sets it for somebody else. Their own
+ * they prove with a code like everyone (내 정보), so a taken-over session cannot add itself a second factor here.
+ */
+export const vouchedPhone = (actorUserId: string, userId: string, phone: string | null): 0 | 1 => (phone && actorUserId !== userId ? 1 : 0);
+
+/** An administrator vouches for the number somebody already has. False when it is another one by now, or was verified before. */
+export async function vouchForPhone(env: Env, userId: string, phone: string): Promise<boolean> {
+  const written = await env.DB.prepare(`UPDATE "user" SET "phoneNumberVerified" = 1, "updatedAt" = ?
+    WHERE id = ? AND "phoneNumber" = ? AND COALESCE("phoneNumberVerified", 0) = 0`).bind(new Date().toISOString(), userId, phone).run();
+  if (written.meta.changes !== 1) return false;
+  await notifySecurity(env, userId, byAdmin(factorAdded(phoneFactor(phone))));
+  return true;
 }
 
 /** Checks a profile update; the message is shown to the person who sent it. */

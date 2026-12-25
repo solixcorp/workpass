@@ -128,7 +128,10 @@ export const PASSWORD_STEP = 'autPasswordWorkPass0001'
 /** The one-time code step that follows a password when the server wants more than that. */
 export const AFTER_PASSWORD_STEP = 'autPasswordAppWorkPass0005'
 
-/** Ask for a sign-in code, or for the last one again when nothing is named. Answered the same for every address. */
+/**
+ * Ask for a sign-in code, or for the last one again when nothing is named. By email it is answered the same for
+ * every address; by text only the right last four digits go on, and the third miss starts over.
+ */
 export async function idxSendCode(handle: string, to: { channel: IdxIcon; last4?: string } | null, signal?: AbortSignal): Promise<IdxState> {
   return toState(await post('/idp/idx/code/send', { stateHandle: handle, ...to }, signal))
 }

@@ -12,7 +12,7 @@ import { consumeBudget } from "../security/rate-budget";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { base32Decode, hotpCode } from "./hotp";
 import { mfaPolicy } from "./policy";
-import { recordAcceptedTotp } from "../access/app-opening-store";
+import { recordAcceptedTotp, spendTotp, totpOnceKey, totpSpent } from "../access/app-opening-store";
 
 const PERIOD_MS = 30_000;
 /** A right code opens this many password tries at most, so one that was overseen is no way to go on guessing. */
@@ -55,6 +55,9 @@ export async function authenticatorCodeValid(env: Env, userId: string | null, co
       if (constantTimeTokenMatches(code, await hotpCode(key, step))) matched = step;
     }
     if (matched === null || !userId) return false;
+    // A code that opened a sign-in is over. With a password beside it, the sign-in spends it once that was right too.
+    const once = await totpOnceKey(env, userId, code);
+    if (uses === 1 ? !await spendTotp(env, once) : await totpSpent(env, once)) return false;
     // The counter outlives the code by far: a code is good for 90 seconds, a window is ten minutes or more.
     const used = await consumeBudget(env, `totp_with_password:${userId}:${matched}`, uses, 24 * 60 * 60 * 1000);
     if (!used?.allowed) return false;

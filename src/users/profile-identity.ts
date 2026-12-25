@@ -6,10 +6,10 @@ import { sendTransactionEmail, transactionEmailAvailable } from "../mail/send";
 import { renderMail } from "../mail/template";
 import { scheduleScimIdentitySync } from "../scim/executor";
 import { notifySecurity, notifyUser } from "./notifications";
-import type { ProfileUpdate } from "./profile";
+import { vouchedPhone, type ProfileUpdate } from "./profile";
 import { inboundScimEnabled, selfEditParameters, selfEditPredicate } from "./profile-lock";
 import { evaluateGroupRuleChange, groupRuleSnapshot } from "../groups/rules-engine";
-import { byAdmin, factorRemoved, phoneFactor } from "./security-notices";
+import { byAdmin, factorAdded, factorRemoved, phoneFactor } from "./security-notices";
 import { moveAddressStatements } from "../auth/opaque-names";
 
 type Identity = { id: string; email: string; username: string | null };
@@ -112,8 +112,8 @@ export async function writeProfileIdentity(
     if (profile.name !== undefined) { assignments.push("name = ?"); assigned.push(profile.name); }
     if (profile.telegramUsername !== undefined) { assignments.push('"telegramUsername" = ?'); assigned.push(profile.telegramUsername); }
     if (profile.phoneNumber !== undefined && profile.phoneNumber !== previousPhone) {
-      assignments.push('"phoneNumber" = ?', '"phoneNumberVerified" = 0');
-      assigned.push(profile.phoneNumber);
+      assignments.push('"phoneNumber" = ?', '"phoneNumberVerified" = ?');
+      assigned.push(profile.phoneNumber, vouchedPhone(actor.userId, current.id, profile.phoneNumber));
       clauses.push('"phoneNumber" IS ?', 'COALESCE("phoneNumberVerified", 0) = ?');
       values.push(previousPhone, Number(actor.wasVerified));
     }
@@ -159,6 +159,9 @@ export async function writeProfileIdentity(
       await insertAuditEvent(env, { id: crypto.randomUUID(), actor_user_id: actor.userId, target_user_id: current.id,
         event_type: "identity.user.phone_removed", outcome: "success", request_path: "/api/admin/users/:id/profile" }).catch(() => undefined);
       await notifySecurity(env, current.id, byAdmin(factorRemoved(phoneFactor(actor.previousPhone))));
+    }
+    if (actor.admin && actor.profile.phoneNumber && actor.profile.phoneNumber !== actor.previousPhone && vouchedPhone(actor.userId, current.id, actor.profile.phoneNumber)) {
+      await notifySecurity(env, current.id, byAdmin(factorAdded(phoneFactor(actor.profile.phoneNumber))));
     }
     const title = changingEmail && changingUsername && update.username !== undefined ? "이메일과 로그인 이름이 변경됐어요"
       : changingEmail ? "이메일이 변경됐어요" : "로그인 이름이 변경됐어요";

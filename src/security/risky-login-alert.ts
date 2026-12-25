@@ -5,7 +5,7 @@ import { mailTime, riskySignInMail, type RiskyOutcome, type SignInProof } from "
 import { sendTransactionEmail } from "../mail/send";
 import { sendSms, smsAvailable } from "../sms/provider";
 import { passwordFirst, riskySignInText } from "../sms/texts";
-import { describeDevice } from "../users/device";
+import { deviceLabel } from "../users/device-model";
 import { hashSessionToken } from "../users/login-history";
 import { notifyUser } from "../users/notifications";
 import { deviceName, networkLabel } from "../users/where";
@@ -194,15 +194,15 @@ export async function alertRiskyLoginFinished(env: Env, userId: string, sessionT
   if (!isBlockingRisk(reasons) && !riskDetected) return;
   // Where the sign-in came from, not where it was approved: that may be the phone.
   const row = await env.DB.prepare(
-    "SELECT ip, user_agent, country, region, city, asn, as_organization, visitor_digest, method FROM login_history WHERE user_id = ? AND session_token_hash = ? ORDER BY occurred_at DESC LIMIT 1",
-  ).bind(userId, await hashSessionToken(sessionToken)).first<{ ip: string | null; user_agent: string | null; country: string | null; region: string | null; city: string | null;
+    "SELECT ip, user_agent, device_name, country, region, city, asn, as_organization, visitor_digest, method FROM login_history WHERE user_id = ? AND session_token_hash = ? ORDER BY occurred_at DESC LIMIT 1",
+  ).bind(userId, await hashSessionToken(sessionToken)).first<{ ip: string | null; user_agent: string | null; device_name: string | null; country: string | null; region: string | null; city: string | null;
     asn: number | null; as_organization: string | null; visitor_digest: string | null; method: string | null }>().catch(() => null);
   const proof = (["passkey", "email", "sms"] as const).find((method) => method === row?.method) ?? "password";
   await alertRiskyLogin(env, {
     userId, reasons, outcome: "signed_in", proof, second, riskDetected, visitorDigest: row?.visitor_digest ?? null,
     from: {
       ip: row?.ip ?? null,
-      device: row?.user_agent ? describeDevice(row.user_agent).label : null,
+      device: row?.user_agent ? deviceLabel(row.user_agent, row.device_name) : null,
       geo: row ? { country: row.country, region: row.region, city: row.city, asn: row.asn === null ? null : String(row.asn), timezone: null, ...(row.as_organization ? { asOrganization: row.as_organization } : {}) } : null,
     },
   });

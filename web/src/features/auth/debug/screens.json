@@ -272,7 +272,7 @@
             "label": "6자리 코드",
             "autocomplete": "one-time-code",
             "required": true,
-            "hint": "번호가 맞으면 문자가 가요. 3분 안에 입력하세요."
+            "hint": "문자를 보냈어요. 3분 안에 입력하세요."
           }
         ],
         "options": [],
@@ -641,7 +641,7 @@
       "hotpName": "토큰 이름",
       "hotpSecret": "토큰 키 (Base32)",
       "hotpVerify": "토큰을 눌러 나온 6자리 코드",
-      "otpDestination": "인증된 휴대폰",
+      "otpDestination": "인증된 휴대폰 번호",
       "otpEnabled": "일회용 코드를 켰습니다."
     }
   }

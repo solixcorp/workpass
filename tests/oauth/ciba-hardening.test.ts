@@ -132,11 +132,15 @@ describe("CIBA backchannel authentication endpoint", () => {
     expect(app.sqlite.query("SELECT COUNT(*) AS n FROM user_notifications WHERE kind = 'sign_in_request'").get()).toEqual({ n: 10 });
   });
 
-  test("a pending cap and unavailability have distinct HTTP responses", async () => {
+  test("a pending cap for the client and unavailability have distinct HTTP responses", async () => {
     const app = await cibaApp();
     expect((await app.call("/api/admin/applications/payroll/assignment", { mode: "everyone" }, {}, "PUT")).status).toBe(200);
     const form = { login_hint: "admin@handoff.test", scope: "openid" };
-    for (let index = 0; index < 5; index++) expect((await app.request(form)).status).toBe(200);
+    // The person's own next request takes the place of the last; the cap counts what waits for others.
+    for (let index = 0; index < 6; index++) expect((await app.request(form)).status).toBe(200);
+    app.sqlite.query(`INSERT INTO oauth_ciba_requests (auth_req_id_hash, client_id, user_id, scopes, binding_message, status, interval_seconds, last_poll_at, created_at, expires_at)
+      SELECT 'other-' || value, client_id, 'other-' || value, scopes, '', 'pending', 5, 0, created_at, expires_at
+      FROM (SELECT * FROM oauth_ciba_requests ORDER BY expires_at DESC LIMIT 1), json_each(?)`).run(JSON.stringify(Array.from({ length: 20 }, (_, index) => index)));
     expect((await app.request(form)).status).toBe(429);
     app.sqlite.exec("DROP TABLE oauth_ciba_requests");
     const unavailable = await app.request(form);

@@ -20,8 +20,8 @@ import { ApplicationsPage } from '@/features/admin/applications-page'
 import { ApplicationPage } from '@/features/admin/integration/application-page'
 import { IntegrationWizardPage } from '@/features/admin/integration/integration-wizard-page'
 import { cibaSearch } from '@/features/approvals/ciba'
-import { ApprovalsPage } from '@/features/approvals/approvals-page'
-import { CibaPage } from '@/features/approvals/ciba-page'
+import { ApprovalsPage, CibaPage } from '@/features/approvals/approvals-page'
+import { waitsHere } from '@/features/approvals/waiting'
 import { ConsentPage } from '@/features/approvals/consent-page'
 import { DevicePage } from '@/features/approvals/device-page'
 import { IntegrationsPage } from '@/features/integrations/integrations-page'
@@ -234,10 +234,20 @@ async function requireSignIn({ context, location }: { context: RouterContext; lo
   return { session }
 }
 
+let opening = true
+
 const authenticatedRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'authenticated',
-  beforeLoad: requireSignIn,
+  beforeLoad: async (input) => {
+    const signedIn = await requireSignIn(input)
+    // An approval device opens on the request waiting for it. Only as WorkPass opens: later the shell sees to it.
+    if (opening) {
+      opening = false
+      if (await waitsHere(input.context.queryClient)) throw redirect({ to: '/a', replace: true })
+    }
+    return signedIn
+  },
   component: AppShell,
 })
 
@@ -541,11 +551,12 @@ export const router = createRouter({
 // Restart the same authorization request with fresh page state and no held password.
 onSessionEnded((reason) => {
   signInRefused(reason)
-  if (reason === 'challenge_terminated' && router.state.matches.some((match) => match.routeId === loginRoute.id)) {
+  const again = reason === 'challenge_terminated' || reason === 'too_many_misses'
+  if (again && router.state.matches.some((match) => match.routeId === loginRoute.id)) {
     window.location.reload()
     return
   }
-  if (reason === 'challenge_terminated' && router.state.matches.some((match) => match.routeId === verifyDeviceRoute.id)) {
+  if (again && router.state.matches.some((match) => match.routeId === verifyDeviceRoute.id)) {
     const target = resumableRequest(new URLSearchParams(window.location.search).get('next'))
     void leaveFor(target ?? workpassLoginUrl(undefined))
     return

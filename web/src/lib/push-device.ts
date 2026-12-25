@@ -38,6 +38,8 @@ export type PushRequest = {
   origin?: { device: string | null; location: { city: string | null; region: string | null; country: string | null } } | null
   deliveries?: Delivery[] | null
 }
+/** Where a browser is sent notifications, as `PushSubscription.toJSON()` has it. */
+export type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } }
 type DevicesAnswer = { devices: PushDevice[]; notifications?: { publicKey: string } | null; now?: string }
 
 export type KeyStore = {
@@ -162,21 +164,24 @@ export const pushRequestsQuery = queryOptions({
   queryKey: ['push', 'requests'],
   queryFn: async () => (await apiFetch<{ challenges: PushRequest[] }>('/api/mfa/push/challenges/pending')).challenges,
   refetchInterval: 5_000,
+  // Back to the app from elsewhere: asked at once.
+  refetchOnWindowFocus: true,
 })
 
-/** Registers this browser. If its key cannot be kept, the registration is taken back: it could never answer. */
 /**
- * Registers this browser. If its key cannot be kept, the registration is taken back: it could never answer. Only
+ * Registers this browser, with the notifications its person allowed (`subscription`, push-notify.ts): while the server
+ * sends them, it takes no device without. If its key cannot be kept, the registration is taken back: it could never answer. Only
  * a phone or tablet is taken (403 `phone_only`); an iPad, which says it is a Mac, shows by its touch points.
  */
 export async function enrollThisBrowser(
   label: string,
+  subscription: Subscription | null,
   keys: KeyStore = browserKeys,
   where: { touchPoints: number; standalone: boolean } = { touchPoints: navigator.maxTouchPoints ?? 0, standalone: isStandalone() },
 ): Promise<PushDevice> {
   const pair = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
   const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey)
-  const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', { method: 'POST', body: JSON.stringify({ label, publicKeyJwk, ...where }) })
+  const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', { method: 'POST', body: JSON.stringify({ label, publicKeyJwk, ...where, ...(subscription ? { subscription } : {}) }) })
   try {
     await keys.put(device.id, pair.privateKey)
   } catch (error) {

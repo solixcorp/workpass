@@ -5,7 +5,7 @@ import { opaqueServer } from "../../src/auth/opaque";
 import { storeCredentialRecord } from "../../src/auth/opaque-routes";
 import { openStepUpChallenge } from "../../src/security/step-up";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
-import { harness, ORIGIN, PASSWORD, totpNow } from "../security/hardening-harness";
+import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow } from "../security/hardening-harness";
 
 const TOKEN_COOKIE = "better-auth.session_token";
 const MARKER_COOKIE = "better-auth.dont_remember";
@@ -267,6 +267,7 @@ describe("keep me signed in", () => {
     const signIn = (rememberMe: boolean) => browser.call("/api/auth/sign-in/username", post({ username: "rememberadmin", password: PASSWORD, rememberMe }));
     expect(await (await signIn(false)).json()).toMatchObject({ twoFactorRedirect: true });
     expect(browser.jar.has(TOKEN_COOKIE)).toBe(false);
+    await forgetUsedCodes(h.db);
     expect((await browser.call(verifyPath, post({ code: await totpNow(secret), trustDevice: true }))).status).toBe(200);
     const short = (await session(browser.token()))!;
     expect(expiry(short) - new Date(short.createdAt).getTime()).toBe(DAY_MS);

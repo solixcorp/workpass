@@ -76,7 +76,7 @@
     "OIDC_EMAIL_DOMAIN": "auth.solixllc.com",
     "MAIL_PROVIDER": "cloudflare",
     "MAIL_FROM": "noreply@auth.solixllc.com",
-    "SMS_PROVIDER": "solapi",
+    "SMS_PROVIDER": "koreaaitel",
     "SMS_OTP_PROVIDER": "koreaaitel",
     // Watches for a session that moves to another network or country. "enforce" would end it.
     "SESSION_BINDING_MODE": "observe",

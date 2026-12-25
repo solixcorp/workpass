@@ -126,6 +126,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   // The record a sign-in started with (its digest) must still be the account's
   // at finish; the blinded password is what name records are made from after it.
   await addColumns(env, "opaque_login_transcripts", "record_digest TEXT", "credential_request TEXT");
+  // The authenticator code that came with the start, as src/access/app-opening-store.ts names it, to be spent at the finish.
+  await addColumns(env, "opaque_login_transcripts", "authenticator_use TEXT");
   // One OPAQUE record per further sign-in name (a login name, or a new address
   // before it is confirmed), evaluated under that name only, so the answers for
   // two names of one account cannot be linked (src/auth/opaque-names.ts). The

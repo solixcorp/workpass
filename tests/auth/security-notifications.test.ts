@@ -248,7 +248,7 @@ describe("security notifications", () => {
     expect(await notices(target.id, "security_new_device")).toEqual([]);
     await recordLogin(env, request("Macintosh Chrome/2", "US"), target.id, "password");
     const rows = await notices(target.id, "security_new_device");
-    expect(rows).toEqual([{ kind: "security_new_device", title: "새 기기에서 로그인했습니다", body: "Mac OS X Chrome · US", link: "/activity" }]);
+    expect(rows).toEqual([{ kind: "security_new_device", title: "새 기기에서 로그인했습니다", body: "Mac · Chrome 2 · US", link: "/activity" }]);
   });
   test("passkey location check preserves or revokes the new session", async () => {
     const row = await db.prepare('SELECT token FROM "session" WHERE "userId" = ? LIMIT 1').bind(userId).first<{ token: string }>();

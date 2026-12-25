@@ -83,6 +83,7 @@ beforeEach(async () => {
   env.LOGIN_ALLOW_SMS_CODE = "on";
   await h.db.prepare("DELETE FROM fingerprint_lookup_limits").run();
   await h.db.prepare("DELETE FROM code_verification_attempts").run();
+  await h.db.prepare("DELETE FROM app_opening_totp_uses").run();
 });
 
 type Browser = ReturnType<typeof h.browser>;
@@ -148,22 +149,40 @@ describe("signing in with a code", () => {
     expect(login!.method).toBe("email");
   });
 
-  test("the text message needs the right last four digits, and nothing says whether they were", async () => {
+  test("only the right last four digits go on, and an address without an account is told the same", async () => {
     const wrong = await askCode(h.browser(), PLAIN, { channel: "sms", last4: "0000" });
     const unknown = await askCode(h.browser(), NOBODY, { channel: "sms", last4: "5678" });
     expect(sent).toEqual([]);
+    expect([wrong.status, wrong.body.code]).toEqual([400, "last4_mismatch"]);
+    expect(unknown).toEqual(wrong);
     const b = h.browser();
     const right = await askCode(b, PLAIN, { channel: "sms", last4: "5678" });
+    expect(right.status).toBe(200);
     expect(sent.map((one) => one.via)).toEqual(["sms"]);
-    const screen = ({ status, body }: typeof wrong) => [status, body.remediation.value[0].ui];
-    expect(screen(wrong)).toEqual(screen(right));
-    expect(screen(unknown)).toEqual(screen(right));
     expect(JSON.stringify(right.body)).not.toMatch(/5678|0101234/);
     // "Send again" goes to the same place without asking for the digits again.
     const again = await post(b, "/idp/idx/code/send", { stateHandle: right.body.stateHandle });
     await settle();
     expect([again.status, sent.length]).toEqual([200, 2]);
     expect((await enter(b, { body: await again.json() }, sent[1]!.code ?? sent[1]!.otp!)).status).toBe(200);
+  });
+
+  test("the third miss starts the sign-in over, for a known and an unknown address alike", async () => {
+    const run = async (email: string) => {
+      const b = h.browser();
+      const { stateHandle } = await identify(b, email);
+      const out: unknown[] = [];
+      for (const last4 of ["0001", "0002", "0003", "5678"]) {
+        const answer = await post(b, "/idp/idx/code/send", { stateHandle, channel: "sms", last4 });
+        out.push([answer.status, ((await answer.json()) as { code?: string }).code]);
+      }
+      await settle();
+      return out;
+    };
+    const known = await run(PLAIN);
+    expect(known).toEqual([[400, "last4_mismatch"], [400, "last4_mismatch"], [401, "too_many_misses"], [401, "too_many_misses"]]);
+    expect(await run(NOBODY)).toEqual(known);
+    expect(sent).toEqual([]);
   });
 
   test("known and unknown addresses get the same answers all the way, limits included", async () => {
@@ -347,7 +366,7 @@ describe("the password together with the authenticator app", () => {
     }
     const error = await b.call("/api/auth/two-factor/send-otp", { method: "POST", body: { channel: "sms", confirm: "9935" } });
     expect(error.status).toBe(400);
-    expect(await error.json()).toMatchObject({ error: "등록된 번호의 뒷자리와 맞지 않아요.", code: "destination_mismatch" });
+    expect(await error.json()).toMatchObject({ error: "번호가 맞지 않아요. 2번 더 틀리면 처음으로 돌아가요.", code: "destination_mismatch" });
     const appError = await appMfaChallenge(env, memberId, ["sms"], b.token());
     expect(appError.status).toBe(403);
     expect(await appError.json()).toMatchObject({ ui: { methods: [{ key: "sms", label: "(•••) ••••-••35번으로 인증 코드 받기" }] } });
@@ -397,6 +416,20 @@ describe("the password together with the authenticator app", () => {
     expect((await post(h.browser(), "/api/opaque/auth/finish", { username: MEMBER, ke3: wire(done.ke3.serialize()), transcriptId: s.transcriptId })).status).toBe(401);
     expect(await login(h.browser(), PLAIN, PASSWORD)).toBe(200);
     expect(await login(h.browser(), MEMBER, PASSWORD)).toBe("authenticator_required");
+  });
+
+  test("a code that opened a sign-in opens no other, beside the password or after it", async () => {
+    const code = await step();
+    expect(await login(h.browser(), MEMBER, PASSWORD, code)).toBe(200);
+    expect(await login(h.browser(), MEMBER, PASSWORD, code)).toBe("wrong");
+    const after = h.browser();
+    expect(await login(after, MEMBER, PASSWORD)).toBe("second factor");
+    const reused = await post(after, "/api/auth/two-factor/verify-totp", { code });
+    expect([reused.status, (await reused.json() as any).code]).toEqual([409, "code_used"]);
+    // The other way round: the next code answers the second factor, and is over for a password beside it.
+    const next = await step(1);
+    expect((await post(after, "/api/auth/two-factor/verify-totp", { code: next })).status).toBe(200);
+    expect(await login(h.browser(), MEMBER, PASSWORD, next)).toBe("wrong");
   });
 
   test("one code opens three password tries at most", async () => {

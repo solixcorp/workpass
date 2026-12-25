@@ -19,6 +19,7 @@ import { useAdminAccess } from '@/lib/use-admin-access'
 import { ApplicationEditDialog, type EditableApplication } from '../application-edit-dialog'
 import { RowMenu } from '@/features/security/row'
 import { AppBasics } from './app-basics'
+import { AppLogPanel } from './app-log-panel'
 import { AppUsagePanel } from './app-usage-panel'
 import { EntitlementsPanel } from './entitlements-panel'
 import { ProvisioningPanel } from './provisioning-panel'
@@ -32,11 +33,11 @@ type AdminApplication = EditableApplication & {
   hideFromDashboard?: boolean
 }
 
-const TABS = ['usage', 'sign-on', 'entitlements', 'provisioning'] as const
+const TABS = ['usage', 'log', 'sign-on', 'entitlements', 'provisioning'] as const
 /** `assignments` is where links of older screens point: who may use the app is at the top of the page. */
 export type AppTab = (typeof TABS)[number] | 'assignments'
 
-const TAB_LABELS = { usage: '사용 기록', 'sign-on': '연동 설정', entitlements: '앱 안의 권한', provisioning: '계정 자동 생성' } as const
+const TAB_LABELS = { usage: '사용자', log: '로그', 'sign-on': '연동 설정', entitlements: '앱 안의 권한', provisioning: '계정 자동 생성' } as const
 
 /** One app: what one usually changes on top, its connection below. The open tab is in the address (`#provisioning`). */
 export function ApplicationPage() {
@@ -168,16 +169,22 @@ export function ApplicationPage() {
         className="gap-4"
       >
         {shown.length > 1 ? (
-          <TabsList className="h-auto max-w-full flex-wrap">
-            {shown.map((entry) => (
-              <TabsTrigger key={entry} value={entry}>
-                {TAB_LABELS[entry]}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          // Five do not fit a phone: the row is moved sideways.
+          <div className="max-w-full overflow-x-auto [scrollbar-width:none]">
+            <TabsList className="max-w-none">
+              {shown.map((entry) => (
+                <TabsTrigger key={entry} value={entry}>
+                  {TAB_LABELS[entry]}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
         ) : null}
         <TabsContent value="usage">
           <AppUsagePanel key={app.slug} slug={app.slug} bookmark={link} linkedPerson={linkedPerson} clearLinkedPerson={() => showTab('usage')} />
+        </TabsContent>
+        <TabsContent value="log">
+          <AppLogPanel key={app.slug} slug={app.slug} openPerson={(id) => showTab(`usage/${id}`)} />
         </TabsContent>
         <TabsContent value="sign-on">
           <SignOnPanel slug={app.slug} protocol={app.protocol} launchUrl={app.launchUrl} builtIn={protectedApp} />

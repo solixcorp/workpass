@@ -10,15 +10,23 @@
 
 import type { Env } from "../env";
 import { otpEmailAvailable } from "../mail/send";
-import { consumeBudget } from "../security/rate-budget";
+import { consumeBudget, resetBudget } from "../security/rate-budget";
+import { revokeBoundSession } from "../security/session-geo-binding";
 import { constantTimeTokenMatches } from "../security/tokens";
 import { smsOtpAvailable } from "../sms/verification";
+import { hashSessionToken } from "../users/login-history";
 import { sessionOpenedByCode } from "./second-factor";
 
 export type OtpChannel = "sms" | "email";
 
 /** Carries the checked channel to the sender (src/auth/config.ts). Only the server sets it: a caller's own is dropped. */
 export const OTP_CHANNEL_HEADER = "x-workpass-otp-channel";
+
+/** Wrong digits, or a wrong address, in one sign-in: at the third it starts from the beginning. */
+export const LAST4_TRIES = 3;
+export const TOO_MANY_LAST4 = "세 번 틀려서 로그인을 처음부터 다시 시작해요.";
+const left = (missed: number) => ` ${LAST4_TRIES - missed}번 더 틀리면 처음으로 돌아가요.`;
+export const last4Missed = (missed: number): string => `번호가 맞지 않아요.${left(missed)}`;
 
 const CONFIRMS_PER_HOUR = 10;
 const HOUR_MS = 60 * 60 * 1000;
@@ -61,7 +69,7 @@ export async function otpPhoneHint(env: Env, userId: string, sessionToken: strin
   if (digits && digits.length >= 4) return digits.slice(-2);
 }
 
-/** The channel a code may go to now, or the answer that refuses it. */
+/** The channel a code may go to now, or the answer that refuses it. The third miss ends the session. */
 export async function confirmOtpDestination(env: Env, userId: string, body: unknown, sessionToken?: string): Promise<OtpChannel | Response> {
   const { channel, confirm } = (body ?? {}) as { channel?: unknown; confirm?: unknown };
   if ((channel !== "sms" && channel !== "email") || typeof confirm !== "string" || confirm.length > 320) {
@@ -76,15 +84,26 @@ export async function confirmOtpDestination(env: Env, userId: string, body: unkn
   if (!budget.allowed) {
     return Response.json({ error: "시도가 너무 많아요. 잠시 후 다시 시도하세요." }, { status: 429, headers: { "Retry-After": String(budget.retryAfter) } });
   }
+  // Each channel counts for itself: the right email address does not give new guesses at the phone's digits.
+  const misses = sessionToken ? `otp_destination_miss:${channel}:${await hashSessionToken(sessionToken)}` : null;
+  // Counted before comparing, so that guesses sent at the same time all count.
+  const tries = misses ? await consumeBudget(env, misses, LAST4_TRIES, HOUR_MS) : null;
+  if (misses && !tries) return Response.json({ error: "요청을 처리할 수 없어요." }, { status: 503 });
   const to = (await destinations(env, userId))[channel];
   const typed = channel === "sms" ? confirm.replace(/[\s-]/g, "") : confirm.trim().toLowerCase();
   const expected = channel === "sms" ? to?.replace(/\D/g, "").slice(-4) : to?.toLowerCase();
-  if (!expected || !constantTimeTokenMatches(typed, expected)) {
+  const matches = Boolean(expected) && constantTimeTokenMatches(typed, expected!);
+  if (tries && sessionToken && (!tries.allowed || (!matches && tries.count >= LAST4_TRIES))) {
+    await revokeBoundSession(env, sessionToken, userId);
+    return Response.json({ error: TOO_MANY_LAST4, code: "too_many_misses" }, { status: 401 });
+  }
+  if (!matches) {
     return Response.json({
-      error: channel === "sms" ? "등록된 번호의 뒷자리와 맞지 않아요." : "이 계정의 이메일과 맞지 않아요.",
+      error: `${channel === "email" ? "이메일이" : "번호가"} 맞지 않아요.${tries ? left(tries.count) : ""}`,
       code: "destination_mismatch",
     }, { status: 400 });
   }
+  if (misses) await resetBudget(env, misses);
   // The sender only reports a failed delivery to the log, so what is known beforehand is said here.
   if (!deliverable(env, channel)) {
     return Response.json({ error: "지금은 코드를 보낼 수 없어요. 다른 방법으로 확인해 주세요.", code: "delivery_unavailable" }, { status: 409 });

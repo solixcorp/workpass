@@ -28,6 +28,8 @@ export async function hotp(secret: Uint8Array, counter: number): Promise<string>
   return String(code % 1_000_000).padStart(6, "0");
 }
 
+/** The server takes an authenticator code once in its 90 seconds; a test that needs the same one again forgets it here. */
+export const forgetUsedCodes = (db: D1Database) => db.prepare("DELETE FROM app_opening_totp_uses").run();
 export const totpNow = (secret: string) => hotp(base32Decode(secret), Math.floor(Date.now() / 30000));
 
 type CallInit = { method?: string; body?: unknown; headers?: Record<string, string>; origin?: string | null };

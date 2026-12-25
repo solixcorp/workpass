@@ -15,7 +15,7 @@ import { linkDeviceCheck } from "../security/device-check-history";
 import { notifySecurity } from "../users/notifications";
 import { factorAdded, factorRemoved } from "../users/security-notices";
 import { mayEnrollFactor, recordSessionMfaProof } from "../mfa/second-factor";
-import { OPENING_HEADER, recordAcceptedTotp, recordOpeningFactor } from "../access/app-opening-store";
+import { OPENING_HEADER, recordAcceptedTotp, recordOpeningFactor, releaseTotp, spendTotp, totpOnceKey } from "../access/app-opening-store";
 import { findNewSessionFromResponse } from "../security/risk-auth-middleware";
 import { confirmOtpDestination, OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
 import { enforceMfaPolicy } from "../mfa/policy";
@@ -555,7 +555,19 @@ async function auditTwoFactorVerification(request: Request, env: Env, auth: Auth
   return auditStandaloneOperation(env, `mfa.${factor}.verify`, path, async () => {
     const check = await beginCodeCheck(env, mfaBucket(userId));
     if (check instanceof Response) return { response: check, actorUserId: userId, eventContext: { method: factor, locked: true } };
+    const typed = factor === "totp" ? (await request.clone().json<{ code?: unknown }>().catch(() => null))?.code : undefined;
+    const once = typeof typed === "string" ? await totpOnceKey(env, userId, typed) : null;
+    if (once && !await spendTotp(env, once)) {
+      await check.cancel();
+      const message = "이미 쓴 코드예요. 인증 앱에 다음 코드가 나오면 그 코드를 입력하세요.";
+      return {
+        response: Response.json({ error: message, message, code: "code_used" }, { status: 409, headers: { "Cache-Control": "no-store" } }),
+        actorUserId: userId, eventContext: { method: factor, reused: true },
+      };
+    }
     const result = await performTwoFactorVerification(request, env, auth);
+    // A code that did not count stays free: typed too early, it may be the right one in a moment.
+    if (once && !result.response.ok && !result.userId) await releaseTotp(env, once);
     if (result.response.ok) await check.success();
     else {
       const body = await result.response.clone().json<{ code?: string }>().catch(() => null);

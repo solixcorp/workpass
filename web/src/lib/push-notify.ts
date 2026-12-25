@@ -1,10 +1,9 @@
 import { apiFetch } from '@/lib/api'
-import { signWithDevice, type KeyStore } from '@/lib/push-device'
+import { signWithDevice, type KeyStore, type Subscription } from '@/lib/push-device'
 
 /**
  * Notifications on this browser for the approval device it is (web/public/sw.js shows them). The browser asks for
- * permission only from a tap; turning them on or off is signed with the device's key, so only the device itself
- * can do either.
+ * permission only from a tap. A device is registered with them; turning them on again later is signed with its key.
  */
 
 /** `home-screen`: an iPhone or iPad in a Safari tab, where only WorkPass added to the home screen gets notifications. */
@@ -42,6 +41,12 @@ export function permission(): NotificationPermission | null {
   return typeof window.Notification === 'function' ? Notification.permission : null
 }
 
+/** Puts the browser's question. A browser that cannot ask counts as no answer. */
+async function askPermission(): Promise<NotificationPermission> {
+  if (Notification.permission !== 'default') return Notification.permission
+  return Notification.requestPermission().catch(() => 'default' as const)
+}
+
 /** Whether this browser holds a subscription at all (it may still be unknown to the server). */
 export async function hasSubscription(): Promise<boolean> {
   try {
@@ -53,9 +58,8 @@ export async function hasSubscription(): Promise<boolean> {
 }
 
 /** What the device signs (src/mfa/push-routes.ts `notificationsMessage`). */
-export function notificationsText(deviceId: string, action: 'on' | 'off', signedAt: number, subscription?: { endpoint: string; p256dh: string; auth: string }): string {
-  const base = `workpass:push-notify:v1:${deviceId}:${action}:${signedAt}`
-  return subscription ? `${base}:${subscription.endpoint}:${subscription.p256dh}:${subscription.auth}` : base
+export function notificationsText(deviceId: string, signedAt: number, subscription: { endpoint: string; p256dh: string; auth: string }): string {
+  return `workpass:push-notify:v1:${deviceId}:on:${signedAt}:${subscription.endpoint}:${subscription.p256dh}:${subscription.auth}`
 }
 
 function bytes(base64url: string): Uint8Array<ArrayBuffer> {
@@ -75,15 +79,15 @@ const path = (deviceId: string) => `/api/mfa/push/devices/${encodeURIComponent(d
 export type TurnOn = 'on' | 'denied' | 'dismissed'
 
 /**
- * Turn notifications on for this device. Call it straight from the tap: the browser asks only while the tap is
- * fresh, so the question comes before anything that waits.
+ * Asks for notifications and subscribes. Call it straight from the tap: the browser asks only while the tap is fresh,
+ * so the question comes before anything that waits.
  */
-export async function turnOnNotifications(input: { deviceId: string; publicKey: string; clockOffset: number }, keys?: KeyStore): Promise<TurnOn> {
-  const answer = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
+export async function subscribe(publicKey: string): Promise<Subscription | Exclude<TurnOn, 'on'>> {
+  const answer = await askPermission()
   if (answer !== 'granted') return answer === 'denied' ? 'denied' : 'dismissed'
   await navigator.serviceWorker.register('/sw.js', { scope: '/' })
   const registration = await navigator.serviceWorker.ready
-  const serverKey = bytes(input.publicKey)
+  const serverKey = bytes(publicKey)
   let subscription = await registration.pushManager.getSubscription()
   // Made for another server key (a new pair on the server): it would never get anything.
   if (subscription && !sameKey(subscription.options.applicationServerKey, serverKey)) {
@@ -91,26 +95,19 @@ export async function turnOnNotifications(input: { deviceId: string; publicKey: 
     subscription = null
   }
   subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey })
-  const { endpoint, keys: subscriptionKeys } = subscription.toJSON()
-  if (!endpoint || !subscriptionKeys?.p256dh || !subscriptionKeys.auth) throw new Error('The browser gave no complete subscription')
-  const held = { endpoint, p256dh: subscriptionKeys.p256dh, auth: subscriptionKeys.auth }
-  const signedAt = Date.now() + input.clockOffset
-  const signature = await signWithDevice(input.deviceId, notificationsText(input.deviceId, 'on', signedAt, held), keys)
-  await apiFetch(path(input.deviceId), { method: 'PUT', body: JSON.stringify({ endpoint, keys: { p256dh: held.p256dh, auth: held.auth }, signedAt, signature }) })
-  return 'on'
+  const { endpoint, keys } = subscription.toJSON()
+  if (!endpoint || !keys?.p256dh || !keys.auth) throw new Error('The browser gave no complete subscription')
+  return { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }
 }
 
-/** Turn them off: the server first, so that nothing is sent any more even when the browser keeps its subscription. */
-export async function turnOffNotifications(input: { deviceId: string; clockOffset: number }, keys?: KeyStore): Promise<void> {
+/** Turn notifications on again for a registered device whose browser stopped them, also straight from the tap. */
+export async function turnOnNotifications(input: { deviceId: string; publicKey: string; clockOffset: number }, store?: KeyStore): Promise<TurnOn> {
+  const held = await subscribe(input.publicKey)
+  if (typeof held === 'string') return held
   const signedAt = Date.now() + input.clockOffset
-  const signature = await signWithDevice(input.deviceId, notificationsText(input.deviceId, 'off', signedAt), keys)
-  await apiFetch(path(input.deviceId), { method: 'DELETE', body: JSON.stringify({ signedAt, signature }) })
-  try {
-    const registration = await navigator.serviceWorker.getRegistration('/')
-    await (await registration?.pushManager.getSubscription())?.unsubscribe()
-  } catch {
-    // The server sends nothing any more either way.
-  }
+  const signature = await signWithDevice(input.deviceId, notificationsText(input.deviceId, signedAt, { endpoint: held.endpoint, ...held.keys }), store)
+  await apiFetch(path(input.deviceId), { method: 'PUT', body: JSON.stringify({ ...held, signedAt, signature }) })
+  return 'on'
 }
 
 export function sendTestNotification(deviceId: string): Promise<{ result: 'sent' }> {

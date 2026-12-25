@@ -25,6 +25,7 @@ import { locationForApp, locationGate } from "../security/location-gate";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { sessionChallengeBlocks } from "../security/step-up";
 import { describeDevice } from "../users/device";
+import { requestDevice } from "../users/device-model";
 import {
   createDeviceGrant, decideDeviceGrant, loadDeviceGrantByUserCode, normalizeUserCode,
 } from "./device-flow";
@@ -142,7 +143,7 @@ deviceFlowRoutes.post("/api/auth/oauth2/device/authorize", async (context) => {
   const issuance = await createDeviceGrant(env, clientId, requestedScopes, {
     city: typeof cf?.city === "string" ? cf.city.slice(0, 120) : null,
     country: typeof cf?.country === "string" && /^[A-Z]{2}$/.test(cf.country) && !["XX", "T1"].includes(cf.country) ? cf.country : null,
-    device: device.os !== "알 수 없는 기기" || device.browser ? device.label : null,
+    device: device.os !== "알 수 없는 기기" || device.browser ? requestDevice(request.headers).label : null,
   }).catch((error) => {
     reportRequestFailure(error, "oauth_device_issuance_failed");
     return null;

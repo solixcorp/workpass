@@ -158,24 +158,20 @@ describe("ciba request store", () => {
     expect(first).toContain(request.verificationNumber);
   });
 
-  test("caps pending requests per (client, user) and frees the slot after a decision", async () => {
+  test("one request at a time: a new one ends the person's others, whichever app asked", async () => {
     const e = await env();
-    for (let index = 0; index < 5; index += 1) {
-      await createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
-    }
-    await expect(createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" }))
-      .rejects.toThrow("user_cap_reached");
-    // One client filling its quota does not lock the user out of other apps.
-    const elsewhere = await createCibaRequest(e, { clientId: "cli-x", userId: "u1", scopes: ["openid"], bindingMessage: "" });
-    expect(await listPendingCibaRequests(e, "u1")).toHaveLength(6);
-    expect(await decideCibaRequest(e, await sha256Hex(elsewhere.authReqId), "u1", by("u1", elsewhere.verificationNumber), "sess-1")).toBe("approved");
+    const first = await createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" });
     const other = await createCibaRequest(e, { clientId: "cli-1", userId: "u2", scopes: ["openid"], bindingMessage: "" });
-    expect(await decideCibaRequest(e, await sha256Hex(other.authReqId), "u2", by("u2", other.verificationNumber), "sess-2")).toBe("approved");
-    // Denying one frees u1's slot with cli-1.
-    const first = (await listPendingCibaRequests(e, "u1"))[0]!;
-    expect(await decideCibaRequest(e, first.id, "u1", null, "sess-1")).toBe("denied");
-    await expect(createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" }))
-      .resolves.toBeDefined();
+    await e.DB.prepare(`INSERT INTO mfa_push_challenges (id, user_id, session_token, correct_number, options_json, challenge_nonce, status, created_at, expires_at)
+      VALUES ('sign-in', 'u1', 's', 11, '[]', 'n', 'pending', ?, ?)`).bind(new Date().toISOString(), new Date(Date.now() + 60_000).toISOString()).run();
+    const second = await createCibaRequest(e, { clientId: "cli-x", userId: "u1", scopes: ["openid"], bindingMessage: "" });
+    expect((await listPendingCibaRequests(e, "u1")).map(({ id }) => id)).toEqual([await sha256Hex(second.authReqId)]);
+    // The app that asked first is told its request is over, and nobody can approve it any more.
+    expect(await loadCibaRequest(e, first.authReqId)).toBeNull();
+    expect(await decideCibaRequest(e, await sha256Hex(first.authReqId), "u1", by("u1", first.verificationNumber), "sess-1")).toBeNull();
+    expect(await e.DB.prepare("SELECT status FROM mfa_push_challenges WHERE id = 'sign-in'").first("status")).toBe("expired");
+    // Somebody else's stays.
+    expect(await loadCibaRequest(e, other.authReqId)).toMatchObject({ status: "pending" });
   });
 
   test("expired and decided requests are cleaned up", async () => {
@@ -191,14 +187,10 @@ describe("ciba request store", () => {
     expect(remaining?.c).toBe(0);
   });
 
-  test("concurrent issuance atomically caps one user per client", async () => {
+  test("requests made at the same moment leave one waiting", async () => {
     const e = await env();
-    const results = await Promise.allSettled(Array.from({ length: 10 }, () => createCibaRequest(e, {
-      clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "",
-    })));
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(5);
-    expect(results.filter((r) => r.status === "rejected")).toHaveLength(5);
-    expect(await e.DB.prepare("SELECT COUNT(*) AS c FROM oauth_ciba_requests").first("c")).toBe(5);
+    await Promise.all(Array.from({ length: 10 }, () => createCibaRequest(e, { clientId: "cli-1", userId: "u1", scopes: ["openid"], bindingMessage: "" })));
+    expect(await e.DB.prepare("SELECT COUNT(*) AS c FROM oauth_ciba_requests WHERE status = 'pending' AND expires_at > ?").bind(Date.now()).first("c")).toBe(1);
   });
 
   test("concurrent issuance atomically caps one client across users", async () => {

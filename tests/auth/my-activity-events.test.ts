@@ -60,7 +60,7 @@ describe("my activity event details", () => {
     expect((await events()).some((e) => e.type === "identity.user.password_change.success_or_failure")).toBe(false);
     expect((await change(PASSWORD, newPassword)).ok).toBe(true);
     const event = (await events()).find((e) => e.type === "identity.user.password_change.success_or_failure");
-    expect(event).toMatchObject({ category: "password_changed", appName: null, clientId: null, actor: "self", actorName: null, byAdministrator: false, ip: "198.51.100.5", place: "Seoul, Seoul, KR", device: "Mac OS X Chrome", detail: null });
+    expect(event).toMatchObject({ category: "password_changed", appName: null, clientId: null, actor: "self", actorName: null, byAdministrator: false, ip: "198.51.100.5", place: "Seoul, Seoul, KR", device: "Mac · Chrome 120", detail: null });
     // Administrators read the full browser string in the audit log; the person's own list has only its short name.
     expect(JSON.stringify(event)).not.toContain(UA);
     expect((await verifyAuditEventChain(env)).verified).toBe(true);

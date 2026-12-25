@@ -90,7 +90,7 @@ describe("which browser a sign-in came from", () => {
     expect(await idOf(first)).not.toBe(await idOf(second));
     const { sessions } = await overview(first);
     expect(sessions).toHaveLength(2);
-    expect(new Set(sessions.map((session) => session.label))).toEqual(new Set(["Linux Chrome"]));
+    expect(new Set(sessions.map((session) => session.label))).toEqual(new Set(["Linux PC · Chrome 131"]));
     expect(sessions.every((session) => typeof session.device === "string")).toBe(true);
     expect(sessions[0]!.device).not.toBe(sessions[1]!.device);
     const groups = groupSessions(sessions);

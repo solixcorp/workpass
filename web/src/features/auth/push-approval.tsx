@@ -1,3 +1,4 @@
+import { thisDevice } from '@/lib/device-hint'
 import { CircleAlertIcon, SmartphoneIcon, TabletIcon, TimerOffIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -6,7 +7,6 @@ import { Field, FieldDescription } from '@/components/ui/field'
 import { ApiError } from '@/lib/api'
 import { isBusy, type Attempts, type AttemptState } from '@/lib/attempt'
 import {
-  browserLabel,
   clockText,
   lifetimeOf,
   pollPush,
@@ -62,6 +62,7 @@ export function PushApproval({
   const [deliveries, setDeliveries] = useState<Delivery[]>([])
   const [status, setStatus] = useState<PushStatus>('pending')
   const [trouble, setTrouble] = useState(false)
+  const [replaced, setReplaced] = useState(false)
   const panel = useRef<HTMLDivElement>(null)
   const passedOn = useRef(false)
   const busy = isBusy(state)
@@ -75,6 +76,7 @@ export function PushApproval({
         const answer = await pollPush(sent.challengeId, signal)
         // A text or notification the provider did not take is no longer claimed.
         if (answer.deliveries) setDeliveries(answer.deliveries)
+        if (answer.replaced) setReplaced(true)
         return answer
       },
       lifetime: sent.lifetime,
@@ -94,11 +96,12 @@ export function PushApproval({
     attempts.start(`${name}:send`, async (attempt) => {
       const here = await localDeviceIds()
       const challenge = await attempt
-        .request((signal) => requestPush(browserLabel(navigator.userAgent), signal, appOpening, here))
+        .request((signal) => requestPush(thisDevice(), signal, appOpening, here))
         .catch((cause: unknown) => refuse(cause, sendError(cause)))
       await attempt.answered()
       setStatus('pending')
       setTrouble(false)
+      setReplaced(false)
       setDeliveries(challenge.deliveries ?? [])
       setSent({ ...challenge, lifetime: lifetimeOf(challenge.expiresAt, Date.now()) })
     })
@@ -160,9 +163,9 @@ export function PushApproval({
         <>
           <Alert variant={status === 'denied' ? 'destructive' : 'warning'}>
             {status === 'denied' ? <CircleAlertIcon /> : <TimerOffIcon />}
-            <AlertTitle>{status === 'denied' ? '요청이 거절됐어요' : '승인 시간이 지났어요'}</AlertTitle>
+            <AlertTitle>{status === 'denied' ? '요청이 거절됐어요' : replaced ? '새 요청이 와서 이 요청은 끝났어요' : '승인 시간이 지났어요'}</AlertTitle>
             <AlertDescription>
-              {status === 'denied' ? '다른 숫자를 눌러도 거절돼요. 새 요청을 보내면 숫자도 새로 나와요.' : '새 요청을 보내고 3분 안에 숫자를 누르세요.'}
+              {status === 'denied' ? '다른 숫자를 눌러도 거절돼요. 새 요청을 보내면 숫자도 새로 나와요.' : replaced ? '승인 요청은 한 번에 하나만 열려 있어요. 이 화면에서 로그인하려면 새 요청을 보내세요.' : '새 요청을 보내고 3분 안에 숫자를 누르세요.'}
             </AlertDescription>
           </Alert>
           {sendButton('새 요청 보내기')}

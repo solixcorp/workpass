@@ -45,7 +45,7 @@ function retryAfterOf(headers: Headers): number | null {
 
 /** The server's words when it ends a session itself (src/security/session-geo-binding.ts). Any address can answer so. */
 const SESSION_MOVED = 'Session was terminated because the network or location changed'
-type SessionEnd = 'moved' | 'challenge_terminated'
+type SessionEnd = 'moved' | 'challenge_terminated' | 'too_many_misses'
 let whenEnded: (reason: SessionEnd) => void = () => undefined
 
 /** What to do about it. The router sets this: it knows the page and the way to the sign-in. */
@@ -57,6 +57,7 @@ export function onSessionEnded(run: (reason: SessionEnd) => void): void {
 export function noticeRefusal(status: number, body: unknown): void {
   if (status === 401 && (body as { error?: unknown } | null)?.error === SESSION_MOVED) whenEnded('moved')
   if (status === 429 && (body as { code?: unknown } | null)?.code === 'challenge_terminated') whenEnded('challenge_terminated')
+  if (status === 401 && (body as { code?: unknown } | null)?.code === 'too_many_misses') whenEnded('too_many_misses')
 }
 
 function errorMessage(body: unknown, status: number): string {

@@ -323,7 +323,8 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice, app
         await post(attempt, CODE_PATHS[method.key]!, { code: typed }, openingHeaders).catch((cause) => {
           if (cause instanceof ApiError && cause.status < 500) setCode('')
           // Right, but not for this opening: a code opens one app, so a second app wants the next one.
-          const used = Boolean(appOpening) && cause instanceof ApiError && cause.status === 409
+          // An authenticator code counts once anywhere, so a second sign-in within its time wants the next one too.
+          const used = cause instanceof ApiError && cause.status === 409 && (Boolean(appOpening) || (cause.body as { code?: unknown } | null)?.code === 'code_used')
           // The server takes these codes only from an account that has them set up, whatever it offered.
           if (cause instanceof ApiError && cause.status === 403) return refuse(cause, 'box', '이 계정에는 이 인증 방법이 아직 등록되지 않았어요. 보안에서 2차 인증을 등록한 뒤 다시 시도하세요.')
           return refuse(cause, 'field', used ? (USED_CODE[method.key] ?? '이미 쓴 코드예요. 쓰지 않은 코드를 입력하세요.') : ui.messages.invalid_code)

@@ -84,7 +84,7 @@ export const appPeopleSql = `${eventCte}, people_with_records AS (
 ), use_range AS (
   SELECT user_id, min(at) AS firstAt, max(at) AS lastAt FROM confirmed GROUP BY user_id
 ), matching AS (
-  SELECT u.id, u.name, u.email, p.firstAt, p.lastAt
+  SELECT u.id, u.name, u.email, p.firstAt, p.lastAt, count(*) OVER () AS total
   FROM people_with_records r JOIN "user" u ON u.id = r.user_id LEFT JOIN use_range p ON p.user_id = r.user_id
   WHERE (?5 = '' OR instr(lower(u.name), ?5) > 0 OR instr(lower(u.email), ?5) > 0)
   ORDER BY lastAt DESC, u.id LIMIT ?6 OFFSET ?7
@@ -110,6 +110,15 @@ export const appEventsSql = `${eventCte}
     e.ip, e.country, e.region, e.city, e.device
   FROM events e JOIN "user" u ON u.id = e.user_id
   ORDER BY e.at DESC, e.id DESC LIMIT 30`;
+
+/** ?5 a name or email, ?6 a kind ("refused" is any with a reason), then the page. `total` counts them all. */
+export const appLogSql = `${eventCte}
+  SELECT e.id, e.user_id AS userId, u.name, u.email, e.kind, e.method, e.reason, e.at,
+    e.ip, e.country, e.region, e.city, e.device, count(*) OVER () AS total
+  FROM events e JOIN "user" u ON u.id = e.user_id
+  WHERE (?5 = '' OR instr(lower(u.name), ?5) > 0 OR instr(lower(u.email), ?5) > 0)
+    AND (?6 = '' OR (?6 = 'refused' AND e.reason IS NOT NULL) OR (e.kind = ?6 AND e.reason IS NULL))
+  ORDER BY e.at DESC, e.id DESC LIMIT ?7 OFFSET ?8`;
 
 // One indexed lookup for the current page, including installations with
 // numeric expiration times and installations with earlier ISO dates.

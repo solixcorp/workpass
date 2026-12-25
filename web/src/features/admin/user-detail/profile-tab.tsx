@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ProfilePictureActions } from '@/components/profile-picture-editor'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -20,6 +21,9 @@ type Profile = {
   name: string
   email: string
   phoneNumber: string | null
+  phoneVerified: boolean
+  /** The administrator's own account: its number is verified with a code, in 내 정보. */
+  self: boolean
   telegramUsername: string | null
   picture?: string | null
   fields: Record<string, string>
@@ -265,6 +269,20 @@ function ProfileForm({ id, profile, canSetIdentity, onDirty }: { id: string; pro
     },
   })
 
+  const phoneKept = Boolean(profile.phoneNumber) && phone.trim() === profile.phoneNumber
+  const phoneHint = profile.self
+    ? '한국 번호(010)만 넣을 수 있어요. 내 번호는 내 정보에서 문자 코드로 확인해 주세요.'
+    : '한국 번호(010)만 넣을 수 있어요. 여기서 지정한 번호는 확인된 번호가 되어 인증 코드를 받으니, 본인 번호가 맞는지 확인하세요.'
+  /** For a number that was there before: it was set without counting as verified. */
+  const vouch = useMutation({
+    mutationFn: () => apiFetch(`/api/admin/users/${id}/profile`, { method: 'PUT', body: JSON.stringify({ phoneNumber: profile.phoneNumber, phoneVerified: true }) }),
+    onSuccess: async () => {
+      toast.success('확인된 번호로 처리했어요.')
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
+    },
+    onError: (error) => toast.error(error instanceof ApiError && /[가-힣]/.test(error.message) ? error.message : '처리하지 못했어요. 잠시 후 다시 시도하세요.'),
+  })
+
   function submit(event: FormEvent) {
     event.preventDefault()
     if (!dirty || save.isPending) return
@@ -330,8 +348,18 @@ function ProfileForm({ id, profile, canSetIdentity, onDirty }: { id: string; pro
         <Line label="이름" id="profile-name" failure={failed('name')}>
           <Input id="profile-name" value={name} maxLength={128} aria-invalid={failed('name') ? true : undefined} onChange={(event) => setName(event.target.value)} />
         </Line>
-        <Line label="휴대폰" id="profile-phone" failure={failed('phoneNumber')} about="한국 번호(010)만 넣을 수 있어요. 본인이 확인하기 전에는 인증 코드를 보내지 않아요.">
-          <Input id="profile-phone" inputMode="tel" placeholder="01012345678" value={phone} aria-invalid={failed('phoneNumber') ? true : undefined} onChange={(event) => setPhone(event.target.value)} />
+        <Line label="휴대폰" id="profile-phone" failure={failed('phoneNumber')} about={phoneHint}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input id="profile-phone" className="min-w-40 flex-1" inputMode="tel" placeholder="01012345678" value={phone} aria-invalid={failed('phoneNumber') ? true : undefined} onChange={(event) => setPhone(event.target.value)} />
+            {phoneKept && profile.phoneVerified ? <Badge variant="success">확인됨</Badge> : null}
+            {phoneKept && !profile.phoneVerified ? <Badge variant="warning">확인 전</Badge> : null}
+            {phoneKept && !profile.phoneVerified && !profile.self ? (
+              <Button type="button" variant="outline" size="sm" disabled={vouch.isPending} onClick={() => vouch.mutate()}>
+                {vouch.isPending ? <Spinner /> : null}
+                확인된 번호로 처리
+              </Button>
+            ) : null}
+          </div>
         </Line>
         <Line label="텔레그램" id="profile-telegram" failure={failed('telegramUsername')} about="@ 없이 영문, 숫자, 밑줄로 5자에서 32자까지 넣어요. 비우고 저장하면 지워요.">
           <Input

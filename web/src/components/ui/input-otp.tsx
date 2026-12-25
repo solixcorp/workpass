@@ -31,7 +31,7 @@ function InputOTPGroup({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="input-otp-group"
       className={cn(
-        "flex items-center rounded-md has-aria-invalid:shadow-[0_0_0_3px_var(--danger-soft)]",
+        "flex items-center gap-1.5",
         className
       )}
       {...props}
@@ -54,8 +54,8 @@ function InputOTPSlot({
       data-slot="input-otp-slot"
       data-active={isActive}
       className={cn(
-        // Noon's field look per digit: 40px squares sharing hairlines, the soft ring on the one being typed
-        "relative flex size-10 items-center justify-center border-y border-r border-input text-lg font-medium tabular-nums text-ink transition-[border-color,box-shadow] duration-(--dur-fast) ease-noon outline-none first:rounded-l-md first:border-l last:rounded-r-md aria-invalid:border-danger data-[active=true]:z-10 data-[active=true]:border-(--ring-color) data-[active=true]:shadow-(--ring) data-[active=true]:aria-invalid:border-danger data-[active=true]:aria-invalid:shadow-[0_0_0_3px_var(--danger-soft)]",
+        // Noon's field look per character: a box of its own for each, the soft ring on the one being typed
+        "relative flex size-10 items-center justify-center rounded-md border border-input text-lg font-medium tabular-nums text-ink transition-[border-color,box-shadow] duration-(--dur-fast) ease-noon outline-none aria-invalid:border-danger data-[active=true]:z-10 data-[active=true]:border-(--ring-color) data-[active=true]:shadow-(--ring) data-[active=true]:aria-invalid:border-danger data-[active=true]:aria-invalid:shadow-[0_0_0_3px_var(--danger-soft)]",
         className
       )}
       {...props}
