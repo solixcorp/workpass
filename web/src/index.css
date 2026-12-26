@@ -599,6 +599,3 @@ body[data-dock] [data-sonner-toaster][data-y-position='bottom'] {
 .pairing-silhouette {
     filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.35)) drop-shadow(0 0 28px rgb(255 255 255 / 0.10));
 }
-.pairing-range {
-    accent-color: #e8e8ea;
-}

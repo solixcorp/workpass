@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CameraIcon, CheckIcon } from 'lucide-react'
 import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
@@ -7,6 +7,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { ApiError } from '@/lib/api'
 import { isStandalone, thisBrowser } from '@/lib/approval-place'
 import { pickIphone } from '@/lib/device-hint'
+import { sessionQuery } from '@/lib/queries'
 import { installOffered, installSteps, justInstalled, promptInstall, subscribeInstall } from '@/lib/install'
 import { openLink } from '@/lib/open-in-browser'
 import { PAIRING_ATTEMPTS, PAIRING_POLL_MS, pairingApi, pairingFailure, type PairingStatus, type Round } from '@/lib/pairing/api'
@@ -21,12 +22,11 @@ import { enrollThisBrowser } from '@/lib/push-device'
 import { platformOf, subscribe, UNBLOCK } from '@/lib/push-notify'
 import { UNSURE, useDeviceModel } from './device-model'
 import { DeviceModelField } from './device-model-field'
-import { cameraText, ENDED, phoneFailure, RETRY, type Failure } from './messages'
+import { attemptsLeft, cameraText, ENDED, phoneFailure, RETRY, type Failure } from './messages'
+import { DATA_FRAMES } from './pc-shared'
 import { setPairingShowing } from './showing'
 import { useWakeLock } from './wake-lock'
 
-/** 24 code bits and the CRC-16, two bits a colour (lib/pairing/colours.ts). */
-const SYMBOLS = 20
 const RUNNING: ReadonlyArray<PairingStatus['state']> = ['position', 'ready', 'reading']
 const CAMERA_PHASES: readonly PhonePhase[] = ['enable_camera', 'align', 'await_colours', 'calibrate', 'read_colours']
 /** Pairings this document has shown the end of: finding them again (GET /current keeps a finished one briefly) shows nothing. */
@@ -343,18 +343,16 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   )
 
   let body: ReactNode
-  if (problem && phase !== 'complete' && !['cancelled', 'failed', 'expired'].includes(phase)) {
+  if (problem === 'wrong_account' && phase === 'join') {
+    body = <WrongAccount switching={switchAccount.isPending} failed={switchAccount.isError} onSwitch={() => switchAccount.mutate()} onClose={close} />
+  } else if (problem && phase !== 'complete' && !['cancelled', 'failed', 'expired'].includes(phase)) {
     const said = phoneFailure(problem)
     const again = problem === 'offline' || problem === 'limit' || problem === 'unavailable' || problem === 'unknown'
     body = (
       <Step title={said.title} text={said.text}>
-        <div className="flex flex-wrap gap-2">
-          {problem === 'wrong_account' ? (
-            <Button size="lg" disabled={switchAccount.isPending} onClick={() => switchAccount.mutate()}>로그아웃하고 계정 바꾸기</Button>
-          ) : null}
-          {switchAccount.isError ? <FieldError>로그아웃하지 못했어요. 다시 시도하세요.</FieldError> : null}
-          {again && phase === 'join' ? <Button size="lg" onClick={join}>다시 시도</Button> : null}
-          <Button size="lg" disabled={switchAccount.isPending} variant={again && phase === 'join' ? 'outline' : 'default'} onClick={close}>확인</Button>
+        <div className="flex flex-col gap-2">
+          {again && phase === 'join' ? <Button size="lg" className="w-full" onClick={join}>다시 시도</Button> : null}
+          <Button size="lg" className="w-full" variant={again && phase === 'join' ? 'outline' : 'default'} onClick={close}>확인</Button>
         </div>
       </Step>
     )
@@ -400,14 +398,14 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   )
 }
 
-function Step({ title, text, wait, done, children }: { title: string; text: ReactNode; wait?: boolean; done?: boolean; children?: ReactNode }) {
+function Step({ title, text, wait, done, warn, children }: { title: string; text: ReactNode; wait?: boolean; done?: boolean; warn?: boolean; children?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
   // Each new step is said once, from its heading; nothing else on the page speaks.
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [title])
   return (
     <div className="flex flex-col gap-4 break-keep">
       <div className="flex flex-col gap-1.5">
-        <h2 ref={heading} tabIndex={-1} className="flex items-center gap-2 text-lg leading-[1.35] font-semibold tracking-[-0.01em] text-pretty text-ink outline-none">
+        <h2 ref={heading} tabIndex={-1} className={`flex items-center gap-2 text-lg leading-[1.35] font-semibold tracking-[-0.01em] text-pretty outline-none ${warn ? 'text-warn-text' : 'text-ink'}`}>
           {wait ? <Spinner className="size-4" /> : done ? <CheckIcon aria-hidden="true" className="size-5 text-ok-text" /> : null}
           {title}
         </h2>
@@ -458,17 +456,23 @@ function CameraStep({ phase, status, camera, decode, aim, ios, facing, opening, 
 }) {
   const front = facing === 'user'
   const place = front ? '휴대폰 화면을 컴퓨터 쪽으로 돌려 앞면 카메라를' : '휴대폰 화면이 나를 보게 들고 뒷면 카메라를'
+  // After a slip or a missed round the step starts over with why, as its heading, on this phone as on the computer.
+  const again = (phase === 'enable_camera' || phase === 'align') && status.attempt > 1 && status.reason ? RETRY[status.reason] : null
   let title: string, text: ReactNode
   if (phase === 'enable_camera') {
     const failed = camera !== 'off' && camera !== 'on' ? cameraText(camera, ios) : null
-    title = failed?.title ?? '카메라를 켜세요'
-    text = failed?.text ?? '컴퓨터 화면의 틀에 휴대폰 카메라를 대서 색상을 읽어요. 사진이나 영상은 저장하지 않아요.'
+    title = failed?.title ?? again?.title ?? '카메라를 켜세요'
+    text = failed?.text ?? (again ? `${again.text} 카메라를 다시 켜세요.` : '컴퓨터 화면의 틀에 휴대폰 카메라를 대서 색상을 읽어요. 사진이나 영상은 저장하지 않아요.')
   } else if (phase === 'align') {
     title = '화면의 틀에 뒷면 카메라를 대세요'
     text = aim === 'close' ? '좋아요. 그대로 두세요.'
       : aim === 'far' ? '조금 더 가까이 대거나 카메라를 초록색 안쪽으로 옮기세요. 카메라가 화면에 닿아도 괜찮아요.'
         : `${place} ${status.phone && outlineFor(status.phone).lens && !front ? '컴퓨터 화면의 휴대폰 그림에 있는 동그라미에 붙이세요.' : '컴퓨터 화면의 초록색 틀 안에 붙이세요.'}`
     if (front) title = '화면의 틀에 앞면 카메라를 대세요'
+    if (again) {
+      title = again.title
+      if (aim === 'none') text = again.text
+    }
   } else if (phase === 'await_colours') {
     title = '그대로 들고 계세요'
     text = '곧 컴퓨터 화면의 색상이 바뀌어요. 휴대폰을 움직이지 마세요.'
@@ -479,9 +483,8 @@ function CameraStep({ phase, status, camera, decode, aim, ios, facing, opening, 
     title = '확인 코드를 받는 중'
     text = '바뀌는 색상으로 코드를 받고 있어요. 다 받을 때까지 그대로 두세요.'
   }
-  const retry = phase === 'enable_camera' || phase === 'align' ? status.attempt > 1 && status.reason ? RETRY[status.reason] : null : null
   return (
-    <Step title={title} text={<>{text}{retry ? <p className="mt-1.5 text-warn-text">{retry}</p> : null}</>}>
+    <Step title={title} text={text} warn={again !== null && phase === 'align'}>
       {phase === 'enable_camera' ? (
         <div className="flex flex-col gap-2">
           {/* The browser asks for the camera only from this tap. */}
@@ -505,17 +508,44 @@ function CameraStep({ phase, status, camera, decode, aim, ios, facing, opening, 
   )
 }
 
+/**
+ * The QR code was opened on a phone signed in to someone else's account, or to another of the person's own. The link
+ * is kept in this tab, so signing in again with the right account carries on where it was.
+ */
+function WrongAccount({ switching, failed, onSwitch, onClose }: { switching: boolean; failed: boolean; onSwitch(): void; onClose(): void }) {
+  const account = useQuery(sessionQuery).data?.user
+  const said = phoneFailure('wrong_account')
+  return (
+    <Step title={said.title} text={said.text}>
+      {account ? (
+        <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 rounded-lg bg-tint px-3.5 py-3 text-[13px]">
+          <dt className="text-ink-2">지금 계정</dt>
+          <dd className="min-w-0 font-medium wrap-anywhere text-ink">{account.email}</dd>
+        </dl>
+      ) : null}
+      <p className="text-[13px] leading-[1.55] text-pretty text-ink-2">이 휴대폰에서 지금 계정만 로그아웃돼요. 컴퓨터와 같은 계정으로 다시 로그인하면 등록이 이어져요.</p>
+      {failed ? <FieldError>로그아웃하지 못했어요. 다시 누르세요.</FieldError> : null}
+      <div className="flex flex-col gap-2">
+        <Button size="lg" className="w-full" disabled={switching} onClick={onSwitch}>
+          {switching ? <Spinner data-icon="inline-start" /> : null}로그아웃하고 계정 바꾸기
+        </Button>
+        <Button size="lg" variant="outline" className="w-full" disabled={switching} onClick={onClose}>이 계정으로 계속 쓰기</Button>
+      </div>
+    </Step>
+  )
+}
+
 /** Both rounds: what this phone has read of each, colour by colour. */
 function Rounds({ status, phase, decode }: { status: PairingStatus; phase: PhonePhase; decode: DecodeProgress }) {
   const rows = [1, 2].map((round) => {
     const done = status.state === 'verified' || status.round > round
     const now = !done && status.round === round && (phase === 'await_colours' || phase === 'calibrate' || phase === 'read_colours')
-    const symbols = done ? SYMBOLS : now && (decode.phase === 'reading' || decode.phase === 'calibrated') ? decode.symbols : 0
+    const symbols = done ? DATA_FRAMES : now && (decode.phase === 'reading' || decode.phase === 'calibrated') ? decode.symbols : 0
     const label = done ? '맞았어요'
       : !now ? '기다리는 중'
         : phase === 'await_colours' ? '곧 시작해요'
           : phase === 'calibrate' ? '색상 맞추는 중'
-            : `${SYMBOLS}개 중 ${symbols}개 받음`
+            : `${DATA_FRAMES}개 중 ${symbols}개 받음`
     return { round, done, now, symbols, label }
   })
   return (
@@ -527,13 +557,13 @@ function Rounds({ status, phase, decode }: { status: PairingStatus; phase: Phone
             <span className={done ? 'text-ok-text' : 'text-ink-2'}>{label}</span>
           </div>
           <div aria-hidden="true" className="flex gap-0.5">
-            {Array.from({ length: SYMBOLS }, (_, index) => (
+            {Array.from({ length: DATA_FRAMES }, (_, index) => (
               <span key={index} className={`h-1 flex-1 rounded-full ${index < symbols ? (done ? 'bg-ok' : 'bg-ink') : 'bg-tint'}`} />
             ))}
           </div>
         </div>
       ))}
-      <p className="text-[12px] text-ink-3">{`${PAIRING_ATTEMPTS}번 중 ${status.attempt}번째 시도`}</p>
+      {attemptsLeft(status.attempt, PAIRING_ATTEMPTS) ? <p className="text-[12px] text-warn-text">{attemptsLeft(status.attempt, PAIRING_ATTEMPTS)}</p> : null}
     </div>
   )
 }

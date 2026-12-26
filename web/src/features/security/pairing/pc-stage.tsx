@@ -2,32 +2,20 @@ import { useQuery } from '@tanstack/react-query'
 import { CheckIcon, MaximizeIcon, MinimizeIcon, MinusIcon, PlusIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { loginConfigQuery } from '@/lib/fingerprint'
 import { PAIRING_ATTEMPTS, type PairingStatus } from '@/lib/pairing/api'
-import { iphoneFrameKey } from '@/lib/pairing/iphone-frames'
 import { pairingLink } from '@/lib/pairing/link'
 import { useDisplay } from '@/lib/pairing/display'
-import { outlineFor, type PairingOutline } from '@/lib/pairing/outline'
+import { outlineFor, outlinePlacement, type PairingOutline } from '@/lib/pairing/outline'
 import type { PcPhase } from '@/lib/pairing/state'
-import { IPHONE_NAMES } from '../../../../../src/users/device-model'
-import { ENDED, RETRY, minutesLeft, pcFailure } from './messages'
+import { ENDED, RETRY, attemptsLeft, minutesLeft, pcFailure } from './messages'
 import { ALIGNMENT, TOTAL_FRAMES, type Ended, type Problem, type StagedStatus } from './pc-shared'
 import { PhoneSilhouette } from './phone-silhouette'
 import { useWakeLock } from './wake-lock'
-
-const CHOSEN_KEY = 'workpass.pairing-iphone'
-/** Not a model: the plain outline, for an iPhone whose model is not in the list. */
-const UNLISTED = 'iPhone'
-const FRAMED_IPHONES = IPHONE_NAMES.filter((name) => iphoneFrameKey(name))
-
-function readChosen(): string | undefined {
-  try { return localStorage.getItem(CHOSEN_KEY) ?? undefined } catch { return undefined }
-}
 
 // ── The window: QR code and installing ────────────────────────────────────────────────────────────
 
@@ -160,51 +148,146 @@ function useMinutesLeft(status: PairingStatus | null): number | null {
 
 // ── The stage ───────────────────────────────────────────────────────────────────────────────────
 
+/** Room kept around the phone: above it, and to the right of it for the handle and the lens line. */
+const EDGE = 24
+const SIDE_GAP = 48
+const PANEL = { wide: 340, compact: 236 }
+const LENS_LINE = 136
+
+type Layout = { compact: boolean; panel: number; overlay: boolean; lensLine: boolean }
+
+/** The phone first: the panel takes what is left beside it, narrower before it ever moves the phone or covers its top. */
+function layoutFor(phoneWidth: number, width: number): Layout {
+  const spare = width - phoneWidth - 2 * EDGE - SIDE_GAP - 28
+  const lensLine = spare - LENS_LINE >= PANEL.wide
+  const room = lensLine ? spare - LENS_LINE : spare
+  if (room >= PANEL.wide) return { compact: false, panel: PANEL.wide, overlay: false, lensLine }
+  if (room >= PANEL.compact) return { compact: true, panel: Math.min(room, 300), overlay: false, lensLine: false }
+  // A tablet's outline on a small window: the panel sits over the lower left, far from the lens at the top right.
+  return { compact: true, panel: Math.min(PANEL.compact, width - 2 * EDGE), overlay: true, lensLine: false }
+}
+
+function useWindowSize() {
+  const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
+  useEffect(() => {
+    const update = () => setSize((previous) => previous.width === window.innerWidth && previous.height === window.innerHeight
+      ? previous : { width: window.innerWidth, height: window.innerHeight })
+    window.addEventListener('resize', update)
+    document.addEventListener('fullscreenchange', update)
+    return () => { window.removeEventListener('resize', update); document.removeEventListener('fullscreenchange', update) }
+  }, [])
+  return size
+}
+
 export function Stage({ status, phase, ended, settled, field, sent, busy, onRetry, onCancel, onAgain, onClose }: {
   status: StagedStatus; phase: PcPhase; ended: Ended | null; settled: boolean
   field: { colour: string; fadeMs: number }; sent: number | null; busy: 'starting' | 'cancelling' | null
   onRetry(): void; onCancel(): void; onAgain(): void; onClose(): void
 }) {
-  const phone = status.phone
-  const ios = phone.os === 'ios'
   const display = useDisplay()
-  const [chosen, setChosen] = useState(() => readChosen())
-  const framed = ios && FRAMED_IPHONES.includes(phone.model)
-  const model = ios ? (chosen && (chosen === UNLISTED || FRAMED_IPHONES.includes(chosen)) ? chosen : framed ? phone.model : undefined) : undefined
   const frozen = phase === 'start_round' || phase === 'playing' || phase === 'waiting_for_read'
     || (status.state === 'position' && field.colour !== ALIGNMENT) || (ended !== null && !settled)
+  // While the size is matched by hand, the drawn size follows the drag and is saved when it is let go.
+  const [sizing, setSizing] = useState(false)
+  const [dragged, setDragged] = useState<number | null>(null)
   const [held, setHeld] = useState(display.pxPerMm)
-  if (!frozen && held !== display.pxPerMm) setHeld(display.pxPerMm)
-  const scale = frozen ? held : display.pxPerMm
-  const outline = outlineFor(phone, scale)
+  const live = dragged ?? display.pxPerMm
+  if (!frozen && held !== live) setHeld(live)
+  const outline = outlineFor(status.phone, frozen ? held : live)
+  if (frozen && sizing) setSizing(false)
+
+  const windowSize = useWindowSize()
+  const layout = layoutFor(outline.widthPx, windowSize.width)
+  const placement = outlinePlacement(outline, { width: windowSize.width, height: windowSize.height - 2 * EDGE, fullscreen: display.sample.fullscreen })
   const showField = !ended || !settled
   // Placing ends once the phone is aligned. Back in `position` after a missed round, it starts again only when the
   // alignment colour is back, after the last played colour has been held: one change to the field, not two.
   const aligned = status.state !== 'position' || field.colour !== ALIGNMENT
   useWakeLock(!ended)
 
-  const [full, setFull] = useState(() => document.fullscreenElement !== null)
-  useEffect(() => {
-    const change = () => setFull(document.fullscreenElement !== null)
-    document.addEventListener('fullscreenchange', change)
-    return () => {
-      document.removeEventListener('fullscreenchange', change)
-      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
-    }
+  useEffect(() => () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
   }, [])
 
+  const again = !ended && status.state === 'position' && status.attempt > 1 && status.reason ? RETRY[status.reason] : null
   const step = ended ? null : status.state === 'position' ? 1 : status.state === 'verified' ? 3 : 2
   const heading = ended === 'complete' ? '휴대폰을 승인 기기로 등록했어요'
     : ended ? ENDED[ended].pc.title
-      : step === 1 ? '휴대폰을 틀에 대세요'
-        : step === 2 ? '휴대폰을 그대로 대고 계세요'
-          : '휴대폰에서 등록을 마치세요'
+      : again ? again.title
+        : step === 1 ? '휴대폰을 틀에 대세요'
+          : step === 2 ? '휴대폰을 그대로 대고 계세요'
+            : '휴대폰에서 등록을 마치세요'
   const text = ended === 'complete' ? '이제 다른 곳에서 로그인할 때 그 휴대폰에서 승인해요. 휴대폰을 떼도 돼요.'
     : ended ? ENDED[ended].pc.text
-      : step === 1 ? '휴대폰 화면이 나를 보게 들고, 뒷면 카메라를 틀 안에 붙이세요. 휴대폰에서 카메라를 켜면 저절로 시작해요.'
-        : step === 2 ? '색상이 바뀌면서 휴대폰으로 확인 코드를 보내요. 다 맞을 때까지 움직이지 마세요.'
-          : '두 코드가 모두 맞았어요. 휴대폰을 떼고 휴대폰 화면에서 이름과 알림을 정하면 등록이 끝나요.'
+      : again ? again.text
+        : step === 1 ? '휴대폰 화면이 나를 보게 들고, 뒷면 카메라를 동그라미에 붙이세요. 휴대폰에서 카메라를 켜면 저절로 시작해요.'
+          : step === 2 ? '색상이 바뀌면서 휴대폰으로 확인 코드를 보내요. 다 맞을 때까지 움직이지 마세요.'
+            : '두 코드가 모두 맞았어요. 휴대폰을 떼고 휴대폰 화면에서 이름과 알림을 정하면 등록이 끝나요.'
+  const left = ended ? null : attemptsLeft(status.attempt, PAIRING_ATTEMPTS)
+  const playingNow = status.state === 'ready' || status.state === 'reading'
 
+  const panel = (
+    <section
+      className={`flex flex-col break-keep ${layout.compact ? 'gap-4' : 'gap-6'} ${layout.overlay ? 'rounded-xl bg-[#0b0b0d]/90 p-4' : ''}`}
+      style={{ width: layout.panel }}
+    >
+      <div className={`flex flex-col ${layout.compact ? 'gap-2' : 'gap-3'}`}>
+        <div className="flex items-start gap-3">
+          {step && !layout.compact ? <span aria-hidden="true" className="mt-px flex size-7 shrink-0 items-center justify-center rounded-full border border-white/45 text-[13px] font-medium">{step}</span> : null}
+          <DialogPrimitive.Title className={`${layout.compact ? 'text-[17px]' : 'text-xl'} leading-[1.35] font-semibold tracking-[-0.01em] text-pretty ${again ? 'text-[#f3d28b]' : ''}`}>{heading}</DialogPrimitive.Title>
+        </div>
+        <p id="pairing-stage-text" className={`${layout.compact ? 'text-[13px]' : 'text-[14px]'} leading-[1.6] text-pretty text-white/70`}>{text}</p>
+      </div>
+      {ended ? null : <Progress status={status} phase={phase} sent={sent} compact={layout.compact} />}
+      {left ? <p className="text-[13px] text-[#f3d28b]">{left}</p> : null}
+      {ended ? (
+        <div className="flex gap-2">
+          {ended === 'complete' ? <Button onClick={onClose}>확인</Button> : (
+            <>
+              <Button variant="outline" onClick={onClose}>닫기</Button>
+              <Button onClick={onAgain}>새로 시작</Button>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          {!frozen && (sizing || display.source === 'guess') ? (
+            <SizeHelp
+              sizing={sizing} guess={display.source === 'guess'} compact={layout.compact}
+              onStart={() => setSizing(true)}
+              onStep={(by) => display.measure(Math.max(1.5, live * by))}
+              onDone={() => setSizing(false)}
+            />
+          ) : null}
+          {/* Not while colours play: going full screen moves the outline under the phone. */}
+          {placement.suggestFullscreen && document.fullscreenEnabled && !sizing && !frozen ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-[13px] leading-[1.55] text-pretty text-white/60">창이 낮아서 휴대폰 아래쪽이 잘렸어요. 위쪽 카메라 자리는 그대로라 등록할 수 있어요.</p>
+              <Button variant="outline" className="w-fit" onClick={() => void document.documentElement.requestFullscreen().catch(() => undefined)}>
+                <MaximizeIcon data-icon="inline-start" />전체 화면으로 보기
+              </Button>
+            </div>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {playingNow ? <Button variant="outline" disabled={busy !== null} onClick={onRetry}>다시 맞추기</Button> : null}
+            <Button variant={playingNow ? 'ghost' : 'outline'} disabled={busy !== null} onClick={onCancel}>
+              {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}등록 취소
+            </Button>
+            {!frozen && !sizing && display.source !== 'guess' ? (
+              <Button variant="ghost" className="text-white/70" onClick={() => setSizing(true)}>크기 맞추기</Button>
+            ) : null}
+            {display.sample.fullscreen ? (
+              <Button variant="ghost" className="text-white/70" onClick={() => void document.exitFullscreen().catch(() => undefined)}>
+                <MinimizeIcon data-icon="inline-start" />전체 화면 끝내기
+              </Button>
+            ) : null}
+          </div>
+        </>
+      )}
+    </section>
+  )
+
+  const phoneTop = EDGE + placement.top
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Content
@@ -214,43 +297,21 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
           if (!ended) event.preventDefault()
         }}
         onPointerDownOutside={(event) => event.preventDefault()}
-        className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#0b0b0d] text-[#ededf0] outline-none [color-scheme:dark]"
+        className="fixed inset-0 z-50 overflow-hidden bg-[#0b0b0d] text-[#ededf0] outline-none [color-scheme:dark]"
       >
-        <div className="flex min-h-0 flex-1 items-center justify-center gap-x-16 gap-y-8 overflow-auto px-8 py-8 max-lg:flex-col-reverse max-lg:justify-end">
-          <section className="flex w-80 max-w-full shrink-0 flex-col gap-6 break-keep">
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-3">
-                {step ? <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full border border-white/45 text-[13px] font-medium">{step}</span> : null}
-                <DialogPrimitive.Title className="text-lg leading-[1.35] font-semibold tracking-[-0.01em] text-pretty">{heading}</DialogPrimitive.Title>
-              </div>
-              <p id="pairing-stage-text" className="text-[14px] leading-[1.6] text-pretty text-white/70">{text}</p>
-              {!ended && ios && !model && status.state === 'position' ? (
-                <p className="text-[14px] leading-[1.6] text-pretty text-white/70">아래에서 iPhone 기종을 고르면 틀이 휴대폰과 같은 모양이 돼요.</p>
-              ) : null}
-              {!ended && status.state === 'position' && status.reason && status.attempt > 1 ? (
-                <p className="text-[14px] leading-[1.6] text-pretty text-[#f3d28b]">{RETRY[status.reason]}</p>
-              ) : null}
-            </div>
-            {ended ? null : <Progress status={status} phase={phase} sent={sent} />}
-            {ended ? (
-              <div className="flex gap-2">
-                {ended === 'complete' ? <Button onClick={onClose}>확인</Button> : (
-                  <>
-                    <Button variant="outline" onClick={onClose}>닫기</Button>
-                    <Button onClick={onAgain}>새로 시작</Button>
-                  </>
-                )}
-              </div>
-            ) : null}
-          </section>
-
-          <div className="relative flex shrink-0 items-center justify-center">
+        <div className="flex h-full items-start justify-center" style={{ gap: layout.overlay ? 0 : SIDE_GAP, paddingInline: EDGE }}>
+          {layout.overlay ? null : <div className="flex h-full shrink-0 items-center py-6">{panel}</div>}
+          {/* The phone at its real size. Its top, with the lens, is always in view; only its bottom may run off. */}
+          <div className="relative shrink-0" style={{ marginTop: phoneTop, width: outline.widthPx }}>
             {showField ? (
               <PhoneSilhouette outline={outline} colour={field.colour} fadeMs={field.fadeMs} covered={aligned}>
                 {aligned ? null : <LensRing outline={outline} />}
                 {aligned ? null : (
                   // Below the middle, well away from where the lens goes: the camera reads the colour, never this.
-                  <p className="pointer-events-none absolute inset-x-[14%] top-[52%] text-center text-[17px] leading-[1.45] font-semibold text-pretty break-keep text-white [text-shadow:0_1px_2px_rgb(0_0_0/0.25)]">
+                  <p
+                    className="pointer-events-none absolute inset-x-[14%] text-center text-[17px] leading-[1.45] font-semibold text-pretty break-keep text-white [text-shadow:0_1px_2px_rgb(0_0_0/0.25)]"
+                    style={{ top: Math.min(outline.heightPx * 0.52, placement.visibleHeight - 96) }}
+                  >
                     여기에 휴대폰 뒷면 카메라를 붙이세요
                   </p>
                 )}
@@ -258,40 +319,94 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
             ) : (
               <EmptyOutline outline={outline} done={ended === 'complete'} />
             )}
-            {showField && !aligned ? <LensHint outline={outline} /> : null}
-          </div>
-        </div>
-
-        {ended ? null : (
-          <footer className="flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-white/10 px-8 py-4">
-            <Button variant="outline" disabled={busy !== null} onClick={onCancel}>
-              {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}취소
-            </Button>
-            {status.state === 'ready' || status.state === 'reading' ? (
-              <Button variant="outline" disabled={busy !== null} onClick={onRetry}>다시 맞추기</Button>
-            ) : null}
-            <SizeControl scale={scale} frozen={frozen} onChange={display.measure} />
-            {ios ? (
-              <ModelControl
-                value={model} frozen={frozen}
-                onChange={(value) => {
-                  setChosen(value)
-                  try { localStorage.setItem(CHOSEN_KEY, value) } catch { /* Kept for this window only. */ }
-                }}
+            {showField && !aligned && layout.lensLine ? <LensHint outline={outline} /> : null}
+            {sizing && !frozen ? (
+              <SizeHandle
+                outline={outline} visibleHeight={placement.visibleHeight}
+                onDrag={(pxPerMm) => setDragged(pxPerMm)}
+                onRelease={(pxPerMm) => { display.measure(pxPerMm); setDragged(null) }}
               />
             ) : null}
-            <span className="flex-1" />
-            {document.fullscreenEnabled ? (
-              <Button variant="ghost" onClick={() => void (full ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => undefined)}>
-                {full ? <MinimizeIcon data-icon="inline-start" /> : <MaximizeIcon data-icon="inline-start" />}
-                {full ? '전체 화면 끝내기' : '전체 화면'}
-              </Button>
-            ) : null}
-          </footer>
-        )}
+          </div>
+        </div>
+        {layout.overlay ? <div className="absolute bottom-6 left-6">{panel}</div> : null}
         <p className="sr-only" aria-live="polite">{heading}</p>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
+  )
+}
+
+/** Matching the size by hand, for a screen whose size is only guessed, or on request. */
+function SizeHelp({ sizing, guess, compact, onStart, onStep, onDone }: {
+  sizing: boolean; guess: boolean; compact: boolean
+  onStart(): void; onStep(by: number): void; onDone(): void
+}) {
+  if (!sizing) {
+    return (
+      <div className="flex flex-col gap-2">
+        <p className="text-[13px] leading-[1.55] text-pretty text-white/70">이 화면의 크기를 몰라서 틀이 휴대폰과 다를 수 있어요.</p>
+        <Button variant="outline" className="w-fit" onClick={onStart}>크기 맞추기</Button>
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2.5 rounded-lg border border-white/15 px-3.5 py-3">
+      <p className={`${compact ? 'text-[13px]' : 'text-[14px]'} leading-[1.55] text-pretty text-white/80`}>
+        휴대폰을 틀에 겹쳐 대고, 틀 오른쪽 가장자리를 끌어서 같은 크기로 맞추세요.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="icon-sm" aria-label="틀을 조금 작게" onClick={() => onStep(0.99)}><MinusIcon /></Button>
+        <Button variant="outline" size="icon-sm" aria-label="틀을 조금 크게" onClick={() => onStep(1.01)}><PlusIcon /></Button>
+        <Button size="sm" onClick={onDone}>{guess ? '다 맞췄어요' : '완료'}</Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The right edge of the phone, to drag until the outline is as wide as the phone held against it. At the middle of the
+ * part in view, outside the colour. Arrow keys step it as the buttons do.
+ */
+function SizeHandle({ outline, visibleHeight, onDrag, onRelease }: {
+  outline: PairingOutline; visibleHeight: number; onDrag(pxPerMm: number): void; onRelease(pxPerMm: number): void
+}) {
+  const start = useRef<{ x: number; width: number } | null>(null)
+  const latest = useRef(outline.widthPx / outline.widthMm)
+  const perMm = outline.widthPx / outline.widthMm
+  const toScale = (width: number) => Math.max(1.5, Math.min(10, width / outline.widthMm))
+  const down = (event: PointerEvent<HTMLButtonElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId)
+    start.current = { x: event.clientX, width: outline.widthPx }
+  }
+  const move = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!start.current) return
+    // The outline grows from its left edge, so the edge follows the pointer.
+    latest.current = toScale(start.current.width + event.clientX - start.current.x)
+    onDrag(latest.current)
+  }
+  const up = () => {
+    if (!start.current) return
+    start.current = null
+    onRelease(latest.current)
+  }
+  const key = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const by = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1.01 : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? 0.99 : 0
+    if (!by) return
+    event.preventDefault()
+    onRelease(toScale(outline.widthPx * (event.shiftKey ? by ** 5 : by)))
+  }
+  return (
+    <button
+      type="button" role="slider"
+      aria-label="틀 크기" aria-valuemin={1.5} aria-valuemax={10} aria-valuenow={Math.round(perMm * 100) / 100}
+      aria-valuetext={`휴대폰 너비 ${Math.round(outline.widthPx)}픽셀`}
+      autoFocus
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={key}
+      className="absolute flex w-7 cursor-ew-resize touch-none items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+      style={{ left: outline.widthPx + 6, top: Math.min(visibleHeight, outline.heightPx) / 2 - 28, height: 56 }}
+    >
+      <span aria-hidden="true" className="h-12 w-1.5 rounded-full bg-white/80" />
+    </button>
   )
 }
 
@@ -311,11 +426,11 @@ function LensRing({ outline }: { outline: PairingOutline }) {
   )
 }
 
-/** Where the rear lens goes, also said beside the outline at its height. */
+/** Where the rear lens goes, also said beside the outline at its height, where there is room. */
 function LensHint({ outline }: { outline: PairingOutline }) {
   const lens = outline.lens
   if (!lens) {
-    return <p className="absolute top-full mt-4 w-max max-w-64 text-center text-[13px] text-white/60">카메라를 틀 위쪽 가운데쯤에 대세요</p>
+    return <p className="absolute top-6 left-full ml-4 w-max max-w-32 text-[13px] text-white/60">카메라를 틀 위쪽 가운데쯤에 대세요</p>
   }
   const side = lens.x > 0.66 ? '오른쪽' : lens.x < 0.34 ? '왼쪽' : '가운데'
   const height = lens.y < 0.34 ? '위' : lens.y > 0.66 ? '아래' : ''
@@ -333,7 +448,7 @@ function LensHint({ outline }: { outline: PairingOutline }) {
 function EmptyOutline({ outline, done }: { outline: PairingOutline; done: boolean }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center border border-white/25"
+      className="flex shrink-0 items-start justify-center border border-white/25 pt-[30%]"
       style={{ width: outline.widthPx, height: outline.heightPx, borderRadius: outline.radiusPx }}
     >
       {done ? <CheckIcon aria-hidden="true" className="size-10 text-white/80" /> : null}
@@ -342,7 +457,7 @@ function EmptyOutline({ outline, done }: { outline: PairingOutline; done: boolea
 }
 
 /** Both rounds, each as the colours this computer has sent of it and whether the phone read it. */
-function Progress({ status, phase, sent }: { status: PairingStatus; phase: PcPhase; sent: number | null }) {
+function Progress({ status, phase, sent, compact }: { status: PairingStatus; phase: PcPhase; sent: number | null; compact: boolean }) {
   const rounds = [1, 2].map((round) => {
     const done = status.state === 'verified' || status.round > round
     const now = !done && status.round === round && status.state !== 'position'
@@ -355,65 +470,20 @@ function Progress({ status, phase, sent }: { status: PairingStatus; phase: PcPha
     return { round, done, now, frames, label }
   })
   return (
-    <div className="flex flex-col gap-3.5">
-      <ol className="flex flex-col gap-3.5">
-        {rounds.map(({ round, done, now, frames, label }) => (
-          <li key={round} className="flex flex-col gap-1.5">
-            <div className="flex items-baseline justify-between gap-3 text-[13px]">
-              <span className={now || done ? 'font-medium text-white' : 'text-white/55'}>{round === 1 ? '첫 번째 확인 코드' : '두 번째 확인 코드'}</span>
-              <span className={done ? 'text-[#a6dca0]' : 'text-white/60'}>{label}</span>
-            </div>
-            <div aria-hidden="true" className="flex gap-0.5">
-              {Array.from({ length: TOTAL_FRAMES }, (_, index) => (
-                <span key={index} className={`h-1 flex-1 rounded-full ${index < frames ? (done ? 'bg-[#a6dca0]' : 'bg-white/85') : 'bg-white/15'}`} />
-              ))}
-            </div>
-          </li>
-        ))}
-      </ol>
-      <p className="text-[12px] text-white/50">{`${PAIRING_ATTEMPTS}번 중 ${status.attempt}번째 시도`}</p>
-    </div>
-  )
-}
-
-function SizeControl({ scale, frozen, onChange }: { scale: number; frozen: boolean; onChange(value: number): void }) {
-  const step = (by: number) => onChange(Math.round((scale + by) * 100) / 100)
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <label htmlFor="pairing-size" className="text-[13px] text-white/75">틀 크기</label>
-      <div className="flex items-center gap-1.5">
-        <Button variant="ghost" size="icon-sm" aria-label="틀 작게" disabled={frozen || scale <= 0.3} onClick={() => step(-0.02)}><MinusIcon /></Button>
-        <input
-          id="pairing-size" type="range" min={0.3} max={12} step={0.01} value={scale} disabled={frozen}
-          aria-describedby="pairing-size-hint"
-          aria-valuetext={`${scale.toFixed(2)} px/mm`}
-          className="pairing-range w-44 disabled:opacity-40"
-          onChange={(event) => onChange(Number(event.target.value))}
-        />
-        <Button variant="ghost" size="icon-sm" aria-label="틀 크게" disabled={frozen || scale >= 12} onClick={() => step(0.02)}><PlusIcon /></Button>
-      </div>
-      <span id="pairing-size-hint" className="text-[12px] text-white/50">
-        {frozen ? '색상을 보내는 동안에는 그대로 둬요' : '휴대폰을 대 보고 같은 크기로 맞추세요'}
-      </span>
-    </div>
-  )
-}
-
-function ModelControl({ value, frozen, onChange }: { value: string | undefined; frozen: boolean; onChange(value: string): void }) {
-  return (
-    <div className="flex items-center gap-3">
-      <label htmlFor="pairing-model" className="text-[13px] text-white/75">iPhone 기종</label>
-      <Select value={value} onValueChange={onChange} disabled={frozen}>
-        <SelectTrigger id="pairing-model" size="sm" className="w-44 border-white/20 bg-white/5 text-white">
-          <SelectValue placeholder="기종을 고르세요" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {FRAMED_IPHONES.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
-            <SelectItem value={UNLISTED}>목록에 없어요</SelectItem>
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-    </div>
+    <ol className={`flex flex-col ${compact ? 'gap-2.5' : 'gap-3.5'}`}>
+      {rounds.map(({ round, done, now, frames, label }) => (
+        <li key={round} className="flex flex-col gap-1.5">
+          <div className="flex items-baseline justify-between gap-3 text-[13px]">
+            <span className={now || done ? 'font-medium text-white' : 'text-white/55'}>{round === 1 ? '첫 번째 확인 코드' : '두 번째 확인 코드'}</span>
+            <span className={done ? 'text-[#a6dca0]' : 'text-white/60'}>{label}</span>
+          </div>
+          <div aria-hidden="true" className="flex gap-0.5">
+            {Array.from({ length: TOTAL_FRAMES }, (_, index) => (
+              <span key={index} className={`h-1 flex-1 rounded-full ${index < frames ? (done ? 'bg-[#a6dca0]' : 'bg-white/85') : 'bg-white/15'}`} />
+            ))}
+          </div>
+        </li>
+      ))}
+    </ol>
   )
 }

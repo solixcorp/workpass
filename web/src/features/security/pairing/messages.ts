@@ -23,12 +23,18 @@ export const ENDED: Record<'cancelled' | 'failed' | 'expired', { pc: Said; phone
   },
 }
 
-/** Why the attempt starts over: shown above the step while the phone is placed again. */
-export const RETRY: Record<NonNullable<PairingStatus['reason']>, string> = {
-  moved: '다시 위치를 맞춰 주세요',
-  wrong_colours: '색상을 다르게 읽었어요. 휴대폰을 움직이지 말고 다시 대세요.',
-  round_expired: '시간 안에 다 읽지 못했어요. 다시 대세요.',
-  unreadable: '색상이 잘 보이지 않았어요. 카메라를 틀에 바짝 붙이세요.',
+/** Why the attempt starts over: the heading of the placing step on both sides, and what to do. */
+export const RETRY: Record<NonNullable<PairingStatus['reason']>, Said> = {
+  moved: { title: '다시 위치를 맞춰 주세요', text: '휴대폰이 틀에서 움직였어요. 뒷면 카메라를 동그라미에 다시 대면 처음부터 다시 읽어요.' },
+  wrong_colours: { title: '색상을 다르게 읽었어요', text: '휴대폰을 다시 대고 끝날 때까지 움직이지 마세요.' },
+  round_expired: { title: '시간 안에 다 읽지 못했어요', text: '휴대폰을 다시 대면 처음부터 다시 읽어요.' },
+  unreadable: { title: '색상이 잘 보이지 않았어요', text: '카메라를 화면에 바짝 붙이고 화면 밝기를 높여 보세요.' },
+}
+
+/** Said only near the end: "마지막 시도예요", "남은 시도 2번". */
+export function attemptsLeft(attempt: number, attempts: number): string | null {
+  const left = attempts - attempt + 1
+  return left <= 1 ? '마지막 시도예요' : left === 2 ? '남은 시도 2번' : null
 }
 
 export function pcFailure(reason: Failure): Said {
@@ -51,7 +57,7 @@ export function phoneFailure(reason: Failure): Said {
   switch (reason) {
     case 'offline': return { title: '인터넷에 연결되지 않았어요', text: '연결되면 이어서 할 수 있어요. 와이파이나 모바일 데이터를 확인하세요.' }
     case 'unauthorized': return { title: '로그인이 필요해요', text: '컴퓨터에서 쓰는 WorkPass 계정으로 로그인하세요.' }
-    case 'wrong_account': return { title: '다른 계정으로 로그인했어요', text: '컴퓨터에서 등록을 시작한 계정으로 다시 로그인하세요.' }
+    case 'wrong_account': return { title: '다른 계정으로 로그인했어요', text: '이 휴대폰은 컴퓨터에서 등록을 시작한 계정과 다른 계정으로 로그인되어 있어요. 로그아웃하고 컴퓨터와 같은 계정으로 로그인하세요.' }
     case 'phone_only': return { title: '휴대폰에서 열어야 해요', text: 'QR 코드를 휴대폰이나 태블릿 카메라로 찍으세요.' }
     case 'standalone_required': return { title: '홈 화면의 WorkPass에서 이어서 하세요', text: '브라우저가 아니라 홈 화면에 추가한 WorkPass 아이콘을 눌러 여세요.' }
     case 'invalid_key': case 'invalid_request': return { title: 'QR 코드가 맞지 않아요', text: '컴퓨터 화면의 QR 코드를 휴대폰 카메라로 다시 찍으세요.' }
