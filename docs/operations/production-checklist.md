@@ -64,6 +64,7 @@ Done once by the owner in [dashboard.fingerprint.com](https://dashboard.fingerpr
 ## 4. Rollback and recovery
 
 - Worker: `wrangler rollback` (deployment-level); the D1 schema is forward-only by design — migrations are additive (`CREATE IF NOT EXISTS` + additive ALTER), so a worker rollback never needs a schema rollback.
+- Before rolling the Worker back to `61af744` or earlier: revoke the trust given without a second factor. That Worker does not read `trusted_devices.mfa_verified`, so it could let such a device stand in for one. Run it just before `wrangler rollback`: `wrangler d1 execute internal-auth --remote --command "UPDATE trusted_devices SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE mfa_verified = 0 AND revoked_at IS NULL"`.
 - Data: D1 Time Travel (30 days) is the recovery mechanism; it is NOT the one-year audit-backup requirement — the backup design remains the recorded open question.
 - Break-glass: the bootstrap and migration endpoints fail closed when their flags are off; re-enabling them is a deliberate redeploy.
 

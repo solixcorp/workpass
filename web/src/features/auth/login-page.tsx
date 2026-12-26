@@ -869,7 +869,7 @@ export function LoginPage() {
   useEffect(() => {
     if (!import.meta.env.DEV || !debug) return
     debug.publish({
-      step: destination ? 'done' : !idx || (state.key === 'load' && state.stage !== 'idle') ? 'load' : enrolling ? 'enroll' : stepUp ? 'second' : 'idx',
+      step: destination ? 'done' : (!idx && !enrolling && !stepUp) || (state.key === 'load' && state.stage !== 'idle') ? 'load' : enrolling ? 'enroll' : stepUp ? 'second' : 'idx',
       action: idx?.ui.action ?? null,
       account: identifier,
       request: oq ?? '',
@@ -943,7 +943,8 @@ export function LoginPage() {
   }
 
   // The first load, and finishing where no control was pressed: nothing to press but a retry.
-  if (!idx || (state.key === 'load' && state.stage !== 'idle')) {
+  // A session that opens straight onto the step it still owes (set up, or a second factor) has no `idx`.
+  if ((!idx && !enrolling && !stepUp) || (state.key === 'load' && state.stage !== 'idle')) {
     if (!late && !stepUp && !enrolling && state.stage !== 'failed') return <AuthWait />
     return (
       <SignInShell {...shell} title={signInTitle} description={state.stage === 'idle' || organization === undefined ? undefined : `${organization.name} 계정을 사용하세요`}>
@@ -1033,6 +1034,7 @@ export function LoginPage() {
     )
   }
 
+  if (!idx) return <AuthWait />
   const { ui } = idx
   // A code cooldown must leave the password and other accounts usable.
   const submitKey = ui.action === 'send-code' || ui.action === 'verify-code' || ui.action === 'authenticator-code'

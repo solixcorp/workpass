@@ -42,7 +42,8 @@ export function RegisterHere({ pair, onGiveUp }: { pair: { id: string; qr: strin
     } catch (error) {
       const reason = pairingFailure(error)
       if (reason === 'unauthorized') void queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey })
-      if (reason !== 'offline' && !RETRYABLE.includes(reason)) dropPairing()
+      // Signed out: the QR value stays, so signing in again carries on without another scan.
+      if (reason !== 'unauthorized' && !RETRYABLE.includes(reason)) dropPairing()
       setRun({ step: 'problem', reason })
     }
   }
