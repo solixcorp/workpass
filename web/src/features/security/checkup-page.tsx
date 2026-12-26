@@ -256,7 +256,7 @@ function useDevices(): Section {
               <DeviceList devices={rest} />
             )}
             <Note>
-              정해진 로그인 기간이 지나면 자동으로 로그아웃돼요. 신뢰한 기기는 더 오래 로그인이 유지돼요.
+              정해진 로그인 기간이 지나면 자동으로 로그아웃돼요. 설치한 앱이나 신뢰한 기기는 더 오래 로그인이 유지돼요.
               {trustedCount ? ` 지금 신뢰한 기기는 ${trustedCount}대예요.` : ''}
             </Note>
             <Action attention={attention} search={flagged.length === 1 ? { view: 'device', id: flagged[0]!.device.id } : { view: 'devices' }}>

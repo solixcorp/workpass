@@ -99,6 +99,7 @@ export function createAuth(env: Env) {
       additionalFields: {
         trustedDeviceId: { type: "string", required: false, input: false, returned: false },
         untrustedExpiresAt: { type: "string", required: false, input: false, returned: false },
+        appSession: { type: "boolean", required: false, input: false, returned: false },
       },
     },
     // Plaintext password sign-in (/sign-in/email, /sign-in/username) fails
@@ -160,7 +161,8 @@ export function createAuth(env: Env) {
               if (prior?.userId === session.userId) {
                 const metadata = (context as { rotationDeadline?: RotationDeadline }).rotationDeadline;
                 const deadline = { createdAt: prior.createdAt, expiresAt: prior.expiresAt,
-                  ...(prior.impersonatedBy ? { impersonatedBy: prior.impersonatedBy } : {}) };
+                  ...(prior.impersonatedBy ? { impersonatedBy: prior.impersonatedBy } : {}),
+                  ...(metadata?.userId === prior.userId && metadata.appSession ? { appSession: true } : {}) };
                 if (metadata?.userId === prior.userId && metadata.trustedDeviceId && metadata.untrustedExpiresAt) {
                   return { data: { ...deadline, trustedDeviceId: metadata.trustedDeviceId, untrustedExpiresAt: metadata.untrustedExpiresAt } };
                 }

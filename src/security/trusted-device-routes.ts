@@ -10,8 +10,8 @@ import { requireAdministrator, requireSameOrigin } from "./authorization";
 import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
 import { deviceRef, owesFactor, signedBrowserDigest } from "./browser-device";
-import { opaqueLoginCookies, trustedSessionDays, trustedSessionExpiry } from "../auth/login-session";
-import type { SessionTrust, SessionTrustAccepted } from "./session-trust-contract";
+import { appSessionExpiry, opaqueLoginCookies, trustedSessionDays, trustedSessionExpiry } from "../auth/login-session";
+import { SESSION_APP_PATH, type SessionApp, type SessionTrust, type SessionTrustAccepted } from "./session-trust-contract";
 import { showsDeviceRisk } from "./pre-auth-network-gate";
 import { keptSessionCheck, KEPT_FOR_MS } from "./device-check-history";
 import { deviceTrustReasons, latestObservations } from "./device-trust";
@@ -29,6 +29,58 @@ import {
 } from "./fingerprint";
 
 export const trustedDeviceRoutes = new Hono<{ Bindings: Env }>();
+
+const SESSION_APP_WINDOW_MS = 10 * 60 * 1000;
+
+trustedDeviceRoutes.post("/session-app", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const originFailure = requireSameOrigin(c);
+  if (originFailure) return originFailure;
+  const body = await c.req.json<unknown>().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length) {
+    return c.json({ error: "Invalid request" }, 400);
+  }
+
+  const { env } = c;
+  const request = c.req.raw;
+  const auth = createAuth(env);
+  const acting = await auth.api.getSession({ headers: request.headers });
+  if (!acting) return c.json({ error: "Unauthorized" }, 401);
+  const { session, user } = acting;
+  const unavailable = () => Response.json({ code: "not_offered" }, { status: 409 });
+  if (session.impersonatedBy) return unavailable();
+  const geoViolation = await enforceAuthenticatedSessionGeoBinding(env, request, acting);
+  if (geoViolation) return geoViolation;
+  const age = Date.now() - session.createdAt.getTime();
+  if (age < 0 || age >= SESSION_APP_WINDOW_MS || await owesFactor(env, user.id, session.token, request)) return unavailable();
+
+  const response = await auditStandaloneOperation(env, "authentication.session.app_lifetime", SESSION_APP_PATH, async () => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const freshAfter = new Date(now.getTime() - SESSION_APP_WINDOW_MS).toISOString();
+    const appExpiry = appSessionExpiry(env, session.createdAt).toISOString();
+    // Keep the app deadline as the fallback whenever trust still extends this session.
+    // Once the app deadline wins, the session no longer depends on the trust record.
+    const updated = await env.DB.prepare(`UPDATE "session" SET appSession = 1,
+      untrustedExpiresAt = CASE WHEN trustedDeviceId IS NOT NULL THEN max(untrustedExpiresAt, ?1) ELSE untrustedExpiresAt END,
+      trustedDeviceId = CASE WHEN expiresAt >= ?1 THEN trustedDeviceId END,
+      expiresAt = max(expiresAt, ?1)
+      WHERE token = ?2 AND userId = ?3 AND impersonatedBy IS NULL AND expiresAt > ?4
+        AND createdAt = ?5 AND createdAt > ?6
+        AND NOT EXISTS (SELECT 1 FROM session_step_up_requirements WHERE session_token = ?2 AND satisfied_at IS NULL)
+      RETURNING expiresAt`)
+      .bind(appExpiry, session.token, user.id, nowIso, session.createdAt.toISOString(), freshAfter)
+      .first<SessionApp>();
+    if (!updated) return { response: unavailable(), actorUserId: user.id };
+    const authContext = await auth.$context;
+    const cookies = await opaqueLoginCookies({ ...authContext, newSession: { session: { ...session, expiresAt: new Date(updated.expiresAt) }, user } }, request.headers, true);
+    const response = Response.json(updated);
+    for (const cookie of cookies.getSetCookie()) response.headers.append("Set-Cookie", cookie);
+    return { response, actorUserId: user.id, targetUserId: user.id, eventContext: { expiresAt: updated.expiresAt } };
+  });
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+});
 
 trustedDeviceRoutes.on(["GET", "POST"], "/session-trust", async (c) => {
   c.header("Cache-Control", "no-store");
@@ -79,7 +131,7 @@ trustedDeviceRoutes.on(["GET", "POST"], "/session-trust", async (c) => {
     const label = deviceLabel(session.userAgent, null).slice(0, 80);
     // D1 batches are atomic. A concurrent acceptance cannot replace an active record,
     // and a sign-out or a new challenge between the read and the write wins.
-    const [device, extended] = await env.DB.batch([
+    const [device, extended] = await env.DB.batch<{ expiresAt: string }>([
       env.DB.prepare(`INSERT INTO trusted_devices
         (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, mfa_verified, browser_digest)
         SELECT ?, userId, ?, ?, ?, ?, ?, NULL, ?, ? FROM "session"
@@ -95,14 +147,18 @@ trustedDeviceRoutes.on(["GET", "POST"], "/session-trust", async (c) => {
         .bind(id, kept.visitorDigest, label, createdAt, createdAt, expiresAt.toISOString(), Number(mfaVerified), browser,
           session.token, user.id, browser, createdAt, freshAfter, session.token,
           user.id, browser, createdAt, kept.id, freshAfter, kept.verdict, JSON.stringify(kept.reasons)),
-      env.DB.prepare(`UPDATE "session" SET trustedDeviceId = ?, untrustedExpiresAt = expiresAt, expiresAt = ?
-        WHERE token = ? AND userId = ? AND EXISTS (SELECT 1 FROM trusted_devices WHERE id = ? AND user_id = ?)`)
-        .bind(id, expiresAt.toISOString(), session.token, user.id, id, user.id),
+      env.DB.prepare(`UPDATE "session" SET
+        trustedDeviceId = CASE WHEN expiresAt < ?1 THEN ?2 END,
+        untrustedExpiresAt = expiresAt, expiresAt = max(expiresAt, ?1)
+        WHERE token = ?3 AND userId = ?4 AND EXISTS (SELECT 1 FROM trusted_devices WHERE id = ?2 AND user_id = ?4)
+        RETURNING expiresAt`)
+        .bind(expiresAt.toISOString(), id, session.token, user.id),
     ]);
-    if (!device.meta.changes || !extended.meta.changes) return { response: Response.json({ code: "not_offered" }, { status: 409 }), actorUserId: user.id };
+    const currentExpiry = extended.results[0]?.expiresAt;
+    if (!device.meta.changes || !currentExpiry) return { response: Response.json({ code: "not_offered" }, { status: 409 }), actorUserId: user.id };
     const authContext = await auth.$context;
-    const cookies = await opaqueLoginCookies({ ...authContext, newSession: { session: { ...session, expiresAt }, user } }, c.req.raw.headers, true);
-    const response = Response.json({ trusted: true, ...policy, expiresAt: expiresAt.toISOString() } satisfies SessionTrustAccepted);
+    const cookies = await opaqueLoginCookies({ ...authContext, newSession: { session: { ...session, expiresAt: new Date(currentExpiry) }, user } }, c.req.raw.headers, true);
+    const response = Response.json({ trusted: true, ...policy, expiresAt: currentExpiry } satisfies SessionTrustAccepted);
     for (const cookie of cookies.getSetCookie()) response.headers.append("Set-Cookie", cookie);
     await notifySecurity(env, user.id, trustedDeviceAdded(label));
     return { response, actorUserId: user.id, targetUserId: user.id, eventContext: { fromSignIn: true, mfaVerified } };

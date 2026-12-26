@@ -18,6 +18,11 @@ export function trustedSessionExpiry(env: Env, granted: Date): Date {
   return new Date(granted.getTime() + trustedSessionDays(env) * 24 * HOUR_MS);
 }
 
+export function appSessionExpiry(env: Env, createdAt: Date): Date {
+  const days = Number(env.SESSION_APP_DAYS);
+  return new Date(createdAt.getTime() + ([1, 7, 10, 14, 30].includes(days) ? days : 10) * 24 * HOUR_MS);
+}
+
 export function keepSignedInAllowed(env: Env): boolean {
   return env.LOGIN_ALLOW_KEEP_SIGNED_IN !== "off";
 }
@@ -40,11 +45,16 @@ export function isSessionRotation(path: string | undefined): boolean {
   return path === "/change-password" || path?.startsWith("/two-factor/") === true;
 }
 
-export type RotationDeadline = { userId: string; trustedDeviceId: string | null; untrustedExpiresAt: string | null };
+export type RotationDeadline = {
+  userId: string;
+  trustedDeviceId: string | null;
+  untrustedExpiresAt: string | null;
+  appSession: number | null;
+};
 
-export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: AuthContext<Options>, headers: Headers, trusted = false) {
+export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: AuthContext<Options>, headers: Headers, persist = false) {
   const writeCookies = createAuthMiddleware(async (ctx) => {
-    await writeLoginSessionCookies(ctx, trusted);
+    await writeLoginSessionCookies(ctx, persist);
     return ctx.responseHeaders;
   });
   const input = { context, headers };
@@ -53,7 +63,7 @@ export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: A
 
 type CookieContext = Parameters<typeof setSessionCookie>[0] & { context: { responseHeaders?: Headers } };
 
-async function writeLoginSessionCookies(ctx: CookieContext, trusted: boolean) {
+async function writeLoginSessionCookies(ctx: CookieContext, persist: boolean) {
   if (!ctx.context.newSession) return;
 
   // Replace Better Auth's default session headers while retaining other cookies, including device trust.
@@ -72,7 +82,7 @@ async function writeLoginSessionCookies(ctx: CookieContext, trusted: boolean) {
 
   const issued = ctx.context.newSession;
   const agent = ctx.headers?.get("user-agent") ?? ctx.request?.headers.get("user-agent");
-  if (trusted || deviceDetails(agent).kind !== "computer") {
+  if (persist || deviceDetails(agent).kind !== "computer") {
     // iOS can discard session cookies when it evicts Safari. Rotation keeps the original deadline.
     const maxAge = Math.max(0, Math.floor((issued.session.expiresAt.getTime() - Date.now()) / 1_000));
     const { authCookies } = ctx.context;
@@ -96,7 +106,7 @@ export function loginSessionPlugin(env: Env) {
           // change-password deletes the old row before creating its replacement.
           const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
           if (!token) return;
-          const prior = await env.DB.prepare('SELECT userId, trustedDeviceId, untrustedExpiresAt FROM "session" WHERE token = ?')
+          const prior = await env.DB.prepare('SELECT userId, trustedDeviceId, untrustedExpiresAt, appSession FROM "session" WHERE token = ?')
             .bind(token).first<RotationDeadline>();
           if (prior) return { context: { rotationDeadline: prior } };
         }),
@@ -125,13 +135,12 @@ export function loginSessionPlugin(env: Env) {
         handler: createAuthMiddleware(async (ctx) => {
           const issued = ctx.context.newSession?.session;
           if (!issued) return;
-          const trust = (issued as { trustedDeviceId?: string }).trustedDeviceId;
-          if (trust) {
-            const current = await env.DB.prepare('SELECT trustedDeviceId, expiresAt FROM "session" WHERE token = ?')
-              .bind(issued.token).first<{ trustedDeviceId: string | null; expiresAt: string }>();
+          if (isSessionRotation(ctx.path) || ctx.path === "/admin/stop-impersonating") {
+            const current = await env.DB.prepare('SELECT expiresAt, trustedDeviceId, appSession FROM "session" WHERE token = ?')
+              .bind(issued.token).first<{ expiresAt: string; trustedDeviceId: string | null; appSession: number | null }>();
             if (!current) return;
             issued.expiresAt = new Date(current.expiresAt);
-            await writeLoginSessionCookies(ctx, !!current.trustedDeviceId);
+            await writeLoginSessionCookies(ctx, !!(current.trustedDeviceId || current.appSession));
             return;
           }
           await writeLoginSessionCookies(ctx, false);

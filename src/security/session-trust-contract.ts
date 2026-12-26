@@ -19,3 +19,13 @@ export type SessionTrust = {
 };
 
 export type SessionTrustAccepted = { trusted: true; trustedDays: number; expiresAt: string };
+
+/**
+ * The installed app (home screen, dock) keeps a sign-in longer, without asking. The server cannot see how a page is
+ * shown, so the page says it, right after the sign-in. POST `{}` answers SessionApp (also when the sign-in already
+ * lasts that long); 409 `{ code: "not_offered" }` for a sign-in that cannot be lengthened this way (more than ten
+ * minutes old, still owing a factor, impersonated).
+ */
+export const SESSION_APP_PATH = "/api/security/session-app";
+
+export type SessionApp = { expiresAt: string };

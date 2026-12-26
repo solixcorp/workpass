@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ASKED_KEY, askedAlready, markAsked, trustProblem, trustSaid } from "../../web/src/features/portal/session-trust";
-import { ApiError } from "../../web/src/lib/api";
+import { TOLD_KEY, tellSessionApp, toldAlready } from "../../web/src/features/install/session-app";
+import { ApiError, NetworkError } from "../../web/src/lib/api";
 import { SETTINGS_SECTIONS, sectionOf, settingText, stepChoices, type SettingEntry } from "../../web/src/lib/admin-settings";
 
 const memory = () => {
@@ -45,7 +46,7 @@ describe("the sign-in lengths in the settings", () => {
   });
 
   test("both are in the login section", () => {
-    for (const key of ["session.lifetime_hours", "session.trusted_days"]) expect(sectionOf(key)?.value).toBe("sign-in");
+    for (const key of ["session.lifetime_hours", "session.app_days", "session.trusted_days"]) expect(sectionOf(key)?.value).toBe("sign-in");
     expect(SETTINGS_SECTIONS.find((section) => section.value === "sign-in")?.keys).toContain("session.trusted_days");
   });
 
@@ -57,5 +58,40 @@ describe("the sign-in lengths in the settings", () => {
 
   test("a stored value that is no choice is kept in its place", () => {
     expect(stepChoices(entry({ value: "20" })).map((option) => option.value)).toEqual(["7", "14", "20", "30", "90"]);
+  });
+});
+
+describe("telling the server that the sign-in is used as the installed app", () => {
+  const post = (outcome: () => unknown) => {
+    const calls: number[] = [];
+    return { calls, run: async () => { calls.push(1); return outcome(); } };
+  };
+
+  test("an answer of 200 or 409 is remembered for that sign-in only", async () => {
+    for (const outcome of [() => ({ expiresAt: "x" }), () => { throw new ApiError(409, "x", { code: "not_offered" }); }]) {
+      const store = memory();
+      const sent = post(outcome);
+      await tellSessionApp("one", sent.run, store);
+      await tellSessionApp("one", sent.run, store);
+      expect(sent.calls).toHaveLength(1);
+      expect(store.getItem(TOLD_KEY)).toBe("one");
+      expect(toldAlready("two", store)).toBeFalse();
+      await tellSessionApp("two", sent.run, store);
+      expect(sent.calls).toHaveLength(2);
+    }
+  });
+
+  test("no connection or a server error is not remembered, and nothing is thrown", async () => {
+    for (const failure of [new NetworkError("offline"), new ApiError(500, "x", null), new ApiError(403, "x", null)]) {
+      const store = memory();
+      await tellSessionApp("one", async () => { throw failure; }, store);
+      expect(store.getItem(TOLD_KEY)).toBeNull();
+    }
+  });
+
+  test("storage that is broken is no reason to fail", async () => {
+    const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+    await expect(tellSessionApp("one", async () => ({}), broken)).resolves.toBeUndefined();
+    await expect(tellSessionApp("one", async () => ({}), null)).resolves.toBeUndefined();
   });
 });

@@ -123,6 +123,16 @@ export const SETTINGS: SettingDefinition[] = [
     options: [7, 14, 30, 90].map(days => ({ value: String(days), label: `${days}일` })),
   },
   {
+    key: "session.app_days",
+    envName: "SESSION_APP_DAYS",
+    group: "login",
+    type: "enum",
+    label: "설치한 앱의 로그인 기간",
+    description: "설치한 앱에서 로그인하면 앱을 닫아도 이 기간 동안 로그인을 유지해요. 더 긴 로그인 기간이 적용 중이면 그대로 유지해요.",
+    default: "10",
+    options: [1, 7, 10, 14, 30].map(days => ({ value: String(days), label: `${days}일` })),
+  },
+  {
     key: "login.allow_email_code",
     envName: "LOGIN_ALLOW_EMAIL_CODE",
     group: "login",

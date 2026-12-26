@@ -14,7 +14,7 @@ export function SignInSection({ settings }: { settings: ReadonlyMap<string, Sett
   const delivery = useDeliveryState()
   const passkey = settings.get('login.allow_passkey')
   const keep = settings.get('login.allow_keep_signed_in')
-  const lengths = ['session.lifetime_hours', 'session.trusted_days'].flatMap((key) => settings.get(key) ?? [])
+  const lengths = ['session.lifetime_hours', 'session.app_days', 'session.trusted_days'].flatMap((key) => settings.get(key) ?? [])
   return (
     <>
       <SettingSection title="로그인 방법" description="로그인 화면에서 고를 수 있는 방법이에요.">
@@ -69,7 +69,7 @@ export function SignInSection({ settings }: { settings: ReadonlyMap<string, Sett
         </SettingCard>
       </SettingSection>
       {lengths.length ? (
-        <SettingSection title="로그인 기간" description="이 기간이 지나면 다시 로그인해야 해요. 로그인한 뒤 신뢰한 기기는 더 오래 유지돼요.">
+        <SettingSection title="로그인 기간" description="이 기간이 지나면 다시 로그인해야 해요. 설치한 앱이나 신뢰한 기기는 더 오래 유지돼요.">
           <SettingCard>
             {lengths.map((entry) => (
               <ValueSetting key={entry.key} entry={entry} />

@@ -7,6 +7,7 @@ import { opaqueServer } from "../../src/auth/opaque";
 import { storeCredentialRecord } from "../../src/auth/opaque-routes";
 import { openStepUpChallenge } from "../../src/security/step-up";
 import { signedBrowserDigest } from "../../src/security/browser-device";
+import { SESSION_APP_PATH } from "../../src/security/session-trust-contract";
 import { hashSessionToken } from "../../src/users/login-history";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow } from "../security/hardening-harness";
@@ -134,6 +135,86 @@ describe("keep me signed in", () => {
     expect(age(MARKER_COOKIE)).toBe(seconds);
     return seconds;
   }
+
+  test.each([{ "User-Agent": PC_UA }, MOBILE])("an installed app keeps a completed sign-in for ten days and reissues both cookies %#", async headers => {
+    const browser = h.browser();
+    expect((await passkeyLogin(browser, false, headers)).status).toBe(200);
+    const token = browser.token();
+    const initial = (await session(token))!;
+    const start = Date.parse(initial.createdAt);
+    const until = new Date(start + 10 * DAY_MS).toISOString();
+    try {
+      for (const minutes of [1, 5]) {
+        setSystemTime(new Date(start + minutes * 60_000));
+        const response = await browser.call(SESSION_APP_PATH, { headers, ...post({}) });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(await response.json()).toEqual({ expiresAt: until });
+        expect(mobileAge(response)).toBe(10 * 86400 - minutes * 60);
+        expect(browser.token()).toBe(token);
+        expect(await session(token)).toEqual({ ...initial, expiresAt: until });
+        expect(await h.db.prepare("SELECT 1 FROM trusted_devices WHERE user_id = ?").bind(userId).first()).toBeNull();
+      }
+      const audit = await h.db.prepare(`SELECT outcome, actor_user_id, event_context FROM audit_events
+        WHERE event_type = 'authentication.session.app_lifetime' AND request_path = ? ORDER BY log_pos DESC LIMIT 1`)
+        .bind(SESSION_APP_PATH).first<{ outcome: string; actor_user_id: string; event_context: string }>();
+      expect(audit).toMatchObject({ outcome: "success", actor_user_id: userId });
+      expect(JSON.parse(audit!.event_context)).toMatchObject({ expiresAt: until });
+
+      setSystemTime(new Date(Date.parse(until) - 1000));
+      const active = await browser.call("/api/auth/get-session", { headers });
+      expect(await active.json()).toMatchObject({ session: { expiresAt: until }, user: { id: userId } });
+      expect(active.headers.getSetCookie()).toEqual([]);
+      setSystemTime(new Date(Date.parse(until) + 1000));
+      expect(await (await browser.call("/api/auth/get-session", { headers })).json()).toBeNull();
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("the app grant leaves a longer ordinary deadline in place and makes its cookies persistent", async () => {
+    const hours = "/api/admin/settings/session.lifetime_hours";
+    const days = "/api/admin/settings/session.app_days";
+    const browser = h.browser();
+    const headers = { "User-Agent": PC_UA };
+    try {
+      expect((await h.admin.call(hours, { method: "PUT", body: { value: "168" } })).status).toBe(200);
+      expect((await h.admin.call(days, { method: "PUT", body: { value: "1" } })).status).toBe(200);
+      expect((await passkeyLogin(browser, false, headers)).status).toBe(200);
+      const before = (await session(browser.token()))!;
+      expect(expiry(before) - Date.parse(before.createdAt)).toBe(7 * DAY_MS);
+      const response = await browser.call(SESSION_APP_PATH, { headers, ...post({}) });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ expiresAt: before.expiresAt });
+      expect(await session(browser.token())).toEqual(before);
+      expect(mobileAge(response)).toBeGreaterThan(7 * 86400 - 10);
+    } finally {
+      expect((await h.admin.call(hours, { method: "DELETE" })).status).toBe(200);
+      expect((await h.admin.call(days, { method: "DELETE" })).status).toBe(200);
+    }
+  });
+
+  test("the app grant requires a signed-in browser, an empty request and the configured Origin", async () => {
+    const browser = h.browser();
+    expect((await browser.call(SESSION_APP_PATH, post({}))).status).toBe(401);
+    expect((await passkeyLogin(browser, false)).status).toBe(200);
+    const token = browser.token();
+    const before = (await session(token))!;
+    expect((await browser.call(SESSION_APP_PATH, { ...post({}), origin: "https://other.test" })).status).toBe(403);
+    expect((await browser.call(SESSION_APP_PATH, { ...post({}), origin: null })).status).toBe(403);
+    expect((await browser.call(SESSION_APP_PATH, post({ token: h.admin.token() }))).status).toBe(400);
+    expect((await browser.call(SESSION_APP_PATH, post([]))).status).toBe(400);
+    try {
+      setSystemTime(new Date(Date.parse(before.createdAt) + 600_000));
+      const response = await browser.call(SESSION_APP_PATH, post({}));
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ code: "not_offered" });
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(await session(token)).toEqual(before);
+    } finally {
+      setSystemTime();
+    }
+  });
 
   test("a short phone session survives a five-minute app restart and discovers a waiting pairing", async () => {
     const phone = h.browser();
@@ -310,6 +391,9 @@ describe("keep me signed in", () => {
       await expectLogin(browser, await passkeyLogin(browser, rememberMe), rememberMe, PASSKEY_FINISH);
       await openStepUpChallenge({ env: h.env, userId, sessionToken: browser.token(), reasons: ["risk"], requestPath: PASSKEY_FINISH });
       expect((await browser.call("/api/auth/revoke-other-sessions", post({}))).status).toBe(403);
+      const refused = await browser.call(SESSION_APP_PATH, post({}));
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ code: "not_offered" });
     }
   });
 
@@ -324,6 +408,9 @@ describe("keep me signed in", () => {
     const issued = response.headers.getSetCookie().find((line) => line.startsWith(`${TOKEN_COOKIE}=`) && !line.startsWith(`${TOKEN_COOKIE}=;`));
     expect(issued).toBeDefined();
     expect(issued).not.toMatch(/; (?:Max-Age|Expires)=/i);
+    const refused = await h.admin.call(SESSION_APP_PATH, post({}));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ code: "not_offered" });
     expect((await h.admin.call("/api/auth/admin/stop-impersonating", post({}))).status).toBe(200);
     expect(h.admin.token()).toBe(administrator);
     expect(await session(administrator)).toEqual(before);
@@ -352,20 +439,28 @@ describe("keep me signed in", () => {
     }
   });
 
-  test("a trusted session keeps its deadline through 2FA rotation; a password change that revokes trust restores the ordinary one", async () => {
+  test.each(["ordinary", "app"])("a trusted session keeps its deadline through 2FA rotation and a password change restores the %s deadline", async kind => {
     const browser = h.browser();
-    const email = "trusted-rotation@harden.test";
+    const email = `trusted-rotation-${kind}@harden.test`;
+    const headers = { "User-Agent": PC_UA };
+    const deviceId = `trusted-rotation-${kind}`;
+    const checkId = `rotation-check-${kind}`;
     const { user } = await createAuth(h.env).api.createUser({ body: { email, name: "Test", role: "user", password: PASSWORD } });
     const signedIn = await browser.call("/api/auth/sign-in/email", post({ email, password: PASSWORD }));
     const cookie = signedIn.headers.getSetCookie().find(line => line.startsWith("workpass-browser="))!.split(";")[0]!;
     const digest = await signedBrowserDigest(h.env, user.id, new Request(ORIGIN, { headers: { cookie } }));
     const until = new Date(Date.now() + 12 * DAY_MS).toISOString();
     await h.db.prepare(`INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, browser_digest)
-      VALUES ('trusted-rotation', ?, 'trusted-rotation', 'Browser', 'x', 'x', ?, ?)`).bind(user.id, until, digest).run();
+      VALUES (?, ?, ?, 'Browser', 'x', 'x', ?, ?)`).bind(deviceId, user.id, deviceId, until, digest).run();
     const issued = await browser.call("/api/auth/sign-in/email", post({ email, password: PASSWORD }));
     expect(issued.status).toBe(200);
     const start = (await session(browser.token()))!;
     expect(start.expiresAt).toBe(until);
+    if (kind === "app") {
+      const extended = await browser.call(SESSION_APP_PATH, { headers, ...post({}) });
+      expect(extended.status).toBe(200);
+      expect(await extended.json()).toEqual({ expiresAt: until });
+    }
     await grantEnrollGate(h.db);
     const enabled = await browser.call("/api/auth/two-factor/enable", post({ password: PASSWORD, method: "totp" }));
     expect(enabled.status).toBe(200);
@@ -374,23 +469,57 @@ describe("keep me signed in", () => {
     expect(await session(beforeVerification)).toMatchObject({ createdAt: start.createdAt, expiresAt: until });
     const checkedAt = new Date().toISOString();
     await h.db.prepare(`INSERT INTO device_check_signals (id,user_id,session_token_hash,source,action,checked_at,verdict,visitor_digest)
-      VALUES ('rotation-check', ?, ?, 'fingerprint', 'login.password', ?, 'allow', 'trusted-rotation')`)
-      .bind(user.id, await hashSessionToken(beforeVerification), checkedAt).run();
-    const verified = await browser.call("/api/auth/two-factor/verify-totp", post({ code: await totpNow(new URL(totpURI).searchParams.get("secret")!) }));
+      VALUES (?, ?, ?, 'fingerprint', 'login.password', ?, 'allow', ?)`)
+      .bind(checkId, user.id, await hashSessionToken(beforeVerification), checkedAt, deviceId).run();
+    const verified = await browser.call("/api/auth/two-factor/verify-totp", { headers, ...post({ code: await totpNow(new URL(totpURI).searchParams.get("secret")!) }) });
     expect(verified.status).toBe(200);
     const token = browser.token();
     expect(token).not.toBe(beforeVerification);
     expect(await session(token)).toMatchObject({ createdAt: start.createdAt, expiresAt: until });
     expect(mobileAge(verified)).toBeGreaterThan(11 * 86400);
-    expect(await h.db.prepare("SELECT session_token_hash, checked_at, completed FROM device_check_signals WHERE id = 'rotation-check'").first())
+    expect(await h.db.prepare("SELECT session_token_hash, checked_at, completed FROM device_check_signals WHERE id = ?").bind(checkId).first())
       .toEqual({ session_token_hash: await hashSessionToken(token), checked_at: checkedAt, completed: 1 });
-    const changed = await browser.call("/api/auth/change-password", post({ currentPassword: PASSWORD, newPassword: "Trusted-Account-Password-Only-12", revokeOtherSessions: true }));
+    const changed = await browser.call("/api/auth/change-password", { headers, ...post({ currentPassword: PASSWORD, newPassword: "Trusted-Account-Password-Only-12", revokeOtherSessions: true }) });
     expect(changed.status).toBe(200);
-    expect(await h.db.prepare("SELECT revoked_at FROM trusted_devices WHERE id = 'trusted-rotation'").first<{ revoked_at: string | null }>())
+    expect(await h.db.prepare("SELECT revoked_at FROM trusted_devices WHERE id = ?").bind(deviceId).first<{ revoked_at: string | null }>())
       .toMatchObject({ revoked_at: expect.any(String) });
     const after = (await session(browser.token()))!;
     expect(after.createdAt).toBe(start.createdAt);
-    expect(Date.parse(after.expiresAt)).toBe(Date.parse(start.createdAt) + DAY_MS);
+    expect(Date.parse(after.expiresAt)).toBe(Date.parse(start.createdAt) + (kind === "app" ? 10 : 1) * DAY_MS);
+    if (kind === "app") expect(mobileAge(changed)).toBeGreaterThan(10 * 86400 - 10);
+  });
+
+  test("an untrusted desktop app keeps both persistent cookies and its original deadline through password and 2FA rotation", async () => {
+    const browser = h.browser();
+    const email = "desktop-app-rotation@harden.test";
+    const headers = { "User-Agent": PC_UA };
+    await createAuth(h.env).api.createUser({ body: { email, name: "Test", role: "user", password: PASSWORD } });
+    expect((await browser.call("/api/auth/sign-in/email", { headers, ...post({ email, password: PASSWORD }) })).status).toBe(200);
+    expect((await browser.call(SESSION_APP_PATH, { headers, ...post({}) })).status).toBe(200);
+    const original = browser.token();
+    const initial = (await session(original))!;
+    const remaining = 2 * 3600;
+    const newPassword = "Desktop-App-Password-Only-12";
+    try {
+      setSystemTime(new Date(expiry(initial) - remaining * 1000));
+      const changed = await browser.call("/api/auth/change-password", { headers, ...post({ currentPassword: PASSWORD, newPassword, revokeOtherSessions: true }) });
+      expect(changed.status).toBe(200);
+      expect(browser.token()).not.toBe(original);
+      expect(mobileAge(changed)).toBe(remaining);
+      await grantEnrollGate(h.db);
+      const enabled = await browser.call("/api/auth/two-factor/enable", { headers, ...post({ password: newPassword, method: "totp" }) });
+      expect(enabled.status).toBe(200);
+      const { totpURI } = await enabled.json() as { totpURI: string };
+      const before = browser.token();
+      const verified = await browser.call("/api/auth/two-factor/verify-totp", { headers, ...post({ code: await totpNow(new URL(totpURI).searchParams.get("secret")!) }) });
+      expect(verified.status).toBe(200);
+      expect(browser.token()).not.toBe(before);
+      expect(mobileAge(verified)).toBe(remaining);
+      expect(await session(browser.token())).toMatchObject({ createdAt: initial.createdAt, expiresAt: initial.expiresAt });
+      expect((await browser.call(SESSION_APP_PATH, { headers, ...post({}) })).status).toBe(409);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("development password login preserves the short session through MFA rotation and always asks an administrator", async () => {

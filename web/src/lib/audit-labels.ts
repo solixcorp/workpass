@@ -12,6 +12,7 @@ const EXACT: Record<string, string> = {
   'authentication.username.success_or_failure': '아이디로 로그인',
   'authentication.federation.login': '외부 계정으로 로그인',
   'authentication.session.sign_out': '로그아웃',
+  'authentication.session.app_lifetime': '설치한 앱의 로그인 기간 적용',
   'authentication.session.location_violation': '위치가 바뀌어 세션이 끊김',
   'authentication.session.location_drift.observe': '세션 위치 변화 관찰',
   'authentication.fingerprint.risk_observe': '기기 위험 판정(관찰)',

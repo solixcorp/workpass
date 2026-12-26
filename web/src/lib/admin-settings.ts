@@ -20,7 +20,7 @@ export type SettingEntry = {
 
 export const SETTINGS_SECTIONS = [
   { value: 'general', label: '일반', keys: ['organization.name', 'profile.self_edit_name', 'profile.self_edit_phone_number', 'profile.self_edit_telegram_username', 'profile.self_edit_picture', 'profile.self_edit_email', 'profile.self_edit_username'] },
-  { value: 'sign-in', label: '로그인', keys: ['login.allow_passkey', 'login.allow_email_code', 'login.allow_sms_code', 'login.allow_keep_signed_in', 'session.lifetime_hours', 'session.trusted_days'] },
+  { value: 'sign-in', label: '로그인', keys: ['login.allow_passkey', 'login.allow_email_code', 'login.allow_sms_code', 'login.allow_keep_signed_in', 'session.lifetime_hours', 'session.app_days', 'session.trusted_days'] },
   { value: 'mfa', label: '2차 인증', keys: ['mfa.require', 'mfa.allow_totp', 'mfa.allow_otp', 'mfa.allow_hotp', 'mfa.allow_duo', 'mfa.push_colour_check', 'mfa.exempt_corporate_network', 'mfa.exempt_trusted_device'] },
   { value: 'password', label: '비밀번호', keys: [] },
   { value: 'accounts', label: '계정 만들기', keys: [] },

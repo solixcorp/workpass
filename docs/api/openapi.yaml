@@ -363,6 +363,32 @@ paths:
         "401": { description: No valid IdP session. }
         "403": { description: Invalid Origin or the device check indicates risk (device_risk). }
         "409": { description: Trust is no longer offered (not_offered). }
+  /api/security/session-app:
+    post:
+      operationId: applyInstalledAppSessionLifetime
+      summary: Apply the installed-app lifetime to the current sign-in
+      description: Requires the configured Origin, a sign-in within the last ten minutes, and completion of required factors. Impersonated sessions are ineligible. Session network and location rules apply. The installed-app deadline is calculated from sign-in time. The later of the installed-app deadline and the current deadline applies on eligible calls and retries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Persistent session cookies are issued for the returned deadline.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [expiresAt]
+                properties:
+                  expiresAt: { type: string, format: date-time }
+        "400": { description: Invalid request body. }
+        "401": { description: No valid session or the session was terminated by a network or location check. }
+        "403": { description: Invalid Origin. }
+        "409": { description: The session is ineligible (not_offered). }
   /api/admin/audit-events/verify:
     get:
       operationId: verifyAuditLog

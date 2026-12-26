@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { DesktopAppGate } from '@/features/install/desktop-app-gate'
+import { SessionAppReporter } from '@/features/install/session-app-reporter'
 import { debugOn } from '@/features/auth/debug/link'
 import { queryClient, router } from './router'
 import { startDeviceHint } from '@/lib/device-hint'
@@ -35,6 +36,7 @@ createRoot(document.getElementById('root')!).render(
         <DesktopAppGate>
           <RouterProvider router={router} />
         </DesktopAppGate>
+        <SessionAppReporter />
         <Toaster />
         {import.meta.env.DEV && DebugPanel ? (
           <Suspense>

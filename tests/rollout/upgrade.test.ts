@@ -307,7 +307,7 @@ test("the production schema upgrades in place, even after a failed column additi
     expect(first.opaque_login_transcripts[0].authenticator).toBe(0);
     expect(first.location_policy[0].corroboration_km).toBe(40);
     expect(first.trusted_devices[0]).toMatchObject({ mfa_verified: 1, browser_digest: null });
-    expect(first.session[0]).toMatchObject({ trustedDeviceId: null, untrustedExpiresAt: null });
+    expect(first.session[0]).toMatchObject({ trustedDeviceId: null, untrustedExpiresAt: null, appSession: null });
     const migrated = rows(sqlite);
     expect((await migrate()).status).toBe(200);
     expect(schema(sqlite)).toEqual(expected);

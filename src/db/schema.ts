@@ -1393,10 +1393,10 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   }
   const sessionColumns = sessionTable && (await env.DB.prepare('PRAGMA table_info("session")').all<{ name: string }>()).results;
   if (sessionColumns && sessionColumns.some(column => column.name === "expiresAt")) {
-    await addColumns(env, '"session"', "trustedDeviceId TEXT", "untrustedExpiresAt TEXT");
+    await addColumns(env, '"session"', "trustedDeviceId TEXT", "untrustedExpiresAt TEXT", "appSession INTEGER");
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS session_trust_idx ON "session" (trustedDeviceId) WHERE trustedDeviceId IS NOT NULL').run();
     // All revokers (including account lifecycle triggers) change the same row. Restore the
-    // deadline saved at sign-in, never a fresh interval from the day of revocation.
+    // deadline for the sign-in without trust, including any extension by the installed app.
     const restore = `UPDATE "session" SET expiresAt = untrustedExpiresAt, trustedDeviceId = NULL
       WHERE trustedDeviceId = OLD.id AND userId = OLD.user_id;`;
     await env.DB.batch([
