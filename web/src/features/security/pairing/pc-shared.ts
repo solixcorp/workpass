@@ -10,5 +10,5 @@ export const css = (rgb: Rgb) => `rgb(${rgb.map((value) => Math.round(value)).jo
 export const ALIGNMENT = css(ALIGNMENT_COLOUR)
 
 export type Ended = 'complete' | 'cancelled' | 'failed' | 'expired'
-export type Problem = { reason: Failure; live?: PairingStatus }
+export type Problem = { reason: Failure }
 export type StagedStatus = PairingStatus & { phone: NonNullable<PairingStatus['phone']> }

@@ -12,3 +12,8 @@ export function setPairingShowing(value: boolean): void {
   showing = value
   listeners.forEach((listener) => listener())
 }
+
+/** Pairings this document is done with, ended or put off: finding them again shows nothing. */
+const dismissed = new Set<string>()
+export const pairingDismissed = (id: string): boolean => dismissed.has(id)
+export const dismissPairing = (id: string): void => void dismissed.add(id)

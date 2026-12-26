@@ -17,6 +17,7 @@ import { requireAdministrator } from "../security/authorization";
 import { auditStandaloneOperation } from "../audit/store";
 import { sealString } from "../crypto/sealed";
 import { kindOf, usable } from "./device-kind";
+import { LIVE } from "./pairing-store";
 import { heldSecondFactors, mfaPolicy, mfaRequiredBy } from "./policy";
 import { usableSecondFactors } from "../security/step-up";
 
@@ -127,8 +128,8 @@ mfaAdminRoutes.post("/users/:id/mfa/reset", async (context) => {
     const approvals = [
       context.env.DB.prepare("UPDATE mfa_push_devices SET revoked_at = ?, push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_saved_at = NULL WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
       context.env.DB.prepare("UPDATE mfa_push_challenges SET status = 'expired', decided_at = ? WHERE user_id = ? AND status = 'pending'").bind(now, user.id),
-      context.env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'cancelled', key_hash = NULL, code = NULL, round_expires_at = NULL
-        WHERE user_id = ? AND state IN ('waiting_phone', 'install', 'position', 'ready', 'reading', 'verified')`).bind(user.id),
+      context.env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'cancelled', code = NULL, round_expires_at = NULL
+        WHERE user_id = ? AND state IN (${LIVE})`).bind(user.id),
     ];
     const results = await context.env.DB.batch<{ verified: number }>([...factors, ...approvals]).catch((error: unknown) => {
       if (/no such table: mfa_push_pairings/i.test(error instanceof Error ? error.message : "")) {

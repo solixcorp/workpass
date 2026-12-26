@@ -19,7 +19,7 @@ const ANDROID = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0
 const DEVICES = "/mfa/push/devices";
 const ONE = { attempt: 1, round: 1 } as const;
 const TWO = { attempt: 1, round: 2 } as const;
-type Role = "pc" | "tab" | "app" | "sibling" | "other";
+type Role = "pc" | "app" | "sibling" | "other";
 const sessions = {} as Record<Role, Awaited<ReturnType<typeof pairingTestSession>>>;
 let userId = "";
 let pair: CryptoKeyPair;
@@ -48,11 +48,8 @@ async function start() {
   expect(response.headers.get("Cache-Control")).toContain("no-store");
   expect(response.status).toBe(201);
   const opened = await response.json() as PairingStart;
+  expect(opened).toEqual({ status: expect.objectContaining({ state: "waiting_phone", phone: null }) });
   return { ...opened, id: opened.status.id, path: `${PAIRINGS}/${opened.status.id}` };
-}
-
-async function join(opened: Awaited<ReturnType<typeof start>>) {
-  return answer<PairingStatus>(call("tab", `${opened.path}/join`, { ...APP_DETAILS, key: opened.key }));
 }
 
 function claim(path: string, role: Role = "app", agent = PHONE_UA, body: Record<string, unknown> = {}) {
@@ -61,7 +58,6 @@ function claim(path: string, role: Role = "app", agent = PHONE_UA, body: Record<
 
 async function positioned() {
   const opened = await start();
-  expect((await join(opened)).state).toBe("install");
   const claimed = await answer<PairingClaim>(claim(opened.path));
   expect(claimed.status).toMatchObject({ state: "position", phone: { kind: "phone", os: "ios", width: 393, height: 852, pixelRatio: 3 } });
   return opened;
@@ -78,6 +74,13 @@ async function submit(path: string, id: string, round: Round, code: string, role
 
 const current = (role: Role = "app", agent = PHONE_UA) => call(role, `${PAIRINGS}/current?standalone=1&touchPoints=5`, undefined, agent);
 const deviceBody = (id?: string) => ({ label: "Test phone", publicKeyJwk: jwk, standalone: true, touchPoints: 5, pairingId: id });
+const auditCount = (action: string) => sqlite.query("SELECT COUNT(*) AS n FROM audit_events WHERE event_type = ?")
+  .get(`mfa.push.pairing.${action}`) as { n: number };
+
+function grantStart(role: Role) {
+  sqlite.query("INSERT INTO mfa_enroll_gates (session_token, user_id, password_at, second_at) VALUES (?, ?, ?, ?)")
+    .run(sessions[role].token, userId, Date.now(), Date.now());
+}
 
 beforeAll(async () => {
   const migration = await worker.fetch(new Request(`${ORIGIN}/_internal/migrate`, {
@@ -87,7 +90,7 @@ beforeAll(async () => {
   for (const kind of ["owner", "other"] as const) {
     const { user } = await createAuth(env).api.createUser({ body: { name: "Pairing test", email: `${kind}@workpass.example.test`, password: "Pairing-Test-Only-Password-01", role: "user", data: { emailVerified: true } } });
     if (kind === "owner") userId = user.id;
-    const roles = kind === "owner" ? ["pc", "tab", "app", "sibling"] as const : ["other"] as const;
+    const roles = kind === "owner" ? ["pc", "app", "sibling"] as const : ["other"] as const;
     for (const role of roles) sessions[role] = await pairingTestSession(env, user.id);
   }
   pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
@@ -97,8 +100,7 @@ beforeAll(async () => {
 beforeEach(() => {
   for (const table of ["mfa_push_pairings", "mfa_push_devices", "mfa_enroll_gates"]) sqlite.query(`DELETE FROM ${table}`).run();
   sqlite.query("DELETE FROM fingerprint_lookup_limits WHERE budget_key LIKE 'push_pairing:%'").run();
-  sqlite.query("INSERT INTO mfa_enroll_gates (session_token, user_id, password_at, second_at) VALUES (?, ?, ?, ?)")
-    .run(sessions.pc.token, userId, Date.now(), Date.now());
+  grantStart("pc");
 });
 
 describe("multi-device approval device registration", () => {
@@ -118,43 +120,75 @@ describe("multi-device approval device registration", () => {
   });
 
   test("requires a computer with a fresh enrollment grant and rejects phone-only and direct registration", async () => {
-    await refused(call("tab", PAIRINGS, {}), 403, "computer_only");
+    await refused(call("app", PAIRINGS, {}), 403, "computer_only");
     await refused(call("sibling", PAIRINGS, {}, PC_UA), 403, "mfa_required");
     await refused(call("pc", PAIRINGS, {}, PC_UA, "https://other.example.test"), 403, "invalid_origin");
     expect(await answer(current())).toBeNull();
     await refused(call("app", DEVICES, deviceBody()), 403, "pairing_required");
     await refused(call("pc", DEVICES, deviceBody()), 403, "phone_only");
     const opened = await start();
-    await refused(call("pc", PAIRINGS, {}), 409, "live_pairing");
+    const starts = auditCount("start").n;
+    expect(await answer(call("pc", PAIRINGS, {}))).toEqual({ status: { ...opened.status, now: expect.any(Number) } });
+    expect(auditCount("start").n).toBe(starts);
+    grantStart("sibling");
+    expect(await answer(call("sibling", PAIRINGS, {}, PC_UA), 409)).toEqual({ error: "live_pairing", reason: "live_pairing" });
     await refused(call("pc", `${opened.path}/play`, ONE), 409, "out_of_order");
-    await refused(claim(opened.path), 409, "not_joined");
-    expect(await answer(current())).toBeNull();
+    sqlite.query("DELETE FROM mfa_enroll_gates WHERE session_token = ?").run(sessions.pc.token);
+    await refused(call("pc", PAIRINGS, {}), 403, "mfa_required");
   });
 
-  test("the QR is same-account and one join, and app recovery is kind, OS and installed-app bound", async () => {
+  test("only a standalone phone or tablet on the same account can find and claim a waiting pairing", async () => {
     const opened = await start();
-    await refused(call("other", `${opened.path}/join`, { key: opened.key }), 403, "wrong_account");
-    await refused(call("pc", `${opened.path}/join`, { key: opened.key }, PHONE_UA), 403, "wrong_session");
-    const malformed = `${opened.key[0] === "A" ? "B" : "A"}${opened.key.slice(1)}`;
-    await refused(call("tab", `${opened.path}/join`, { key: malformed }), 403, "invalid_key");
-    const stored = sqlite.query("SELECT key_hash, pc_hash FROM mfa_push_pairings WHERE id = ?").get(opened.id);
-    expect(stored).toEqual({ key_hash: await hashSessionToken(opened.key), pc_hash: await hashSessionToken(sessions.pc.token) });
-    await join(opened);
+    await refused(call("app", `${PAIRINGS}/current`), 403, "standalone_required");
+    await refused(current("app", PC_UA), 403, "phone_only");
     expect(await answer(current("other"))).toBeNull();
-    expect(await answer(current("app", ANDROID))).toBeNull();
-    await refused(call("sibling", `${opened.path}/join`, { key: opened.key }), 409, "out_of_order");
-    await refused(claim(opened.path, "app", ANDROID), 403, "wrong_device");
-    await refused(claim(opened.path, "app", IPAD), 403, "wrong_device");
+    expect(await answer(current("pc"))).toBeNull();
+    for (const agent of [PHONE_UA, ANDROID, IPAD]) {
+      expect(await answer(current("app", agent))).toEqual({ ...opened.status, now: expect.any(Number) });
+    }
+    await refused(call("app", opened.path), 403, "wrong_session");
+    await refused(call("app", `${opened.path}/cancel`, {}), 403, "wrong_session");
+    await refused(claim(opened.path, "other"), 403, "wrong_account");
+    await refused(claim(opened.path, "pc"), 403, "wrong_session");
+    await refused(claim(opened.path, "app", PC_UA), 403, "phone_only");
     await refused(claim(opened.path, "app", PHONE_UA, { standalone: false }), 403, "standalone_required");
-    expect(await answer(current())).toMatchObject({ state: "install", id: opened.id });
-    const result = await answer<PairingClaim>(claim(opened.path));
-    expect(result.status.state).toBe("position");
-    expect(await answer(current())).toMatchObject({ state: "position" });
-    expect(await answer(current("tab"))).toBeNull();
+    const result = await answer<PairingClaim>(claim(opened.path, "app", IPAD));
+    expect(result).toEqual({
+      status: { ...opened.status, state: "position", now: expect.any(Number), phone: expect.objectContaining({ kind: "tablet", os: "ipados" }) },
+      notifications: null,
+    });
+    expect(await answer(call("pc", PAIRINGS, {}))).toEqual({ status: { ...result.status, now: expect.any(Number) } });
+    expect(await answer(current("app", IPAD))).toMatchObject({ state: "position" });
+    expect(await answer(current("app", ANDROID))).toBeNull();
+    expect(await answer(current("sibling", IPAD))).toBeNull();
     await refused(claim(opened.path, "sibling"), 403, "wrong_session");
-    await refused(call("tab", `${opened.path}/ready`, ONE), 403, "wrong_session");
+    await refused(call("sibling", opened.path), 403, "wrong_session");
+    await refused(call("sibling", `${opened.path}/cancel`, {}), 403, "wrong_session");
     await refused(call("other", opened.path), 403, "wrong_account");
-    expect(sqlite.query("SELECT key_hash FROM mfa_push_pairings WHERE id = ?").get(opened.id)).toEqual({ key_hash: null });
+    expect(await answer(call("pc", `${opened.path}/cancel`, {}))).toMatchObject({ state: "cancelled" });
+  });
+
+  test("concurrent claims bind one session and key and create one audit event", async () => {
+    const { id, path } = await start();
+    const claims = auditCount("claim").n;
+    const roles = ["app", "sibling", "app"] as const;
+    const responses = await Promise.all(roles.map(role => claim(path, role)));
+    const winner = roles[responses.findIndex(response => response.ok)]!;
+    expect(winner).toBeDefined();
+    for (const [index, response] of responses.entries()) {
+      if (roles[index] === winner) {
+        expect(await answer(Promise.resolve(response))).toMatchObject({ status: { id, state: "position" } });
+      } else {
+        await refused(Promise.resolve(response), 403, "wrong_session");
+      }
+    }
+    const repeat = await answer<PairingClaim>(claim(path, winner, PHONE_UA, { screen: { width: 800, height: 900, pixelRatio: 2 } }));
+    expect(repeat.status.phone).toMatchObject(APP_DETAILS.screen);
+    const different = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    await refused(claim(path, winner, PHONE_UA, { publicKeyJwk: await crypto.subtle.exportKey("jwk", different.publicKey) }), 403, "wrong_device");
+    expect(sqlite.query("SELECT app_hash, phone_kind, phone_os FROM mfa_push_pairings WHERE id = ?").get(id))
+      .toEqual({ app_hash: await hashSessionToken(sessions[winner].token), phone_kind: "phone", phone_os: "ios" });
+    expect(auditCount("claim").n).toBe(claims + 1);
   });
 
   test("only the starting session gets optical codes, only the installed key can read, and two rounds authorize one insert", async () => {
@@ -168,7 +202,7 @@ describe("multi-device approval device registration", () => {
     expect(await answer(call("app", `${path}/ready`, ONE))).toMatchObject({ state: "ready" });
     const first = await play(path, ONE);
     await refused(call("pc", `${path}/play`, ONE), 409, "out_of_order");
-    await refused(submit(path, id, ONE, first.code, "tab"), 403, "wrong_session");
+    await refused(submit(path, id, ONE, first.code, "sibling"), 403, "wrong_session");
     await refused(call("app", `${path}/read`, { ...ONE, code: first.code, signature: "x" }), 403, "invalid_signature");
     expect(await answer(call("app", path))).not.toHaveProperty("code");
     expect(await answer(call("pc", path))).not.toHaveProperty("code");
@@ -179,7 +213,7 @@ describe("multi-device approval device registration", () => {
     expect(second.code).not.toBe(first.code);
     expect(await answer(submit(path, id, TWO, second.code))).toMatchObject({ state: "verified" });
     await refused(call("other", DEVICES, deviceBody(id)), 403, "wrong_account");
-    await refused(call("tab", DEVICES, deviceBody(id)), 403, "wrong_session");
+    await refused(call("sibling", DEVICES, deviceBody(id)), 403, "wrong_session");
     await refused(call("app", DEVICES, deviceBody(id), ANDROID), 403, "wrong_device");
     await refused(call("app", DEVICES, { ...deviceBody(id), standalone: false }), 403, "standalone_required");
     const different = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
@@ -192,6 +226,12 @@ describe("multi-device approval device registration", () => {
     const audit = sqlite.query("SELECT event_type, event_context FROM audit_events WHERE event_type LIKE 'mfa.push.pairing.%'").all();
     expect(audit).toContainEqual(expect.objectContaining({ event_type: "mfa.push.pairing.verify" }));
     expect(JSON.stringify(audit)).not.toContain(sessions.app.token);
+    expect(await answer(current())).toMatchObject({ id, state: "complete" });
+    const next = await start();
+    sqlite.query("UPDATE mfa_push_pairings SET expires_at = ? WHERE id = ?").run(next.status.expiresAt + 1_000, id);
+    expect(await answer(current())).toMatchObject({ id: next.id, state: "waiting_phone" });
+    await answer(claim(next.path));
+    expect(await answer(current())).toMatchObject({ id: next.id, state: "position" });
   });
 
   test("only the initiating PC or claimed app can reset a live round for movement", async () => {
@@ -199,7 +239,6 @@ describe("multi-device approval device registration", () => {
     const moved = { ...ONE, reason: "moved" };
     await refused(call("pc", `${path}/retry`, moved), 409, "out_of_order");
     await answer(call("app", `${path}/ready`, ONE));
-    await refused(call("tab", `${path}/retry`, moved), 403, "wrong_session");
     await refused(call("sibling", `${path}/retry`, moved), 403, "wrong_session");
     await refused(call("pc", `${path}/retry`, ONE), 403, "wrong_session");
     await refused(call("app", `${path}/retry`, { ...ONE, reason: "wrong_colours" }), 400, "invalid_request");
@@ -258,7 +297,7 @@ describe("multi-device approval device registration", () => {
     expect(sqlite.query("SELECT COUNT(*) AS n FROM mfa_push_devices").get()).toEqual({ n: 0 });
   });
 
-  test("expired rounds, the install deadline, and cancellation on either side close the relevant path", async () => {
+  test("expired rounds, the pairing deadline, and cancellation on either side close the relevant path", async () => {
     const { id, path } = await positioned();
     await answer(call("app", `${path}/ready`, ONE));
     const played = await play(path, ONE);
@@ -270,7 +309,8 @@ describe("multi-device approval device registration", () => {
     await refused(call("app", DEVICES, deviceBody(id)), 409, "cancelled");
     const expired = await start();
     sqlite.query("UPDATE mfa_push_pairings SET expires_at = ? WHERE id = ?").run(Date.now() - 1, expired.id);
-    await refused(call("tab", `${expired.path}/join`, { key: expired.key }), 410, "expired");
+    await refused(claim(expired.path), 410, "expired");
+    expect(await answer(current())).toBeNull();
     expect(await answer(call("pc", expired.path))).toMatchObject({ state: "expired" });
     const fresh = await start();
     expect(await answer(call("pc", `${fresh.path}/cancel`, {}))).toMatchObject({ state: "cancelled" });
@@ -278,10 +318,10 @@ describe("multi-device approval device registration", () => {
     expect(sqlite.query("SELECT COUNT(*) AS n FROM mfa_push_pairings").get()).toEqual({ n: 0 });
   });
 
-  test("starting too often returns a machine-readable rate limit", async () => {
-    for (let index = 0; index < 8; index++) {
-      const opened = await start();
-      await answer(call("pc", `${opened.path}/cancel`, {}));
+  test("resuming uses the start budget", async () => {
+    const { id } = await start();
+    for (let index = 1; index < 8; index++) {
+      expect(await answer(call("pc", PAIRINGS, {}))).toMatchObject({ status: { id } });
     }
     const limited = await call("pc", PAIRINGS, {});
     expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);

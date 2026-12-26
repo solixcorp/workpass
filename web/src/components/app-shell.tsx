@@ -73,6 +73,7 @@ import { ListGestures } from '@/components/list-gestures'
 import { SelectionKeys } from '@/components/selection-bar'
 import { WaitingRequest } from '@/features/approvals/waiting-request'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
+import { PairingWaiting } from '@/features/security/pairing/pairing-waiting'
 import { InstallBanner } from '@/features/install/install-banner'
 
 /** `also` is a page reached from this one, under which it stays marked. */
@@ -397,6 +398,7 @@ export function AppShell() {
         <div ref={pageContent} className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
           <StepUpBanner />
           <WaitingRequest />
+          <PairingWaiting />
           <ProgressiveProfileBannerOrDialog />
           <InstallBanner />
           {/* Keyed by the path so each page fades and rises in on navigation, as in Obelisk. */}

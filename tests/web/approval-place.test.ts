@@ -147,7 +147,7 @@ describe("links into another browser (web/src/lib/open-in-browser.ts)", () => {
   test("only our origin and the fixed paths", () => {
     expect(pageAddress("https://auth.solixllc.com/evil/path?x=1#y", "approvals")).toBe("https://auth.solixllc.com/a");
     expect(pageAddress(ORIGIN, "devices")).toBe("https://auth.solixllc.com/security?view=push");
-    expect(Object.values(OPEN_PATHS)).toEqual(["/a", "/ciba", "/security?view=push"]);
+    expect(Object.values(OPEN_PATHS)).toEqual(["/a", "/ciba", "/security?view=push", "/phone"]);
     expect(openLink("ios", "chrome", "https://auth.solixllc.com/a?next=https://evil.example", "ciba")).toBe("googlechromes://auth.solixllc.com/ciba");
   });
 

@@ -52,6 +52,7 @@ import { SignOutPage } from '@/features/auth/sign-out-page'
 import { ErrorPage } from '@/features/auth/error-page'
 import { NotFoundInConsole, NotFoundPage } from '@/features/auth/not-found-page'
 import { errorKind, type ErrorKind } from '@/lib/error-kind'
+import { PHONE_PATH, PhonePage } from '@/features/install/phone-page'
 import { LoginPage } from '@/features/auth/login-page'
 import { VerifyDevicePage } from '@/features/auth/verify-device-page'
 import { PortalHomePage } from '@/features/portal/home-page'
@@ -70,7 +71,6 @@ import { sessionQuery } from '@/lib/queries'
 import { traceFrom } from '@/lib/trace'
 import { keepInvite } from '@/lib/invite'
 import { pairingApi } from '@/lib/pairing/api'
-import { heldPairingLink } from '@/lib/pairing/link'
 import { thisBrowser } from '@/lib/approval-place'
 
 export const queryClient = new QueryClient({
@@ -204,6 +204,18 @@ const locationRoute = createRoute({
   component: LocationPage,
 })
 
+/** The QR code on the computer opens this: how to get to the app. Needs no sign-in. */
+const phoneRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: PHONE_PATH,
+  beforeLoad: () => {
+    // Android opens the installed app itself from the QR code; a computer has nothing to do here.
+    const here = thisBrowser()
+    if (here.standalone || here.kind === 'computer') throw redirect({ to: '/security', search: { view: 'push' } as never, replace: true })
+  },
+  component: PhonePage,
+})
+
 const activateRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/activate',
@@ -258,12 +270,11 @@ const authenticatedRoute = createRoute({
     // An approval device opens on the request waiting for it. Only as WorkPass opens: later the shell sees to it.
     if (opening) {
       opening = false
-      const link = heldPairingLink()
-      const current = link ? null : await phonePairing()
+      const current = await phonePairing()
       if (current && current.state !== 'complete' && !isPairingView(input.location)) {
         throw redirect({ to: '/security', search: { view: 'push' } as never, replace: true })
       }
-      if ((!current || current.state === 'complete') && !link && await waitsHere(input.context.queryClient)) throw redirect({ to: '/a', replace: true })
+      if ((!current || current.state === 'complete') && await waitsHere(input.context.queryClient)) throw redirect({ to: '/a', replace: true })
     }
     return signedIn
   },
@@ -491,6 +502,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   registerRoute,
   activateRoute,
+  phoneRoute,
   signOutRoute,
   shortSignOutRoute,
   consentRoute,

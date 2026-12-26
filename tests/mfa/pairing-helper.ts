@@ -27,9 +27,8 @@ export async function readSignature(key: CryptoKey, id: string, round: Round, co
 export async function verifyPushPairing(pc: PairingRequest, phone: PairingRequest, key: CryptoKeyPair, options = APP_DETAILS): Promise<string> {
   const response = await pc(PAIRINGS, {});
   expect(response.status).toBe(201);
-  const { status, key: qrKey } = await response.json() as PairingStart;
+  const { status } = await response.json() as PairingStart;
   const id = status.id, path = `${PAIRINGS}/${id}`;
-  expect((await phone(`${path}/join`, { key: qrKey, ...options })).status).toBe(200);
   expect((await phone(`${path}/claim`, { ...options, publicKeyJwk: await crypto.subtle.exportKey("jwk", key.publicKey) })).status).toBe(200);
   expect((await phone(`${path}/ready`, { attempt: 1, round: 1 })).status).toBe(200);
   for (const round of [1, 2] as const) {

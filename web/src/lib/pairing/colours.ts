@@ -40,7 +40,9 @@ export function encodeColours(code: string): ColourFrame[] {
 
 export type DecodeProgress =
   | { phase: 'seeking' }
-  | { phase: 'calibrated' | 'reading'; symbols: number }
+  | { phase: 'calibrated'; symbols: number }
+  /** `colour`: the last one read, as its place in PAIRING_PALETTE, as far as can be told yet. For showing only. */
+  | { phase: 'reading'; symbols: number; colour: number }
   | { phase: 'unreadable'; reason: 'timing' | 'colour' | 'end' | 'check' }
   | { phase: 'decoded'; code: string }
 
@@ -130,7 +132,7 @@ export function createColourDecoder(): { sample(sample: ColourSample): DecodePro
     else peakError = Math.max(peakError, minError)
     paths = next.sort((a, b) => a.cost - b.cost)
     count++
-    if (count < DATA_SYMBOLS + END.length) return { phase: 'reading', symbols: Math.min(count, DATA_SYMBOLS) }
+    if (count < DATA_SYMBOLS + END.length) return { phase: 'reading', symbols: Math.min(count, DATA_SYMBOLS), colour: paths[0]!.last }
     // A sudden change after very stable readings can indicate a hidden lens switch.
     if (initialError < 10 && peakError > 50) return { phase: 'unreadable', reason: 'colour' }
     const matches = paths.slice(0, 2).filter(({ word, cost, end }) => {

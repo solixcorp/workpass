@@ -162,16 +162,17 @@ describe("optical pairing", () => {
 
   test("the two state machines tolerate a stale poll and require a second live read", () => {
     const start: PairingStatus = { id: "test", state: "waiting_phone", expiresAt: 1000, now: 0, attempt: 1, round: 1, roundExpiresAt: null, phone: null, reason: null };
-    const pc = reducePcPairing(initialPcPairing, { type: "started", value: { status: start, key: "secret" } });
-    expect(pcPhase(pc)).toBe("scan_qr");
+    const pc = reducePcPairing(initialPcPairing, { type: "started", value: { status: start } });
+    expect(pcPhase(pc)).toBe("open_app");
     const ready = { ...start, state: "ready", now: 80 } as const;
     const beforeRead = reducePcPairing(pc, { type: "status", value: ready });
-    expect(beforeRead.key).toBeNull();
     expect(reducePcPairing(beforeRead, { type: "status", value: start })).toBe(beforeRead);
     expect(pcPhase(beforeRead)).toBe("start_round");
 
-    const installer = initialPhonePairing({ installed: true });
-    const claimed = reducePhonePairing(installer, { type: "claimed", value: { status: { ...ready, state: "position" }, notifications: null } });
+    const found = reducePhonePairing(initialPhonePairing, { type: "status", value: start });
+    // Found by the app, it waits for the tap that takes it.
+    expect(phonePhase(found)).toBe("enable_camera");
+    const claimed = reducePhonePairing(found, { type: "claimed", value: { status: { ...ready, state: "position" }, notifications: null } });
     expect(phonePhase(claimed)).toBe("enable_camera");
     const active = reducePhonePairing(claimed, { type: "camera", value: "on" });
     const reading = reducePhonePairing(active, { type: "status", value: { ...ready, state: "reading" } });

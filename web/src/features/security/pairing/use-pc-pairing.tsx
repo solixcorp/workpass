@@ -1,8 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { Dialog } from '@/components/ui/dialog'
-import type { ApiError } from '@/lib/api'
-import { PAIRING_POLL_MS, pairingApi, pairingFailure, type PairingStatus, type Round } from '@/lib/pairing/api'
+import { PAIRING_POLL_MS, pairingApi, pairingFailure, type Round } from '@/lib/pairing/api'
 import type { ColourFrame } from '@/lib/pairing/colours'
 import { createColourPlayer } from '@/lib/pairing/playback'
 import { initialPcPairing, isTerminal, pcPhase, reducePcPairing, type PcPhase } from '@/lib/pairing/state'
@@ -13,8 +12,8 @@ import { ALIGNMENT, css, type Ended, type Problem, type StagedStatus } from './p
 const STAGE: readonly PcPhase[] = ['position_phone', 'start_round', 'playing', 'waiting_for_read', 'finishing']
 
 /**
- * Registering a phone from this computer: the button, the window with the QR code, and once the installed app has
- * the pairing, the dark full-screen stage with the phone's outline where the colours play (docs/design/device-pairing.md).
+ * Registering a phone from this computer: the button, the window that waits for the app, and once the app has the
+ * pairing, the dark full-screen stage with the phone's outline where the colours play (docs/design/device-pairing.md).
  */
 export function usePcPairing() {
   const queryClient = useQueryClient()
@@ -71,11 +70,7 @@ export function usePcPairing() {
     try {
       dispatch({ type: 'started', value: await pairingApi.start() })
     } catch (error) {
-      const reason = pairingFailure(error)
-      const live = reason === 'live_pairing' ? (error as ApiError).body as { status?: PairingStatus } | null : null
-      // Started in this browser before: past the QR code it goes on without the key, which only the QR code needed.
-      if (live?.status && live.status.state !== 'waiting_phone' && !isTerminal(live.status)) dispatch({ type: 'status', value: live.status })
-      else setProblem({ reason, live: live?.status })
+      setProblem({ reason: pairingFailure(error) })
     } finally {
       setBusy(null)
     }
@@ -103,14 +98,6 @@ export function usePcPairing() {
       setBusy(null)
     }
   }, [halt])
-
-  /** The pairing someone left behind in this browser at the QR code: its key is gone, so it can only be cancelled. */
-  const replace = useCallback(async (live: PairingStatus) => {
-    setBusy('cancelling')
-    try { await pairingApi.cancel(live.id) } catch { /* Start tells whether it is still in the way. */ }
-    setBusy(null)
-    await begin()
-  }, [begin])
 
   // ── Following the server ────────────────────────────────────────────────────────────────────────
   const active = status !== null && !ended
@@ -213,7 +200,7 @@ export function usePcPairing() {
 
   const close = useCallback(() => {
     if (ended || problem || !status) { fresh(); setOpen(false); return }
-    // The QR code and the install step can be closed and opened again: the pairing goes on.
+    // The window that waits for the app can be closed and opened again: the pairing goes on.
     if (!onStage) setOpen(false)
   }, [ended, problem, status, onStage, fresh])
 
@@ -230,9 +217,9 @@ export function usePcPairing() {
           />
         ) : (
           <Popup
-            status={status} keyValue={pairing.key} phase={phase} ended={ended} problem={problem} busy={busy}
+            status={status} ended={ended} problem={problem} busy={busy}
             onCancel={() => void cancel()} onAgain={() => void reverify.ask(() => void begin())}
-            onReplace={(live) => void replace(live)} onClose={close}
+            onClose={close}
           />
         )}
       </Dialog>

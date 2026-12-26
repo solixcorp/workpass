@@ -1,14 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
-import { CheckIcon, MaximizeIcon, MinimizeIcon, MinusIcon, PlusIcon } from 'lucide-react'
+import { CheckIcon, MinusIcon, PlusIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { loginConfigQuery } from '@/lib/fingerprint'
-import { PAIRING_ATTEMPTS, type PairingStatus } from '@/lib/pairing/api'
-import { pairingLink } from '@/lib/pairing/link'
+import { sessionQuery } from '@/lib/queries'
+import { PHONE_PATH } from '@/features/install/phone-page'
+import { PAIRING_ATTEMPTS, type PairingStatus, type Round } from '@/lib/pairing/api'
 import { useDisplay } from '@/lib/pairing/display'
 import { outlineFor, outlinePlacement, type PairingOutline } from '@/lib/pairing/outline'
 import type { PcPhase } from '@/lib/pairing/state'
@@ -17,33 +17,27 @@ import { ALIGNMENT, TOTAL_FRAMES, type Ended, type Problem, type StagedStatus } 
 import { PhoneSilhouette } from './phone-silhouette'
 import { useWakeLock } from './wake-lock'
 
-// ── The window: QR code and installing ────────────────────────────────────────────────────────────
+// ── The window: waiting for the app ───────────────────────────────────────────────────────────────
 
-export function Popup({ status, keyValue, phase, ended, problem, busy, onCancel, onAgain, onReplace, onClose }: {
-  status: PairingStatus | null; keyValue: string | null; phase: PcPhase; ended: Ended | null; problem: Problem | null
+export function Popup({ status, ended, problem, busy, onCancel, onAgain, onClose }: {
+  status: PairingStatus | null; ended: Ended | null; problem: Problem | null
   busy: 'starting' | 'cancelling' | null
-  onCancel(): void; onAgain(): void; onReplace(live: PairingStatus): void; onClose(): void
+  onCancel(): void; onAgain(): void; onClose(): void
 }) {
-  const organization = useQuery(loginConfigQuery).data?.organization.name
-  const account = organization ? `${organization} 계정` : 'WorkPass 계정'
+  const account = useQuery(sessionQuery).data?.user.email
   const remaining = useMinutesLeft(status)
 
   if (problem) {
     const said = pcFailure(problem.reason)
-    const lost = problem.reason === 'live_pairing' && problem.live
     return (
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{lost ? '전에 시작한 등록이 남아 있어요' : said.title}</DialogTitle>
-          <DialogDescription>{lost ? '이 창을 닫아서 QR 코드가 사라졌어요. 남은 등록을 취소하고 새로 시작하세요.' : said.text}</DialogDescription>
+          <DialogTitle>{said.title}</DialogTitle>
+          <DialogDescription>{said.text}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>닫기</Button>
-          {lost ? (
-            <Button disabled={busy !== null} onClick={() => onReplace(problem.live!)}>
-              {busy ? <Spinner data-icon="inline-start" /> : null}취소하고 새로 시작
-            </Button>
-          ) : problem.reason === 'live_pairing' || problem.reason === 'computer_only' || problem.reason === 'device_limit' ? null : (
+          {problem.reason === 'live_pairing' || problem.reason === 'computer_only' || problem.reason === 'device_limit' ? null : (
             <Button disabled={busy !== null} onClick={onAgain}>{problem.reason === 'mfa_required' ? '다시 확인하기' : '다시 시작'}</Button>
           )}
         </DialogFooter>
@@ -71,7 +65,7 @@ export function Popup({ status, keyValue, phase, ended, problem, busy, onCancel,
     )
   }
 
-  if (!status || phase === 'idle') {
+  if (!status) {
     return (
       <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
         <DialogHeader>
@@ -82,47 +76,28 @@ export function Popup({ status, keyValue, phase, ended, problem, busy, onCancel,
     )
   }
 
-  const joined = phase !== 'scan_qr'
-  const steps: Array<{ text: ReactNode; done: boolean; now: boolean }> = [
-    { text: '휴대폰 카메라로 QR 코드를 찍으세요.', done: joined, now: !joined },
-    { text: `휴대폰에서 ${account}으로 로그인하세요.`, done: joined, now: !joined },
-    { text: '휴대폰에 WorkPass 앱을 설치하고 홈 화면의 아이콘으로 여세요.', done: false, now: joined },
-    { text: '이 컴퓨터 화면에 휴대폰 모양의 틀이 나오면 휴대폰을 대세요.', done: false, now: false },
-  ]
   return (
-    <DialogContent className="sm:max-w-lg">
-      <DialogHeader>
-        <DialogTitle>내 휴대폰 등록하기</DialogTitle>
-        <DialogDescription>휴대폰과 이 컴퓨터를 함께 써서 등록해요. 휴대폰을 옆에 두세요.</DialogDescription>
-      </DialogHeader>
-      <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
-        {joined || !keyValue ? null : (
-          <div className="rounded-md border bg-white p-3">
-            <QRCodeSVG value={pairingLink({ id: status.id, key: keyValue })} size={152} level="M" aria-label="휴대폰으로 찍을 QR 코드" role="img" />
-          </div>
-        )}
-        <ol className="flex min-w-0 flex-1 basis-56 flex-col gap-2.5 text-sm text-pretty break-keep">
-          {steps.map((step, index) => (
-            <li key={index} className={`flex gap-2.5 ${step.now ? 'text-ink' : step.done ? 'text-ink-3' : 'text-ink-2'}`}>
-              <span aria-hidden="true" className={`mt-px flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${step.done ? 'bg-ok-soft text-ok-text' : step.now ? 'bg-ink text-background' : 'bg-tint text-ink-2'}`}>
-                {step.done ? <CheckIcon className="size-3" /> : index + 1}
-              </span>
-              <span className={step.now ? 'font-medium' : undefined}>{step.text}{step.done ? <span className="sr-only"> 마쳤어요.</span> : null}</span>
-            </li>
-          ))}
-        </ol>
+    <DialogContent className="gap-0 sm:max-w-md">
+      <div className="flex flex-col items-center gap-5 pt-6 pb-8 text-center break-keep">
+        <img src="/icon-192.png" alt="" className="size-20 rounded-[22%] border" />
+        <div className="flex flex-col gap-2">
+          <DialogTitle className="text-xl leading-[1.35] text-balance">휴대폰에서 WorkPass 앱을 여세요</DialogTitle>
+          <DialogDescription className="text-[15px] leading-[1.6] text-pretty">
+            {account ? <><span className="font-medium wrap-anywhere text-ink">{account}</span> 계정으로 로그인돼 있으면 등록이 바로 이어져요.</> : '이 컴퓨터와 같은 계정으로 로그인돼 있으면 등록이 바로 이어져요.'}
+          </DialogDescription>
+        </div>
+        <p role="status" className="flex items-center gap-2 text-[13px] text-ink-3"><Spinner className="size-3.5" />앱이 열리기를 기다리고 있어요</p>
       </div>
-      <div role="status" className="rounded-lg bg-tint px-3.5 py-3 text-[13px] leading-[1.55] text-pretty break-keep text-ink-2">
-        {joined ? (
-          <>
-            <p className="font-medium text-ink">휴대폰에서 로그인했어요. 이제 휴대폰에서 앱을 설치하고 여세요.</p>
-            <p>앱이 열리면 이 화면이 저절로 바뀌어요. iPhone은 홈 화면의 앱에서 한 번 더 로그인해야 할 수 있어요.</p>
-          </>
-        ) : (
-          <p className="flex items-center gap-2 font-medium text-ink"><Spinner className="size-3.5" />먼저 휴대폰에서 {account}으로 로그인하세요</p>
-        )}
+      <div className="flex items-center gap-5 border-t py-5">
+        <div className="shrink-0 rounded-md border bg-white p-2">
+          <QRCodeSVG value={new URL(PHONE_PATH, window.location.origin).href} size={92} level="M" aria-label="앱 설치 방법을 여는 QR 코드" role="img" />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1 break-keep">
+          <p className="text-sm font-medium text-ink">아직 앱이 없나요?</p>
+          <p className="text-[13px] leading-[1.55] text-pretty text-ink-2">휴대폰 카메라로 찍으면 설치 방법이 나와요. 앱이 있으면 찍지 않아도 돼요.</p>
+        </div>
       </div>
-      <DialogFooter className="justify-between">
+      <DialogFooter className="items-center justify-between">
         <span className="text-[13px] text-ink-3">{remaining !== null ? `${remaining}분 안에 마치세요` : null}</span>
         <Button variant="outline" disabled={busy !== null} onClick={onCancel}>
           {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}등록 취소
@@ -210,36 +185,33 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
   }, [])
 
   const again = !ended && status.state === 'position' && status.attempt > 1 && status.reason ? RETRY[status.reason] : null
-  const step = ended ? null : status.state === 'position' ? 1 : status.state === 'verified' ? 3 : 2
+  const step = status.state === 'position' ? 'place' : status.state === 'verified' ? 'finish' : 'send'
   const heading = ended === 'complete' ? '휴대폰을 승인 기기로 등록했어요'
     : ended ? ENDED[ended].pc.title
       : again ? again.title
-        : step === 1 ? '휴대폰을 틀에 대세요'
-          : step === 2 ? '휴대폰을 그대로 대고 계세요'
-            : '휴대폰에서 등록을 마치세요'
+        : step === 'place' ? '휴대폰을 틀에 대세요'
+          : step === 'send' ? '코드를 보내는 중이에요'
+            : '휴대폰에서 마무리하세요'
   const text = ended === 'complete' ? '이제 다른 곳에서 로그인할 때 그 휴대폰에서 승인해요. 휴대폰을 떼도 돼요.'
     : ended ? ENDED[ended].pc.text
       : again ? again.text
-        : step === 1 ? '휴대폰 화면이 나를 보게 들고, 뒷면 카메라를 동그라미에 붙이세요. 휴대폰에서 카메라를 켜면 저절로 시작해요.'
-          : step === 2 ? '색상이 바뀌면서 휴대폰으로 확인 코드를 보내요. 다 맞을 때까지 움직이지 마세요.'
-            : '두 코드가 모두 맞았어요. 휴대폰을 떼고 휴대폰 화면에서 이름과 알림을 정하면 등록이 끝나요.'
+        : step === 'place' ? '휴대폰 화면이 나를 보게 들고, 뒷면 카메라를 동그라미에 붙이세요.'
+          : step === 'send' ? '끝날 때까지 휴대폰을 움직이지 마세요.'
+            : '코드가 맞았어요. 휴대폰을 떼고 이름과 알림을 정하세요.'
   const left = ended ? null : attemptsLeft(status.attempt, PAIRING_ATTEMPTS)
   const playingNow = status.state === 'ready' || status.state === 'reading'
 
+  const matching = !ended && !frozen && sizing
+  const guess = display.source === 'guess'
   const panel = (
-    <section
-      className={`flex flex-col break-keep ${layout.compact ? 'gap-4' : 'gap-6'} ${layout.overlay ? 'rounded-xl bg-[#0b0b0d]/90 p-4' : ''}`}
-      style={{ width: layout.panel }}
-    >
+    <section className={`flex flex-col break-keep ${layout.compact ? 'gap-5' : 'gap-7'}`}>
       <div className={`flex flex-col ${layout.compact ? 'gap-2' : 'gap-3'}`}>
-        <div className="flex items-start gap-3">
-          {step && !layout.compact ? <span aria-hidden="true" className="mt-px flex size-7 shrink-0 items-center justify-center rounded-full border border-white/45 text-[13px] font-medium">{step}</span> : null}
-          <DialogPrimitive.Title className={`${layout.compact ? 'text-[17px]' : 'text-xl'} leading-[1.35] font-semibold tracking-[-0.01em] text-pretty ${again ? 'text-[#f3d28b]' : ''}`}>{heading}</DialogPrimitive.Title>
-        </div>
-        <p id="pairing-stage-text" className={`${layout.compact ? 'text-[13px]' : 'text-[14px]'} leading-[1.6] text-pretty text-white/70`}>{text}</p>
+        <DialogPrimitive.Title className={`${layout.compact ? 'text-[20px]' : 'text-[26px]'} leading-[1.3] font-semibold tracking-[-0.02em] text-balance ${again ? 'text-[#f3d28b]' : ''}`}>{heading}</DialogPrimitive.Title>
+        <p id="pairing-stage-text" className={`${layout.compact ? 'text-[14px]' : 'text-[15px]'} leading-[1.6] text-pretty text-white/60`}>{text}</p>
+        {left ? <p className="text-[13px] text-[#f3d28b]">{left}</p> : null}
       </div>
-      {ended ? null : <Progress status={status} phase={phase} sent={sent} compact={layout.compact} />}
-      {left ? <p className="text-[13px] text-[#f3d28b]">{left}</p> : null}
+      {!ended && step === 'send' ? <Sending round={status.round} sent={sent} /> : null}
+      {matching ? <SizeHelp onStep={(by) => display.measure(Math.max(1.5, live * by))} onDone={() => setSizing(false)} /> : null}
       {ended ? (
         <div className="flex gap-2">
           {ended === 'complete' ? <Button onClick={onClose}>확인</Button> : (
@@ -249,42 +221,28 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
             </>
           )}
         </div>
-      ) : (
-        <>
-          {!frozen && (sizing || display.source === 'guess') ? (
-            <SizeHelp
-              sizing={sizing} guess={display.source === 'guess'} compact={layout.compact}
-              onStart={() => setSizing(true)}
-              onStep={(by) => display.measure(Math.max(1.5, live * by))}
-              onDone={() => setSizing(false)}
-            />
-          ) : null}
-          {/* Not while colours play: going full screen moves the outline under the phone. */}
-          {placement.suggestFullscreen && document.fullscreenEnabled && !sizing && !frozen ? (
-            <div className="flex flex-col gap-2">
-              <p className="text-[13px] leading-[1.55] text-pretty text-white/60">창이 낮아서 휴대폰 아래쪽이 잘렸어요. 위쪽 카메라 자리는 그대로라 등록할 수 있어요.</p>
-              <Button variant="outline" className="w-fit" onClick={() => void document.documentElement.requestFullscreen().catch(() => undefined)}>
-                <MaximizeIcon data-icon="inline-start" />전체 화면으로 보기
-              </Button>
-            </div>
-          ) : null}
-          <div className="flex flex-wrap items-center gap-2">
-            {playingNow ? <Button variant="outline" disabled={busy !== null} onClick={onRetry}>다시 맞추기</Button> : null}
-            <Button variant={playingNow ? 'ghost' : 'outline'} disabled={busy !== null} onClick={onCancel}>
-              {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}등록 취소
-            </Button>
-            {!frozen && !sizing && display.source !== 'guess' ? (
-              <Button variant="ghost" className="text-white/70" onClick={() => setSizing(true)}>크기 맞추기</Button>
-            ) : null}
-            {display.sample.fullscreen ? (
-              <Button variant="ghost" className="text-white/70" onClick={() => void document.exitFullscreen().catch(() => undefined)}>
-                <MinimizeIcon data-icon="inline-start" />전체 화면 끝내기
-              </Button>
-            ) : null}
-          </div>
-        </>
-      )}
+      ) : null}
     </section>
+  )
+  // Set in from the left by their own padding, so their words stand under the heading's.
+  const quiet = 'text-white/55 hover:text-white'
+  const tools = ended ? null : (
+    <div className="flex flex-col gap-1.5 break-keep">
+      {step === 'place' && guess && !frozen && !sizing ? <p className="text-[13px] leading-[1.55] text-pretty text-white/45">틀이 휴대폰과 크기가 다르면 맞춰 주세요.</p> : null}
+      <div className="-ml-3 flex flex-wrap items-center">
+        {playingNow ? <Button variant="ghost" size="sm" className={quiet} disabled={busy !== null} onClick={onRetry}>다시 맞추기</Button> : null}
+        {step === 'place' && !frozen && !sizing ? <Button variant="ghost" size="sm" className={guess ? 'text-white' : quiet} onClick={() => setSizing(true)}>크기 맞추기</Button> : null}
+        {/* Not while colours play: going full screen moves the outline under the phone. */}
+        {display.sample.fullscreen ? (
+          <Button variant="ghost" size="sm" className={quiet} onClick={() => void document.exitFullscreen().catch(() => undefined)}>전체 화면 끝내기</Button>
+        ) : step === 'place' && placement.suggestFullscreen && document.fullscreenEnabled && !sizing && !frozen ? (
+          <Button variant="ghost" size="sm" className={quiet} onClick={() => void document.documentElement.requestFullscreen().catch(() => undefined)}>전체 화면</Button>
+        ) : null}
+        <Button variant="ghost" size="sm" className={quiet} disabled={busy !== null} onClick={onCancel}>
+          {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}등록 취소
+        </Button>
+      </div>
+    </div>
   )
 
   const phoneTop = EDGE + placement.top
@@ -300,7 +258,14 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
         className="fixed inset-0 z-50 overflow-hidden bg-[#0b0b0d] text-[#ededf0] outline-none [color-scheme:dark]"
       >
         <div className="flex h-full items-start justify-center" style={{ gap: layout.overlay ? 0 : SIDE_GAP, paddingInline: EDGE }}>
-          {layout.overlay ? null : <div className="flex h-full shrink-0 items-center py-6">{panel}</div>}
+          {layout.overlay ? null : (
+            // What to do in the middle; the small controls out of the way at the bottom.
+            <div className="flex h-full shrink-0 flex-col pt-6 pb-5" style={{ width: layout.panel }}>
+              <div className="flex-1" />
+              {panel}
+              <div className="flex flex-1 items-end">{tools}</div>
+            </div>
+          )}
           {/* The phone at its real size. Its top, with the lens, is always in view; only its bottom may run off. */}
           <div className="relative shrink-0" style={{ marginTop: phoneTop, width: outline.widthPx }}>
             {showField ? (
@@ -329,35 +294,22 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
             ) : null}
           </div>
         </div>
-        {layout.overlay ? <div className="absolute bottom-6 left-6">{panel}</div> : null}
+        {layout.overlay ? <div className="absolute bottom-6 left-6 flex flex-col gap-3 rounded-xl bg-[#0b0b0d]/90 p-4" style={{ width: layout.panel }}>{panel}{tools}</div> : null}
         <p className="sr-only" aria-live="polite">{heading}</p>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   )
 }
 
-/** Matching the size by hand, for a screen whose size is only guessed, or on request. */
-function SizeHelp({ sizing, guess, compact, onStart, onStep, onDone }: {
-  sizing: boolean; guess: boolean; compact: boolean
-  onStart(): void; onStep(by: number): void; onDone(): void
-}) {
-  if (!sizing) {
-    return (
-      <div className="flex flex-col gap-2">
-        <p className="text-[13px] leading-[1.55] text-pretty text-white/70">이 화면의 크기를 몰라서 틀이 휴대폰과 다를 수 있어요.</p>
-        <Button variant="outline" className="w-fit" onClick={onStart}>크기 맞추기</Button>
-      </div>
-    )
-  }
+/** Matching the size by hand: the handle on the phone's edge does it, these two finish it. */
+function SizeHelp({ onStep, onDone }: { onStep(by: number): void; onDone(): void }) {
   return (
-    <div className="flex flex-col gap-2.5 rounded-lg border border-white/15 px-3.5 py-3">
-      <p className={`${compact ? 'text-[13px]' : 'text-[14px]'} leading-[1.55] text-pretty text-white/80`}>
-        휴대폰을 틀에 겹쳐 대고, 틀 오른쪽 가장자리를 끌어서 같은 크기로 맞추세요.
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-col gap-3">
+      <p className="text-[14px] leading-[1.6] text-pretty text-white/80">휴대폰을 틀에 겹쳐 대고, 틀 오른쪽 가장자리를 끌어서 같은 크기로 맞추세요.</p>
+      <div className="flex items-center gap-2">
         <Button variant="outline" size="icon-sm" aria-label="틀을 조금 작게" onClick={() => onStep(0.99)}><MinusIcon /></Button>
         <Button variant="outline" size="icon-sm" aria-label="틀을 조금 크게" onClick={() => onStep(1.01)}><PlusIcon /></Button>
-        <Button size="sm" onClick={onDone}>{guess ? '다 맞췄어요' : '완료'}</Button>
+        <Button size="sm" onClick={onDone}>완료</Button>
       </div>
     </div>
   )
@@ -456,34 +408,18 @@ function EmptyOutline({ outline, done }: { outline: PairingOutline; done: boolea
   )
 }
 
-/** Both rounds, each as the colours this computer has sent of it and whether the phone read it. */
-function Progress({ status, phase, sent, compact }: { status: PairingStatus; phase: PcPhase; sent: number | null; compact: boolean }) {
-  const rounds = [1, 2].map((round) => {
-    const done = status.state === 'verified' || status.round > round
-    const now = !done && status.round === round && status.state !== 'position'
-    const frames = now && sent !== null ? Math.min(sent, TOTAL_FRAMES) : done ? TOTAL_FRAMES : 0
-    const label = done ? '휴대폰이 읽었어요'
-      : !now ? '기다리는 중'
-        : phase === 'playing' ? '색상을 보내는 중'
-          : phase === 'waiting_for_read' ? '휴대폰이 확인하는 중'
-            : '곧 시작해요'
-    return { round, done, now, frames, label }
-  })
+/** How far the two codes have gone out: one thin line in two halves, filled at an even pace. */
+function Sending({ round, sent }: { round: Round['round']; sent: number | null }) {
   return (
-    <ol className={`flex flex-col ${compact ? 'gap-2.5' : 'gap-3.5'}`}>
-      {rounds.map(({ round, done, now, frames, label }) => (
-        <li key={round} className="flex flex-col gap-1.5">
-          <div className="flex items-baseline justify-between gap-3 text-[13px]">
-            <span className={now || done ? 'font-medium text-white' : 'text-white/55'}>{round === 1 ? '첫 번째 확인 코드' : '두 번째 확인 코드'}</span>
-            <span className={done ? 'text-[#a6dca0]' : 'text-white/60'}>{label}</span>
-          </div>
-          <div aria-hidden="true" className="flex gap-0.5">
-            {Array.from({ length: TOTAL_FRAMES }, (_, index) => (
-              <span key={index} className={`h-1 flex-1 rounded-full ${index < frames ? (done ? 'bg-[#a6dca0]' : 'bg-white/85') : 'bg-white/15'}`} />
-            ))}
-          </div>
-        </li>
-      ))}
-    </ol>
+    <div aria-hidden="true" data-slot="pairing-sending" className="flex gap-1.5">
+      {[1, 2].map((part) => {
+        const filled = part < round ? 1 : part === round && sent !== null ? Math.min(sent / TOTAL_FRAMES, 1) : 0
+        return (
+          <span key={part} className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/15">
+            <span className="block size-full origin-left rounded-full bg-white transition-transform duration-[370ms] ease-linear motion-reduce:transition-none" style={{ transform: `scaleX(${filled})` }} />
+          </span>
+        )
+      })}
+    </div>
   )
 }

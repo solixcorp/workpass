@@ -9,14 +9,15 @@ import { hashSessionToken } from "../users/login-history";
 import { pretending, usable } from "./device-kind";
 import {
   PAIRING_ATTEMPTS, PAIRING_CODE_BYTES, PAIRING_FINISH_MS, PAIRING_ROUND_MS, PAIRING_TTL_MS,
-  pairingCode, pairingKey, pairingReadMessage,
+  pairingCode, pairingReadMessage,
   type PairingClaim, type PairingPhone, type PairingPlayback, type PairingRetryReason, type PairingStart, type ScreenSize,
 } from "./pairing-contract";
 import {
-  changePairing, findPairing, LIVE, pairingError, roundOf, samePhone, sameRound, sameSecret, statusOf, terminalError, type PairingRow,
+  changePairing, findPairing, LIVE, PAIRING_COLUMNS, PAIRING_DUE,
+  pairingError, roundOf, samePhone, sameRound, sameSecret, statusOf, terminalError, type PairingRow,
 } from "./pairing-store";
 import { authenticatePush, pushBody, touchPoints, type PushContext } from "./push-session";
-import { base64url, publicKey, validDeviceSignature } from "./push-store";
+import { publicKey, validDeviceSignature } from "./push-store";
 import { mayEnrollFactor } from "./second-factor";
 import { vapidKeys } from "./web-push";
 
@@ -85,40 +86,21 @@ pushPairingRoutes.post(path, async (c) => {
   if (details.kind !== "computer" || !details.os) return pairingError("computer_only", 403);
   const limited = await budget(c, "start", auth.userId, 8, 90, 15 * 60_000); if (limited) return limited;
   if (!await mayEnrollFactor(c.env, auth.session)) return pairingError("mfa_required", 403);
-  const now = Date.now(), id = crypto.randomUUID(), key = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const keyHash = await hashSessionToken(key);
+  const now = Date.now(), id = crypto.randomUUID();
   const [, inserted] = await audit(c, auth.userId, "start", [
-    c.env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'expired', key_hash = NULL, code = NULL
-      WHERE user_id = ? AND state IN (${LIVE}) AND (expires_at <= ? OR finish_expires_at <= ?)`).bind(auth.userId, now, now),
-    c.env.DB.prepare(`INSERT INTO mfa_push_pairings (id, user_id, pc_hash, key_hash, state, expires_at)
-      SELECT ?, ?, ?, ?, 'waiting_phone', ? WHERE NOT EXISTS (SELECT 1 FROM mfa_push_pairings WHERE user_id = ? AND state IN (${LIVE}))`)
-      .bind(id, auth.userId, auth.hash, keyHash, now + PAIRING_TTL_MS, auth.userId),
+    c.env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'expired', code = NULL
+      WHERE user_id = ? AND ${PAIRING_DUE}`).bind(auth.userId, now, now),
+    c.env.DB.prepare(`INSERT INTO mfa_push_pairings (id, user_id, pc_hash, state, expires_at)
+      SELECT ?, ?, ?, 'waiting_phone', ? WHERE NOT EXISTS (SELECT 1 FROM mfa_push_pairings WHERE user_id = ? AND state IN (${LIVE}))`)
+      .bind(id, auth.userId, auth.hash, now + PAIRING_TTL_MS, auth.userId),
   ]);
   if (inserted?.meta.changes !== 1) {
-    const mine = await c.env.DB.prepare(`SELECT * FROM mfa_push_pairings WHERE user_id = ? AND pc_hash = ? AND state IN (${LIVE})`)
+    const mine = await c.env.DB.prepare(`SELECT ${PAIRING_COLUMNS} FROM mfa_push_pairings WHERE user_id = ? AND pc_hash = ? AND state IN (${LIVE})`)
       .bind(auth.userId, auth.hash).first<PairingRow>();
-    return c.json({ error: "live_pairing", reason: "live_pairing", ...(mine ? { status: statusOf(mine) } : {}) }, 409);
+    return mine ? c.json({ status: statusOf(mine) } satisfies PairingStart) : pairingError("live_pairing", 409);
   }
   const status = statusOf((await findPairing(c.env, id))!);
-  return c.json({ status, key } satisfies PairingStart, 201);
-});
-
-pushPairingRoutes.post(`${path}/:id/join`, async (c) => {
-  const auth = await gate(c); if (auth instanceof Response) return auth;
-  const input = await pushBody(c);
-  const phone = phoneOn(c, input?.touchPoints);
-  if (!phone) return pairingError("phone_only", 403);
-  const limited = await budget(c, "join", auth.userId, 12, 120, 15 * 60_000); if (limited) return limited;
-  if (typeof input?.key !== "string" || !pairingKey.test(input.key)) return pairingError("invalid_key", 400);
-  const row = await read(c, auth.userId); if (row instanceof Response) return row;
-  if (row.pc_hash === auth.hash) return pairingError("wrong_session", 403);
-  const terminal = terminalError(row); if (terminal) return terminal;
-  if (!row.key_hash || !sameSecret(row.key_hash, await hashSessionToken(input.key))) return pairingError("invalid_key", 403);
-  if (row.state === "install" && row.join_hash === auth.hash && samePhone(row, phone)) return c.json(statusOf(row));
-  if (row.state !== "waiting_phone") return pairingError("out_of_order", 409);
-  const [changed] = await audit(c, auth.userId, "join", [changePairing(c.env, row, Date.now(),
-    "state = 'install', join_hash = ?, phone_kind = ?, phone_os = ?", [auth.hash, phone.kind, phone.os])]);
-  return updated(c, row, changed!.meta.changes);
+  return c.json({ status } satisfies PairingStart, 201);
 });
 
 pushPairingRoutes.get(`${path}/current`, async (c) => {
@@ -126,11 +108,13 @@ pushPairingRoutes.get(`${path}/current`, async (c) => {
   if (c.req.query("standalone") !== "1") return pairingError("standalone_required", 403);
   const phone = phoneOn(c, Number(c.req.query("touchPoints")));
   if (!phone) return pairingError("phone_only", 403);
-  const row = await c.env.DB.prepare(`SELECT * FROM mfa_push_pairings WHERE user_id = ? AND pc_hash <> ?
-    AND phone_kind = ? AND phone_os = ? AND expires_at > ? AND (finish_expires_at IS NULL OR finish_expires_at > ?)
-    AND (state = 'install' OR (app_hash = ? AND state IN ('position', 'ready', 'reading', 'verified', 'complete')))
-    ORDER BY (state <> 'complete') DESC, expires_at DESC LIMIT 1`)
-    .bind(auth.userId, auth.hash, phone.kind, phone.os, Date.now(), Date.now(), auth.hash).first<PairingRow>();
+  const now = Date.now();
+  const row = await c.env.DB.prepare(`SELECT ${PAIRING_COLUMNS} FROM mfa_push_pairings WHERE user_id = ? AND pc_hash <> ?
+    AND expires_at > ? AND (finish_expires_at IS NULL OR finish_expires_at > ?)
+    AND state IN (${LIVE}, 'complete')
+    AND (state = 'waiting_phone' OR (app_hash = ? AND phone_kind = ? AND phone_os = ?))
+    ORDER BY CASE state WHEN 'complete' THEN 2 WHEN 'waiting_phone' THEN 1 ELSE 0 END, expires_at DESC LIMIT 1`)
+    .bind(auth.userId, auth.hash, now, now, auth.hash, phone.kind, phone.os).first<PairingRow>();
   return c.json(row ? statusOf(row) : null);
 });
 
@@ -140,40 +124,43 @@ pushPairingRoutes.post(`${path}/:id/claim`, async (c) => {
   if (input?.standalone !== true) return pairingError("standalone_required", 403);
   const phone = phoneOn(c, input.touchPoints);
   if (!phone) return pairingError("phone_only", 403);
-  const row = await read(c, auth.userId); if (row instanceof Response) return row;
+  let row = await read(c, auth.userId); if (row instanceof Response) return row;
   if (row.pc_hash === auth.hash || (row.app_hash && row.app_hash !== auth.hash)) return pairingError("wrong_session", 403);
   const terminal = terminalError(row); if (terminal) return terminal;
-  if (row.state === "waiting_phone") return pairingError("not_joined", 409);
-  if (!samePhone(row, phone)) return pairingError("wrong_device", 403);
+  if (row.app_hash && !samePhone(row, phone)) return pairingError("wrong_device", 403);
   const limited = await budget(c, "claim", auth.userId, 20, 150, 15 * 60_000); if (limited) return limited;
   const screen = screenOf(input.screen);
   const key = await publicKey(input.publicKeyJwk);
   if (!screen || !key) return pairingError("invalid_request", 400);
-  const answer = async (status: ReturnType<typeof statusOf>) => {
-    const vapid = await vapidKeys(c.env);
-    return c.json({ status, notifications: vapid ? { publicKey: vapid.publicKey } : null } satisfies PairingClaim);
-  };
-  if (row.app_hash) return key.thumbprint === row.app_thumbprint ? answer(statusOf(row)) : pairingError("wrong_device", 403);
-  if (row.state !== "install") return pairingError("out_of_order", 409);
-  const phoneInfo: PairingPhone = {
-    ...screen, kind: phone.kind as PairingPhone["kind"], os: phone.os!,
-    model: deviceModel(c.req.header("user-agent"), {
-      picked: phone.os === "ios" ? hintOf(c.req.raw.headers).picked : undefined,
-      model: typeof input.model === "string" ? parseHint(encodeURIComponent(JSON.stringify({ model: input.model.slice(0, 40) }))).model : undefined,
-      touch: touchPoints(input.touchPoints), screen: [screen.width, screen.height, screen.pixelRatio],
-    }),
-  };
-  const [changed] = await audit(c, auth.userId, "claim", [changePairing(c.env, row, Date.now(),
-    "state = 'position', key_hash = NULL, app_hash = ?, app_jwk = ?, app_thumbprint = ?, phone_json = ?",
-    [auth.hash, JSON.stringify(key.jwk), key.thumbprint, JSON.stringify(phoneInfo)])]);
-  if (changed!.meta.changes !== 1) return updated(c, row, 0);
-  return answer(statusOf((await findPairing(c.env, row.id))!));
+  if (!row.app_hash) {
+    if (row.state !== "waiting_phone") return pairingError("out_of_order", 409);
+    const phoneInfo: PairingPhone = {
+      ...screen, kind: phone.kind as PairingPhone["kind"], os: phone.os!,
+      model: deviceModel(c.req.header("user-agent"), {
+        picked: phone.os === "ios" ? hintOf(c.req.raw.headers).picked : undefined,
+        model: typeof input.model === "string" ? parseHint(encodeURIComponent(JSON.stringify({ model: input.model.slice(0, 40) }))).model : undefined,
+        touch: touchPoints(input.touchPoints), screen: [screen.width, screen.height, screen.pixelRatio],
+      }),
+    };
+    await audit(c, auth.userId, "claim", [changePairing(c.env, row, Date.now(),
+      "state = 'position', phone_kind = ?, phone_os = ?, app_hash = ?, app_jwk = ?, app_thumbprint = ?, phone_json = ?",
+      [phone.kind, phone.os, auth.hash, JSON.stringify(key.jwk), key.thumbprint, JSON.stringify(phoneInfo)])]);
+    const current = await findPairing(c.env, row.id);
+    if (!current) return pairingError("not_found", 404);
+    if (current.app_hash && current.app_hash !== auth.hash) return pairingError("wrong_session", 403);
+    const ended = terminalError(current); if (ended) return ended;
+    if (!current.app_hash) return pairingError("out_of_order", 409);
+    row = current;
+  }
+  if (key.thumbprint !== row.app_thumbprint || !samePhone(row, phone)) return pairingError("wrong_device", 403);
+  const vapid = await vapidKeys(c.env);
+  return c.json({ status: statusOf(row), notifications: vapid ? { publicKey: vapid.publicKey } : null } satisfies PairingClaim);
 });
 
 pushPairingRoutes.get(`${path}/:id`, async (c) => {
   const auth = await gate(c); if (auth instanceof Response) return auth;
   const row = await read(c, auth.userId); if (row instanceof Response) return row;
-  if (![row.pc_hash, row.join_hash, row.app_hash].includes(auth.hash)) return pairingError("wrong_session", 403);
+  if (row.pc_hash !== auth.hash && row.app_hash !== auth.hash) return pairingError("wrong_session", 403);
   return c.json(statusOf(row));
 });
 
@@ -263,12 +250,12 @@ pushPairingRoutes.post(`${path}/:id/retry`, async (c) => {
 pushPairingRoutes.post(`${path}/:id/cancel`, async (c) => {
   const auth = await gate(c); if (auth instanceof Response) return auth;
   const row = await read(c, auth.userId); if (row instanceof Response) return row;
-  if (![row.pc_hash, row.join_hash, row.app_hash].includes(auth.hash)) return pairingError("wrong_session", 403);
+  if (row.pc_hash !== auth.hash && row.app_hash !== auth.hash) return pairingError("wrong_session", 403);
   if (row.state === "cancelled") return c.json(statusOf(row));
   const terminal = terminalError(row); if (terminal) return terminal;
   const now = Date.now();
   const [changed] = await audit(c, auth.userId, "cancel", [c.env.DB.prepare(`UPDATE mfa_push_pairings
-    SET state = 'cancelled', key_hash = NULL, code = NULL, round_expires_at = NULL
+    SET state = 'cancelled', code = NULL, round_expires_at = NULL
     WHERE id = ? AND state IN (${LIVE}) AND expires_at > ? AND (finish_expires_at IS NULL OR finish_expires_at > ?)`)
     .bind(row.id, now, now)]);
   return updated(c, row, changed!.meta.changes);

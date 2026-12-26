@@ -1510,14 +1510,14 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   await ensurePushMfaSchema(env);
   await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS mfa_push_pairings (
-      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, pc_hash TEXT NOT NULL, key_hash TEXT,
-      join_hash TEXT, app_hash TEXT, phone_kind TEXT, phone_os TEXT, phone_json TEXT,
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, pc_hash TEXT NOT NULL,
+      app_hash TEXT, phone_kind TEXT, phone_os TEXT, phone_json TEXT,
       app_jwk TEXT, app_thumbprint TEXT,
       state TEXT NOT NULL, expires_at INTEGER NOT NULL, round_expires_at INTEGER, finish_expires_at INTEGER,
       attempt INTEGER NOT NULL DEFAULT 1, round INTEGER NOT NULL DEFAULT 1, code TEXT, reason TEXT
     )`),
     env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS mfa_push_pairings_live ON mfa_push_pairings(user_id)
-      WHERE state IN ('waiting_phone', 'install', 'position', 'ready', 'reading', 'verified')`),
+      WHERE state IN ('waiting_phone', 'position', 'ready', 'reading', 'verified')`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS mfa_push_pairings_expires ON mfa_push_pairings(expires_at)`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS mfa_push_pairings_owner ON mfa_push_pairings(user_id, expires_at)`),
   ]);

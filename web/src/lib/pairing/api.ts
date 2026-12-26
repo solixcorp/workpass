@@ -3,7 +3,6 @@ import { isStandalone } from '@/lib/approval-place'
 import { readDevice } from '@/lib/device-hint'
 import { preparePairingKey, signPairingRead } from '@/lib/push-device'
 import type { PairingClaim, PairingFailure, PairingPlayback, PairingRetry, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
-import type { PairingLink } from './link'
 import { screenSize } from './outline'
 
 export { PAIRING_ATTEMPTS } from '../../../../src/mfa/pairing-contract'
@@ -20,9 +19,9 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 }
 
 export const pairingApi = {
+  /** Also finds the one this browser started before. */
   start: (signal?: AbortSignal) => post<PairingStart>(PATH, device(), signal),
   status: (id: string, signal?: AbortSignal) => apiFetch<PairingStatus>(idPath(id), { signal, cache: 'no-store' }),
-  join: ({ id, key }: PairingLink, signal?: AbortSignal) => post<PairingStatus>(`${idPath(id)}/join`, { ...device(), key }, signal),
   current: (signal?: AbortSignal) => {
     const here = device()
     if (!here.standalone) return Promise.resolve(null)

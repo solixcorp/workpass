@@ -2,14 +2,19 @@ import type { Env } from "../env";
 import type { DeviceDetails } from "../users/device";
 import { PAIRING_ATTEMPTS, pairingId, type PairingFailure, type PairingPhone, type PairingRetryReason, type PairingState, type PairingStatus, type Round } from "./pairing-contract";
 
-export const LIVE = "'waiting_phone', 'install', 'position', 'ready', 'reading', 'verified'";
+const LIVE_STATES: readonly PairingState[] = ["waiting_phone", "position", "ready", "reading", "verified"];
+export const LIVE = LIVE_STATES.map((state) => `'${state}'`).join(", ");
+export const PAIRING_COLUMNS = `id, user_id, pc_hash, app_hash, phone_kind, phone_os, phone_json, app_jwk, app_thumbprint,
+  state, expires_at, round_expires_at, finish_expires_at, attempt, round, code, reason`;
+
+// A row left in a retired state can still block the old unique index.
+export const PAIRING_DUE = `state NOT IN ('expired', 'cancelled', 'failed', 'complete')
+  AND (state NOT IN (${LIVE}) OR expires_at <= ? OR finish_expires_at <= ?)`;
 
 export interface PairingRow {
   id: string;
   user_id: string;
   pc_hash: string;
-  key_hash: string | null;
-  join_hash: string | null;
   app_hash: string | null;
   phone_kind: string | null;
   phone_os: string | null;
@@ -32,14 +37,15 @@ export function pairingError(reason: PairingFailure, status: number, headers?: H
 
 export async function findPairing(env: Env, id: unknown): Promise<PairingRow | null> {
   if (typeof id !== "string" || !pairingId.test(id)) return null;
-  return env.DB.prepare("SELECT * FROM mfa_push_pairings WHERE id = ?").bind(id).first<PairingRow>();
+  return env.DB.prepare(`SELECT ${PAIRING_COLUMNS} FROM mfa_push_pairings WHERE id = ?`).bind(id).first<PairingRow>();
 }
 
 export function statusOf(row: PairingRow, now = Date.now()): PairingStatus {
   const expiresAt = Math.min(row.expires_at, row.finish_expires_at ?? row.expires_at);
-  const live = row.state !== "complete" && row.state !== "cancelled" && row.state !== "failed";
+  const finished = row.state === "complete" || row.state === "cancelled" || row.state === "failed";
+  const state = finished || (now < expiresAt && LIVE_STATES.includes(row.state)) ? row.state : "expired";
   return {
-    id: row.id, state: live && now >= expiresAt ? "expired" : row.state, now, expiresAt,
+    id: row.id, state, now, expiresAt,
     attempt: row.attempt, round: row.round, roundExpiresAt: row.round_expires_at,
     phone: row.phone_json ? JSON.parse(row.phone_json) as PairingPhone : null, reason: row.reason,
   };

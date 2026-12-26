@@ -1,7 +1,6 @@
 import { beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, ScryptMemHardFn } from "@cloudflare/opaque-ts";
-import { PAIRINGS, PC_UA } from "../mfa/pairing-helper";
-import { capturePairingLink, dropPairingLink, heldPairingLink, pairingLink, PAIRING_PATH } from "../../web/src/lib/pairing/link";
+import { APP_DETAILS, PAIRINGS, PC_UA } from "../mfa/pairing-helper";
 import type { PairingStart } from "../../src/mfa/pairing-contract";
 import { createAuth } from "../../src/auth/config";
 import { opaqueServer } from "../../src/auth/opaque";
@@ -140,7 +139,7 @@ describe("keep me signed in", () => {
     return seconds;
   }
 
-  test("a short phone session survives a five-minute browser restart and joins the QR directly", async () => {
+  test("a short phone session survives a five-minute app restart and discovers a waiting pairing", async () => {
     const phone = h.browser();
     const issued = await opaqueLogin(phone, false, MOBILE);
     const before = (await session(phone.token()))!;
@@ -151,10 +150,9 @@ describe("keep me signed in", () => {
     await h.passwordProof(pc.token(), userId);
     const opened = await pc.call(`/api${PAIRINGS}`, { ...post({}), headers: { "User-Agent": PC_UA } });
     expect(opened.status).toBe(201);
-    const { status, key } = await opened.json() as PairingStart;
-    const address = pairingLink({ id: status.id, key }, ORIGIN);
-    const tab = new Map<string, string>();
-    const storage = { setItem: (k: string, v: string) => tab.set(k, v), getItem: (k: string) => tab.get(k) ?? null, removeItem: (k: string) => tab.delete(k) };
+    const { status } = await opened.json() as PairingStart;
+    const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    const publicKeyJwk = await crypto.subtle.exportKey("jwk", key.publicKey);
     try {
       setSystemTime(new Date(Date.now() + 300_000));
       const reopened = h.browser();
@@ -162,22 +160,17 @@ describe("keep me signed in", () => {
         const name = line.split("=", 1)[0]!;
         if (/; Max-Age=[1-9]/i.test(line) && phone.jar.has(name)) reopened.jar.set(name, phone.jar.get(name)!);
       }
-      const replaced: string[] = [];
-      expect(capturePairingLink(address, { state: null, replaceState: (_, __, url) => { replaced.push(String(url)); } }, storage)).toBe(true);
-      expect(replaced).toEqual([PAIRING_PATH]);
-      const link = heldPairingLink()!;
-      const join = (browser: Browser) => browser.call(`/api${PAIRINGS}/${link.id}/join`, { headers: MOBILE, ...post({ key: link.key, touchPoints: 5 }) });
-      const other = await join(h.admin);
-      expect(other.status).toBe(403);
-      expect(await other.json()).toMatchObject({ reason: "wrong_account" });
-      expect(heldPairingLink()).toEqual(link);
       const active = await reopened.call("/api/auth/get-session", { headers: MOBILE });
       expect(await active.json()).toMatchObject({ user: { id: userId } });
       expect(active.headers.getSetCookie()).toEqual([]);
-      expect(await (await join(reopened)).json()).toMatchObject({ state: "install", id: status.id });
+      const current = (browser: Browser) => browser.call(`/api${PAIRINGS}/current?standalone=1&touchPoints=5`, { headers: MOBILE });
+      expect(await (await current(h.admin)).json()).toBeNull();
+      expect(await (await current(reopened)).json()).toMatchObject({ state: "waiting_phone", id: status.id });
+      const claimed = await reopened.call(`/api${PAIRINGS}/${status.id}/claim`, { headers: MOBILE, ...post({ ...APP_DETAILS, publicKeyJwk }) });
+      expect(claimed.status).toBe(200);
+      expect(await claimed.json()).toMatchObject({ status: { state: "position", id: status.id } });
       expect(await session(reopened.token())).toEqual(before);
     } finally {
-      dropPairingLink();
       setSystemTime();
     }
   });

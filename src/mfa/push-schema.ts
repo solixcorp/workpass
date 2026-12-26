@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { KIND_SQL, USABLE_SQL } from "./device-kind";
+import { PAIRING_DUE } from "./pairing-store";
 
 export async function ensurePushMfaSchema(env: Env): Promise<void> {
   await env.DB.batch([
@@ -44,9 +45,7 @@ export async function cleanupPushChallenges(env: Env, now = new Date()): Promise
 export async function cleanupPushPairings(env: Env, now = Date.now()): Promise<void> {
   // Keep terminal status briefly for the two pollers, then remove the pairing and all of its bindings.
   await env.DB.batch([
-    env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'expired', key_hash = NULL, code = NULL
-      WHERE state IN ('waiting_phone', 'install', 'position', 'ready', 'reading', 'verified')
-      AND (expires_at <= ? OR finish_expires_at <= ?)`).bind(now, now),
+    env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'expired', code = NULL WHERE ${PAIRING_DUE}`).bind(now, now),
     env.DB.prepare(`UPDATE mfa_push_pairings SET code = NULL WHERE state = 'reading' AND round_expires_at <= ? AND code IS NOT NULL`).bind(now),
     env.DB.prepare("DELETE FROM mfa_push_pairings WHERE expires_at < ?").bind(now - 30 * 60_000),
   ]);

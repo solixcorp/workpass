@@ -171,7 +171,7 @@ function FromComputer() {
     <section aria-labelledby="push-from-computer" className="flex flex-col gap-2 rounded-lg border px-4 py-4 break-keep">
       <h2 id="push-from-computer" className="text-md font-semibold tracking-[-0.01em] text-ink">승인은 휴대폰이나 태블릿에서 해요</h2>
       <p className="text-[13px] text-pretty text-ink-2">
-        ‘내 기기 등록하기’를 누르고 휴대폰을 옆에 두세요. 휴대폰으로 QR 코드를 찍고 앱을 설치한 뒤, 이 화면에 나오는 틀에 휴대폰을 대면 등록돼요.
+        ‘내 기기 등록하기’를 누르고 휴대폰을 옆에 두세요. 휴대폰에서 WorkPass 앱을 열고, 이 화면에 나오는 틀에 휴대폰을 대면 등록돼요.
       </p>
     </section>
   )

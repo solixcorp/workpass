@@ -47,7 +47,7 @@ export function pcFailure(reason: Failure): Said {
     case 'not_found': case 'expired': return ENDED.expired.pc
     case 'cancelled': return ENDED.cancelled.pc
     case 'attempts_exhausted': return ENDED.failed.pc
-    case 'live_pairing': return { title: '다른 창에서 시작한 등록이 있어요', text: '그 창에서 등록을 마치거나 취소하세요. 창을 닫았다면 15분 뒤 다시 시작할 수 있어요.' }
+    case 'live_pairing': return { title: '다른 창에서 시작한 등록이 있어요', text: '그 창에서 등록을 마치거나 취소하세요. 창이 없으면 15분 뒤 다시 시작할 수 있어요.' }
     case 'invalid_origin': case 'unauthorized': return { title: '다시 로그인하세요', text: '로그인이 끝났거나 다른 주소에서 열었어요. 페이지를 새로 고친 뒤 다시 시작하세요.' }
     default: return { title: '등록을 시작하지 못했어요', text: '잠시 뒤 다시 시도하세요.' }
   }
@@ -57,12 +57,12 @@ export function phoneFailure(reason: Failure): Said {
   switch (reason) {
     case 'offline': return { title: '인터넷에 연결되지 않았어요', text: '연결되면 이어서 할 수 있어요. 와이파이나 모바일 데이터를 확인하세요.' }
     case 'unauthorized': return { title: '로그인이 필요해요', text: '컴퓨터에서 쓰는 WorkPass 계정으로 로그인하세요.' }
-    case 'wrong_account': return { title: '다른 계정으로 로그인했어요', text: '이 휴대폰은 컴퓨터에서 등록을 시작한 계정과 다른 계정으로 로그인되어 있어요. 로그아웃하고 컴퓨터와 같은 계정으로 로그인하세요.' }
-    case 'phone_only': return { title: '휴대폰에서 열어야 해요', text: 'QR 코드를 휴대폰이나 태블릿 카메라로 찍으세요.' }
+    case 'wrong_account': return { title: '다른 계정으로 로그인했어요', text: '컴퓨터와 이 휴대폰에서 같은 계정으로 로그인하세요.' }
+    case 'phone_only': return { title: '휴대폰에서 열어야 해요', text: '휴대폰이나 태블릿에 설치한 WorkPass 앱에서 하세요.' }
     case 'standalone_required': return { title: '홈 화면의 WorkPass에서 이어서 하세요', text: '브라우저가 아니라 홈 화면에 추가한 WorkPass 아이콘을 눌러 여세요.' }
-    case 'invalid_key': case 'invalid_request': return { title: 'QR 코드가 맞지 않아요', text: '컴퓨터 화면의 QR 코드를 휴대폰 카메라로 다시 찍으세요.' }
+    case 'invalid_request': return { title: '등록을 이어서 하지 못했어요', text: AGAIN }
     case 'wrong_session': case 'wrong_device': case 'invalid_signature':
-      return { title: '다른 휴대폰이나 앱에서 이어지고 있어요', text: `처음 QR 코드를 찍은 휴대폰에서 이어서 하세요. 아니라면 컴퓨터에서 취소하고 ${AGAIN}` }
+      return { title: '다른 휴대폰이나 앱에서 이어지고 있어요', text: `먼저 시작한 휴대폰에서 이어서 하세요. 아니라면 컴퓨터에서 취소하고 ${AGAIN}` }
     case 'not_found': case 'expired': return ENDED.expired.phone
     case 'cancelled': return ENDED.cancelled.phone
     case 'attempts_exhausted': return ENDED.failed.phone
