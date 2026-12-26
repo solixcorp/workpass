@@ -116,7 +116,7 @@ describe("optical pairing", () => {
         const spoiled = frames.map((frame, index) => index === 9 ? { ...frame,
           colour: PAIRING_PALETTE.find((colour) => colour !== frames[8]!.colour && colour !== frames[9]!.colour && colour !== frames[10]!.colour)!,
         } : frame);
-        const invalid = [spoiled, frames.slice(0, -1), frames.map((frame) => ({ ...frame, colour: PAIRING_PALETTE[Math.floor(next() * 5)]! }))];
+        const invalid = [spoiled, frames.slice(0, -1), frames.map((frame) => ({ ...frame, colour: PAIRING_PALETTE[Math.floor(next() * PAIRING_PALETTE.length)]! }))];
         for (const signal of invalid) {
           if (decodeColours(samples(signal, profile, next)).phase === "decoded") falseAccepted++;
           negative++;

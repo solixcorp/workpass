@@ -4,146 +4,169 @@ export type Rgb = readonly [red: number, green: number, blue: number]
 export type ColourSample = { at: number; rgb: Rgb }
 export type ColourFrame = { colour: Rgb; durationMs: number; fadeMs: number; phase: 'calibration' | 'data' | 'end' }
 
-// A fixed, muted palette with similar luminance. The larger colour patch uses this entire palette as specified.
-export const PAIRING_PALETTE: readonly Rgb[] = [[86, 137, 188], [72, 157, 150], [161, 114, 169], [160, 147, 79], [186, 111, 104]]
+// Linear sRGB luminance 0.219–0.246. Avoid neighbouring blue and cyan under channel clipping.
+export const PAIRING_PALETTE: readonly Rgb[] = [[175, 128, 5], [40, 128, 235], [20, 153, 60], [185, 89, 212]]
 export const ALIGNMENT_COLOUR: Rgb = [91, 158, 83]
-export const MIN_COLOUR_INTERVAL_MS = 400
-export const COLOUR_FRAME_MS = 440
-const FADE_MS = 72
-const PREAMBLE = [0, 1, 2, 3, 4, 0, 2]
-const END = [3, 2, 3]
-const DATA_SYMBOLS = 20 // 24 code bits + CRC-16, two bits in every transition.
+export const MIN_COLOUR_INTERVAL_MS = 350
+export const COLOUR_FRAME_MS = 370
+const PREAMBLE = [0, 1, 2, 3, 0]
+const END = [1, 2]
+export const DATA_SYMBOLS = 28
 export const COLOUR_PLAYBACK_MS = COLOUR_FRAME_MS * (PREAMBLE.length + DATA_SYMBOLS + END.length)
 
-function crc16(bytes: readonly number[]): number {
-  let crc = 0xffff
-  for (const byte of bytes) {
-    crc ^= byte << 8
-    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 0xffff
-  }
-  return crc
+// First 20 bits of CRC-24/OPENPGP. The 44-bit word fits exactly in a JS integer.
+function check(value: number) {
+  let crc = 0xb704ce ^ value
+  for (let i = 0; i < 24; i++) crc = ((crc << 1) ^ (crc & 0x800000 ? 0x864cfb : 0)) & 0xffffff
+  return crc >>> 4
 }
 
-function frame(index: number, phase: ColourFrame['phase']): ColourFrame {
-  return { colour: PAIRING_PALETTE[index]!, durationMs: Math.max(MIN_COLOUR_INTERVAL_MS, COLOUR_FRAME_MS), fadeMs: FADE_MS, phase }
-}
-
-/** Each symbol chooses one of the four colours other than the most recent one. */
+/** Each ternary digit selects one of the three other colours. */
 export function encodeColours(code: string): ColourFrame[] {
   if (!pairingCode.test(code)) throw new RangeError('Invalid pairing code')
-  const bytes = Array.from({ length: 3 }, (_, index) => Number.parseInt(code.slice(index * 2, index * 2 + 2), 16))
-  const crc = crc16(bytes)
-  const frames = PREAMBLE.map((index) => frame(index, 'calibration'))
-  let last = PREAMBLE.at(-1)!
-  function append(symbol: number, phase: 'data' | 'end') {
-    last = (last + symbol + 1) % PAIRING_PALETTE.length
-    frames.push(frame(last, phase))
+  const value = Number.parseInt(code, 16)
+  const digits = (value * 2 ** 20 + check(value)).toString(3).padStart(DATA_SYMBOLS, '0')
+  const frames: ColourFrame[] = []
+  let last = 0
+  function show(index: number, phase: ColourFrame['phase']) {
+    last = index
+    frames.push({ colour: PAIRING_PALETTE[index]!, durationMs: COLOUR_FRAME_MS, fadeMs: 72, phase })
   }
-  for (const byte of [...bytes, crc >> 8, crc & 0xff]) {
-    for (let shift = 6; shift >= 0; shift -= 2) append((byte >> shift) & 3, 'data')
-  }
-  for (const symbol of END) append(symbol, 'end')
+  for (const index of PREAMBLE) show(index, 'calibration')
+  for (const digit of digits) show((last + Number(digit) + 1) % 4, 'data')
+  for (const digit of END) show((last + digit + 1) % 4, 'end')
   return frames
 }
 
-const mean = (colours: readonly Rgb[]): Rgb => [0, 1, 2].map((channel) =>
-  colours.reduce((sum, colour) => sum + colour[channel]!, 0) / colours.length) as unknown as Rgb
-
-/** Chroma in a fixed brightness range. This removes common exposure gain and preserves channel balance. */
-function chroma(rgb: Rgb): Rgb | null {
-  const sum = rgb[0] + rgb[1] + rgb[2]
-  if (!Number.isFinite(sum) || sum < 50 || Math.min(...rgb) < 0 || Math.max(...rgb) > 255) return null
-  return [rgb[0] * 300 / sum, rgb[1] * 300 / sum, rgb[2] * 300 / sum]
-}
-
-const distance = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
-const MIN_SEPARATION = 17
-const SAME_PLATEAU = 12
-type Plateau = { at: number; colour: Rgb }
-
-/** Reports physical observations for the display. Only a result carrying `code` can be submitted. */
 export type DecodeProgress =
   | { phase: 'seeking' }
   | { phase: 'calibrated' | 'reading'; symbols: number }
   | { phase: 'unreadable'; reason: 'timing' | 'colour' | 'end' | 'check' }
   | { phase: 'decoded'; code: string }
 
-/** An incremental decoder with no dependencies on display time, the expected code, or the camera. */
+function chroma([r, g, b]: Rgb): Rgb | null {
+  const sum = r + g + b
+  if (!Number.isFinite(sum) || sum < 50 || Math.min(r, g, b) < 0 || Math.max(r, g, b) > 255) return null
+  return [r * 300 / sum, g * 300 / sum, b * 300 / sum]
+}
+
+const difference = (a: Rgb, b: Rgb): Rgb => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+const distance = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+function average(points: ColourSample[], from: number, to: number): Rgb | undefined {
+  let r = 0, g = 0, b = 0, n = 0
+  for (const { at, rgb } of points) {
+    if (at < from || at > to) continue
+    r += rgb[0]; g += rgb[1]; b += rgb[2]; n++
+  }
+  if (n) return [r / n, g / n, b / n]
+}
+
+function references(points: ColourSample[]) {
+  if (points.length !== PREAMBLE.length) return
+  const palette = points.slice(0, 4).map(p => p.rgb)
+  const [gold, blue, green, violet] = palette as [Rgb, Rgb, Rgb, Rgb]
+  if (gold[2] >= blue[2] || green[0] >= gold[0] || green[1] <= violet[1] || blue[0] >= violet[0]) return
+  if (distance(gold, points[4]!.rgb) > 90) return
+  if (palette.some((a, i) => palette.slice(i + 1).some(b => distance(a, b) < 43))) return
+  return palette
+}
+
+/** Detect the fast change across a fade, then measure on either side of it. */
 export function createColourDecoder(): { sample(sample: ColourSample): DecodeProgress; reset(): void } {
-  let lastAt = -Infinity
-  let window: Plateau[] = []
-  let history: Plateau[] = []
-  let calibration: Rgb[] | null = null
-  let lastIndex = 0
-  let symbols: number[] = []
-  let progress: DecodeProgress = { phase: 'seeking' }
+  const window: ColourSample[] = []
+  const history: ColourSample[] = []
+  let progress: DecodeProgress
+  let edge: number | undefined
+  let palette: Rgb[] | undefined
+  let count = 0
+  let initialError = 0, peakError = 0
+  let paths: { last: number; word: number; cost: number; end: boolean }[]
 
   function reset() {
-    lastAt = -Infinity
-    window = []
-    history = []
-    calibration = null
-    symbols = []
+    window.length = history.length = 0
     progress = { phase: 'seeking' }
+    edge = palette = undefined
+    count = 0
+    initialError = peakError = 0
+    paths = [{ last: 0, word: 0, cost: 0, end: true }]
   }
+  reset()
 
-  function lost(reason: Extract<DecodeProgress, { phase: 'unreadable' }>['reason']): DecodeProgress {
-    calibration = null
-    symbols = []
-    return progress = { phase: 'unreadable', reason }
+  function read(at: number, before: Rgb, after: Rgb): DecodeProgress {
+    const gap = at - (history.at(-1)?.at ?? -Infinity)
+    if (gap > 590) {
+      if (palette) return { phase: 'unreadable', reason: 'timing' }
+      history.length = 0
+    }
+    // Round two may open on the same colour that ended round one.
+    if (!history.length) history.push({ at: at - COLOUR_FRAME_MS, rgb: before })
+    history.push({ at, rgb: after })
+    if (history.length > PREAMBLE.length) history.shift()
+    if (!palette) {
+      palette = references(history)
+      return palette ? { phase: 'calibrated', symbols: 0 } : progress
+    }
+
+    // The reference may be seconds old. White balance barely moves across a single fade.
+    const delta = difference(after, before)
+    const next: typeof paths = []
+    let minError = Infinity
+    for (const [i, ref] of palette.entries()) {
+      const error = distance(after, ref)
+      minError = Math.min(error, minError)
+      const candidates: typeof paths = []
+      for (const { last, word, cost, end } of paths) {
+        if (i === last) continue
+        const relative = distance(delta, difference(ref, palette[last]!))
+        const score = cost + 0.45 * error ** 2 + relative ** 2
+        const digit = (i - last + 3) % 4
+        candidates.push({ last: i, cost: score, word: count < DATA_SYMBOLS ? word * 3 + digit : word,
+          end: end && (count < DATA_SYMBOLS || digit === END[count - DATA_SYMBOLS]) })
+      }
+      next.push(...candidates.sort((a, b) => a.cost - b.cost).slice(0, 2))
+    }
+    if (count < 8) initialError += minError / 8
+    else peakError = Math.max(peakError, minError)
+    paths = next.sort((a, b) => a.cost - b.cost)
+    count++
+    if (count < DATA_SYMBOLS + END.length) return { phase: 'reading', symbols: Math.min(count, DATA_SYMBOLS) }
+    // A sudden change after very stable readings can indicate a hidden lens switch.
+    if (initialError < 10 && peakError > 50) return { phase: 'unreadable', reason: 'colour' }
+    const matches = paths.slice(0, 2).filter(({ word, cost, end }) => {
+      const value = Math.floor(word / 2 ** 20)
+      return cost - paths[0]!.cost < 12000 && end && value <= 0xffffff && check(value) === word % 2 ** 20
+    })
+    if (matches.length !== 1) return { phase: 'unreadable', reason: paths[0]!.end ? 'check' : 'end' }
+    const value = Math.floor(matches[0]!.word / 2 ** 20)
+    return { phase: 'decoded', code: value.toString(16).padStart(6, '0') }
   }
 
   function sample({ at, rgb }: ColourSample): DecodeProgress {
-    if (!Number.isFinite(at) || at <= lastAt || progress.phase === 'decoded') return progress
-    lastAt = at
+    if (progress.phase === 'decoded' || progress.phase === 'unreadable') return progress
+    if (!Number.isFinite(at) || at <= (window.at(-1)?.at ?? -Infinity)) return progress
     const colour = chroma(rgb)
     if (!colour) return progress
-    window = window.filter((point) => at - point.at <= 220)
-    // Keep only a contiguous plateau, dropping the mixed frames seen during a cross-fade.
-    if (window.some((point) => distance(point.colour, colour) > 10)) window = []
-    window.push({ at, colour })
-    if (window.length < 3 || at - window[0]!.at < 105) return progress
-    const stable = mean(window.map((point) => point.colour))
-    const previous = history.at(-1)
-    if (previous && distance(previous.colour, stable) < SAME_PLATEAU) return progress
-    const plateau = { at: window[0]!.at, colour: stable }
-    const gap = previous ? plateau.at - previous.at : Infinity
-    // A stable-looking refresh band can appear within a held colour. It is too early to be a new slot.
-    if (gap < 225) return progress
-    const onTime = gap <= 710
-    history = onTime ? [...history.slice(1 - PREAMBLE.length), plateau] : [plateau]
-
-    if (!calibration) {
-      if (history.length === PREAMBLE.length) {
-        const colours = history.map((point) => point.colour)
-        const palette = colours.slice(0, PAIRING_PALETTE.length)
-        const separated = palette.every((a, index) => palette.slice(index + 1).every((b) => distance(a, b) >= MIN_SEPARATION))
-        if (separated && distance(colours[5]!, palette[0]!) < SAME_PLATEAU && distance(colours[6]!, palette[2]!) < SAME_PLATEAU) {
-          calibration = palette
-          lastIndex = PREAMBLE.at(-1)!
-          return progress = { phase: 'calibrated', symbols: 0 }
-        }
+    while (window.length && at - window[0]!.at > 520) window.shift()
+    window.push({ at, rgb: colour })
+    if (edge === undefined) {
+      if (at - (history.at(-1)?.at ?? -Infinity) < 250) return progress
+      const previous = average(window, at - 198, at - 75)
+      if (previous && distance(previous, colour) > 36) edge = at
+    } else if (at - edge >= 128) {
+      let centre = edge, largest = 0
+      for (let i = 1; i < window.length; i++) {
+        const a = window[i - 1]!, b = window[i]!
+        if (b.at < edge - 90 || a.at > edge + 85) continue
+        const change = distance(a.rgb, b.rgb)
+        if (change > largest) { largest = change; centre = (a.at + b.at) / 2 }
       }
-      return progress
+      const before = average(window, centre - 208, centre - 52)
+      const after = average(window, centre + 52, centre + 230)
+      if (before && after && distance(before, after) > 42) progress = read(centre, before, after)
+      edge = undefined
     }
-
-    if (!onTime) return lost('timing')
-    const [closest, next] = calibration.map((reference, index) => ({ index, distance: distance(reference, stable) }))
-      .sort((a, b) => a.distance - b.distance)
-    if (!closest || !next || closest.distance > 20 || next.distance - closest.distance < 6 || closest.index === lastIndex) return lost('colour')
-    const symbol = (closest.index - lastIndex + PAIRING_PALETTE.length - 1) % PAIRING_PALETTE.length
-    lastIndex = closest.index
-    const reference = calibration[lastIndex]!
-    // Nudge each reference as white balance shifts, only after a confident decision.
-    calibration[lastIndex] = mean([reference, reference, reference, reference, stable])
-    if (symbols.length >= DATA_SYMBOLS && symbol !== END[symbols.length - DATA_SYMBOLS]) return lost('end')
-    symbols.push(symbol)
-    if (symbols.length < DATA_SYMBOLS + END.length) return progress = { phase: 'reading', symbols: Math.min(symbols.length, DATA_SYMBOLS) }
-
-    const bytes = Array.from({ length: DATA_SYMBOLS / 4 }, (_, index) =>
-      symbols.slice(index * 4, index * 4 + 4).reduce((byte, part) => (byte << 2) | part, 0))
-    if (crc16(bytes.slice(0, 3)) !== (bytes[3]! << 8 | bytes[4]!)) return lost('check')
-    return progress = { phase: 'decoded', code: bytes.slice(0, 3).map((byte) => byte.toString(16).padStart(2, '0')).join('') }
+    return progress
   }
 
   return { sample, reset }

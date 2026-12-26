@@ -2,7 +2,7 @@ import { ALIGNMENT_COLOUR, type ColourSample, type Rgb } from './colours'
 
 export type CameraFacing = 'environment' | 'user'
 export type CameraFailure = 'denied' | 'no_camera' | 'busy' | 'hidden' | 'aborted' | 'changed' | 'interrupted' | 'unsupported' | 'unavailable'
-export type CameraSample = ColourSample & { alignmentCoverage: number }
+export type CameraSample = ColourSample & { alignmentCoverage: number; grid?: Rgb[] }
 export type CameraResult = { ok: true; facing: CameraFacing; stop(): void } | { ok: false; reason: CameraFailure }
 
 export function cameraFailure(error: unknown): CameraFailure {
@@ -16,9 +16,12 @@ export function cameraFailure(error: unknown): CameraFailure {
 
 /** Prefer the main labelled rear camera where the OS exposes the physical lenses separately. */
 export function mainRearCamera(devices: readonly Pick<MediaDeviceInfo, 'kind' | 'label' | 'deviceId'>[]): string | undefined {
-  const rear = devices.filter(({ kind, label, deviceId }) => kind === 'videoinput' && deviceId &&
-    /\b(back|rear|environment|world)\b|후면|뒷면|背面|後面/i.test(label) &&
-    !/ultra|tele|macro|dual|triple|virtual|0[.,]5|초광각|망원/i.test(label))
+  const back = /\b(back|rear|environment|world|arriere|trasera|traseira|posteriore|achterzijde)\b|ruckkamera|ruckseite|achtercamera|후면|뒷면|背面|後面|后置|後置|リア|задн|основн|خلفية|arka kamera|กล้องหลัง|camera sau/i
+  const other = /ultra|tele|macro|dual|triple|tripla|double|dopp|dreifach|virtual|0[.,]5|듀얼|트리플|울트라|초광각|망원|デュアル|トリプル|望遠|超広|超广|超廣|雙|双|三摄|三鏡|长焦|長焦|двойн|тройн|сверх|теле|مزدوج|ثلاثي|فائقة/i
+  const rear = devices.filter(({ kind, label, deviceId }) => {
+    const name = label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC')
+    return kind === 'videoinput' && deviceId && back.test(name) && !other.test(name)
+  })
   return (rear.find(({ label }) => /\b(main|wide|1x)\b|기본|광각/i.test(label)) ?? rear[0])?.deviceId
 }
 
@@ -52,6 +55,19 @@ export function averageCameraPixels(data: Uint8ClampedArray): Omit<CameraSample,
   }
 }
 
+/** Diagnostic tile averages for checking shadows across the 16 by 16 crop. */
+function tileMeans(data: Uint8ClampedArray): Rgb[] {
+  return Array.from({ length: 16 }, (_, tile) => {
+    const start = Math.floor(tile / 4) * 256 + (tile % 4) * 16
+    let r = 0, g = 0, b = 0
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+      const i = start + y * 64 + x * 4
+      r += data[i]!; g += data[i + 1]!; b += data[i + 2]!
+    }
+    return [Math.round(r / 16), Math.round(g / 16), Math.round(b / 16)]
+  })
+}
+
 /** The green alignment field should cover the centre for several successive camera frames. */
 export function createAlignmentDetector(): { sample(sample: CameraSample): boolean; reset(): void } {
   let since: number | null = null
@@ -75,10 +91,30 @@ export type CameraOptions = {
   signal?: AbortSignal
   sample(sample: CameraSample): void
   stopped?(reason: CameraFailure): void
+  diagnostics?(info: { stage: 'open' | 'applied' | 'rejected' | 'unsupported'; track: MediaStreamTrack; requested?: MediaTrackConstraints }): void
+}
+
+/** WebKit maps manual to AVCaptureWhiteBalanceModeLocked. Leave exposure automatic. */
+export async function lockWhiteBalance(track: MediaStreamTrack, report?: CameraOptions['diagnostics']) {
+  let requested: MediaTrackConstraints | undefined
+  try {
+    const modes = (track.getCapabilities?.() as { whiteBalanceMode?: string[] } | undefined)?.whiteBalanceMode
+    if (!modes?.includes('manual') || !track.applyConstraints) {
+      report?.({ stage: 'unsupported', track })
+      return
+    }
+    // Chromium rejects mixing image controls with size or frame-rate constraints.
+    const lock: MediaTrackConstraintSet & { whiteBalanceMode: string } = { whiteBalanceMode: 'manual' }
+    requested = { advanced: [lock] }
+    await track.applyConstraints(requested)
+    report?.({ stage: 'applied', track, requested })
+  } catch {
+    report?.({ stage: 'rejected', track, requested })
+  }
 }
 
 /** Call from a tap in the installed app. A new track always starts a new camera run. */
-export async function startCamera({ facing = 'environment', video = document.createElement('video'), signal, sample, stopped }: CameraOptions): Promise<CameraResult> {
+export async function startCamera({ facing = 'environment', video = document.createElement('video'), signal, sample, stopped, diagnostics }: CameraOptions): Promise<CameraResult> {
   const media = navigator.mediaDevices
   if (!media?.getUserMedia) return { ok: false, reason: 'unsupported' }
   if (signal?.aborted) return { ok: false, reason: 'aborted' }
@@ -164,6 +200,9 @@ export async function startCamera({ facing = 'environment', video = document.cre
     await video.play()
     if (!active) return { ok: false, reason: interruption ?? 'aborted' }
     selected.addEventListener('mute', interrupted)
+    diagnostics?.({ stage: 'open', track: selected })
+    const placement = createAlignmentDetector()
+    let triedLock = false
 
     function schedule() {
       if (!active) return
@@ -185,7 +224,14 @@ export async function startCamera({ facing = 'environment', video = document.cre
         const width = video.videoWidth * 0.45, height = video.videoHeight * 0.45
         try {
           context.drawImage(video, (video.videoWidth - width) / 2, (video.videoHeight - height) / 2, width, height, 0, 0, 16, 16)
-          sample({ at, ...averageCameraPixels(context.getImageData(0, 0, 16, 16).data) })
+          const pixels = context.getImageData(0, 0, 16, 16).data
+          const reading = { at, ...averageCameraPixels(pixels) }
+          if (diagnostics) reading.grid = tileMeans(pixels)
+          if (!triedLock && placement.sample(reading)) {
+            triedLock = true
+            void lockWhiteBalance(selected, diagnostics)
+          }
+          sample(reading)
         } catch { stop('interrupted'); return }
       }
       schedule()
