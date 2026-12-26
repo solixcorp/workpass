@@ -16,7 +16,7 @@ import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { deviceRiskReasons, evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
 import { alertRiskyLogin, type RiskyLogin } from "../security/risky-login-alert";
 import { bindSessionNetwork } from "../security/session-geo-binding";
-import { getStepUpChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
+import { getStepUpChallenge, isTrustableChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
 import { recordLogin } from "../users/login-history";
 import { linkDeviceCheck } from "../security/device-check-history";
@@ -164,8 +164,14 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   for (const cookie of cookies.getSetCookie()) headers.append("Set-Cookie", cookie);
   return new Response(JSON.stringify({
     token: session.token,
-    ...(annotation ? { stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods, annotation.reasons, {
-      phoneHintForSession: login.method === "password" ? session.token : undefined,
-    }) } } : {}),
+    ...(annotation ? { stepUpChallenge: {
+      required: true,
+      methods: annotation.methods,
+      expiresAt: annotation.expiresAt,
+      trustable: isTrustableChallenge(annotation.reasons),
+      ui: await stepUpUiFor(env, userId, annotation.methods, annotation.reasons, {
+        phoneHintForSession: login.method === "password" ? session.token : undefined,
+      }),
+    } } : {}),
   }), { status: 200, headers });
 }

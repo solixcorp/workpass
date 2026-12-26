@@ -373,7 +373,8 @@ describe("the password together with the authenticator app", () => {
     expect(opening.status).toBe(200);
     expect(opening.headers.get("Cache-Control")).toBe("no-store");
     const openingScreen = await opening.json() as any;
-    expect(openingScreen.state).toBe("mfa_required");
+    expect(openingScreen).toMatchObject({ state: "mfa_required", session: true });
+    for (const body of [login, pending, openingScreen]) expect(JSON.stringify(body)).not.toContain('"reasons"');
     for (const ui of [login.stepUpChallenge.ui, pending.ui, openingScreen.ui]) {
       const sms = ui.methods.find((entry: any) => entry.key === "sms");
       expect(sms.label).toBe("(•••) ••••-••35번으로 인증 코드 받기");

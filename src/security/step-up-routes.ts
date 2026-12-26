@@ -166,7 +166,6 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
   return context.json({
     required: true,
     state: challenge.state,
-    reasons: challenge.reasons,
     expiresAt: challenge.expiresAt,
     methods,
     ui: await stepUpUiFor(context.env, session.user.id, methods, challenge.reasons, {

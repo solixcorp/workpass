@@ -21,7 +21,6 @@ export type StepUpChallenge =
   | {
       required: true
       state: 'pending' | 'expired'
-      reasons: string[]
       expiresAt: string | null
       methods: string[]
       ui: StepUpUi

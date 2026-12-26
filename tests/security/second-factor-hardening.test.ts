@@ -52,8 +52,10 @@ describe("second factor owed by a password-only session", () => {
     expect(await loginRequiresSecondFactor(duo, other)).toBeFalse();
 
     // The session that skipped the factor is challenged when the app looks, and WorkPass itself refuses it.
-    const status = await (await attacker.call("/api/security/step-up/challenge")).json() as { required: boolean; reasons: string[] };
-    expect(status).toMatchObject({ required: true, reasons: ["mfa_required"] });
+    const status = await (await attacker.call("/api/security/step-up/challenge")).json();
+    expect(status).toMatchObject({ required: true });
+    expect(status).not.toHaveProperty("reasons");
+    expect((await getStepUpChallenge(h.env, attacker.token())).reasons).toEqual(["mfa_required"]);
     const session = { user: { id: userId }, session: { token: attacker.token() } };
     expect(await (await checkOidcAccess(h.env, await workpassClientId(h.env), session))!.json()).toMatchObject({ reason: "mfa_required" });
   });

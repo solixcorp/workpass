@@ -14,6 +14,7 @@ import { recordReputationOutcome } from "../policies/reputation";
 import { sentByAnotherSite, sentByOwnPage } from "./request-origin";
 import {
   getStepUpChallenge,
+  isTrustableChallenge,
   openStepUpChallenge,
   stepUpChallengeTtlSeconds,
   riskSecondFactors,
@@ -60,6 +61,8 @@ type StepUpGate =
   | { action: "allow" }
   | { action: "challenge"; methods: string[] }
   | { action: "deny"; methods: string[] };
+
+type LoginChallenge = { methods: string[]; expiresAt: string | null; trustable: boolean };
 
 interface ActingSession {
   user: { id: string };
@@ -133,7 +136,7 @@ async function annotateStepUpChallenge(
   userId: string,
   sessionToken: string | null,
   response: Response,
-  annotation: { methods: string[]; expiresAt: string | null },
+  { methods, expiresAt, trustable }: LoginChallenge,
 ): Promise<Response> {
   try {
     const body = await response.clone().json();
@@ -144,7 +147,7 @@ async function annotateStepUpChallenge(
     return new Response(
       JSON.stringify({
         ...(body as Record<string, unknown>),
-        stepUpChallenge: { required: true, ...annotation, ui: await stepUpUiFor(env, userId, annotation.methods, [], {
+        stepUpChallenge: { required: true, methods, expiresAt, trustable, ui: await stepUpUiFor(env, userId, methods, [], {
           phoneHintForSession: response.ok ? sessionToken ?? undefined : undefined,
         }) },
       }),
@@ -275,7 +278,7 @@ export async function handleFingerprintRiskLogin(
   let eventClaimed = false;
   // Step-up challenge opened in enforce mode for this login, annotated onto
   // the final response when the audit finalizes successfully.
-  let pendingStepUpAnnotation: { methods: string[]; expiresAt: string | null } | null = null;
+  let pendingStepUpAnnotation: LoginChallenge | null = null;
   // The month's Fingerprint allowance is used up (the server's own count): a sign-in without an event is checked
   // with the open-source id instead, under the same rules (src/security/device-check-fallback.ts).
   let openDigest: string | null = null;
@@ -531,7 +534,7 @@ export async function handleFingerprintRiskLogin(
             return Response.json({ error: "Step-up verification is unavailable" }, { status: 503 });
           }
           const challenge = await getStepUpChallenge(env, sessionToken);
-          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt };
+          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt, trustable: isTrustableChallenge(challenge.reasons) };
         }
       }
       if (verifiedEvent) {

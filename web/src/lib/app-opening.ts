@@ -42,7 +42,7 @@ type Stage = Named &
     | { state: 'device_required'; fingerprint: boolean; openSource?: boolean }
     | { state: 'checking' }
     | { state: 'location_required'; verificationUrl: string }
-    | { state: 'mfa_required'; ui: StepUpUi; bindFactor: boolean; reasons?: string[]; expiresAt: string }
+    | { state: 'mfa_required'; ui: StepUpUi; bindFactor: boolean; session?: true; expiresAt: string }
     | { state: 'ready'; resumeUrl: string; delivery: 'navigate' | 'json' }
   )
 
@@ -92,7 +92,7 @@ export type Steps = {
 type Busy = { state: 'rate_limited'; error: ApiError; app?: undefined }
 
 function rateLimited(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.status === 429 && (error.body as { error?: unknown } | null)?.error === 'lookup_rate_limited'
+  return error instanceof ApiError && error.status === 429 && (error.body as { error?: unknown } | null)?.error === 'device_check_rate_limited'
 }
 
 /** Only an address of this site; the server never sends another. */
@@ -177,7 +177,7 @@ export async function passOpening(id: string, signal: AbortSignal, { call, event
 
 /** The same question again after a factor was confirmed: what was confirmed did not count. */
 export const sameFactor = (before: FactorStage, after: FactorStage): boolean =>
-  before.bindFactor === after.bindFactor && String(before.reasons ?? '') === String(after.reasons ?? '')
+  before.bindFactor === after.bindFactor && before.session === after.session
 
 /** Milliseconds this opening still has. A clock that is wrong by minutes gives the full time; the server ends it anyway. */
 export function openingLeft(expiresAt: string, now: number): number {
@@ -209,13 +209,13 @@ const ask = '계속되면 관리자에게 문의하세요.'
 const REFUSED: Record<string, Words> = {
   location_denied: { title: '여기에서는 열 수 없어요', text: `이 앱은 정해진 장소나 네트워크에서만 열 수 있어요. 회사 네트워크에 연결한 뒤 ${again}`, way: 'apps' },
   device_posture_denied: { title: '이 기기로는 열 수 없어요', text: '기기가 회사 보안 기준에 맞지 않아요. 관리자에게 문의하세요.', way: 'apps' },
-  device_risk_denied: { title: '이 기기로는 열 수 없어요', text: '평소와 다른 접속으로 보여서 막았어요. 늘 쓰던 기기로 열거나 관리자에게 문의하세요.', way: 'apps' },
+  device_risk_denied: { title: '이 기기로는 열 수 없어요', text: `이 접속 환경에서는 열 수 없어요. VPN이나 프록시를 끄고 일반 창에서 ${again} ${ask}`, way: 'apps' },
   mfa_unavailable: { title: '2차 인증을 할 수 없어요', text: `인증할 시간이 지났거나 지금 쓸 수 있는 인증 방법이 없어요. ${again} ${ask}`, way: 'apps' },
   approval_device_required: { title: '승인 기기를 등록하세요', text: '이 앱은 휴대폰 승인이 필요해요. 휴대폰에서 WorkPass를 열고 보안에서 승인 기기로 등록하세요.', way: 'security' },
   session_required: { title: '다시 로그인해 주세요', text: '로그인이 끝났어요. 로그인한 뒤 앱을 다시 여세요.', way: 'sign-in' },
   session_network_changed: { title: '다시 로그인해 주세요', text: '접속한 네트워크나 위치가 바뀌어서 로그아웃했어요. 로그인한 뒤 앱을 다시 여세요.', way: 'sign-in' },
   opening_expired: { title: '이미 끝난 요청이에요', text: `앱을 벌써 열었거나, 확인할 시간이 지났거나, 그사이 다른 앱을 많이 열었어요. ${again}`, way: 'apps' },
-  lookup_rate_limited: { title: '잠시 뒤에 다시 시도하세요', text: '짧은 사이에 기기 확인을 여러 번 해서 잠깐 쉬고 있어요. 조금 기다린 뒤 다시 시도하세요.', way: 'retry' },
+  device_check_rate_limited: { title: '잠시 뒤에 다시 시도하세요', text: '짧은 사이에 기기 확인을 여러 번 해서 잠깐 쉬고 있어요. 조금 기다린 뒤 다시 시도하세요.', way: 'retry' },
   verification_unavailable: { title: '기기를 확인하지 못했어요', text: `지금은 확인을 마칠 수 없어요. 잠시 뒤 다시 시도하세요. ${ask}`, way: 'retry' },
   opening_policy_changed: { title: '앱을 다시 열어 주세요', text: `그사이 앱의 인증 방식이 바뀌었어요. ${again}`, way: 'apps' },
   opening_mismatch: { title: '앱을 다시 열어 주세요', text: `요청한 앱과 열려는 앱이 달라서 멈췄어요. ${again}`, way: 'apps' },
@@ -225,23 +225,17 @@ const REFUSED: Record<string, Words> = {
 
 const at = (code: string, text: string): Words => ({ ...REFUSED[code]!, text })
 
-/** What the check found, for as far as the person can do something about it. The first known one is said. */
-const FOUND: Array<[code: string, signals: string[], words: Words]> = [
-  ['location_denied', ['no_signal'], at('location_denied', `지금 있는 곳을 확인하지 못했어요. 위치 서비스를 켜거나 회사 네트워크에 연결한 뒤 ${again}`)],
-  ['location_denied', ['needs_browser'], at('location_denied', '허용된 장소인지 확인하지 못했어요. 지정된 장소에서 브라우저의 위치 권한을 허용한 뒤 다시 열어 주세요.')],
-  ['location_denied', ['no_places'], at('location_denied', '이 앱을 열 수 있는 장소가 아직 정해지지 않았어요. 관리자에게 문의하세요.')],
-  ['device_posture_denied', ['device_not_managed'], at('device_posture_denied', `회사에 등록된 기기가 아니에요. 회사 기기로 ${again}`)],
-  ['device_posture_denied', ['disk_not_encrypted'], at('device_posture_denied', `디스크 암호화가 꺼져 있어요. FileVault나 BitLocker를 켜고 잠시 뒤 ${again}`)],
-  ['device_posture_denied', ['edr_unhealthy'], at('device_posture_denied', `회사 보안 프로그램이 제대로 돌고 있지 않아요. 켜져 있는지 확인하고 잠시 뒤 ${again}`)],
-  ['device_posture_denied', ['os_family_not_allowed'], at('device_posture_denied', `이 앱은 지금 쓰는 운영체제에서 열 수 없어요. 다른 기기로 ${again}`)],
-  ['device_posture_denied', ['missing_or_expired_report'], at('device_posture_denied', `기기의 보안 상태가 아직 도착하지 않았어요. 회사 보안 프로그램을 켜고 잠시 뒤 ${again}`)],
-  ['device_risk_denied', ['tor_network_detected', 'vpn_detected', 'proxy_detected', 'datacenter_ip_detected'], at('device_risk_denied', `VPN이나 프록시를 거친 접속은 막혀 있어요. 끄고 나서 ${again}`)],
-  ['device_risk_denied', ['developer_tools_detected'], at('device_risk_denied', `브라우저의 개발자 도구가 열려 있어요. 닫고 나서 ${again}`)],
-  ['device_risk_denied', ['incognito_detected', 'privacy_settings_detected'], at('device_risk_denied', `시크릿 창이나 추적을 막는 설정에서는 기기를 확인할 수 없어요. 일반 창에서 ${again}`)],
-  ['device_risk_denied', ['virtual_machine_detected', 'simulator_detected'], at('device_risk_denied', `가상 기기에서는 열 수 없어요. 실제 기기로 ${again}`)],
-  ['device_risk_denied', ['impossible_travel', 'history_distance_exceeded', 'rapid_device_and_country_change', 'rapid_network_change', 'rapid_device_change'], at('device_risk_denied', `짧은 사이에 접속한 곳이나 기기가 크게 바뀌었어요. 잠시 뒤 늘 쓰던 기기로 ${again} ${ask}`)],
-  ['device_risk_denied', ['missing_event', 'invalid_event', 'replayed_event', 'open_id_missing', 'open_id_invalid', 'geo_position_unavailable', 'low_identification_confidence'], { title: '기기를 확인하지 못했어요', text: `브라우저가 기기 확인을 막았을 수 있어요. 광고 차단 프로그램을 끄고 ${again} ${ask}`, way: 'apps' }],
-  ['device_risk_denied', ['provider_unavailable', 'lookup_rate_limited'], { title: '기기를 확인하지 못했어요', text: `지금은 기기 확인을 할 수 없어요. 잠시 뒤 ${again} ${ask}`, way: 'apps' }],
+/** The guidance the server offers for a refusal. */
+const FOUND: Array<[code: string, fix: string, words: Words]> = [
+  ['location_denied', 'no_signal', at('location_denied', `지금 있는 곳을 확인하지 못했어요. 위치 서비스를 켜거나 회사 네트워크에 연결한 뒤 ${again}`)],
+  ['location_denied', 'needs_browser', at('location_denied', '허용된 장소인지 확인하지 못했어요. 지정된 장소에서 브라우저의 위치 권한을 허용한 뒤 다시 열어 주세요.')],
+  ['location_denied', 'no_places', at('location_denied', '이 앱을 열 수 있는 장소가 아직 정해지지 않았어요. 관리자에게 문의하세요.')],
+  ['device_posture_denied', 'device_not_managed', at('device_posture_denied', `회사에 등록된 기기가 아니에요. 회사 기기로 ${again}`)],
+  ['device_posture_denied', 'disk_not_encrypted', at('device_posture_denied', `디스크 암호화가 꺼져 있어요. FileVault나 BitLocker를 켜고 잠시 뒤 ${again}`)],
+  ['device_posture_denied', 'edr_unhealthy', at('device_posture_denied', `회사 보안 프로그램이 제대로 돌고 있지 않아요. 켜져 있는지 확인하고 잠시 뒤 ${again}`)],
+  ['device_posture_denied', 'os_family_not_allowed', at('device_posture_denied', `이 앱은 지금 쓰는 운영체제에서 열 수 없어요. 다른 기기로 ${again}`)],
+  ['device_posture_denied', 'missing_or_expired_report', at('device_posture_denied', `기기의 보안 상태가 아직 도착하지 않았어요. 회사 보안 프로그램을 켜고 잠시 뒤 ${again}`)],
+  ['device_risk_denied', 'unchecked', { title: '기기를 확인하지 못했어요', text: `광고 차단 프로그램을 끄고 잠시 뒤 ${again} ${ask}`, way: 'apps' }],
 ]
 
 const FAILED: Words = { title: '기기를 확인하지 못했어요', text: `잠시 뒤 다시 시도하세요. ${ask}`, way: 'retry' }
@@ -252,14 +246,13 @@ export function openingRefusal(error: unknown): OpeningRefusal {
   if (error instanceof NetworkError) return { title: '인터넷에 연결할 수 없어요', text: '연결을 확인한 뒤 다시 시도하세요.', way: 'retry', code: 'offline', trace: null }
   if (error instanceof CheckStuck) return { ...FAILED, text: `확인이 끝나지 않고 있어요. 다시 시도해도 그대로면 ${again}`, code: 'check_stuck', trace: null }
   if (!(error instanceof ApiError)) return { ...FAILED, code: 'unknown', trace: null }
-  const body = error.body as { error?: unknown; reasons?: unknown; message?: unknown } | null
+  const body = error.body as { error?: unknown; fix?: unknown; message?: unknown } | null
   const code = typeof body?.error === 'string' ? body.error : ''
-  const reasons = Array.isArray(body?.reasons) ? body.reasons : []
   // The server gives a sentence only when the account lacks the factor this app wants.
   if (code === 'mfa_unavailable' && body?.message) {
     return { title: '2차 인증을 먼저 등록하세요', text: '이 앱이 요구하는 인증 방법이 계정에 없어요. 새 탭에서 등록을 마치고 돌아와 계속하세요. 등록한 뒤에도 이 앱을 위해 한 번 더 확인해요.', way: 'security', code, trace: error.trace }
   }
-  const found = FOUND.find(([about, signals]) => about === code && signals.some((signal) => reasons.includes(signal)))
+  const found = FOUND.find(([about, fix]) => about === code && fix === body?.fix)
   const words = found?.[2] ?? (Object.hasOwn(REFUSED, code) ? REFUSED[code]! : FAILED)
   return { ...words, code: code || 'unknown', trace: error.trace, wait: words.way === 'retry' ? error.retryAfter : null }
 }

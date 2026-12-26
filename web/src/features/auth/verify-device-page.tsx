@@ -76,7 +76,7 @@ function AppOpening({ id }: { id: string }) {
   if (refusal) return <Refused refusal={refusal} app={app} onRetry={again} />
   if (stop?.at === 'answered') return <Answered answer={stop.answer} app={app} />
   if (stop?.at === 'factor') {
-    return <Factor key={`${stop.stage.bindFactor}:${stop.stage.reasons}`} id={id} stage={stop.stage} app={app} pass={pass} onStop={setStop} onRefused={(error) => setRefusal(openingRefusal(error))} onExpired={again} />
+    return <Factor key={`${stop.stage.bindFactor}:${stop.stage.session === true}`} id={id} stage={stop.stage} app={app} pass={pass} onStop={setStop} onRefused={(error) => setRefusal(openingRefusal(error))} onExpired={again} />
   }
   return <Passing key={stop ? 'leaving' : walk} leaving={stop !== null} waiting={waiting} app={app} />
 }
@@ -93,8 +93,7 @@ function Factor({ id, stage, app, pass, onStop, onRefused, onExpired }: {
 }) {
   const [state, attempts] = useAttempts()
   const { ui, bindFactor, expiresAt } = stage
-  // The server's sentence is about the account. Without a reason of the session's own, it is this app that asks.
-  const why = stage.reasons ? ui.description : bindFactor ? '이 앱은 열 때마다 본인인지 확인해요.' : '이 앱을 열려면 본인인지 한 번 더 확인해야 해요.'
+  const why = stage.session ? ui.description : bindFactor ? '이 앱은 열 때마다 본인인지 확인해요.' : '이 앱을 열려면 본인인지 한 번 더 확인해야 해요.'
 
   // Its time is over: the server is asked, and says so. Without this the right code would read as a wrong one.
   const expired = useRef(onExpired)

@@ -79,8 +79,13 @@ async function openingApp(env: Env, subject: string): Promise<{ name: string; ic
 
 async function stateFor(env: Env, request: Request, opening: AppOpening, session: OpeningSession): Promise<Response> {
   const expiresAt = new Date(opening.expires_at).toISOString();
-  const reasons: string[] = JSON.parse(opening.reasons);
-  if (opening.state === "denied") return openingError(reasons[0] ?? "device_risk_denied", 403, reasons);
+  if (opening.state === "denied") {
+    const [error, ...reasons]: string[] = JSON.parse(opening.reasons);
+    if (error === "location_denied" || error === "device_posture_denied" || error === "device_risk_denied") {
+      return openingError(error, 403, reasons);
+    }
+    return openingError("device_risk_denied", 403);
+  }
   const app = await openingApp(env, opening.subject);
   if (opening.state === "checking") return json({ state: "checking", expiresAt, app }, 409);
   if (opening.state === "pending" || opening.state === "awaiting_location") {
@@ -96,7 +101,7 @@ async function stateFor(env: Env, request: Request, opening: AppOpening, session
     const methods = await (isRiskChallenge(challenge.reasons) ? riskSecondFactors : usableSecondFactors)(env, session.user.id, session.session.token);
     if (!methods.length || challenge.state === "expired") return openingError("mfa_unavailable", 403);
     const ui = await stepUpUiFor(env, session.user.id, methods, challenge.reasons, { phoneHintForSession: session.session.token });
-    return json({ state: "mfa_required", expiresAt, methods, ui, reasons: challenge.reasons, bindFactor: false, app });
+    return json({ state: "mfa_required", expiresAt, methods, ui, session: true, bindFactor: false, app });
   }
   const policy = await loadOpeningPolicy(env, opening.subject);
   // CIBA holds only a signed answer. Its replay checks the signature again and only a matching number approves the grant.
@@ -108,7 +113,7 @@ async function stateFor(env: Env, request: Request, opening: AppOpening, session
     const data = await challenge.json<{ required?: boolean; methods?: string[]; ui?: StepUpUi; error?: string; reason?: string }>();
     if (!data.required) {
       const error = data.reason === APPROVAL_DEVICE_REQUIRED.code ? data.reason : "mfa_unavailable";
-      return json({ state: "denied", error, reasons: [error], message: data.error }, 403);
+      return openingError(error, 403, [], data.error);
     }
     const methods = data.methods ?? [];
     const allowBackup = !policy.mfaMethods?.length && methods.includes("totp");
@@ -275,7 +280,7 @@ export function appOpeningRoutes(dispatch: Redispatch) {
           const budget = await consumeBudget(env, `app_opening_fingerprint:${session.user.id}`, 20, 60_000);
           if (!budget) return openingError("verification_unavailable", 503);
           if (!budget.allowed) {
-            return Response.json({ state: "device_required", error: "lookup_rate_limited", fingerprint: true,
+            return Response.json({ state: "device_required", error: "device_check_rate_limited", fingerprint: true,
               expiresAt: new Date(opening.expires_at).toISOString() },
             { status: 429, headers: { ...openingHeaders, "Retry-After": String(budget.retryAfter) } });
           }

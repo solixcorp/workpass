@@ -15,7 +15,7 @@ import { totpNow } from "./hardening-harness";
 import { consumeFingerprintLookupBudget } from "../../src/security/fingerprint";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { addApprovalDevice, PHONE } from "../oauth/ciba-device";
-import { attachAppOpening, sessionSatisfiesAppMfa, type AppOpening } from "../../src/access/app-opening";
+import { attachAppOpening, openingError, sessionSatisfiesAppMfa, type AppOpening } from "../../src/access/app-opening";
 import { APPROVAL_DEVICE_REQUIRED } from "../../src/mfa/app-methods";
 
 type App = Awaited<ReturnType<typeof startApp>>;
@@ -59,6 +59,29 @@ async function opening(response: Response) {
 const endpoint = (id: string) => `/api/security/app-openings/${id}`;
 const check = (app: App, id: string, fingerprintEventId?: string) => app.call(endpoint(id), { fingerprintEventId }, AJAX);
 const resume = (app: App, id: string) => app.call(`${endpoint(id)}/resume`, undefined, DOC);
+
+test("only actionable guidance leaves the opening, even with mixed or unknown findings", async () => {
+  const denied = (error: string, ...reasons: string[]) => openingError(error, 403, reasons).json();
+  for (const fix of ["no_signal", "needs_browser", "no_places"]) {
+    expect(await denied("location_denied", fix)).toEqual({ state: "denied", error: "location_denied", fix });
+  }
+  for (const fix of ["device_not_managed", "disk_not_encrypted", "edr_unhealthy", "os_family_not_allowed", "missing_or_expired_report"]) {
+    expect(await denied("device_posture_denied", fix)).toEqual({ state: "denied", error: "device_posture_denied", fix });
+  }
+  expect(await denied("device_posture_denied", "missing_or_expired_report", "device_not_managed")).toEqual({
+    state: "denied", error: "device_posture_denied", fix: "device_not_managed",
+  });
+  expect(await denied("device_posture_denied", "risk_score_too_high")).toEqual({ state: "denied", error: "device_posture_denied" });
+  expect(await denied("location_denied", "outside")).toEqual({ state: "denied", error: "location_denied" });
+  for (const reason of ["missing_event", "invalid_event", "replayed_event", "open_id_missing", "open_id_invalid", "geo_position_unavailable",
+    "low_identification_confidence", "provider_unavailable", "lookup_rate_limited"]) {
+    expect(await denied("device_risk_denied", reason)).toEqual({ state: "denied", error: "device_risk_denied", fix: "unchecked" });
+    expect(await denied("device_risk_denied", reason, "vpn_detected")).toEqual({ state: "denied", error: "device_risk_denied" });
+  }
+  for (const signals of [[], ["developer_tools_detected"], ["proxy_detected"], ["impossible_travel"], ["unknown", "invalid_event"]]) {
+    expect(await denied("device_risk_denied", ...signals)).toEqual({ state: "denied", error: "device_risk_denied" });
+  }
+});
 
 function requireAge(app: App, clientId: string, age: number | null, method = "hotp") {
   app.sqlite.query(`INSERT INTO app_access_policies (subject, require_mfa, mfa_methods, mfa_max_age_seconds, updated_by, updated_at)
@@ -135,7 +158,7 @@ test("phone approval policy is stored and offered only with an eligible device",
     app.sqlite.run("UPDATE mfa_push_devices SET device_kind = 'computer' WHERE id = ?", [device.id]);
     expect(await (await app.call(stepUp)).json()).toMatchObject({ reason: APPROVAL_DEVICE_REQUIRED.code, error: APPROVAL_DEVICE_REQUIRED.message });
     const absent = await opening(await app.call(await authorize(clientId), undefined, DOC));
-    expect(await (await check(app, absent)).json()).toMatchObject({ error: APPROVAL_DEVICE_REQUIRED.code, message: APPROVAL_DEVICE_REQUIRED.message });
+    expect(await (await check(app, absent)).json()).toEqual({ state: "denied", error: APPROVAL_DEVICE_REQUIRED.code, message: APPROVAL_DEVICE_REQUIRED.message });
 
     const gateway = "/api/admin/access-gateway-apps";
     const gatewayPolicy = { slug: "phone-policy", name: "Gateway phone policy", upstream_origin: "https://gateway.example.test", secret: "a".repeat(32), require_mfa: true, mfaMethods: ["push"], mfaMaxAgeSeconds: 120 };
@@ -174,7 +197,10 @@ test("push answers the bound opening from a separate phone session and records o
   app.sqlite.run("UPDATE mfa_push_devices SET device_kind = 'phone' WHERE id = ?", [device.id]);
   try {
     const openingId = await opening(await app.call(path, undefined, DOC));
-    expect(await (await check(app, openingId)).json()).toMatchObject({ state: "mfa_required", bindFactor: true, methods: ["push"] });
+    const screen = await (await check(app, openingId)).json();
+    expect(screen).toMatchObject({ state: "mfa_required", bindFactor: true, methods: ["push"] });
+    expect(screen).not.toHaveProperty("session");
+    expect(screen).not.toHaveProperty("reasons");
     const create = "/api/mfa/push/challenges";
     const headers = { ...AJAX, [OPENING_HEADER]: openingId };
     const local = await app.call(create, { here: [device.id] }, headers);
@@ -440,7 +466,15 @@ test("Fingerprint enforcement, passive OIDC, and WorkPass's client use the appro
   const id = await opening(await app.call(await authorize(client), undefined, DOC));
   const denied = await check(app, id);
   expect(denied.status).toBe(403);
-  expect(await denied.json()).toMatchObject({ error: "device_risk_denied", reasons: ["device_risk_denied", "missing_event"] });
+  const result = { state: "denied", error: "device_risk_denied", fix: "unchecked" };
+  expect(await denied.json()).toEqual(result);
+  expect(await (await app.call(endpoint(id))).json()).toEqual(result);
+  expect(app.sqlite.query("SELECT reasons FROM app_openings WHERE id = ?").get(id)).toEqual({
+    reasons: JSON.stringify(["device_risk_denied", "missing_event"]),
+  });
+  const detections = ["developer_tools_detected", "vpn_detected", "high_activity_device_detected", "rapid_network_change"];
+  app.sqlite.query("UPDATE app_openings SET reasons = ? WHERE id = ?").run(JSON.stringify(["device_risk_denied", ...detections, "missing_event"]), id);
+  expect(await (await app.call(endpoint(id))).json()).toEqual({ state: "denied", error: "device_risk_denied" });
   const direct = await app.call(await authorize(client), undefined, { "X-WorkPass-App-Opening": id });
   expect(direct.status).toBe(428);
   expect(await recordSessionMfaProof(app.env, sessionToken(app), app.adminId, "totp")).toBe(true);
@@ -483,7 +517,7 @@ test("the Fingerprint opening budget is separate from sign-in and exhaustion lea
   const limited = await check(app, pending, "invalid event");
   expect(limited.status).toBe(429);
   expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
-  expect(await limited.json()).toMatchObject({ state: "device_required", error: "lookup_rate_limited" });
+  expect(await limited.json()).toMatchObject({ state: "device_required", error: "device_check_rate_limited" });
   expect(await (await app.call(endpoint(pending))).json()).toMatchObject({ state: "device_required" });
   app.sqlite.query("DELETE FROM fingerprint_lookup_limits WHERE budget_key = ?").run(key);
   expect(await (await check(app, pending, "invalid event")).json()).toMatchObject({ state: "ready" });
@@ -677,7 +711,10 @@ test("the device screen refuses enforced posture without a Fingerprint provider"
   const id = await opening(await app.call(await authorize(clientId), undefined, DOC));
   const checked = await check(app, id);
   expect(checked.status).toBe(403);
-  expect(await checked.json()).toMatchObject({ error: "device_posture_denied", reasons: ["device_posture_denied", "missing_or_expired_report"] });
+  expect(await checked.json()).toEqual({ state: "denied", error: "device_posture_denied", fix: "missing_or_expired_report" });
+  expect(app.sqlite.query("SELECT reasons FROM app_openings WHERE id = ?").get(id)).toEqual({
+    reasons: JSON.stringify(["device_posture_denied", "missing_or_expired_report"]),
+  });
   expect((await resume(app, id)).status).toBe(403);
   app.sqlite.close();
 });

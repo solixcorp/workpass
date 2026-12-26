@@ -104,8 +104,19 @@ export function browserOpening(request: Request): boolean {
   return request.headers.has("sec-fetch-mode") || request.headers.has("sec-fetch-site") || isBrowserNavigation(request);
 }
 
-export function openingError(reason: string, status: number, reasons: string[] = [reason]): Response {
-  return Response.json({ state: "denied", error: reason, reasons }, { status, headers: openingHeaders });
+const LOCATION_FIXES = ["no_signal", "needs_browser", "no_places"];
+const POSTURE_FIXES = ["device_not_managed", "disk_not_encrypted", "edr_unhealthy", "os_family_not_allowed", "missing_or_expired_report"];
+const UNCHECKED_REASONS = new Set([
+  "missing_event", "invalid_event", "replayed_event", "open_id_missing", "open_id_invalid",
+  "geo_position_unavailable", "low_identification_confidence", "provider_unavailable", "lookup_rate_limited",
+]);
+
+export function openingError(error: string, status: number, reasons: readonly string[] = [], message?: string): Response {
+  let fix: string | undefined;
+  if (error === "location_denied") fix = LOCATION_FIXES.find((reason) => reasons.includes(reason));
+  if (error === "device_posture_denied") fix = POSTURE_FIXES.find((reason) => reasons.includes(reason));
+  if (error === "device_risk_denied" && reasons.length > 0 && reasons.every((reason) => UNCHECKED_REASONS.has(reason))) fix = "unchecked";
+  return Response.json({ state: "denied", error, fix, message }, { status, headers: openingHeaders });
 }
 
 export function samlHandoffCookie(id: string): string {

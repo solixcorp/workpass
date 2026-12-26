@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { getOpaqueConfig, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from "@cloudflare/opaque-ts";
-import { openStepUpChallenge, satisfyPendingStepUpChallenges } from "../../src/security/step-up";
+import { isTrustableChallenge, openStepUpChallenge, satisfyPendingStepUpChallenges } from "../../src/security/step-up";
 import { fromWire, opaqueSignIn, toWire } from "../../web/src/lib/opaque";
 import { mayOfferTrust, trustThisBrowser } from "../../web/src/lib/trust-browser";
 import { harness, ORIGIN } from "../security/hardening-harness";
@@ -9,19 +9,21 @@ const fingerprint = { publicKey: "public", region: "us" as const, endpoint: "htt
 
 describe("offering to trust this browser", () => {
   const offer = (over: Partial<Parameters<typeof mayOfferTrust>[0]> = {}) =>
-    mayOfferTrust({ reasons: ["mfa_required"], fingerprint, passwordHeld: true, administrator: false, ...over });
+    mayOfferTrust({ trustable: true, fingerprint, passwordHeld: true, administrator: false, ...over });
 
   test("only where the second factor is an ordinary one", () => {
     expect(offer()).toBeTrue();
-    expect(offer({ reasons: ["untrusted_device"] })).toBeTrue();
-    expect(offer({ reasons: ["untrusted_device", "mfa_required"] })).toBeTrue();
+    expect(isTrustableChallenge(["untrusted_device"])).toBeTrue();
+    expect(isTrustableChallenge(["untrusted_device", "mfa_required"])).toBeTrue();
+    expect(isTrustableChallenge(["mfa_enrolled"])).toBeTrue();
     for (const risk of ["vpn_detected", "proxy_detected", "low_identification_confidence", "impossible_travel", "something_new", ""]) {
-      expect(offer({ reasons: [risk] })).toBeFalse();
-      expect(offer({ reasons: ["mfa_required", risk] })).toBeFalse();
+      expect(isTrustableChallenge([risk])).toBeFalse();
+      expect(isTrustableChallenge(["mfa_required", risk])).toBeFalse();
     }
     // An app asks: a trusted browser would not change that.
-    expect(offer({ reasons: undefined })).toBeFalse();
-    expect(offer({ reasons: [] })).toBeFalse();
+    expect(offer({ trustable: undefined })).toBeFalse();
+    expect(offer({ trustable: false })).toBeFalse();
+    expect(isTrustableChallenge([])).toBeFalse();
   });
 
   test("only where it could be done, and would bring something", () => {

@@ -81,7 +81,10 @@ describe("sign-in card names the application that asked", () => {
     expect(opening).toMatch(/^[0-9a-f-]{36}$/);
     const checked = await call(`/api/security/app-openings/${opening}`, { method: "POST", body: {} });
     expect(checked.status).toBe(403);
-    expect(await checked.json()).toMatchObject({ error: "device_risk_denied", reasons: ["device_risk_denied", "missing_event"] });
+    expect(await checked.json()).toEqual({ state: "denied", error: "device_risk_denied", fix: "unchecked" });
+    expect(await db.prepare("SELECT reasons FROM app_openings WHERE id = ?").bind(opening).first()).toEqual({
+      reasons: JSON.stringify(["device_risk_denied", "missing_event"]),
+    });
 
     // Programmatic callers keep the JSON answer.
     const api = await call(path, { headers: { Accept: "application/json" } });

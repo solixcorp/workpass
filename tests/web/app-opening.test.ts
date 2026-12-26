@@ -64,7 +64,7 @@ describe("passing through to an app", () => {
 
   test("a used-up lookup budget is waited out and the check sent again, not refused", async () => {
     const busy = (seconds: string) =>
-      new ApiError(429, "raw", { state: "device_required", error: "lookup_rate_limited", fingerprint: true }, new Headers({ "Retry-After": seconds }));
+      new ApiError(429, "raw", { state: "device_required", error: "device_check_rate_limited", fingerprint: true }, new Headers({ "Retry-After": seconds }));
     const first = { state: "device_required", fingerprint: true };
     const { did, walk } = server(first, busy("7"), first, ready);
     expect(await walk()).toEqual({ at: "leaving" });
@@ -114,8 +114,10 @@ describe("passing through to an app", () => {
   });
 
   test("the same question after an answer is told from the next one", () => {
-    expect(sameFactor(factor({ reasons: ["a"] }), factor({ reasons: ["a"] }))).toBe(true);
-    expect(sameFactor(factor({ bindFactor: false, reasons: ["new_device"] }), factor())).toBe(false);
+    const session = factor({ bindFactor: false, session: true });
+    expect(sameFactor(session, session)).toBe(true);
+    expect(sameFactor(session, factor({ bindFactor: false }))).toBe(false);
+    expect(sameFactor(factor({ bindFactor: false }), factor())).toBe(false);
   });
 
   test("a wrong clock does not end the opening early", () => {
@@ -127,7 +129,7 @@ describe("passing through to an app", () => {
 });
 
 describe("what a refusal says", () => {
-  const denied = (error: string, ...signals: string[]) => openingRefusal(refuse(403, { state: "denied", error, reasons: [error, ...signals] }));
+  const denied = (error: string, fix?: string) => openingRefusal(refuse(403, { state: "denied", error, fix }));
   const CODES = ["invalid_request", "session_required", "session_network_changed", "invalid_origin", "opening_mismatch", "mfa_unavailable", "location_denied", "device_posture_denied",
     "device_risk_denied", "interaction_required", "opening_incomplete", "opening_policy_changed", "opening_expired", "device_verification_required", "too_many_openings", "verification_unavailable", "something_new"];
 
@@ -144,8 +146,10 @@ describe("what a refusal says", () => {
     expect(denied("location_denied", "needs_browser").text).toContain("위치 권한");
     expect(denied("location_denied", "no_places").text).toContain("관리자");
     expect(denied("device_posture_denied", "disk_not_encrypted").text).toContain("디스크 암호화");
-    expect(denied("device_posture_denied", "missing_or_expired_report", "device_not_managed").text).toContain("등록된 기기가 아니에요");
-    expect(denied("device_risk_denied", "suspect_score_threshold", "vpn_detected").text).toContain("VPN");
+    expect(denied("device_posture_denied", "device_not_managed").text).toContain("등록된 기기가 아니에요");
+    expect(denied("device_risk_denied").text).toContain("VPN이나 프록시를 끄고 일반 창에서");
+    expect(denied("device_risk_denied", "unchecked")).toMatchObject({ title: "기기를 확인하지 못했어요", way: "apps", text: expect.stringContaining("광고 차단 프로그램") });
+    expect(denied("device_risk_denied", "developer_tools_detected")).toEqual(denied("device_risk_denied"));
     expect(denied("device_risk_denied", "bot_detected").text).not.toMatch(/봇|bot/);
     // A signal of another check means nothing here.
     expect(denied("location_denied", "vpn_detected").text).toBe(denied("location_denied").text);

@@ -102,7 +102,7 @@ describe('access gateway', () => {
         VALUES ('gateway:legacy', 'enforce', 'test', 'test')`).run();
       for (const response of [await asset(), await forwardAuth()]) {
         expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({ error: 'device_posture_denied' });
+        expect(await response.json()).toEqual({ state: 'denied', error: 'device_posture_denied', fix: 'missing_or_expired_report' });
       }
       await db.prepare("DELETE FROM device_posture_policies WHERE subject = 'gateway:legacy'").run();
       const now = new Date().toISOString();
@@ -111,7 +111,7 @@ describe('access gateway', () => {
       await saveLocationPolicy(env, { ...DEFAULT_LOCATION_POLICY, mode: 'enforce', signal: 'network' }, 'test');
       for (const response of [await asset(), await forwardAuth()]) {
         expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({ error: 'location_denied' });
+        expect(await response.json()).toEqual({ state: 'denied', error: 'location_denied', fix: 'no_signal' });
       }
     } finally {
       globalThis.fetch = originalFetch;

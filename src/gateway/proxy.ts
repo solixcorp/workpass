@@ -151,7 +151,7 @@ async function evaluate(c: Ctx, proxy = false) {
   const subject = `gateway:${app.slug}`;
   const policy = { requireMfa: app.require_mfa === 1, mfaMaxAgeSeconds: app.mfa_max_age_seconds, mfaMethods: app.mfa_methods.split(',').filter(Boolean) };
   const posture = await evaluateDevicePostureGate(c.env, { userId: session.user.id, userEmail: session.user.email, subject });
-  if (!posture.allowed) return { response: openingError('device_posture_denied', 403, ['device_posture_denied', ...posture.reasons]) };
+  if (!posture.allowed) return { response: openingError('device_posture_denied', 403, posture.reasons) };
   const place = await locationForApp(c.env, { request: c.req.raw, userId: session.user.id, path: c.req.path, subject });
   const mode = c.req.header('sec-fetch-mode');
   const navigate = proxy && c.req.method === 'GET' && (mode === 'navigate' || (!mode && isBrowserNavigation(c.req.raw)));
@@ -167,7 +167,7 @@ async function evaluate(c: Ctx, proxy = false) {
       return { response: openingError('device_verification_required', 403) };
     }
   }
-  if (!place.allowed) return { response: openingError('location_denied', 403, ['location_denied', ...(place.reason ? [place.reason] : [])]) };
+  if (!place.allowed) return { response: openingError('location_denied', 403, [place.reason]) };
   if (!await issuanceAllowed(c.env, session)) return { response: c.json({ error: 'Forbidden' }, 403) };
   const geo = await enforceAuthenticatedSessionGeoBinding(c.env, c.req.raw, session);
   if (geo) return { response: geo };

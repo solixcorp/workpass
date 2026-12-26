@@ -2,21 +2,18 @@ import { ApiError, apiFetch } from '@/lib/api'
 import type { LoginConfig } from '@/lib/fingerprint'
 import { opaqueConfirmPassword } from '@/lib/opaque'
 
-/** The reasons for a second factor that a trusted browser takes away. Any other one, also an unknown one, is a risk. */
-const ORDINARY = new Set(['mfa_required', 'mfa_enrolled', 'untrusted_device'])
-
 /** The sign-in waits this long at most. */
 const TRUST_LIMIT = 3_000
 
 /** Whether "trust this browser" is worth asking at a second-factor step, and could be done after it. */
 export function mayOfferTrust({
-  reasons,
+  trustable,
   fingerprint,
   passwordHeld,
   administrator,
 }: {
-  /** Why the server wants the second factor; absent when it is an app that does. */
-  reasons: readonly string[] | undefined
+  /** Whether the server allows a trusted browser to stand in for this second factor on future sign-ins. */
+  trustable: boolean | undefined
   fingerprint: LoginConfig['fingerprint']
   /** The server wants the password once more; only the one just typed can be used. */
   passwordHeld: boolean
@@ -26,7 +23,7 @@ export function mayOfferTrust({
   // Without an endpoint of its own the device check cannot run, and the server asks for its answer. In the
   // fallback there is no verified device to trust.
   if (!passwordHeld || administrator || !fingerprint?.endpoint || fingerprint.fallback) return false
-  return Boolean(reasons?.length) && reasons!.every((reason) => ORDINARY.has(reason))
+  return trustable === true
 }
 
 /** This session's device, named the way the server names it everywhere else. */

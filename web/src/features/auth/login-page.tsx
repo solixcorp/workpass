@@ -618,7 +618,7 @@ export function LoginPage() {
   /** The credential held: the second factor it still owes, or on to the end. */
   async function letIn(
     attempt: Attempt,
-    challenge: Pick<StepUpRequirement, 'ui' | 'reasons'> | null,
+    challenge: (Pick<StepUpRequirement, 'ui'> & Partial<Pick<StepUpRequirement, 'trustable'>>) | null,
     password: string | null = null,
     names?: (password: string) => Promise<void>,
   ): Promise<Outcome> {
@@ -627,7 +627,7 @@ export function LoginPage() {
     provenAs.current = identifier
     if (challenge) {
       const offer = (administrator: boolean) =>
-        mayOfferTrust({ reasons: challenge.reasons, fingerprint: fingerprintConfig, passwordHeld: Boolean(password), administrator })
+        mayOfferTrust({ trustable: challenge.trustable, fingerprint: fingerprintConfig, passwordHeld: Boolean(password), administrator })
       const offered = offer(false) && offer(await isAdministrator(attempt))
       await attempt.answered()
       show(() => setStepUp(challenge.ui))

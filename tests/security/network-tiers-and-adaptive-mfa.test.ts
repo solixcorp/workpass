@@ -4,6 +4,7 @@ import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { workpassClientId } from "../../src/auth/workpass";
 import { digestVisitorId } from "../../src/security/fingerprint";
+import { getStepUpChallenge } from "../../src/security/step-up";
 import { hasAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { mayOfferTrust } from "../../web/src/lib/trust-browser";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
@@ -251,12 +252,20 @@ describe("network tiers at interactive authentication and issuance", () => {
     const asked = async (network: Network) => {
       const signed = await login(employee, network);
       expect(signed.status).toBe(200);
-      const { stepUpChallenge } = await signed.json() as { stepUpChallenge: { reasons: string[]; ui: { description: string } } };
+      const body = await signed.json() as { token: string; stepUpChallenge: { trustable: boolean; ui: { description: string } } };
+      const { stepUpChallenge } = body;
+      const { reasons } = await getStepUpChallenge(env, body.token, true);
       // The same again for the page that is opened later.
-      expect(await (await call("/api/security/step-up/challenge", { cookie: cookieOf(signed), network })).json()).toMatchObject({ reasons: stepUpChallenge.reasons, ui: { description: stepUpChallenge.ui.description } });
-      return stepUpChallenge;
+      const pending = await (await call("/api/security/step-up/challenge", { cookie: cookieOf(signed), network })).json();
+      expect(pending).toMatchObject({ required: true, ui: { description: stepUpChallenge.ui.description } });
+      for (const response of [body, pending]) {
+        const wire = JSON.stringify(response);
+        expect(wire).not.toContain('"reasons"');
+        for (const reason of reasons) expect(wire).not.toContain(reason);
+      }
+      return { ...stepUpChallenge, reasons };
     };
-    const offered = (reasons: string[]) => mayOfferTrust({ reasons, fingerprint: { endpoint: "https://fp.test" } as never, passwordHeld: true, administrator: false });
+    const offered = (trustable: boolean) => mayOfferTrust({ trustable, fingerprint: { endpoint: "https://fp.test" } as never, passwordHeld: true, administrator: false });
 
     test.each([
       ["nothing", {}, []],
@@ -265,11 +274,12 @@ describe("network tiers at interactive authentication and issuance", () => {
       ["a proxy", { proxy: true }, ["proxy_detected"]],
     ] as Array<[string, Record<string, unknown>, string[]]>)("with %s", async (_, signals, found) => {
       const plain = await asked({ ip: isp, visitor: "first" });
-      const { reasons, ui } = await asked({ ip: isp, visitor: "first", signals });
+      const { reasons, trustable, ui } = await asked({ ip: isp, visitor: "first", signals });
       expect(reasons).toEqual([plain.reasons[0]!, ...found]);
       expect(ui.description).toBe(plain.ui.description);
       expect(ui.description).not.toContain("새로운 기기");
-      expect(offered(reasons)).toBe(found.length === 0);
+      expect(trustable).toBe(found.length === 0);
+      expect(offered(trustable)).toBe(found.length === 0);
     });
     test("a factor of one's own is called that, a requirement is called that", async () => {
       const own = await asked({ ip: isp });
@@ -292,15 +302,15 @@ describe("network tiers at interactive authentication and issuance", () => {
       try { await required(); } finally { await db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("user", employeeId).run(); }
     });
     test("with more findings than are kept, the one that words the screen stays", async () => {
-      const { reasons, ui } = await asked({ ip: isp, signals: { vpn: true, proxy: true, tampering: true, virtual_machine: true, high_activity_device: true, privacy_settings: true, rare_device: true } });
+      const { reasons, ui, trustable } = await asked({ ip: isp, signals: { vpn: true, proxy: true, tampering: true, virtual_machine: true, high_activity_device: true, privacy_settings: true, rare_device: true } });
       expect(reasons).toHaveLength(5);
       expect(ui.description).not.toContain("새로운 기기");
-      expect(offered(reasons)).toBeFalse();
+      expect(offered(trustable)).toBeFalse();
     });
     test("without an event nothing is known of the device, and nothing is offered", async () => {
-      const { reasons } = await asked({ ip: isp, signals: { event_id: "another" } });
+      const { reasons, trustable } = await asked({ ip: isp, signals: { event_id: "another" } });
       expect(reasons.slice(1)).toEqual(["invalid_event"]);
-      expect(offered(reasons)).toBeFalse();
+      expect(offered(trustable)).toBeFalse();
     });
   });
 
@@ -316,11 +326,16 @@ describe("network tiers at interactive authentication and issuance", () => {
     /** The app does not open, the person is still signed in, is asked, and with the code the app opens. */
     async function isAsked(cookie: string, token: string, network: Network) {
       const stopped = await verifyOpening(await authorize(standard, cookie, network), cookie, network);
-      expect(await stopped.checked.json()).toMatchObject({ state: "mfa_required", bindFactor: false });
+      const opening = await stopped.checked.json();
+      expect(opening).toMatchObject({ state: "mfa_required", session: true, bindFactor: false });
+      expect(opening).not.toHaveProperty("reasons");
       expect((await call(`${stopped.path}/resume`, { cookie, network })).status).toBe(409);
       expect(await exempt(token)).toBeNull();
       expect(await (await call("/api/auth/get-session", { cookie, network })).json()).toMatchObject({ user: { id: employeeId } });
-      expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toMatchObject({ required: true, reasons: ["mfa_enrolled"] });
+      const pending = await (await call("/api/security/step-up/challenge", { cookie, network })).json();
+      expect(pending).toMatchObject({ required: true });
+      expect(pending).not.toHaveProperty("reasons");
+      expect((await getStepUpChallenge(env, token, true)).reasons).toEqual(["mfa_enrolled"]);
       const verified = await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(employeeSecret) } });
       expect(verified.status).toBe(200);
       const opened = await call(`${stopped.path}/resume`, { cookie: cookieOf(verified) || cookie, network, headers: { accept: "text/html" } });
@@ -421,7 +436,10 @@ describe("network tiers at interactive authentication and issuance", () => {
     if (reason === "rapid_network_change") await seedObservation("KR");
     const signed = await login(employee, { ip: isp, ...options });
     expect(signed.status).toBe(200);
-    expect(await signed.json()).toMatchObject({ stepUpChallenge: { required: true, reasons: expect.arrayContaining([reason]) } });
+    const body = await signed.json() as { token: string };
+    expect(body).toMatchObject({ stepUpChallenge: { required: true, trustable: false } });
+    expect(JSON.stringify(body)).not.toContain(reason);
+    expect((await getStepUpChallenge(env, body.token, true)).reasons).toContain(reason);
     expect(await device("device-A")).toEqual({ revoked_at: null, last_seen_at: priorSeen });
   });
 
@@ -430,6 +448,22 @@ describe("network tiers at interactive authentication and issuance", () => {
     await db.prepare(`INSERT INTO auth_device_observations (id,user_id,visitor_digest,network_digest,country_code,occurred_at)
       VALUES (?, ?, ?, 'prior-network', ?, ?)`).bind(crypto.randomUUID(), employeeId, digest, country, new Date(Date.now() - 60000).toISOString()).run();
   }
+
+  test("a denied app opening keeps the detection in storage even when the check was also inconclusive", async () => {
+    const network = { ip: isp };
+    const signed = await login(employee, network);
+    expect(signed.status).toBe(200);
+    const cookie = cookieOf(signed);
+    const attempted = await verifyOpening(await authorize(standard, cookie, network), cookie, {
+      ...network, confidence: 0.3, signals: { bot: "bad" },
+    });
+    expect(attempted.checked.status).toBe(403);
+    const refusal = { state: "denied", error: "device_risk_denied" };
+    expect(await attempted.checked.json()).toEqual(refusal);
+    expect(await (await call(attempted.path, { cookie, network })).json()).toEqual(refusal);
+    const stored = await db.prepare("SELECT reasons FROM app_openings WHERE id = ?").bind(attempted.path.split("/").pop()).first<{ reasons: string }>();
+    expect(JSON.parse(stored!.reasons)).toEqual(expect.arrayContaining(["device_risk_denied", "bot_detected", "low_identification_confidence"]));
+  });
 
   async function assertDenied(response: Response) {
     expect(response.status).toBe(403);
