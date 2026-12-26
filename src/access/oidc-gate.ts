@@ -171,7 +171,7 @@ export async function checkOidcAccess(
   // A factor the person enrolled themselves is asked for at sign-in whatever
   // the policy (see loginRequiresSecondFactor), so a session that skipped it
   // must not be able to carry the password alone into an application.
-  // Any recorded proof counts, a passkey sign-in included.
+  // Passkeys count for ordinary users. A privileged user who holds a second factor still owes it.
   const usable = await usableSecondFactors(env, sessionUser.id);
   const holdsFactor = heldSecondFactors(usable).length > 0;
   if (portal) {

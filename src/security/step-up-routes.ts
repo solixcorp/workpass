@@ -8,9 +8,8 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
-import { isRiskChallenge } from "./risk-code";
-import { appMfaChallenge, riskSecondFactors, usableSecondFactors } from "./step-up";
-import { owedChallenge } from "./owed-factor";
+import { appMfaChallenge } from "./step-up";
+import { owedChallenge, sessionChallengeMethods } from "./owed-factor";
 import { sessionTokenFromRequest } from "./session-geo-binding";
 import { stepUpUiFor } from "./step-up-ui";
 import { generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
@@ -162,7 +161,7 @@ stepUpRoutes.get("/step-up/challenge", async (context) => {
       satisfiedMethod: challenge.satisfiedMethod,
     });
   }
-  const methods = await (isRiskChallenge(challenge.reasons) ? riskSecondFactors : usableSecondFactors)(context.env, session.user.id, token);
+  const methods = await sessionChallengeMethods(context.env, session.user.id, token, challenge.reasons);
   return context.json({
     required: true,
     state: challenge.state,

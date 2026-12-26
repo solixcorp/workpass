@@ -3,7 +3,9 @@ import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { createTestD1 } from "../test-d1";
 import { recordSessionMfaProof } from "../../src/mfa/second-factor";
-import { OWNED } from "../../src/users/removal";
+import { eraseUser, OWNED } from "../../src/users/removal";
+import { scimAccountsStillOn } from "../../src/scim/executor";
+import { createScimOperation } from "../../src/scim/operations";
 
 const origin = "http://127.0.0.1:8787";
 const password = "Removal-7d9Kpw9zL2xQ";
@@ -176,6 +178,50 @@ describe("removing a user", () => {
       globalThis.fetch = real;
       env.ENABLE_SCIM_PROVISIONING = "false";
     }
+  });
+
+  test("an unresolved SCIM create on a target in use blocks removal before there is a mapping", async () => {
+    const id = await person("provisioning");
+    const now = new Date().toISOString();
+    await db.prepare(`INSERT INTO app_provisioning_targets (slug, base_url, sealed_token, enabled, created_at, updated_at)
+      VALUES ('crm-app', 'https://scim.invalid/v2', 'fixture', 1, ?, ?)`).bind(now, now).run();
+    const op = await createScimOperation(env, { targetId: "app:crm-app", userId: id, operation: "create" });
+    expect(op).not.toBeNull();
+    try {
+      await askAndProve(id);
+      for (const status of ["pending", "in_progress", "outcome_unknown"]) {
+        await db.prepare("UPDATE scim_operations SET status = ? WHERE id = ?").bind(status, op).run();
+        const response = await remove(id);
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: expect.stringContaining("계정 생성 또는 비활성화가 끝나지 않아 삭제하지 않았어요.") });
+        expect(await exists(id)).toBeTrue();
+        expect(await db.prepare("SELECT status FROM scim_operations WHERE id = ?").bind(op).first("status")).toBe(status);
+      }
+      await db.prepare("UPDATE app_provisioning_targets SET enabled = 0 WHERE slug = 'crm-app'").run();
+      expect((await remove(id)).status).toBe(200);
+      expect(await exists(id)).toBeFalse();
+    } finally {
+      await db.prepare("DELETE FROM app_provisioning_targets WHERE slug = 'crm-app'").run();
+    }
+  });
+
+  test("removal rechecks provisioning in the deletion transaction", async () => {
+    const id = await person("provisioning-race");
+    const shared = { ...env, ENABLE_SCIM_PROVISIONING: "true", SCIM_TARGET_ID: "crm", SCIM_BASE_URL: "https://scim.invalid/v2", SCIM_BEARER_TOKEN: "fixture" };
+    const target = { id, name: "Fixture", email: "provisioning-race@removal.test", image: null };
+    expect(await scimAccountsStillOn(shared, id)).toEqual([]);
+    const op = await createScimOperation(shared, { targetId: "crm", userId: id, operation: "create" });
+    expect(op).not.toBeNull();
+    await db.prepare(`INSERT INTO "oauthClient" (id, clientId, redirectUris, userId) VALUES ('race-client', 'race-client', '[]', ?)`).bind(id).run();
+    expect(await eraseUser(shared, target, adminId)).toEqual(["crm"]);
+    expect(await exists(id)).toBeTrue();
+    expect(await db.prepare('SELECT userId FROM "oauthClient" WHERE id = ?').bind("race-client").first("userId")).toBe(id);
+    expect(await db.prepare("SELECT status FROM scim_operations WHERE id = ?").bind(op).first("status")).toBe("pending");
+
+    await db.prepare("UPDATE scim_operations SET status = 'failed' WHERE id = ?").bind(op).run();
+    expect(await eraseUser(shared, target, adminId)).toEqual([]);
+    expect(await exists(id)).toBeFalse();
+    expect(await createScimOperation(shared, { targetId: "crm", userId: id, operation: "create" })).toBeNull();
   });
 
   test("someone who is not an administrator removes nobody", async () => {

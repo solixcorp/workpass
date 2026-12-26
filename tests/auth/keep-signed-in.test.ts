@@ -5,12 +5,13 @@ import type { PairingStart } from "../../src/mfa/pairing-contract";
 import { createAuth } from "../../src/auth/config";
 import { opaqueServer } from "../../src/auth/opaque";
 import { storeCredentialRecord } from "../../src/auth/opaque-routes";
-import { openStepUpChallenge } from "../../src/security/step-up";
+import { getStepUpChallenge, openStepUpChallenge } from "../../src/security/step-up";
 import { signedBrowserDigest } from "../../src/security/browser-device";
 import { ADMIN_REAUTH_CODE, SESSION_APP_PATH, SESSION_USE_PATH } from "../../src/security/session-trust-contract";
 import { hashSessionToken } from "../../src/users/login-history";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow } from "../security/hardening-harness";
+import { addApprovalDevice } from "../oauth/ciba-device";
 
 const TOKEN_COOKIE = "better-auth.session_token";
 const MARKER_COOKIE = "better-auth.dont_remember";
@@ -394,6 +395,94 @@ describe("keep me signed in", () => {
     }
   });
 
+  test("passkey sign-in asks privileged users for their enrolled second factor", async () => {
+    const challenge = "/api/security/step-up/challenge";
+    const adminPaths = ["/api/admin/audit-events", "/api/auth/admin/list-users"];
+    const existing = h.browser();
+    const enrollment = h.browser();
+    const setRole = (role: string) => h.db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind(role, userId).run();
+    const verify = "/api/auth/two-factor/verify-totp";
+    await setRole("admin");
+    try {
+      const passkeyOnly = await passkeyLogin(existing, false);
+      expect(passkeyOnly.status).toBe(200);
+      expect(await passkeyOnly.json()).not.toHaveProperty("stepUpChallenge");
+      expect(await (await existing.call(challenge)).json()).toEqual({ required: false, state: "none" });
+      for (const path of adminPaths) expect((await existing.call(path)).status).toBe(200);
+
+      expect((await passkeyLogin(enrollment, false)).status).toBe(200);
+      await grantEnrollGate(h.db);
+      const enabled = await enrollment.call("/api/auth/two-factor/enable", post({ password: PASSWORD, method: "totp" }));
+      expect(enabled.status).toBe(200);
+      const { totpURI } = await enabled.json() as { totpURI: string };
+      const secret = new URL(totpURI).searchParams.get("secret")!;
+      expect((await enrollment.call(verify, post({ code: await totpNow(secret) }))).status).toBe(200);
+
+      const fresh = h.browser();
+      const signed = await passkeyLogin(fresh, false);
+      expect(signed.status).toBe(200);
+      const { stepUpChallenge } = await signed.json() as { stepUpChallenge: { ui: { methods: { key: string }[] } } };
+      expect(stepUpChallenge).toMatchObject({ required: true, ui: { description: expect.stringContaining("2차 인증을 필수로") } });
+      expect(stepUpChallenge.ui.methods.map(({ key }) => key)).toContain("totp");
+      expect(stepUpChallenge.ui.methods.map(({ key }) => key)).not.toContain("passkey");
+      for (const browser of [fresh, existing]) {
+        for (const path of adminPaths) expect((await browser.call(path)).status).toBe(403);
+        const pending = await (await browser.call(challenge)).json();
+        expect(pending).toMatchObject({ required: true, ui: stepUpChallenge.ui, state: "pending" });
+        expect((await getStepUpChallenge(h.env, browser.token())).reasons).toEqual(["mfa_required"]);
+      }
+      for (const browser of [fresh, existing]) {
+        setSystemTime(new Date(Date.now() + 30_000));
+        expect((await browser.call(verify, post({ code: await totpNow(secret) }))).status).toBe(200);
+        expect(await (await browser.call(challenge)).json()).toMatchObject({ required: false, state: "satisfied" });
+        for (const path of adminPaths) expect((await browser.call(path)).status).toBe(200);
+      }
+
+      await setRole("user");
+      const ordinary = h.browser();
+      const response = await passkeyLogin(ordinary, false);
+      expect(response.status).toBe(200);
+      expect(await response.json()).not.toHaveProperty("stepUpChallenge");
+      expect(await (await ordinary.call(challenge)).json()).toEqual({ required: false, state: "none" });
+    } finally {
+      setSystemTime();
+      await setRole("user");
+      await h.db.prepare('UPDATE "user" SET "twoFactorEnabled" = 0 WHERE id = ?').bind(userId).run();
+      await h.db.prepare('DELETE FROM "twoFactor" WHERE "userId" = ?').bind(userId).run();
+    }
+  });
+
+  test("phone approval can answer a privileged passkey sign-in on its own", async () => {
+    const phone = h.browser();
+    expect((await opaqueLogin(phone, false, MOBILE)).status).toBe(200);
+    const device = await addApprovalDevice(h.env, userId);
+    await h.db.prepare("UPDATE mfa_push_devices SET device_kind = 'phone' WHERE id = ?").bind(device.id).run();
+    await h.db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("admin", userId).run();
+    try {
+      const browser = h.browser();
+      const signed = await passkeyLogin(browser, false);
+      expect(signed.status).toBe(200);
+      expect(await signed.json()).toMatchObject({ stepUpChallenge: { required: true, methods: ["workpass_push"] } });
+      expect((await browser.call("/api/admin/audit-events")).status).toBe(403);
+
+      const push = "/api/mfa/push/challenges";
+      const started = await browser.call(push, post({}));
+      expect(started.status).toBe(201);
+      const { challengeId, number } = await started.json() as { challengeId: string; number: number };
+      const nonce = await h.db.prepare("SELECT challenge_nonce FROM mfa_push_challenges WHERE id = ?")
+        .bind(challengeId).first<string>("challenge_nonce");
+      const signature = await device.sign(`workpass:push:v1:${challengeId}:approve:${number}:${nonce}`);
+      const approved = await phone.call(`${push}/${challengeId}/respond`, { headers: MOBILE, ...post({
+        deviceId: device.id, action: "approve", selectedNumber: number, signature,
+      }) });
+      expect(await approved.json()).toEqual({ status: "approved" });
+      expect((await browser.call("/api/admin/audit-events")).status).toBe(200);
+    } finally {
+      await h.db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("user", userId).run();
+      await h.db.prepare("DELETE FROM mfa_push_devices WHERE id = ?").bind(device.id).run();
+    }
+  });
+
   test("administrator impersonation retains its one-hour session and restores the original session", async () => {
     const administrator = h.admin.token();
     const before = await session(administrator);
@@ -465,6 +554,43 @@ describe("keep me signed in", () => {
       }
       setSystemTime(new Date(start + 14 * DAY_MS + 1));
       expect((await use()).status).toBe(401);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("only an activated top-level public OIDC authorize navigation slides the idle deadline", async () => {
+    const browser = h.browser();
+    expect((await passkeyLogin(browser, false)).status).toBe(200);
+    const token = browser.token();
+    const initial = (await session(token))!;
+    const now = Date.parse(initial.createdAt) + 2 * DAY_MS;
+    const activated = { Accept: "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-User": "?1" };
+    const authorize = new URL((await browser.call("/auth/login")).headers.get("location")!);
+    const path = `${authorize.pathname}${authorize.search}`;
+    expect(authorize.pathname).toBe("/oauth2/v1/authorize");
+    try {
+      setSystemTime(new Date(now));
+      for (const [requestPath, headers] of [
+        [path, { Accept: "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" }],
+        [path, { ...activated, "Sec-Fetch-Dest": "iframe" }],
+        [path, { ...activated, "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" }],
+        [`${path}&prompt=none`, activated],
+      ] as const) {
+        await browser.call(requestPath, { headers });
+        expect(await session(token)).toEqual(initial);
+      }
+      const params = new URLSearchParams(authorize.search);
+      params.set("prompt", "none");
+      const clientId = params.get("client_id")!;
+      const requestUri = `urn:ietf:params:oauth:request_uri:${Buffer.alloc(32, 7).toString("base64url")}`;
+      await h.db.prepare("INSERT INTO oauth_par_requests (request_uri, client_id, params_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(requestUri, clientId, JSON.stringify([...params]), new Date(now).toISOString(), new Date(now + 60_000).toISOString()).run();
+      const pushed = await browser.call(`${authorize.pathname}?${new URLSearchParams({ client_id: clientId, request_uri: requestUri })}`, { headers: activated });
+      expect(pushed.status).toBe(302);
+      expect(await session(token)).toEqual(initial);
+      expect((await browser.call(path, { headers: activated })).status).toBe(302);
+      expect(expiry((await session(token))!)).toBe(now + 3 * DAY_MS);
     } finally {
       setSystemTime();
     }

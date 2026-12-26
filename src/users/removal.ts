@@ -3,6 +3,7 @@
  * See docs/design/user-removal.md.
  */
 import type { Env } from "../env";
+import { loadScimExecutorConfig, scimAccountsStillOnQuery } from "../scim/executor";
 
 /**
  * The user's own rows, by the column that names them. Cascading foreign keys cover the Better Auth tables;
@@ -40,7 +41,7 @@ export const OWNED: ReadonlyArray<readonly [table: string, column: string]> = [
   ["directory_connector_links", "user_id"], ["external_account_users", "user_id"],
   ["federated_identities", "user_id"], ["federated_saml_identities", "user_id"], ["x509_user_bindings", "user_id"],
   ["swa_grants", "user_id"], ["swa_vault_credentials", "owner_user_id"],
-  ["scim_deactivations", "user_id"], ["scim_operations", "user_id"], ["scim_user_mappings", "user_id"],
+  ["scim_deactivations", "user_id"], ["scim_user_mappings", "user_id"], ["scim_operations", "user_id"],
   ["notification_preferences", "user_id"], ["user_notifications", "user_id"], ["user_profiles", "user_id"],
   ["user_removal_intents", "target_user_id"],
 ];
@@ -78,22 +79,28 @@ export async function removalTarget(env: Env, actorUserId: string, userId: strin
  * The user and everything of theirs, in one transaction: all of it goes or none of it does. Applications the
  * user registered stay and pass to the administrator removing them.
  */
-export async function eraseUser(env: Env, target: RemovalTarget, actorUserId: string): Promise<void> {
+export async function eraseUser(env: Env, target: RemovalTarget, actorUserId: string): Promise<string[]> {
   // Some features create their tables when first used.
   const { results } = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>();
   const present = new Set(results.map((row) => row.name));
-  const run = (table: string, sql: string, ...values: unknown[]) => present.has(table) ? [env.DB.prepare(sql).bind(...values)] : [];
   const id = target.id;
-  await env.DB.batch([
-    ...run("oauthClient", 'UPDATE "oauthClient" SET "userId" = ? WHERE "userId" = ?', actorUserId, id),
-    ...run("verification", `DELETE FROM verification WHERE value = ?1
-      OR (CASE WHEN json_valid(value) THEN json_extract(value, '$.userId') END) = ?1`, id),
-    ...run("session", 'DELETE FROM "session" WHERE "impersonatedBy" = ?', id),
-    ...run("object_attributes", "DELETE FROM object_attributes WHERE object_type = 'user' AND object_id = ?", id),
-    ...run("self_service_registrations", "DELETE FROM self_service_registrations WHERE user_id = ? OR lower(email) = lower(?)", id, target.email),
+  const shared = loadScimExecutorConfig(env)?.targetId ?? null;
+  const check = scimAccountsStillOnQuery(present.has("app_provisioning_targets"));
+  // Every write checks within the batch. Keep mappings ahead of operations so the guard can still see a successful deactivation.
+  const guarded = (sql: string, ...values: unknown[]) => env.DB.prepare(`${sql} AND NOT EXISTS (${check})`).bind(id, shared, ...values);
+  const run = (table: string, sql: string, ...values: unknown[]) => present.has(table) ? [guarded(sql, ...values)] : [];
+  const [blocked] = await env.DB.batch<{ targetId: string }>([
+    env.DB.prepare(check).bind(id, shared),
+    ...run("oauthClient", 'UPDATE "oauthClient" SET "userId" = ?3 WHERE "userId" = ?1', actorUserId),
+    ...run("verification", `DELETE FROM verification WHERE (value = ?1
+      OR (CASE WHEN json_valid(value) THEN json_extract(value, '$.userId') END) = ?1)`),
+    ...run("session", 'DELETE FROM "session" WHERE "impersonatedBy" = ?1'),
+    ...run("object_attributes", "DELETE FROM object_attributes WHERE object_type = 'user' AND object_id = ?1"),
+    ...run("self_service_registrations", "DELETE FROM self_service_registrations WHERE (user_id = ?1 OR lower(email) = lower(?3))", target.email),
     // A review keeps what was decided; what nobody can decide any more goes.
-    ...run("access_certification_items", "DELETE FROM access_certification_items WHERE user_id = ? AND decision = 'pending'", id),
-    ...OWNED.flatMap(([table, column]) => run(table, `DELETE FROM "${table}" WHERE "${column}" = ?`, id)),
-    env.DB.prepare('DELETE FROM "user" WHERE id = ?').bind(id),
+    ...run("access_certification_items", "DELETE FROM access_certification_items WHERE user_id = ?1 AND decision = 'pending'"),
+    ...OWNED.flatMap(([table, column]) => run(table, `DELETE FROM "${table}" WHERE "${column}" = ?1`)),
+    guarded('DELETE FROM "user" WHERE id = ?1'),
   ]);
+  return blocked!.results.map(({ targetId }) => targetId);
 }

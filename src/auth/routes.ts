@@ -24,6 +24,7 @@ import { DEVICE_CODE_GRANT } from "../oauth/device-flow";
 import { TOKEN_EXCHANGE_GRANT } from "../token/grant";
 import { recordAppActivity } from "../applications/activity-store";
 import { recordDisclosure } from "../applications/disclosures";
+import { useSession } from "../security/session-lifetime";
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -423,15 +424,25 @@ async function secureTokenResponse(request: Request, env: Env, fields: Record<st
 }
 
 export async function authProtocolResponse(request: Request, env: Env, path: string): Promise<Response> {
-  if (path === "/api/auth/oauth2/authorize" && request.method === "GET" && !isAppOpeningResume(request)) {
-    const expanded = await expandOrEnforceParRequest(request, env).catch((error: unknown) => {
-      if (!(error instanceof Error) || !/no such table: (oauth_par_requests|oauth_client_security_profiles)\b/i.test(error.message)) throw error;
-      return new URL(request.url).searchParams.has("request_uri")
-        ? Response.json({ error: "invalid_request_uri" }, { status: 400, headers: { "Cache-Control": "no-store" } })
-        : request;
-    });
-    if (expanded instanceof Response) return expanded;
-    request = expanded;
+  if (path === "/api/auth/oauth2/authorize" && request.method === "GET") {
+    if (!isAppOpeningResume(request)) {
+      const expanded = await expandOrEnforceParRequest(request, env).catch((error: unknown) => {
+        if (!(error instanceof Error) || !/no such table: (oauth_par_requests|oauth_client_security_profiles)\b/i.test(error.message)) throw error;
+        return new URL(request.url).searchParams.has("request_uri")
+          ? Response.json({ error: "invalid_request_uri" }, { status: 400, headers: { "Cache-Control": "no-store" } })
+          : request;
+      });
+      if (expanded instanceof Response) return expanded;
+      request = expanded;
+    }
+    // Both authorize URLs go through here. A pushed request can carry its own prompt value.
+    if (request.headers.get("sec-fetch-user") === "?1" && request.headers.get("sec-fetch-mode") === "navigate" &&
+        request.headers.get("sec-fetch-dest") === "document" && request.headers.has("cookie") &&
+        !new URL(request.url).searchParams.getAll("prompt").some((prompt) => prompt.split(" ").includes("none"))) {
+      const acting = await createAuth(env).api.getSession({ headers: request.headers });
+      const refusal = acting && await useSession(env, request, acting);
+      if (refusal) return refusal;
+    }
   }
   if (path === "/api/auth/oauth2/userinfo") {
     const authorization = request.headers.get("Authorization")?.trim() ?? "";

@@ -150,7 +150,7 @@ app.use("*", async (context, next) => {
   const request = context.req.raw;
   const path = context.req.path.replace(/\/+$/, "");
   if (request.headers.get("sec-fetch-user") === "?1" && request.headers.get("sec-fetch-mode") === "navigate" &&
-      (/^\/(?:api\/auth\/oauth2|oauth2\/(?!v1\/)[^/]+)\/authorize$/.test(path) || path === "/saml/sso" ||
+      (/^\/oauth2\/(?!v1\/)[^/]+\/authorize$/.test(path) || path === "/saml/sso" ||
         path.startsWith("/saml/login/") || path === "/wsfed/signin" || path.startsWith("/api/swa/launch/") ||
         path.startsWith("/api/gateway/proxy/")) && request.headers.has("cookie")) {
     const acting = await createAuth(context.env).api.getSession({ headers: request.headers });

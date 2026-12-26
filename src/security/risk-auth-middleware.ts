@@ -2,13 +2,13 @@ import type { Env } from "../env";
 import type { AuthInstance } from "../auth/config";
 import { updateAuditEvent, insertAuditEvent } from "../audit/store";
 import { noteAuditSession, reportRequestFailure } from "../audit/request-context";
-import { getSessionMfaProof } from "../mfa/second-factor";
-import { loginRequiresSecondFactor } from "../mfa/policy";
+import { getSessionMfaProof, recordSessionMfaProof } from "../mfa/second-factor";
+import { heldSecondFactors, loginRequiresSecondFactor } from "../mfa/policy";
 import { stepUpUiFor } from "./step-up-ui";
 import { enforceLocationAfterPasskeyLogin } from "./location-gate";
 import { bindSessionNetwork } from "./session-geo-binding";
 import { alertRiskyLogin } from "./risky-login-alert";
-import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, loadUserHasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "./pre-auth-network-gate";
+import { evaluateAdaptiveMfaExemption, evaluatePreAuthNetworkGate, hasPrivilegedMfaRole, loadUserHasPrivilegedMfaRole, recordAdaptiveMfaExemption } from "./pre-auth-network-gate";
 import { evaluateLoginSurface, loginRuntimeFromRequest, policyClientIp } from "../policies/password-entry";
 import { recordReputationOutcome } from "../policies/reputation";
 import { sentByAnotherSite, sentByOwnPage } from "./request-origin";
@@ -35,6 +35,7 @@ import { recordDeviceCheck } from "./device-check-history";
 import { applyLoginTrust, persistLoginResponse } from "./session-lifetime";
 import { requestBrowserId } from "./browser-device";
 import { fallbackState } from "./device-check-usage";
+import { owedChallenge, sessionChallengeMethods } from "./owed-factor";
 
 const PASSKEY_LOGIN_PATH = "/api/auth/passkey/verify-authentication";
 
@@ -63,7 +64,7 @@ type StepUpGate =
   | { action: "challenge"; methods: string[] }
   | { action: "deny"; methods: string[] };
 
-type LoginChallenge = { methods: string[]; expiresAt: string | null };
+type LoginChallenge = { methods: string[]; expiresAt: string | null; reasons?: string[] };
 
 interface ActingSession {
   user: { id: string };
@@ -137,7 +138,7 @@ async function annotateStepUpChallenge(
   userId: string,
   sessionToken: string | null,
   response: Response,
-  { methods, expiresAt }: LoginChallenge,
+  { methods, expiresAt, reasons }: LoginChallenge,
 ): Promise<Response> {
   try {
     const body = await response.clone().json();
@@ -148,7 +149,7 @@ async function annotateStepUpChallenge(
     return new Response(
       JSON.stringify({
         ...(body as Record<string, unknown>),
-        stepUpChallenge: { required: true, methods, expiresAt, ui: await stepUpUiFor(env, userId, methods, [], {
+        stepUpChallenge: { required: true, methods, expiresAt, ui: await stepUpUiFor(env, userId, methods, reasons, {
           phoneHintForSession: response.ok ? sessionToken ?? undefined : undefined,
         }) },
       }),
@@ -511,7 +512,11 @@ export async function handleFingerprintRiskLogin(
       if (enforcing && effectiveAction === "step_up" && sessionToken) {
         // The session is issued, but SSO issuance stays withheld until the
         // user completes a second factor (gate lives at the authorize path).
-        const own = await usableSecondFactors(env, userId!);
+        const privilegedPasskey = path === PASSKEY_LOGIN_PATH && isPrivilegedUser;
+        const own = privilegedPasskey
+          ? await sessionChallengeMethods(env, userId!, sessionToken, ["mfa_required"])
+          : await usableSecondFactors(env, userId!);
+        const policyReasons = privilegedPasskey && heldSecondFactors(own).length > 0 ? ["mfa_required", ...risk.reasons] : undefined;
         // No factor of its own and nothing beyond a new device: sign-in continues.
         const methods = own.length > 0 ? own : isNewDeviceOnly(risk.reasons) ? null : await riskSecondFactors(env, userId!);
         if (methods?.length === 0) {
@@ -526,7 +531,7 @@ export async function handleFingerprintRiskLogin(
             env,
             sessionToken,
             userId: userId!,
-            reasons: risk.reasons,
+            reasons: policyReasons ?? risk.reasons,
             requestPath: path,
           }).catch(() => false);
           if (!opened) {
@@ -535,7 +540,7 @@ export async function handleFingerprintRiskLogin(
             return Response.json({ error: "Step-up verification is unavailable" }, { status: 503 });
           }
           const challenge = await getStepUpChallenge(env, sessionToken);
-          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt };
+          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt, reasons: policyReasons };
         }
       }
       if (verifiedEvent) {
@@ -574,6 +579,28 @@ export async function handleFingerprintRiskLogin(
     }
   }
 
+  if (path === PASSKEY_LOGIN_PATH && userId && sessionToken) {
+    try {
+      if (!await recordSessionMfaProof(env, sessionToken, userId, "passkey")) throw new Error("Passkey proof unavailable");
+      if (!pendingStepUpAnnotation) {
+        const user = await env.DB.prepare('SELECT id, role FROM "user" WHERE id = ?').bind(userId).first<{ id: string; role: string | null }>();
+        if (!user) throw new Error("User unavailable");
+        if (hasPrivilegedMfaRole(user.role)) {
+          const challenge = await owedChallenge(env, { user }, sessionToken, request, true);
+          if (challenge.state === "pending") {
+            const { expiresAt, reasons } = challenge;
+            const methods = await sessionChallengeMethods(env, userId, sessionToken, reasons);
+            pendingStepUpAnnotation = { methods, expiresAt, reasons };
+          }
+        }
+      }
+    } catch (error) {
+      reportRequestFailure(error, "mfa_state_unavailable");
+      await revokeNewSession(env, sessionToken).catch(() => undefined);
+      await finalizeAudit(env, auditId, userId, null, "failure");
+      return Response.json({ error: "Step-up verification is unavailable" }, { status: 503 });
+    }
+  }
   if (userId && sessionToken) noteAuditSession({ id: userId }, { token: sessionToken }, true);
   const auditFinalized = await finalizeAudit(env, auditId, userId, null, "success", { rememberMe });
   if (!auditFinalized) {
@@ -597,12 +624,14 @@ export async function handleFingerprintRiskLogin(
       authResponse = await persistLoginResponse(env, auth, request, authResponse, sessionToken);
     }
   }
+  if (sessionToken && userId && (!pendingStepUpAnnotation || pendingStepUpAnnotation.reasons?.includes("mfa_required"))) {
+    const visitorDigest = evaluatedRisk?.visitorDigest;
+    await bindSessionNetwork({ env, sessionToken, userId, request, ...(visitorDigest ? { visitorDigest } : {}) }).catch(() => false);
+  }
   if (pendingStepUpAnnotation) {
     return annotateStepUpChallenge(env, userId!, sessionToken, authResponse, pendingStepUpAnnotation);
   }
   if (sessionToken && userId) {
-    const visitorDigest = evaluatedRisk?.visitorDigest;
-    await bindSessionNetwork({ env, sessionToken, userId, request, ...(visitorDigest ? { visitorDigest } : {}) }).catch(() => false);
     const exemption = await loginRequiresSecondFactor(env, userId).catch(() => false) && await evaluateAdaptiveMfaExemption(env, { userId, request,
       trustedDeviceId: evaluatedRisk?.trustedDeviceId, riskAction: evaluatedRisk?.action,
       riskReasons: signalError ? [...(evaluatedRisk?.reasons ?? []), signalError] : evaluatedRisk?.reasons,

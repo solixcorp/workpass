@@ -23,6 +23,8 @@ import { userHasHotpToken } from "./hotp";
 import { APP_MFA_METHODS } from "./app-methods";
 import { hasAdaptiveMfaExemption, hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 import { liveSessionAt } from "../security/session-policy";
+import { heldSecondFactors } from "./policy";
+import { hasApprovalDevice } from "./push-store";
 
 /** Minimal structural view of a Better Auth getSession result. */
 export interface MfaCheckedSession {
@@ -124,8 +126,23 @@ export async function sessionSatisfiesRequireMfa(env: Env, session: MfaCheckedSe
 
 /** The factor sign-in asks for: verified in this session, or something still takes its place (see hasAdaptiveMfaExemption). */
 export async function sessionSatisfiesBaselineMfa(env: Env, session: MfaCheckedSession & { user: { id: string; role?: unknown } }, request: Request | null): Promise<boolean> {
-  if (await sessionSatisfiesRequireMfa(env, session)) return true;
-  return !hasPrivilegedMfaRole(session.user.role) && await hasAdaptiveMfaExemption(env, proofSessionToken(session), session.user.id, request);
+  return (await baselineMfaState(env, session, request)) === "satisfied";
+}
+
+export async function baselineMfaState(env: Env, session: MfaCheckedSession & { user: { id: string; role?: unknown } }, request: Request | null):
+  Promise<"satisfied" | "unverified" | "privileged_passkey"> {
+  const token = proofSessionToken(session);
+  const privileged = hasPrivilegedMfaRole(session.user.role);
+  const proof = token && await getSessionMfaProof(env, token);
+  if (proof && proof.userId === session.user.id) {
+    if (privileged && proof.methods.every((method) => method === "passkey")) {
+      const { usableSecondFactors } = await import("../security/step-up");
+      const methods = await usableSecondFactors(env, session.user.id, token);
+      if (heldSecondFactors(methods).length > 0 || await hasApprovalDevice(env, session.user.id)) return "privileged_passkey";
+    }
+    return "satisfied";
+  }
+  return !privileged && await hasAdaptiveMfaExemption(env, token, session.user.id, request) ? "satisfied" : "unverified";
 }
 
 /** How long a password or second-factor reverification stays valid for adding a factor. */

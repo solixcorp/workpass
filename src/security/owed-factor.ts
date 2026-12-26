@@ -1,9 +1,11 @@
 import type { Env } from "../env";
 import { loginRequiresSecondFactor, owedFactorReason } from "../mfa/policy";
-import { sessionSatisfiesBaselineMfa } from "../mfa/second-factor";
+import { baselineMfaState } from "../mfa/second-factor";
+import { hasApprovalDevice } from "../mfa/push-store";
 import { isBrowserNavigation } from "../pages/sign-in";
 import { deviceCheckRedirect } from "./risk-auth-middleware";
-import { getStepUpChallenge, openStepUpChallenge, usableSecondFactors, type StepUpChallenge } from "./step-up";
+import { isRiskChallenge } from "./risk-code";
+import { getStepUpChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors, type StepUpChallenge } from "./step-up";
 
 type SignedIn = { user: { id: string; role?: unknown } };
 
@@ -11,15 +13,30 @@ type SignedIn = { user: { id: string; role?: unknown } };
  * The session's challenge. A required second factor opens its own the first
  * time the session is looked at, whichever sign-in path created it.
  */
-export async function owedChallenge(env: Env, session: SignedIn, token: string | null, request: Request): Promise<StepUpChallenge> {
-  const challenge = await getStepUpChallenge(env, token ?? "");
-  if (!token || (challenge.state !== "none" && challenge.state !== "expired")) return challenge;
+export async function owedChallenge(env: Env, session: SignedIn, token: string | null, request: Request, strict = false): Promise<StepUpChallenge> {
+  const challenge = await getStepUpChallenge(env, token ?? "", strict);
+  if (!token || challenge.state === "pending") return challenge;
+  if (challenge.state === "satisfied" && challenge.satisfiedMethod !== "risk_code") return challenge;
   const userId = session.user.id;
-  // Required by policy, or a factor the person enrolled themselves.
-  if (await sessionSatisfiesBaselineMfa(env, { user: session.user, session: { token } }, request) || !await loginRequiresSecondFactor(env, userId)) return challenge;
-  if ((await usableSecondFactors(env, userId, token)).length === 0) return challenge;
-  const opened = await openStepUpChallenge({ env, sessionToken: token, userId, reasons: [await owedFactorReason(env, userId)], requestPath: new URL(request.url).pathname }).catch(() => false);
-  return opened ? getStepUpChallenge(env, token) : challenge;
+  const baseline = await baselineMfaState(env, { user: session.user, session: { token } }, request);
+  if (baseline === "satisfied") return challenge;
+  const privilegedPasskey = baseline === "privileged_passkey";
+  if (challenge.state === "satisfied" && !privilegedPasskey) return challenge;
+  if (!privilegedPasskey && (!await loginRequiresSecondFactor(env, userId) || (await usableSecondFactors(env, userId, token)).length === 0)) return challenge;
+  const reasons = [privilegedPasskey ? "mfa_required" : await owedFactorReason(env, userId)];
+  const opened = await openStepUpChallenge({ env, sessionToken: token, userId, reasons, requestPath: new URL(request.url).pathname }).catch((error) => {
+    if (strict) throw error;
+    return false;
+  });
+  if (strict && !opened) throw new Error("Step-up challenge unavailable");
+  return opened ? getStepUpChallenge(env, token, strict) : challenge;
+}
+
+export async function sessionChallengeMethods(env: Env, userId: string, token: string | null, reasons: string[]): Promise<string[]> {
+  if (isRiskChallenge(reasons)) return riskSecondFactors(env, userId, token);
+  const methods = await usableSecondFactors(env, userId, token);
+  if (reasons.includes("mfa_required") && await hasApprovalDevice(env, userId)) methods.push("workpass_push");
+  return methods;
 }
 
 /**

@@ -87,20 +87,22 @@ userRemovalRoutes.delete("/users/:id", async (context) => {
     }
     if (!(provenAt >= intent.createdAt)) return refuse(403, unproven);
 
-    // An account left on in a connected app could not be switched off once this one is gone.
-    const stillOn = await turnOffScimAccounts(env, userId);
-    if (stillOn.length) {
+    const provisioningRefusal = async (stillOn: string[]) => {
       const { results } = await env.DB.prepare("SELECT slug, name FROM applications").all<{ slug: string; name: string }>();
       const names = stillOn.map((id) => results.find((app) => `app:${app.slug}` === id)?.name ?? "외부 계정 연동");
-      return refuse(409, { error: `${names.join(", ")}의 계정을 끄지 못해 삭제하지 않았어요. 앱 계정 연동 상태를 확인한 뒤 다시 시도하세요.` });
-    }
+      return refuse(409, { error: `${names.join(", ")}의 계정 생성 또는 비활성화가 끝나지 않아 삭제하지 않았어요. 앱 계정 연동 상태를 확인한 뒤 다시 시도하세요.` });
+    };
+    // An account left on in a connected app could not be switched off once this one is gone.
+    const stillOn = await turnOffScimAccounts(env, userId);
+    if (stillOn.length) return provisioningRefusal(stillOn);
 
     const claimed = await env.DB.prepare("DELETE FROM user_removal_intents WHERE session_token = ? AND target_user_id = ? AND created_at = ?")
       .bind(acting.token, userId, intent.createdAt).run();
     if (!claimed.meta.changes) return refuse(403, unproven);
     const snapshot = await appSessionSnapshot(env, userId).catch(() => undefined);
     try {
-      await eraseUser(env, target, acting.userId);
+      const blocked = await eraseUser(env, target, acting.userId);
+      if (blocked.length) return provisioningRefusal(blocked);
     } catch (error) {
       // Another administrator was removed or demoted in the meantime: the trigger keeps the last one.
       if (error instanceof Error && /last active admin|last[_ ]admin/i.test(error.message)) {

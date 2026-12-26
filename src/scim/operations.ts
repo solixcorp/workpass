@@ -42,8 +42,9 @@ export async function createScimOperation(
   await expireScimLeases(env, { targetId: input.targetId, userId: input.userId });
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  // A duplicate insert (the single-active-operation constraint) creates no
-  // record; any other constraint failure must not masquerade as a duplicate.
+  // A create must still have a user when its intent is persisted. A caller may have read the
+  // user just before removal, and a later claim would otherwise permit a remote create.
+  const userExists = input.operation === "create" ? 'AND EXISTS (SELECT 1 FROM "user" WHERE id = ?)' : "";
   let changes: number;
   try {
     const result = await env.DB.prepare(
@@ -54,8 +55,9 @@ export async function createScimOperation(
          SELECT 1 FROM scim_operations
          WHERE target_id = ? AND user_id = ?
            AND status IN ('pending', 'in_progress', 'outcome_unknown')
-       )`,
-    ).bind(id, input.targetId, input.userId, input.operation, now, now, input.targetId, input.userId).run();
+       ) ${userExists}`,
+    ).bind(id, input.targetId, input.userId, input.operation, now, now, input.targetId, input.userId,
+      ...(userExists ? [input.userId] : [])).run();
     changes = result.meta.changes;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";

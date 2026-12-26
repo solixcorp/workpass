@@ -180,10 +180,10 @@ async function attribute(c: Context<{ Bindings: Env }>, token: string, deferred:
 export async function owesFactor(env: Env, userId: string, token: string, request: Request | null): Promise<boolean> {
   if (await sessionChallengeBlocks(env, token)) return true;
   const { loginRequiresSecondFactor } = await import("../mfa/policy");
-  if (!await loginRequiresSecondFactor(env, userId)) return false;
-  const { sessionSatisfiesBaselineMfa } = await import("../mfa/second-factor");
+  const { baselineMfaState } = await import("../mfa/second-factor");
   const user = await env.DB.prepare('SELECT role FROM "user" WHERE id = ? LIMIT 1').bind(userId).first<{ role: string | null }>();
-  return !await sessionSatisfiesBaselineMfa(env, { user: { id: userId, role: user?.role ?? null }, session: { token } }, request);
+  const baseline = await baselineMfaState(env, { user: { id: userId, role: user?.role ?? null }, session: { token } }, request);
+  return baseline === "privileged_passkey" || (baseline === "unverified" && await loginRequiresSecondFactor(env, userId));
 }
 
 const SIDE_TABLES = ["oauthAccessToken", "oauthRefreshToken", "account_session_contexts", "saml_active_sessions", "app_openings", "oauth_device_grants", "oauth_ciba_requests"] as const;

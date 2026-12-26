@@ -12,8 +12,7 @@ import { evaluateDevicePostureGate } from "../posture/routes";
 import { enforceAuthenticatedSessionGeoBinding } from "../security/session-geo-binding";
 import { locationForApp } from "../security/location-gate";
 import { recordAppActivity } from "../applications/activity-store";
-import { owedChallenge } from "../security/owed-factor";
-import { isRiskChallenge } from "../security/risk-code";
+import { owedChallenge, sessionChallengeMethods } from "../security/owed-factor";
 import { appMfaChallenge, getStepUpChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor, type StepUpUi } from "../security/step-up-ui";
 import { answeredWithAuthenticator, writeRiskDecision } from "../security/risk-auth-middleware";
@@ -99,7 +98,7 @@ async function stateFor(env: Env, request: Request, opening: AppOpening, session
   }
   const challenge = await owedChallenge(env, session, session.session.token, request);
   if (challenge.state === "pending" || challenge.state === "expired") {
-    const methods = await (isRiskChallenge(challenge.reasons) ? riskSecondFactors : usableSecondFactors)(env, session.user.id, session.session.token);
+    const methods = await sessionChallengeMethods(env, session.user.id, session.session.token, challenge.reasons);
     if (!methods.length || challenge.state === "expired") return openingError("mfa_unavailable", 403);
     const ui = await stepUpUiFor(env, session.user.id, methods, challenge.reasons, { phoneHintForSession: session.session.token });
     return json({ state: "mfa_required", expiresAt, methods, ui, session: true, bindFactor: false, app });

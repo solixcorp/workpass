@@ -76,20 +76,25 @@ export async function executeScimOperation(env: Env, config: ScimExecutorConfig,
     : await patchScimUser(target, mapped!, operation.operation === "deactivate"
       ? { active: false }
       : { userName: user.username || user.email, displayName: user.name, email: user.email, ...(appTarget ? { active: !user.banned } : {}), customAttributes });
-  if (!result.ok) {
-    const unknown = result.kind === "outcome_unknown" || result.kind === "invalid_response";
-    await finishScimOperation(env, operationId, unknown ? "outcome_unknown" : "failed", result.status ?? null);
-    return false;
-  }
-  if (operation.operation === "create") {
-    const created = result.value as { id: string };
-    if (!(await completeScimCreate(env, operationId, config.targetId, operation.user_id, created.id))) {
+  try {
+    if (!result.ok) {
+      const unknown = result.kind === "outcome_unknown" || result.kind === "invalid_response";
+      await finishScimOperation(env, operationId, unknown ? "outcome_unknown" : "failed", result.status ?? null);
+      return false;
+    }
+    if (operation.operation === "create") {
+      const created = result.value as { id: string };
+      if (await completeScimCreate(env, operationId, config.targetId, operation.user_id, created.id)) return true;
       await finishScimOperation(env, operationId, "outcome_unknown", 201);
       return false;
     }
-    return true;
+    return await finishScimOperation(env, operationId, "succeeded");
+  } catch (error) {
+    if (operation.operation !== "create") throw error;
+    // A create may already have reached the target. If this write also fails, its lease still blocks removal.
+    await finishScimOperation(env, operationId, "outcome_unknown", result.ok ? 201 : result.status ?? null).catch(() => undefined);
+    return false;
   }
-  return await finishScimOperation(env, operationId, "succeeded");
 }
 
 type AppScimTarget = ProvisioningCredentialTarget & { slug: string };
@@ -133,18 +138,27 @@ async function scimConfigs(env: Env): Promise<Map<string, ScimExecutorConfig>> {
   return configs;
 }
 
-/**
- * The targets in use where this user's account may still be on: a mapping whose last operation is not a
- * deactivation that succeeded. A target that was switched off is not counted, as nothing can be sent to it.
- */
+/** ?1 is the user ID and ?2 is the configured shared target, or NULL. */
+export function scimAccountsStillOnQuery(hasAppTargets: boolean): string {
+  return `SELECT targetId FROM (
+    SELECT m.target_id AS targetId FROM scim_user_mappings m WHERE m.user_id = ?1
+      AND COALESCE((SELECT o.operation || ':' || o.status FROM scim_operations o WHERE o.target_id = m.target_id AND o.user_id = ?1
+        ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1), '') != 'deactivate:succeeded'
+    UNION
+    SELECT target_id FROM scim_operations WHERE user_id = ?1 AND operation = 'create'
+      AND status IN ('pending', 'in_progress', 'outcome_unknown')
+  ) WHERE targetId = ?2${hasAppTargets ? " OR targetId IN (SELECT 'app:' || slug FROM app_provisioning_targets WHERE enabled = 1)" : ""}`;
+}
+
+/** Targets in use with a mapping that may still be active or an unresolved create. */
 export async function scimAccountsStillOn(env: Env, userId: string): Promise<string[]> {
-  const inUse = new Set((await listEnabledAppScimTargets(env)).map((row) => `app:${row.slug}`));
-  const shared = loadScimExecutorConfig(env)?.targetId;
-  if (shared) inUse.add(shared);
-  const { results } = await env.DB.prepare(`SELECT m.target_id AS targetId FROM scim_user_mappings m WHERE m.user_id = ?1
-    AND COALESCE((SELECT o.operation || ':' || o.status FROM scim_operations o WHERE o.target_id = m.target_id AND o.user_id = ?1
-      ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1), '') != 'deactivate:succeeded'`).bind(userId).all<{ targetId: string }>();
-  return results.map((row) => row.targetId).filter((target) => inUse.has(target));
+  const shared = loadScimExecutorConfig(env)?.targetId ?? null;
+  const query = (hasAppTargets: boolean) => env.DB.prepare(scimAccountsStillOnQuery(hasAppTargets)).bind(userId, shared).all<{ targetId: string }>();
+  const { results } = await query(true).catch((error) => {
+    if (!(error instanceof Error) || !/no such table: app_provisioning_targets\b/i.test(error.message)) throw error;
+    return query(false);
+  });
+  return results.map((row) => row.targetId);
 }
 
 /** Deactivate the user's remote accounts now rather than at the next run. Returns the targets still on. */

@@ -19,6 +19,7 @@ import { enforceAuthenticatedSessionGeoBinding } from "./session-geo-binding";
 import { canAccessAdminSurface, enforceDelegatedTargetGuard, parseAdminRoles } from "./delegated-rbac";
 import { noteAuditAdministrator, noteAuditSession } from "../audit/request-context";
 import { administratorReauthRequired } from "./session-policy";
+import { hasApprovalDevice } from "../mfa/push-store";
 
 export function requireSameOrigin(context: Context<{ Bindings: Env }>): Response | null {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
@@ -36,6 +37,7 @@ export async function administratorMfaAllowed(env: Env, session: MfaCheckedSessi
     const proof = await getSessionMfaProof(env, token, true);
     if (proof?.userId === session.user.id && proof.methods.some((method) => method !== "passkey")) return true;
     if (heldSecondFactors(await usableSecondFactors(env, session.user.id)).length > 0) return false;
+    if (proof?.userId === session.user.id && proof.methods.includes("passkey") && await hasApprovalDevice(env, session.user.id)) return false;
     const id = await env.DB.prepare("SELECT value FROM app_settings WHERE key = ?")
       .bind("workpass.client_id").first<{ value: string }>();
     const policy = await env.DB.prepare("SELECT require_mfa FROM app_access_policies WHERE subject = ?")
