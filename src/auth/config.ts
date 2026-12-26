@@ -59,7 +59,7 @@ export const advertisedMetadata = {
   ],
 };
 
-export function createAuth(env: Env, passkeyRememberMe = false) {
+export function createAuth(env: Env) {
   validateAuthEnvironment(env);
   const authBaseUrl = new URL(env.AUTH_BASE_URL);
   const baseURL = authBaseUrl.origin;
@@ -137,8 +137,7 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         create: {
           before: async (session, context) => {
             const path = context?.path;
-            if ((path === PASSKEY_LOGIN_PATH && !passkeyRememberMe) ||
-                (isPlaintextLogin(path) && context?.body?.rememberMe === false)) {
+            if (path === PASSKEY_LOGIN_PATH || isPlaintextLogin(path)) {
               return { data: { expiresAt: shortSessionExpiry(session.createdAt) } };
             }
             if (isSessionRotation(path) && context) {
@@ -311,7 +310,7 @@ export function createAuth(env: Env, passkeyRememberMe = false) {
         allowPasswordless: true,
         otpOptions: authOtpOptions(env),
       }),
-      loginSessionPlugin(env, passkeyRememberMe),
+      loginSessionPlugin(),
       oauthProvider({
         // /sign-in verifies the signed query, then hands the browser to the SPA
         // sign-in screen (web/src/features/auth/login-page.tsx).

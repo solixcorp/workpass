@@ -119,11 +119,11 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   const rememberMe = rememberLogin(env, login.rememberMe);
   const userAgent = context.req.header("user-agent");
   const createdAt = new Date();
-  const session = await auth.internalAdapter.createSession(userId, !rememberMe, {
+  const session = await auth.internalAdapter.createSession(userId, true, {
     ipAddress: ipOf(context),
     ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
-    ...(!rememberMe ? { createdAt, expiresAt: shortSessionExpiry(createdAt) } : {}),
-  }, !rememberMe);
+    createdAt, expiresAt: shortSessionExpiry(createdAt),
+  }, true);
   if (!session) return login.unavailable();
 
   // What the session rests on is written down before its cookie leaves. SSO
@@ -151,7 +151,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     ...(gate.visitorDigest ? { visitorDigest: gate.visitorDigest } : {}) }).catch(() => false);
   if (exempt) await recordAdaptiveMfaExemption(env, session.token, userId, exempt);
 
-  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, !rememberMe);
+  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers);
   noteAuditSession(user, session, true);
   await audit("success", { event_context: { rememberMe, ...(login.method === "password" ? {} : { method: login.method }), ...(login.authenticator ? { authenticator: true } : {}) } });
   // Before the sign-in is recorded: a risky one is not told a second time as a new device.

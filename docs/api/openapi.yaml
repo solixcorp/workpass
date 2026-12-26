@@ -752,7 +752,7 @@ paths:
                     required: [passkey, keepSignedIn]
                     properties:
                       passkey: { type: boolean }
-                      keepSignedIn: { type: boolean, description: Whether the administrator allows persistent sign-in sessions. }
+                      keepSignedIn: { type: boolean, description: Whether the sign-in page offers to remember the email or login name. }
                   fingerprint:
                     type: [object, "null"]
                     required: [publicKey, region, endpoint]
@@ -1063,7 +1063,7 @@ components:
     RememberMe:
       type: boolean
       default: false
-      description: True requests a persistent seven-day session that extends with use. False, missing, or non-boolean values use a browser session cookie and a fixed 24-hour server expiry. The administrator can disable persistent sign-in with login.allow_keep_signed_in.
+      description: Optional account-memory choice. The sign-in screen can remember the email or login name in this browser. All choices use the same fixed 24-hour server expiry, with browser-session cookies on computers and persistent cookies for the remaining time on phones and tablets.
     AuditEvent:
       type: object
       required:

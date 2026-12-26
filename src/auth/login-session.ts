@@ -12,6 +12,7 @@ export function keepSignedInAllowed(env: Env): boolean {
   return env.LOGIN_ALLOW_KEEP_SIGNED_IN !== "off";
 }
 
+/** Record the browser's account-memory choice in the sign-in audit. */
 export function rememberLogin(env: Env, value: unknown): boolean {
   return value === true && keepSignedInAllowed(env);
 }
@@ -34,9 +35,9 @@ export function isSessionRotation(path: string | undefined): boolean {
   return path === "/change-password" || path?.startsWith("/two-factor/") === true;
 }
 
-export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: AuthContext<Options>, headers: Headers, dontRememberMe: boolean) {
+export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: AuthContext<Options>, headers: Headers) {
   const writeCookies = createAuthMiddleware(async (ctx) => {
-    await writeLoginSessionCookies(ctx, dontRememberMe);
+    await writeLoginSessionCookies(ctx);
     return ctx.responseHeaders;
   });
   const input = { context, headers };
@@ -45,11 +46,10 @@ export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: A
 
 type CookieContext = Parameters<typeof setSessionCookie>[0] & { context: { responseHeaders?: Headers } };
 
-async function writeLoginSessionCookies(ctx: CookieContext, dontRememberMe: boolean) {
+async function writeLoginSessionCookies(ctx: CookieContext) {
   if (!ctx.context.newSession) return;
 
-  // The passkey plugin has already written its default cookies. Replace
-  // those headers before Better Auth writes the cookies for this choice.
+  // Replace Better Auth's default session headers while retaining other cookies, including device trust.
   const headers = ctx.context.responseHeaders;
   if (headers) {
     const { sessionToken, sessionData, dontRememberToken } = ctx.context.authCookies;
@@ -65,7 +65,7 @@ async function writeLoginSessionCookies(ctx: CookieContext, dontRememberMe: bool
 
   const issued = ctx.context.newSession;
   const agent = ctx.headers?.get("user-agent") ?? ctx.request?.headers.get("user-agent");
-  if (dontRememberMe && isShortSession(issued.session) && deviceDetails(agent).kind !== "computer") {
+  if (deviceDetails(agent).kind !== "computer") {
     // iOS can discard session cookies when it evicts Safari. Rotation keeps the original deadline.
     const maxAge = Math.max(0, Math.floor((issued.session.expiresAt.getTime() - Date.now()) / 1_000));
     const { authCookies } = ctx.context;
@@ -76,10 +76,10 @@ async function writeLoginSessionCookies(ctx: CookieContext, dontRememberMe: bool
     await setSessionCookie(mobile, issued, true, { maxAge });
     return;
   }
-  await setSessionCookie(ctx, issued, dontRememberMe);
+  await setSessionCookie(ctx, issued, true);
 }
 
-export function loginSessionPlugin(env: Env, passkeyRememberMe: boolean) {
+export function loginSessionPlugin() {
   return {
     id: "workpass-login-session",
     hooks: {
@@ -87,20 +87,15 @@ export function loginSessionPlugin(env: Env, passkeyRememberMe: boolean) {
         matcher: (ctx: { path?: string }) => isPlaintextLogin(ctx.path),
         handler: createAuthMiddleware(async (ctx) => {
           if (!ctx.body || typeof ctx.body !== "object" || Array.isArray(ctx.body)) return;
-          return { context: { body: { ...ctx.body, rememberMe: rememberLogin(env, ctx.body.rememberMe) } } };
+          return { context: { body: { ...ctx.body, rememberMe: false } } };
         }),
       }],
       after: [{
-        matcher: (ctx: { path?: string }) => ctx.path === PASSKEY_LOGIN_PATH,
-        handler: createAuthMiddleware((ctx) => writeLoginSessionCookies(ctx, !passkeyRememberMe)),
-      }, {
-        matcher: (ctx: { path?: string }) => isSessionRotation(ctx.path) || isPlaintextLogin(ctx.path),
+        matcher: (ctx: { path?: string }) => ctx.path === PASSKEY_LOGIN_PATH || isSessionRotation(ctx.path) || isPlaintextLogin(ctx.path),
         handler: createAuthMiddleware(async (ctx) => {
           const issued = ctx.context.newSession?.session;
-          // Better Auth removes dont_remember when a user trusts a device
-          // during a plaintext 2FA continuation. Keep the session preference
-          // while retaining the trusted-device cookie.
-          if (issued && isShortSession(issued)) await writeLoginSessionCookies(ctx, true);
+          // A trusted-device continuation also needs the signed marker that prevents refresh.
+          if (issued && isShortSession(issued)) await writeLoginSessionCookies(ctx);
         }),
       }, {
         matcher: (ctx: { path?: string }) => ctx.path === "/sign-out",

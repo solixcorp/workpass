@@ -275,12 +275,12 @@ export function LoginPage() {
 
   // ── Starting ─────────────────────────────────────────────────────────────────────────────────────
 
-  /** The first step, or the one after it when this browser keeps the email of whoever chose to stay signed in. */
+  /** Start after the email step when this browser remembers the account. */
   async function begin(attempt: Attempt, start: IdxState, direction?: Direction): Promise<void> {
     const email = start.ui.action === 'identify' ? keptAccount() : null
     if (!email) return showIdx(start, direction)
     if (queryClient.getQueryData<LoginConfig>(loginConfigQuery.queryKey)?.login.keepSignedIn !== true) {
-      // The organization no longer lets anyone stay signed in.
+      // The organization has disabled remembering accounts.
       keepAccount(null)
       return showIdx(start, direction)
     }
@@ -375,7 +375,7 @@ export function LoginPage() {
 
   /**
    * The request this page was opened with has expired, so nothing can be finished with it. Take a new
-   * one and go back to a clean first step, keeping the email and the choice to stay signed in. A session
+   * one and go back to a clean first step, keeping the email and the choice to remember it. A session
    * is ended first: with one, the new request would leave for the app or an error page instead.
    */
   async function startOver(attempt: Attempt, email: string): Promise<{ note: string }> {
@@ -1121,7 +1121,7 @@ export function LoginPage() {
         }}
       />
       로그인 상태 유지
-      <span id="keep-signed-in-hint" className="sr-only" aria-hidden="true">공용 기기에서는 선택하지 마세요.</span>
+      <span id="keep-signed-in-hint" className="sr-only" aria-hidden="true">로그아웃한 뒤에도 이메일을 기억해요. 공용 기기에서는 선택하지 마세요.</span>
     </label>
   )
   if (import.meta.env.DEV && AppPreview && appOpen) {

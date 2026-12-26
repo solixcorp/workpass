@@ -95,7 +95,7 @@ export const SETTINGS: SettingDefinition[] = [
     group: "login",
     type: "enum",
     label: "로그인 상태 유지",
-    description: "브라우저를 닫아도 로그인이 풀리지 않게 고를 수 있어요.",
+    description: "로그인 화면에서 고르면 로그아웃한 뒤에도 이메일이 남아 있어요. 로그인 기간은 바뀌지 않아요.",
     default: "on",
     options: [
       { value: "on", label: "켜짐" },

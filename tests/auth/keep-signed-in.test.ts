@@ -106,20 +106,14 @@ describe("keep me signed in", () => {
     expect(tokens).toHaveLength(1);
     expect(tokens[0]).toMatch(/; HttpOnly/i);
     expect(tokens[0]).toMatch(/; SameSite=Lax/i);
-    if (remembered) {
-      expect(tokens[0]).toMatch(/; Max-Age=604800/i);
-      expect(browser.jar.has(MARKER_COOKIE)).toBe(false);
-    } else {
-      expect(tokens[0]).not.toMatch(/; (?:Max-Age|Expires)=/i);
-      expect(cookies.filter((cookie) => cookie.startsWith(`${MARKER_COOKIE}=`))).toEqual([
-        expect.stringMatching(/^better-auth\.dont_remember=true\.[^;]+; (?!.*(?:Max-Age|Expires)=)/i),
-      ]);
-      expect(browser.jar.has(MARKER_COOKIE)).toBe(true);
-    }
+    expect(tokens[0]).not.toMatch(/; (?:Max-Age|Expires)=/i);
+    expect(cookies.filter((cookie) => cookie.startsWith(`${MARKER_COOKIE}=`))).toEqual([
+      expect.stringMatching(/^better-auth\.dont_remember=true\.[^;]+; (?!.*(?:Max-Age|Expires)=)/i),
+    ]);
+    expect(browser.jar.has(MARKER_COOKIE)).toBe(true);
     const stored = (await session(browser.token()))!;
     const lifetime = expiry(stored) - new Date(stored.createdAt).getTime();
-    if (remembered) expect(Math.abs(lifetime - 7 * DAY_MS)).toBeLessThan(1_000);
-    else expect(lifetime).toBe(DAY_MS);
+    expect(lifetime).toBe(DAY_MS);
     const event = await h.db.prepare("SELECT event_context FROM audit_events WHERE request_path = ? AND outcome = 'success' ORDER BY log_pos DESC LIMIT 1")
       .bind(path).first<{ event_context: string }>();
     expect(JSON.parse(event!.event_context)).toMatchObject({ rememberMe: remembered });
@@ -177,7 +171,7 @@ describe("keep me signed in", () => {
 
   test("a short tablet passkey session keeps the signed marker and the same expiry", async () => {
     const tablet = h.browser();
-    const response = await passkeyLogin(tablet, false, { "User-Agent": "Mozilla/5.0 (iPad; CPU OS 17_1 like Mac OS X) Mobile/15E148" });
+    const response = await passkeyLogin(tablet, true, { "User-Agent": "Mozilla/5.0 (iPad; CPU OS 17_1 like Mac OS X) Mobile/15E148" });
     expect(response.status).toBe(200);
     const age = mobileAge(response);
     expect(age).toBeGreaterThan(86_390);
@@ -186,12 +180,11 @@ describe("keep me signed in", () => {
   });
 
   for (const [path, login] of [[OPAQUE_FINISH, opaqueLogin], [PASSKEY_FINISH, passkeyLogin]] as const) {
-    test(`${path} applies both choices and clears the previous choice and cookies`, async () => {
+    test(`${path} uses session cookies for both choices and clears them on sign-out`, async () => {
       const browser = h.browser();
       await expectLogin(browser, await login(browser, false), false, path);
       const remembered = await login(browser, true);
       await expectLogin(browser, remembered, true, path);
-      expect(remembered.headers.getSetCookie()).toContainEqual(expect.stringMatching(/^better-auth\.dont_remember=; .*Max-Age=0/i));
       await expectLogin(browser, await login(browser, false), false, path);
 
       const token = browser.token();
@@ -216,7 +209,8 @@ describe("keep me signed in", () => {
   test("the admin setting is public and applies only to new sessions", async () => {
     const settings = await h.admin.call("/api/admin/settings");
     expect(await settings.json()).toMatchObject({ settings: expect.arrayContaining([
-      expect.objectContaining({ key: SETTING, group: "login", default: "on", label: "로그인 상태 유지" }),
+      expect.objectContaining({ key: SETTING, group: "login", default: "on", label: "로그인 상태 유지",
+        description: "로그인 화면에서 고르면 로그아웃한 뒤에도 이메일이 남아 있어요. 로그인 기간은 바뀌지 않아요." }),
     ]) });
     const current = h.browser();
     const before = await expectLogin(current, await passkeyLogin(current, true), true, PASSKEY_FINISH);
@@ -235,37 +229,32 @@ describe("keep me signed in", () => {
     }
   });
 
-  test("short sessions never slide while remembered sessions refresh after the update age", async () => {
-    const short = h.browser();
-    const long = h.browser();
-    const shortRow = await expectLogin(short, await opaqueLogin(short, false), false, OPAQUE_FINISH);
-    const longRow = await expectLogin(long, await passkeyLogin(long, true), true, PASSKEY_FINISH);
-    const shortToken = short.token();
-    const longToken = long.token();
-    const tokenOnly = h.browser();
-    tokenOnly.jar.set(TOKEN_COOKIE, short.jar.get(TOKEN_COOKIE)!);
-    try {
-      setSystemTime(new Date(expiry(shortRow) - 1_000));
-      const used = await short.call("/api/auth/get-session");
-      expect((await used.json() as { user: { id: string } }).user.id).toBe(userId);
-      expect(used.headers.getSetCookie()).toEqual([]);
-      expect(await session(shortToken)).toEqual(shortRow);
+  for (const [path, login] of [[OPAQUE_FINISH, opaqueLogin], [PASSKEY_FINISH, passkeyLogin]] as const) {
+    test(`${path} never extends the 24-hour deadline with rememberMe enabled`, async () => {
+      const browser = h.browser();
+      const initial = await expectLogin(browser, await login(browser, true), true, path);
+      const token = browser.token();
+      const tokenOnly = h.browser();
+      tokenOnly.jar.set(TOKEN_COOKIE, browser.jar.get(TOKEN_COOKIE)!);
+      try {
+        setSystemTime(new Date(expiry(initial) - 1_000));
+        const used = await browser.call("/api/auth/get-session");
+        expect((await used.json() as { user: { id: string } }).user.id).toBe(userId);
+        expect(used.headers.getSetCookie()).toEqual([]);
+        expect(await session(token)).toEqual(initial);
 
-      // Replaying only the session token cannot opt it into sliding expiry.
-      expect((await tokenOnly.call("/api/auth/get-session")).status).toBe(401);
-      expect(await session(shortToken)).toEqual(shortRow);
+        // Replaying only the session token cannot opt it into sliding expiry.
+        expect((await tokenOnly.call("/api/auth/get-session")).status).toBe(401);
+        expect(await session(token)).toEqual(initial);
 
-      setSystemTime(new Date(Math.max(expiry(shortRow), new Date(longRow.createdAt).getTime() + DAY_MS) + 1_000));
-      expect(await (await short.call("/api/auth/get-session")).json()).toBeNull();
-      expect(await session(shortToken)).toBeNull();
-      const refreshed = await long.call("/api/auth/get-session");
-      expect((await refreshed.json() as { user: { id: string } }).user.id).toBe(userId);
-      expect(refreshed.headers.getSetCookie()).toContainEqual(expect.stringMatching(/; Max-Age=604800/i));
-      expect(expiry((await session(longToken))!)).toBe(Date.now() + 7 * DAY_MS);
-    } finally {
-      setSystemTime();
-    }
-  });
+        setSystemTime(new Date(expiry(initial) + 1_000));
+        expect(await (await browser.call("/api/auth/get-session")).json()).toBeNull();
+        expect(await session(token)).toBeNull();
+      } finally {
+        setSystemTime();
+      }
+    });
+  }
 
   test("OPAQUE second-factor challenges still block protected account actions for both choices", async () => {
     await h.db.prepare('UPDATE "user" SET "twoFactorEnabled" = 1 WHERE id = ?').bind(userId).run();
@@ -312,7 +301,7 @@ describe("keep me signed in", () => {
     const email = "mobile-rotation@harden.test";
     await createAuth(h.env).api.createUser({ body: { email, name: "Test", role: "user", password: PASSWORD } });
     const signedIn = await browser.call("/api/auth/sign-in/email", {
-      headers: MOBILE, ...post({ email, password: PASSWORD, rememberMe: false }),
+      headers: MOBILE, ...post({ email, password: PASSWORD, rememberMe: true }),
     });
     expect(signedIn.status).toBe(200);
     expect(mobileAge(signedIn)).toBeGreaterThan(86_390);
@@ -357,7 +346,7 @@ describe("keep me signed in", () => {
 
     await browser.call("/api/auth/sign-out", post({}));
     const signIn = (rememberMe: boolean) => browser.call("/api/auth/sign-in/username", post({ username: "rememberadmin", password: PASSWORD, rememberMe }));
-    expect(await (await signIn(false)).json()).toMatchObject({ twoFactorRedirect: true });
+    expect(await (await signIn(true)).json()).toMatchObject({ twoFactorRedirect: true });
     expect(browser.jar.has(TOKEN_COOKIE)).toBe(false);
     await forgetUsedCodes(h.db);
     expect((await browser.call(verifyPath, post({ code: await totpNow(secret), trustDevice: true }))).status).toBe(200);

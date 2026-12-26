@@ -23,8 +23,8 @@ export function sectionStatus(attention: boolean, sources: readonly Source[]): C
 const DAY = 24 * 60 * 60 * 1000
 
 /**
- * A sign-in ends after 7 days without use, so a device is never idle for long. The server notes a use at most
- * once a day: the last use may be up to a day later than what it says.
+ * Older sessions can still be idle for days. The server notes a use at most once a day, so the last use
+ * may be up to a day later than what it says.
  */
 export const IDLE_DAYS = 3
 

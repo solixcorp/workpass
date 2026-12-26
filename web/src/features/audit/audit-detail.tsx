@@ -31,7 +31,7 @@ const SIGNALS: Record<string, string> = {
 }
 const SNAPSHOT_FLAGS = { vpn: 'VPN', proxy: '프록시', tor: '토르', datacenter: '데이터 센터', abuser: '악용 신고', mobile: '휴대폰 회선' }
 const CONTEXT_LABELS: Record<string, string> = {
-  method: '인증 방법', status: '응답 상태', rememberMe: '로그인 유지', authenticator: '인증 앱 사용',
+  method: '인증 방법', status: '응답 상태', rememberMe: '이메일 기억 선택', authenticator: '인증 앱 사용',
   mfaMethods: '인정할 2차 인증 방식',
   factorChanged: '인증 방법 변경', clientId: '앱 ID', applicationSlug: '앱 주소 이름', scope: '권한 범위', scopes: '권한 범위',
   provider: '제공자', delivery: '발송 방법', reason: '처리 사유', attempts: '시도 횟수', count: '항목 수',

@@ -6,7 +6,7 @@ export type LoginConfig = {
   app: { id: string; name: string; signInTitle: string; icon: string | null }
   /** `logo` is the image's address, or null when the organization has none. */
   organization: { name: string; logo?: string | null }
-  /** `keepSignedIn`: the server can keep a sign-in on this device; absent until it does. */
+  /** `keepSignedIn`: show the choice to remember the account in this browser. */
   login: { passkey: boolean; keepSignedIn?: boolean }
   /**
    * `fallback`: this month's Fingerprint allowance is used up by the server's own count, so the device is checked

@@ -28,7 +28,7 @@ import { consumeBudget, requestClientIp } from "../security/rate-budget";
 import { answersRiskByCode, sendRiskCode, verifyRiskCode } from "../security/risk-code";
 import { beginCodeCheck, codeLock, mfaBucket } from "../security/code-attempts";
 import { sentByAnotherSite } from "../security/request-origin";
-import { PASSKEY_LOGIN_PATH, rememberLogin } from "../auth/login-session";
+import { rememberLogin } from "../auth/login-session";
 
 const auditEventTypes: Record<string, string> = {
   "POST /api/auth/sign-up/email": "identity.user.public_registration.denied",
@@ -159,7 +159,7 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
   const login = request.method === "POST" && isFingerprintRiskLogin(path);
   const body = login ? await request.clone().json().catch(() => null) as { rememberMe?: unknown } | null : null;
   const rememberMe = rememberLogin(env, body?.rememberMe);
-  const auth = createAuth(env, path === `/api/auth${PASSKEY_LOGIN_PATH}` && rememberMe);
+  const auth = createAuth(env);
   const eventType = auditEventTypes[`${request.method} ${path}`];
 
   // The phone-number plugin signs the caller in once a texted code matches.

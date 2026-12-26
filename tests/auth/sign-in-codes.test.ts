@@ -2,7 +2,7 @@
  * Signing in with a code instead of a password (off unless an administrator turns it on), and the
  * password together with the authenticator app where the password alone is refused.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationRequest, ScryptMemHardFn } from "@cloudflare/opaque-ts";
 import { cleanupLoginCodes, LOGIN_CODE_TRIES, LOGIN_CODES_PER_HOUR } from "../../src/auth/login-codes";
 import { evaluateOpaqueLoginGate } from "../../src/auth/opaque-login";
@@ -131,7 +131,7 @@ describe("signing in with a code", () => {
     const asked = await askCode(phone, PLAIN);
     const result = await phone.call("/idp/idx/code/verify", {
       method: "POST", headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 15) Chrome/134.0.0.0 Mobile Safari/537.36" },
-      body: { stateHandle: asked.body.stateHandle, code: sent[0]!.otp, rememberMe: false },
+      body: { stateHandle: asked.body.stateHandle, code: sent[0]!.otp, rememberMe: true },
     });
     expect(result.status).toBe(200);
     const ages = result.headers.getSetCookie().filter(line => /^better-auth\.(session_token|dont_remember)=/.test(line))
@@ -140,6 +140,20 @@ describe("signing in with a code", () => {
     expect(ages[0]).toBe(ages[1]);
     expect(ages[0]).toBeGreaterThan(86_390);
     expect(ages[0]).toBeLessThanOrEqual(86_400);
+    const token = phone.token();
+    const stored = () => h.db.prepare('SELECT "createdAt", "expiresAt" FROM "session" WHERE token = ?').bind(token).first<{ createdAt: string; expiresAt: string }>();
+    const issued = (await stored())!;
+    const deadline = Date.parse(issued.expiresAt);
+    expect(deadline - Date.parse(issued.createdAt)).toBe(86_400_000);
+    try {
+      setSystemTime(new Date(deadline - 1_000));
+      expect(await signedIn(phone)).toBe(PLAIN);
+      expect(await stored()).toEqual(issued);
+      setSystemTime(new Date(deadline + 1_000));
+      expect(await signedIn(phone)).toBeNull();
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("choosing a method sends nothing; asking does, and the code signs in once", async () => {

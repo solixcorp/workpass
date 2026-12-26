@@ -492,14 +492,14 @@ describe("which browser a sign-in came from", () => {
       expect(await sessionsOf(mallory)).toEqual(malloryBefore);
     });
 
-    test("a short sign-in stays short after taking over a kept one, and a kept one stays kept", async () => {
+    test("signing in again resets the 24-hour deadline regardless of the remembered account", async () => {
       await account("lifetime");
       const browser = h.browser();
       const keep = () => browser.call("/api/auth/sign-in/email", post({ email: email("lifetime"), password: PASSWORD, rememberMe: true }));
       await keep();
       const kept = await row(browser.token());
       const span = (session: Row) => new Date(session.expiresAt as string).getTime() - new Date(session.createdAt as string).getTime();
-      expect(span(kept)).toBeGreaterThan(86_400_000);
+      expect(span(kept)).toBe(86_400_000);
       await browser.call("/api/auth/sign-in/email", post({ email: email("lifetime"), password: PASSWORD, rememberMe: false }));
       const short = await row(browser.token());
       expect(short.id).toBe(kept.id);
