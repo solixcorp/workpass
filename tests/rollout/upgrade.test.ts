@@ -243,7 +243,17 @@ async function checkData(app: ReturnType<typeof database>, before: ReturnType<ty
   }
   for (const [table, original] of Object.entries(before)) {
     expect(after[table], table).toHaveLength(original.length);
-    for (const [i, row] of original.entries()) expect(after[table][i], table).toMatchObject(row);
+    for (const [i, row] of original.entries()) {
+      const migrated = after[table][i]!;
+      if (table === "trusted_devices" && !row.absolute_expires_at && migrated.absolute_expires_at) {
+        const cap = Date.parse(row.expires_at as string);
+        const idle = Date.parse(row.last_seen_at as string) + 30 * 86_400_000;
+        expect(migrated, table).toMatchObject({ ...row, absolute_expires_at: row.expires_at,
+          idle_ms: 30 * 86_400_000, expires_at: new Date(Math.min(idle, cap)).toISOString() });
+      } else {
+        expect(migrated, table).toMatchObject(row);
+      }
+    }
   }
   return after;
 }
@@ -259,6 +269,34 @@ test("an existing optical pairing survives the mode migration and repeated migra
   sqlite.exec("UPDATE mfa_push_pairings SET mode = 'qr'");
   expect((await migrate()).status).toBe(200);
   expect(sqlite.query("SELECT mode FROM mfa_push_pairings").get()).toEqual({ mode: "qr" });
+  sqlite.close();
+});
+
+test("the sliding session migration upgrades an existing trust and app schema in place", async () => {
+  const app = database();
+  const { sqlite, migrate } = app;
+  await populate(app);
+  sqlite.exec(`ALTER TABLE "session" ADD COLUMN trustedDeviceId TEXT;
+    ALTER TABLE "session" ADD COLUMN untrustedExpiresAt TEXT;
+    ALTER TABLE "session" ADD COLUMN appSession INTEGER;
+    ALTER TABLE trusted_devices ADD COLUMN mfa_verified INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE trusted_devices ADD COLUMN browser_digest TEXT;
+    UPDATE "session" SET trustedDeviceId = 'device', untrustedExpiresAt = expiresAt, appSession = 1;
+    CREATE TRIGGER session_trust_delete AFTER DELETE ON trusted_devices BEGIN
+      UPDATE "session" SET expiresAt = untrustedExpiresAt, trustedDeviceId = NULL WHERE trustedDeviceId = OLD.id;
+    END;`);
+  const before = sqlite.query('SELECT expiresAt, untrustedExpiresAt FROM "session"').get();
+  const definitions = (sqlite.query(DEFINITIONS_SQL).all() as { sql: string }[]).map((row) => row.sql);
+  expect((await computeAdditions(definitions)).every((statement) => additionRefusal(statement) === null)).toBeTrue();
+  expect((await migrate()).status).toBe(200);
+  expect((await migrate()).status).toBe(200);
+  expect(sqlite.query('SELECT expiresAt, untrustedExpiresAt, appSession, lastUsedAt FROM "session"').get())
+    .toMatchObject({ ...(before as object), appSession: 1, lastUsedAt: null });
+  expect(sqlite.query("SELECT mfa_verified, idle_ms, absolute_expires_at FROM trusted_devices").get())
+    .toMatchObject({ mfa_verified: 1, idle_ms: 30 * 86_400_000, absolute_expires_at: expect.any(String) });
+  expect(sqlite.query("SELECT name FROM sqlite_master WHERE name = 'session_trust_delete'").get()).toEqual({ name: "session_trust_delete" });
+  sqlite.exec("DELETE FROM trusted_devices WHERE id = 'device'");
+  expect(sqlite.query('SELECT trustedDeviceId FROM "session"').get()).toEqual({ trustedDeviceId: null });
   sqlite.close();
 });
 

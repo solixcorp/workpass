@@ -168,7 +168,7 @@ async function attribute(c: Context<{ Bindings: Env }>, token: string, deferred:
   ).bind(digest, token).run();
   if (!marked.meta.changes) return;
   await env.DB.prepare(`UPDATE trusted_devices SET browser_digest = ? WHERE user_id = ? AND browser_digest IS NULL
-    AND revoked_at IS NULL AND id = (SELECT trustedDeviceId FROM "session" WHERE token = ?)`)
+    AND revoked_at IS NULL AND id = (SELECT coalesce(lifetimeTrustDeviceId, trustedDeviceId) FROM "session" WHERE token = ?)`)
     .bind(digest, session.userId, token).run();
   await env.DB.prepare("UPDATE login_history SET browser_digest = ? WHERE user_id = ? AND session_token_hash = ? AND browser_digest IS NULL")
     .bind(digest, session.userId, await hashSessionToken(token)).run().catch(() => undefined);

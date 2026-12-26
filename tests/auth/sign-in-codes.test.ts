@@ -127,7 +127,7 @@ describe("signing in with a code", () => {
     expect(sent).toEqual([]);
   });
 
-  test("a code login on Android persists both short cookies until the fixed deadline", async () => {
+  test("a code login on Android persists both cookies to the cap while D1 enforces idle expiry", async () => {
     const phone = h.browser();
     const asked = await askCode(phone, PLAIN);
     const result = await phone.call("/idp/idx/code/verify", {
@@ -139,13 +139,13 @@ describe("signing in with a code", () => {
       .map(line => Number(/; Max-Age=(\d+)/i.exec(line)?.[1]));
     expect(ages).toHaveLength(2);
     expect(ages[0]).toBe(ages[1]);
-    expect(ages[0]).toBeGreaterThan(86_390);
-    expect(ages[0]).toBeLessThanOrEqual(86_400);
+    expect(ages[0]).toBeGreaterThan(14 * 86_400 - 10);
+    expect(ages[0]).toBeLessThanOrEqual(14 * 86_400);
     const token = phone.token();
     const stored = () => h.db.prepare('SELECT "createdAt", "expiresAt" FROM "session" WHERE token = ?').bind(token).first<{ createdAt: string; expiresAt: string }>();
     const issued = (await stored())!;
     const deadline = Date.parse(issued.expiresAt);
-    expect(deadline - Date.parse(issued.createdAt)).toBe(86_400_000);
+    expect(deadline - Date.parse(issued.createdAt)).toBe(3 * 86_400_000);
     try {
       setSystemTime(new Date(deadline - 1_000));
       expect(await signedIn(phone)).toBe(PLAIN);
@@ -165,7 +165,7 @@ describe("signing in with a code", () => {
     const digest = await signedBrowserDigest(env, plainId, new Request(ORIGIN, { headers: { cookie } }));
     expect(digest).toBeString();
     const now = new Date();
-    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    const until = new Date(now.getTime() + 20 * 86_400_000).toISOString();
     await h.db.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
       VALUES ('code-browser', ?, 'code', 'Browser', ?, ?, ?, ?, 0)`).bind(plainId, now.toISOString(), now.toISOString(), until, digest).run();
     try {

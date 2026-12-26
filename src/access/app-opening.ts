@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { sessionAbsoluteDeadline } from "../auth/login-session";
 import { loadAppAccessPolicy, type AppAccessPolicy } from "./policies";
 import { OPENING_TTL_MS, openingId } from "./app-opening-store";
 import { workpassClientId } from "../auth/workpass";
@@ -143,9 +144,11 @@ export async function acceptGatewayOpening(env: Env, request: Request, session: 
   let row = !navigate || sameOrigin
     ? await env.DB.prepare(`SELECT * FROM app_openings WHERE ${identity} AND state = 'gateway_active'`).bind(...own).first<AppOpening>() : null;
   if (!row && navigate && request.method === "GET") {
+    const cap = (await sessionAbsoluteDeadline(env, session.session.token)).getTime();
+    if (!(cap > now)) return false;
     row = await env.DB.prepare(`UPDATE app_openings SET state = 'gateway_active', expires_at = ? WHERE ${identity}
       AND destination = ? AND state = 'gateway_handoff' RETURNING *`)
-      .bind(sessionExpiresAt, ...own, `${url.pathname}${url.search}`).first<AppOpening>();
+      .bind(cap, ...own, `${url.pathname}${url.search}`).first<AppOpening>();
   }
   if (!row) return false;
   attachAppOpening(request, row);

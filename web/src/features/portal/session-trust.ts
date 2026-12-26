@@ -29,7 +29,10 @@ export function markAsked(sessionId: string, store: Store | null = browserStore(
   }
 }
 
-export const trustSaid = (trustedDays: number) => `${trustedDays}일 동안 로그인이 유지돼요.`
+/** Two plain numbers: how long without use, and how long since the sign-in. */
+export const trustRule = (idleDays: number, maxDays: number) => `${idleDays}일 동안 쓰지 않거나 로그인한 지 ${maxDays}일이 지나면 다시 로그인해야 해요.`
+
+export const trustSaid = (idleDays: number, maxDays: number) => `이 기기를 신뢰해요. 쓰는 동안은 로그인이 이어지고, ${trustRule(idleDays, maxDays)}`
 
 /** Why trusting did not work, and whether asking again could change that. */
 export function trustProblem(cause: unknown): { text: string; final: boolean } {

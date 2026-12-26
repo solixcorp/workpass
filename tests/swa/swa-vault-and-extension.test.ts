@@ -26,7 +26,7 @@ async function fixture(userActive = true) {
   await db.prepare("INSERT INTO swa_applications (id, name, origin, enabled, created_by, created_at) VALUES ('swa-1', 'Portal', ?, 1, 'admin', '2026-01-01')").bind(APP_ORIGIN).run();
   await db.prepare("INSERT INTO applications (id, slug, name, protocol, binding, enabled, created_by, created_at, updated_at) VALUES ('bound-1', 'portal', 'Portal', 'swa', ?, 1, 'admin', '2026-01-01', '2026-01-01')").bind(APP_ORIGIN).run();
   const mock = spyOn(authConfig, "createAuth").mockReturnValue({ api: {
-    async getSession() { return { user: { id: "u1", role: "admin" }, session: { id: "session-1", token: "session-token" } }; },
+    async getSession() { return { user: { id: "u1", role: "admin" }, session: { id: "session-1", token: "session-token", createdAt: new Date() } }; },
   } } as unknown as ReturnType<typeof authConfig.createAuth>);
   restoreSession = () => mock.mockRestore();
   return { db, env };

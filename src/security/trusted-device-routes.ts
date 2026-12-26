@@ -10,8 +10,10 @@ import { requireAdministrator, requireSameOrigin } from "./authorization";
 import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
 import { deviceRef, owesFactor, signedBrowserDigest } from "./browser-device";
-import { appSessionExpiry, opaqueLoginCookies, trustedSessionDays, trustedSessionExpiry } from "../auth/login-session";
-import { SESSION_APP_PATH, type SessionApp, type SessionTrust, type SessionTrustAccepted } from "./session-trust-contract";
+import { opaqueLoginCookies } from "../auth/login-session";
+import { SESSION_APP_PATH, SESSION_USE_PATH, type SessionApp, type SessionTrust, type SessionTrustAccepted } from "./session-trust-contract";
+import { DAY_MS, sessionPolicy, trustedDeviceGrant } from "./session-policy";
+import { useSession } from "./session-lifetime";
 import { showsDeviceRisk } from "./pre-auth-network-gate";
 import { keptSessionCheck, KEPT_FOR_MS } from "./device-check-history";
 import { deviceTrustReasons, latestObservations } from "./device-trust";
@@ -31,6 +33,15 @@ import {
 export const trustedDeviceRoutes = new Hono<{ Bindings: Env }>();
 
 const SESSION_APP_WINDOW_MS = 10 * 60 * 1000;
+
+trustedDeviceRoutes.post(SESSION_USE_PATH.slice("/api/security".length), async (c) => {
+  c.header("Cache-Control", "no-store");
+  const originFailure = requireSameOrigin(c);
+  if (originFailure) return originFailure;
+  const acting = await createAuth(c.env).api.getSession({ headers: c.req.raw.headers });
+  if (!acting) return c.json({ error: "Unauthorized" }, 401);
+  return await useSession(c.env, c.req.raw, acting) ?? c.body(null, 204);
+});
 
 trustedDeviceRoutes.post("/session-app", async (c) => {
   c.header("Cache-Control", "no-store");
@@ -58,22 +69,18 @@ trustedDeviceRoutes.post("/session-app", async (c) => {
     const now = new Date();
     const nowIso = now.toISOString();
     const freshAfter = new Date(now.getTime() - SESSION_APP_WINDOW_MS).toISOString();
-    const appExpiry = appSessionExpiry(env, session.createdAt).toISOString();
-    // Keep the app deadline as the fallback whenever trust still extends this session.
-    // Once the app deadline wins, the session no longer depends on the trust record.
-    const updated = await env.DB.prepare(`UPDATE "session" SET appSession = 1,
-      untrustedExpiresAt = CASE WHEN trustedDeviceId IS NOT NULL THEN max(untrustedExpiresAt, ?1) ELSE untrustedExpiresAt END,
-      trustedDeviceId = CASE WHEN expiresAt >= ?1 THEN trustedDeviceId END,
-      expiresAt = max(expiresAt, ?1)
-      WHERE token = ?2 AND userId = ?3 AND impersonatedBy IS NULL AND expiresAt > ?4
-        AND createdAt = ?5 AND createdAt > ?6
-        AND NOT EXISTS (SELECT 1 FROM session_step_up_requirements WHERE session_token = ?2 AND satisfied_at IS NULL)
-      RETURNING expiresAt`)
-      .bind(appExpiry, session.token, user.id, nowIso, session.createdAt.toISOString(), freshAfter)
-      .first<SessionApp>();
+    const eligible = `token = ?1 AND userId = ?2 AND impersonatedBy IS NULL AND lastUsedAt IS NOT NULL
+      AND expiresAt > ?3 AND createdAt = ?4 AND createdAt > ?5
+      AND NOT EXISTS (SELECT 1 FROM session_step_up_requirements WHERE session_token = ?1 AND satisfied_at IS NULL)`;
+    const args = [session.token, user.id, nowIso, session.createdAt.toISOString(), freshAfter];
+    const [, result] = await env.DB.batch<SessionApp>([
+      env.DB.prepare(`UPDATE "session" SET appSession = 1 WHERE ${eligible} AND appSession IS NOT 1`).bind(...args),
+      env.DB.prepare(`SELECT expiresAt FROM "session" WHERE ${eligible} AND appSession = 1`).bind(...args),
+    ]);
+    const updated = result.results[0];
     if (!updated) return { response: unavailable(), actorUserId: user.id };
     const authContext = await auth.$context;
-    const cookies = await opaqueLoginCookies({ ...authContext, newSession: { session: { ...session, expiresAt: new Date(updated.expiresAt) }, user } }, request.headers, true);
+    const cookies = await opaqueLoginCookies(env, { ...authContext, newSession: { session, user } }, request.headers);
     const response = Response.json(updated);
     for (const cookie of cookies.getSetCookie()) response.headers.append("Set-Cookie", cookie);
     return { response, actorUserId: user.id, targetUserId: user.id, eventContext: { expiresAt: updated.expiresAt } };
@@ -96,17 +103,26 @@ trustedDeviceRoutes.on(["GET", "POST"], "/session-trust", async (c) => {
   const acting = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!acting) return c.json({ error: "Unauthorized" }, 401);
   const { session, user } = acting;
-  const policy = { trustedDays: trustedSessionDays(env), expiresAt: session.expiresAt.toISOString() };
+  const { trustedDays, trustedIdleDays } = sessionPolicy(env);
+  const policy = { trustedDays, trustedIdleDays, expiresAt: session.expiresAt.toISOString() };
   const unavailable = (trusted = false) => accept ? c.json({ code: "not_offered" }, 409)
     : c.json({ offer: false, trusted, ...policy } satisfies SessionTrust);
   if (session.impersonatedBy) return unavailable();
   const geoViolation = await enforceAuthenticatedSessionGeoBinding(env, c.req.raw, acting);
   if (geoViolation) return geoViolation;
-  const current = await env.DB.prepare('SELECT trustedDeviceId, browserDigest FROM "session" WHERE token = ? AND userId = ? AND impersonatedBy IS NULL')
-    .bind(session.token, user.id).first<{ trustedDeviceId: string | null; browserDigest: string | null }>();
+  const current = await env.DB.prepare(`SELECT s.browserDigest, t.id AS trustedDeviceId, s.trustedIdleMs, s.trustedAbsoluteExpiresAt FROM "session" s
+    LEFT JOIN trusted_devices t ON t.id = coalesce(s.lifetimeTrustDeviceId, s.trustedDeviceId) AND t.user_id = s.userId AND t.revoked_at IS NULL AND t.expires_at > ?
+    WHERE s.token = ? AND s.userId = ? AND s.impersonatedBy IS NULL`)
+    .bind(new Date().toISOString(), session.token, user.id).first<{
+      trustedDeviceId: string | null; browserDigest: string | null; trustedIdleMs: number | null; trustedAbsoluteExpiresAt: string | null;
+    }>();
   if (!current) return unavailable();
+  if (current.trustedIdleMs && current.trustedAbsoluteExpiresAt) {
+    policy.trustedIdleDays = current.trustedIdleMs / DAY_MS;
+    policy.trustedDays = (Date.parse(current.trustedAbsoluteExpiresAt) - session.createdAt.getTime()) / DAY_MS;
+  }
   if (current.trustedDeviceId) return unavailable(true);
-  if (Date.now() - session.createdAt.getTime() >= KEPT_FOR_MS || fingerprintMode(env) === "disabled" ||
+  if (!current.trustedAbsoluteExpiresAt || Date.now() - session.createdAt.getTime() >= KEPT_FOR_MS || fingerprintMode(env) === "disabled" ||
       await owesFactor(env, user.id, session.token, c.req.raw)) return unavailable();
   const kept = await keptSessionCheck(env, { sessionToken: session.token, userId: user.id, request: c.req.raw });
   if (!kept) return unavailable();
@@ -126,38 +142,38 @@ trustedDeviceRoutes.on(["GET", "POST"], "/session-trust", async (c) => {
     const now = new Date();
     const createdAt = now.toISOString();
     const freshAfter = new Date(now.getTime() - KEPT_FOR_MS).toISOString();
-    const expiresAt = trustedSessionExpiry(env, now);
+    const grant = trustedDeviceGrant(env, now);
     const id = crypto.randomUUID();
     const label = deviceLabel(session.userAgent, null).slice(0, 80);
     // D1 batches are atomic. A concurrent acceptance cannot replace an active record,
     // and a sign-out or a new challenge between the read and the write wins.
-    const [device, extended] = await env.DB.batch<{ expiresAt: string }>([
+    const [device, , extended] = await env.DB.batch<{ expiresAt: string }>([
       env.DB.prepare(`INSERT INTO trusted_devices
-        (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, mfa_verified, browser_digest)
-        SELECT ?, userId, ?, ?, ?, ?, ?, NULL, ?, ? FROM "session"
-        WHERE token = ? AND userId = ? AND impersonatedBy IS NULL AND trustedDeviceId IS NULL
+        (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, mfa_verified, browser_digest, idle_ms, absolute_expires_at)
+        SELECT ?, userId, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ? FROM "session"
+        WHERE token = ? AND userId = ? AND impersonatedBy IS NULL AND lastUsedAt IS NOT NULL
           AND browserDigest = ? AND expiresAt > ? AND createdAt > ?
           AND NOT EXISTS (SELECT 1 FROM session_step_up_requirements WHERE session_token = ? AND satisfied_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM trusted_devices WHERE user_id = ? AND browser_digest = ? AND revoked_at IS NULL AND expires_at > ?)
           AND EXISTS (SELECT 1 FROM device_check_signals WHERE id = ? AND checked_at > ? AND verdict = ? AND json(reasons) = ?)
         ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
           id = excluded.id, label = excluded.label, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at,
-          expires_at = excluded.expires_at, revoked_at = NULL, mfa_verified = excluded.mfa_verified, browser_digest = excluded.browser_digest
+          expires_at = excluded.expires_at, revoked_at = NULL, mfa_verified = excluded.mfa_verified, browser_digest = excluded.browser_digest,
+          idle_ms = excluded.idle_ms, absolute_expires_at = excluded.absolute_expires_at
         WHERE revoked_at IS NOT NULL OR expires_at <= excluded.created_at`)
-        .bind(id, kept.visitorDigest, label, createdAt, createdAt, expiresAt.toISOString(), Number(mfaVerified), browser,
+        .bind(id, kept.visitorDigest, label, createdAt, createdAt, grant.expiresAt, Number(mfaVerified), browser, grant.idleMs, grant.absoluteExpiresAt,
           session.token, user.id, browser, createdAt, freshAfter, session.token,
           user.id, browser, createdAt, kept.id, freshAfter, kept.verdict, JSON.stringify(kept.reasons)),
-      env.DB.prepare(`UPDATE "session" SET
-        trustedDeviceId = CASE WHEN expiresAt < ?1 THEN ?2 END,
-        untrustedExpiresAt = expiresAt, expiresAt = max(expiresAt, ?1)
-        WHERE token = ?3 AND userId = ?4 AND EXISTS (SELECT 1 FROM trusted_devices WHERE id = ?2 AND user_id = ?4)
-        RETURNING expiresAt`)
-        .bind(expiresAt.toISOString(), id, session.token, user.id),
+      env.DB.prepare(`UPDATE "session" SET lifetimeTrustDeviceId = ?1
+        WHERE token = ?2 AND userId = ?3 AND EXISTS (SELECT 1 FROM trusted_devices WHERE id = ?1 AND user_id = ?3)`)
+        .bind(id, session.token, user.id),
+      env.DB.prepare('SELECT expiresAt FROM "session" WHERE token = ? AND userId = ? AND lifetimeTrustDeviceId = ?')
+        .bind(session.token, user.id, id),
     ]);
     const currentExpiry = extended.results[0]?.expiresAt;
     if (!device.meta.changes || !currentExpiry) return { response: Response.json({ code: "not_offered" }, { status: 409 }), actorUserId: user.id };
     const authContext = await auth.$context;
-    const cookies = await opaqueLoginCookies({ ...authContext, newSession: { session: { ...session, expiresAt: new Date(currentExpiry) }, user } }, c.req.raw.headers, true);
+    const cookies = await opaqueLoginCookies(env, { ...authContext, newSession: { session, user } }, c.req.raw.headers);
     const response = Response.json({ trusted: true, ...policy, expiresAt: currentExpiry } satisfies SessionTrustAccepted);
     for (const cookie of cookies.getSetCookie()) response.headers.append("Set-Cookie", cookie);
     await notifySecurity(env, user.id, trustedDeviceAdded(label));
@@ -522,17 +538,17 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         }
         const now = new Date();
         const createdAt = now.toISOString();
-        const expiresAt = trustedSessionExpiry(context.env, now).toISOString();
+        const { expiresAt, idleMs, absoluteExpiresAt } = trustedDeviceGrant(context.env, now);
         const deviceId = crypto.randomUUID();
         await context.env.DB.prepare(
           `INSERT INTO trusted_devices
-             (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+             (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest, idle_ms, absolute_expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
            ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
              id = excluded.id, label = excluded.label, created_at = excluded.created_at,
              last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL,
-             mfa_verified = 1, browser_digest = excluded.browser_digest`,
-        ).bind(deviceId, session.user.id, kept.visitorDigest, label, createdAt, createdAt, expiresAt, browser).run();
+             mfa_verified = 1, browser_digest = excluded.browser_digest, idle_ms = excluded.idle_ms, absolute_expires_at = excluded.absolute_expires_at`,
+        ).bind(deviceId, session.user.id, kept.visitorDigest, label, createdAt, createdAt, expiresAt, browser, idleMs, absoluteExpiresAt).run();
         await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
         return {
           response: Response.json({ device: { id: deviceId, label, createdAt, expiresAt } }, { status: 201 }),
@@ -586,7 +602,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
       const visitorDigest = await digestVisitorId(context.env, event.visitorId);
       const now = new Date();
       const createdAt = now.toISOString();
-      const expiresAt = trustedSessionExpiry(context.env, now).toISOString();
+      const { expiresAt, idleMs, absoluteExpiresAt } = trustedDeviceGrant(context.env, now);
       const deviceId = crypto.randomUUID();
       const claimToken = crypto.randomUUID();
       const consumedAt = createdAt;
@@ -610,8 +626,8 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
            WHERE event_id = ? AND user_id = ? AND claim_token = ? AND consumed_at IS NULL`,
         ).bind(consumedAt, event.eventId, session.user.id, claimToken),
         context.env.DB.prepare(`INSERT INTO trusted_devices
-          (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest)
-         SELECT ?, ?, ?, ?, ?, ?, ?, NULL, ?
+          (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest, idle_ms, absolute_expires_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM fingerprint_event_claims
            WHERE event_id = ? AND user_id = ? AND claim_token = ? AND consumed_at = ?
@@ -622,7 +638,8 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
            created_at = excluded.created_at,
            last_seen_at = excluded.last_seen_at,
            expires_at = excluded.expires_at,
-           revoked_at = NULL, mfa_verified = 1, browser_digest = excluded.browser_digest`).bind(
+           revoked_at = NULL, mfa_verified = 1, browser_digest = excluded.browser_digest,
+           idle_ms = excluded.idle_ms, absolute_expires_at = excluded.absolute_expires_at`).bind(
           deviceId,
           session.user.id,
           visitorDigest,
@@ -631,6 +648,8 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
           createdAt,
           expiresAt,
           browser,
+          idleMs,
+          absoluteExpiresAt,
           event.eventId,
           session.user.id,
           claimToken,
@@ -707,17 +726,17 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
     async () => {
       const now = new Date();
       const createdAt = now.toISOString();
-      const expiresAt = trustedSessionExpiry(context.env, now).toISOString();
+      const { expiresAt, idleMs, absoluteExpiresAt } = trustedDeviceGrant(context.env, now);
       const deviceId = crypto.randomUUID();
       await context.env.DB.prepare(
         `INSERT INTO trusted_devices
-           (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+           (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest, idle_ms, absolute_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
          ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
            id = excluded.id, label = excluded.label, created_at = excluded.created_at,
            last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL,
-           mfa_verified = 1, browser_digest = excluded.browser_digest`,
-      ).bind(deviceId, session.user.id, linked.visitor_digest, label, createdAt, createdAt, expiresAt, target.browserDigest).run();
+           mfa_verified = 1, browser_digest = excluded.browser_digest, idle_ms = excluded.idle_ms, absolute_expires_at = excluded.absolute_expires_at`,
+      ).bind(deviceId, session.user.id, linked.visitor_digest, label, createdAt, createdAt, expiresAt, target.browserDigest, idleMs, absoluteExpiresAt).run();
       await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
       return {
         response: Response.json({ device: { id: deviceId, label, createdAt, expiresAt } }, { status: 201 }),

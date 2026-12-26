@@ -13,7 +13,7 @@ import { pairingApi } from '@/lib/pairing/api'
 import { isTerminal } from '@/lib/pairing/state'
 import { sessionQuery, stepUpQuery } from '@/lib/queries'
 import { SESSION_TRUST_PATH, type SessionTrust, type SessionTrustAccepted } from '../../../../src/security/session-trust-contract'
-import { askedAlready, markAsked, trustProblem, trustSaid } from './session-trust'
+import { askedAlready, markAsked, trustProblem, trustRule, trustSaid } from './session-trust'
 
 /**
  * Right after a new sign-in, on the page of apps: asks once whether to trust this device, which keeps the sign-in
@@ -64,8 +64,8 @@ export function TrustThisDevice() {
 
   const accept = useMutation({
     mutationFn: () => apiFetch<SessionTrustAccepted>(SESSION_TRUST_PATH, { method: 'POST', body: JSON.stringify({ trust: true }) }),
-    onSuccess: ({ trustedDays }) => {
-      toast.success(trustSaid(trustedDays))
+    onSuccess: ({ trustedIdleDays, trustedDays }) => {
+      toast.success(trustSaid(trustedIdleDays, trustedDays))
       done()
       void queryClient.invalidateQueries({ queryKey: ['security'], predicate: ({ queryKey }) => queryKey[1] !== 'session-trust' })
     },
@@ -83,7 +83,9 @@ export function TrustThisDevice() {
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>이 기기를 신뢰할까요?</DialogTitle>
-          <DialogDescription>신뢰하면 {trust.trustedDays}일 동안 로그인이 유지돼요. 나만 쓰는 기기에서만 눌러 주세요.</DialogDescription>
+          <DialogDescription>
+            신뢰하면 쓰는 동안은 로그인이 이어져요. {trustRule(trust.trustedIdleDays, trust.trustedDays)} 나만 쓰는 기기에서만 눌러 주세요.
+          </DialogDescription>
         </DialogHeader>
         {problem ? <FieldError>{problem.text}</FieldError> : null}
         <DialogFooter>

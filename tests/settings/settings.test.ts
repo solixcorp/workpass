@@ -229,13 +229,14 @@ describe("admin settings", () => {
   });
 
   test.each([
-    ["session.lifetime_hours", "SESSION_LIFETIME_HOURS", "24", ["8", "24", "72", "168"], "신뢰하지 않은 기기의 로그인 기간"],
-    ["session.trusted_days", "SESSION_TRUSTED_DAYS", "30", ["7", "14", "30", "90"], "신뢰한 기기의 로그인 기간"],
-    ["session.app_days", "SESSION_APP_DAYS", "10", ["1", "7", "10", "14", "30"], "설치한 앱의 로그인 기간"],
-  ] as const)("lets administrators choose the configured durations for %s", async (key, variable, defaultValue, options, label) => {
+    ["session.idle_days", "SESSION_IDLE_DAYS", "3", ["1", "3", "7"]],
+    ["session.max_days", "SESSION_MAX_DAYS", "14", ["1", "7", "14", "30"]],
+    ["session.trusted_idle_days", "SESSION_TRUSTED_IDLE_DAYS", "30", ["7", "14", "30"]],
+    ["session.trusted_days", "SESSION_TRUSTED_DAYS", "90", ["7", "14", "30", "90"]],
+  ] as const)("lets administrators choose the configured durations for %s", async (key, variable, defaultValue, options) => {
     const body = await (await call("/api/admin/settings")).json() as any;
     const setting = body.settings.find((item: any) => item.key === key);
-    expect(setting).toMatchObject({ group: "login", label, value: defaultValue, source: "default" });
+    expect(setting).toMatchObject({ group: "login", value: defaultValue, source: "default" });
     expect(setting.options.map((option: any) => option.value)).toEqual([...options]);
     const path = `/api/admin/settings/${key}`;
     expect((await call(path, { method: "PUT", body: { value: "999" } })).status).toBe(400);

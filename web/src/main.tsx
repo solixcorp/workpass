@@ -7,9 +7,10 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { DesktopAppGate } from '@/features/install/desktop-app-gate'
+import { SessionUseReporter } from '@/features/auth/session-use-reporter'
 import { SessionAppReporter } from '@/features/install/session-app-reporter'
 import { debugOn } from '@/features/auth/debug/link'
-import { queryClient, router } from './router'
+import { queryClient, router, inSignedInScreen } from './router'
 import { startDeviceHint } from '@/lib/device-hint'
 import { startInstall } from '@/lib/install'
 import { initTheme } from '@/lib/theme'
@@ -37,6 +38,7 @@ createRoot(document.getElementById('root')!).render(
           <RouterProvider router={router} />
         </DesktopAppGate>
         <SessionAppReporter />
+        <SessionUseReporter signedIn={inSignedInScreen} />
         <Toaster />
         {import.meta.env.DEV && DebugPanel ? (
           <Suspense>

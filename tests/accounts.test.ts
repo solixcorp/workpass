@@ -234,17 +234,23 @@ describe("invitations and self-service join", () => {
 describe("context retention", () => {
   test("stale contexts are pruned by the daily cleanup window", async () => {
     const env = await seededEnv();
+    await env.DB.prepare('CREATE TABLE "session" (token TEXT, userId TEXT, expiresAt TEXT)').run();
     const account = (await createAccount(env, { name: "platform", description: "", creatorUserId: "u1" }))!;
     await switchActiveAccount(env, "tok-old", "sid-old", "u1", account.id);
     await env.DB.prepare(
       "UPDATE account_session_contexts SET switched_at = ? WHERE session_token = 'tok-old'",
     ).bind(new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString()).run();
     await switchActiveAccount(env, "tok-fresh", "sid-fresh", "u1", account.id);
+    await switchActiveAccount(env, "tok-active", "sid-active", "u1", account.id);
+    await env.DB.prepare("UPDATE account_session_contexts SET switched_at = ? WHERE session_token = 'tok-active'")
+      .bind(new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString()).run();
+    await env.DB.prepare(`INSERT INTO "session" (token, userId, expiresAt) VALUES ('tok-active', 'u1', ?)`)
+      .bind(new Date(Date.now() + 10_000).toISOString()).run();
 
     await cleanupAccountSessionContexts(env, new Date());
     const fresh = await env.DB.prepare(
       "SELECT session_token AS sessionToken FROM account_session_contexts ORDER BY session_token",
     ).all<{ sessionToken: string }>();
-    expect(fresh.results.map((row) => row.sessionToken)).toEqual(["tok-fresh"]);
+    expect(fresh.results.map((row) => row.sessionToken)).toEqual(["tok-active", "tok-fresh"]);
   });
 });

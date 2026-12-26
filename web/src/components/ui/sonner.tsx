@@ -3,6 +3,7 @@
 import { useResolvedTheme } from "@/lib/theme"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, TriangleAlertIcon } from "lucide-react"
+import { useAdminReauth } from "@/lib/admin-reauth"
 import { Spinner } from "@/components/ui/spinner"
 import { buttonVariants } from "@/components/ui/button"
 
@@ -12,6 +13,9 @@ import { buttonVariants } from "@/components/ui/button"
  */
 const Toaster = ({ ...props }: ToasterProps) => {
   const theme = useResolvedTheme()
+  // The one screen that asks for a new sign-in says it; the failed requests behind it do not each add a message.
+  const reauth = useAdminReauth()
+  if (reauth) return null
   return (
     <Sonner
       theme={theme}

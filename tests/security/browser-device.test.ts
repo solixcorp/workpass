@@ -492,18 +492,18 @@ describe("which browser a sign-in came from", () => {
       expect(await sessionsOf(mallory)).toEqual(malloryBefore);
     });
 
-    test("signing in again resets the 24-hour deadline regardless of the remembered account", async () => {
+    test("signing in again starts a new idle deadline regardless of the remembered account", async () => {
       await account("lifetime");
       const browser = h.browser();
       const keep = () => browser.call("/api/auth/sign-in/email", post({ email: email("lifetime"), password: PASSWORD, rememberMe: true }));
       await keep();
       const kept = await row(browser.token());
       const span = (session: Row) => new Date(session.expiresAt as string).getTime() - new Date(session.createdAt as string).getTime();
-      expect(span(kept)).toBe(86_400_000);
+      expect(span(kept)).toBe(3 * 86_400_000);
       await browser.call("/api/auth/sign-in/email", post({ email: email("lifetime"), password: PASSWORD, rememberMe: false }));
       const short = await row(browser.token());
       expect(short.id).toBe(kept.id);
-      expect(span(short)).toBe(86_400_000);
+      expect(span(short)).toBe(3 * 86_400_000);
       expect(new Date(short.createdAt as string).getTime()).toBeGreaterThan(new Date(kept.createdAt as string).getTime());
       await browser.call("/api/auth/get-session", { headers: { "User-Agent": UA } });
       expect((await row(browser.token())).expiresAt).toBe(short.expiresAt);

@@ -7,7 +7,7 @@ import { opaqueServer } from "../../src/auth/opaque";
 import { storeCredentialRecord } from "../../src/auth/opaque-routes";
 import { openStepUpChallenge } from "../../src/security/step-up";
 import { signedBrowserDigest } from "../../src/security/browser-device";
-import { SESSION_APP_PATH } from "../../src/security/session-trust-contract";
+import { ADMIN_REAUTH_CODE, SESSION_APP_PATH, SESSION_USE_PATH } from "../../src/security/session-trust-contract";
 import { hashSessionToken } from "../../src/users/login-history";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow } from "../security/hardening-harness";
@@ -109,14 +109,11 @@ describe("keep me signed in", () => {
     expect(tokens).toHaveLength(1);
     expect(tokens[0]).toMatch(/; HttpOnly/i);
     expect(tokens[0]).toMatch(/; SameSite=Lax/i);
-    expect(tokens[0]).not.toMatch(/; (?:Max-Age|Expires)=/i);
-    expect(cookies.filter((cookie) => cookie.startsWith(`${MARKER_COOKIE}=`))).toEqual([
-      expect.stringMatching(/^better-auth\.dont_remember=true\.[^;]+; (?!.*(?:Max-Age|Expires)=)/i),
-    ]);
+    expect(mobileAge(response)).toBeGreaterThan(14 * 86400 - 10);
     expect(browser.jar.has(MARKER_COOKIE)).toBe(true);
     const stored = (await session(browser.token()))!;
     const lifetime = expiry(stored) - new Date(stored.createdAt).getTime();
-    expect(lifetime).toBe(DAY_MS);
+    expect(lifetime).toBe(3 * DAY_MS);
     const event = await h.db.prepare("SELECT event_context FROM audit_events WHERE request_path = ? AND outcome = 'success' ORDER BY log_pos DESC LIMIT 1")
       .bind(path).first<{ event_context: string }>();
     expect(JSON.parse(event!.event_context)).toMatchObject({ rememberMe: remembered });
@@ -136,13 +133,13 @@ describe("keep me signed in", () => {
     return seconds;
   }
 
-  test.each([{ "User-Agent": PC_UA }, MOBILE])("an installed app keeps a completed sign-in for ten days and reissues both cookies %#", async headers => {
+  test.each([{ "User-Agent": PC_UA }, MOBILE])("an installed app starts with thirty idle days and ninety days in its cookies %#", async headers => {
     const browser = h.browser();
     expect((await passkeyLogin(browser, false, headers)).status).toBe(200);
     const token = browser.token();
     const initial = (await session(token))!;
     const start = Date.parse(initial.createdAt);
-    const until = new Date(start + 10 * DAY_MS).toISOString();
+    const until = new Date(start + 30 * DAY_MS).toISOString();
     try {
       for (const minutes of [1, 5]) {
         setSystemTime(new Date(start + minutes * 60_000));
@@ -150,7 +147,7 @@ describe("keep me signed in", () => {
         expect(response.status).toBe(200);
         expect(response.headers.get("Cache-Control")).toBe("no-store");
         expect(await response.json()).toEqual({ expiresAt: until });
-        expect(mobileAge(response)).toBe(10 * 86400 - minutes * 60);
+        expect(mobileAge(response)).toBe(90 * 86400 - minutes * 60);
         expect(browser.token()).toBe(token);
         expect(await session(token)).toEqual({ ...initial, expiresAt: until });
         expect(await h.db.prepare("SELECT 1 FROM trusted_devices WHERE user_id = ?").bind(userId).first()).toBeNull();
@@ -172,14 +169,14 @@ describe("keep me signed in", () => {
     }
   });
 
-  test("the app grant leaves a longer ordinary deadline in place and makes its cookies persistent", async () => {
-    const hours = "/api/admin/settings/session.lifetime_hours";
-    const days = "/api/admin/settings/session.app_days";
+  test("the app grant preserves a longer ordinary cap when the trusted settings are shorter", async () => {
+    const idle = "/api/admin/settings/session.idle_days";
+    const cap = "/api/admin/settings/session.trusted_days";
     const browser = h.browser();
     const headers = { "User-Agent": PC_UA };
     try {
-      expect((await h.admin.call(hours, { method: "PUT", body: { value: "168" } })).status).toBe(200);
-      expect((await h.admin.call(days, { method: "PUT", body: { value: "1" } })).status).toBe(200);
+      expect((await h.admin.call(idle, { method: "PUT", body: { value: "7" } })).status).toBe(200);
+      expect((await h.admin.call(cap, { method: "PUT", body: { value: "7" } })).status).toBe(200);
       expect((await passkeyLogin(browser, false, headers)).status).toBe(200);
       const before = (await session(browser.token()))!;
       expect(expiry(before) - Date.parse(before.createdAt)).toBe(7 * DAY_MS);
@@ -187,10 +184,10 @@ describe("keep me signed in", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ expiresAt: before.expiresAt });
       expect(await session(browser.token())).toEqual(before);
-      expect(mobileAge(response)).toBeGreaterThan(7 * 86400 - 10);
+      expect(mobileAge(response)).toBeGreaterThan(14 * 86400 - 10);
     } finally {
-      expect((await h.admin.call(hours, { method: "DELETE" })).status).toBe(200);
-      expect((await h.admin.call(days, { method: "DELETE" })).status).toBe(200);
+      expect((await h.admin.call(idle, { method: "DELETE" })).status).toBe(200);
+      expect((await h.admin.call(cap, { method: "DELETE" })).status).toBe(200);
     }
   });
 
@@ -216,12 +213,12 @@ describe("keep me signed in", () => {
     }
   });
 
-  test("a short phone session survives a five-minute app restart and discovers a waiting pairing", async () => {
+  test("a phone session survives a five-minute app restart and discovers a waiting pairing", async () => {
     const phone = h.browser();
     const issued = await opaqueLogin(phone, false, MOBILE);
     const before = (await session(phone.token()))!;
-    expect(mobileAge(issued)).toBeGreaterThan(86_390);
-    expect(expiry(before) - new Date(before.createdAt).getTime()).toBe(DAY_MS);
+    expect(mobileAge(issued)).toBeGreaterThan(14 * 86400 - 10);
+    expect(expiry(before) - new Date(before.createdAt).getTime()).toBe(3 * DAY_MS);
     const pc = h.browser();
     expect((await passkeyLogin(pc, true)).status).toBe(200);
     await h.passwordProof(pc.token(), userId);
@@ -252,23 +249,23 @@ describe("keep me signed in", () => {
     }
   });
 
-  test("a short tablet passkey session keeps the signed marker and the same expiry", async () => {
+  test("a tablet passkey session keeps the signed marker and the ordinary cap", async () => {
     const tablet = h.browser();
     const response = await passkeyLogin(tablet, true, { "User-Agent": "Mozilla/5.0 (iPad; CPU OS 17_1 like Mac OS X) Mobile/15E148" });
     expect(response.status).toBe(200);
     const age = mobileAge(response);
-    expect(age).toBeGreaterThan(86_390);
-    expect(age).toBeLessThanOrEqual(86_400);
+    expect(age).toBeGreaterThan(14 * 86400 - 10);
+    expect(age).toBeLessThanOrEqual(14 * 86400);
     expect(tablet.jar.get(MARKER_COOKIE)).toMatch(/^true\./);
   });
 
-  test("trusted passkey sign-in on iOS and desktop uses the same fixed server and cookie deadline", async () => {
+  test("trusted passkey sign-in on iOS and desktop respects the existing device cap", async () => {
     const browser = h.browser();
     const first = await passkeyLogin(browser, false);
     const cookie = first.headers.getSetCookie().find(line => line.startsWith("workpass-browser="))!.split(";")[0]!;
     const digest = await signedBrowserDigest(h.env, userId, new Request(ORIGIN, { headers: { cookie } }));
     expect(digest).toBeString();
-    const until = new Date(Date.now() + 10 * DAY_MS).toISOString();
+    const until = new Date(Date.now() + 20 * DAY_MS).toISOString();
     await h.db.prepare(`INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, browser_digest, mfa_verified)
       VALUES ('trusted-passkey', ?, 'trusted-passkey', 'Browser', 'x', 'x', ?, ?, 0)`).bind(userId, until, digest).run();
     try {
@@ -292,7 +289,7 @@ describe("keep me signed in", () => {
   });
 
   for (const [path, login] of [[OPAQUE_FINISH, opaqueLogin], [PASSKEY_FINISH, passkeyLogin]] as const) {
-    test(`${path} uses session cookies for both choices and clears them on sign-out`, async () => {
+    test(`${path} uses persistent cookies for both choices and clears them on sign-out`, async () => {
       const browser = h.browser();
       await expectLogin(browser, await login(browser, false), false, path);
       const remembered = await login(browser, true);
@@ -310,7 +307,7 @@ describe("keep me signed in", () => {
       expect(await session(token)).toBeNull();
     });
 
-    test(`${path} defaults missing and malformed choices to a short session`, async () => {
+    test(`${path} ignores missing and malformed account-memory choices`, async () => {
       for (const choice of [undefined, "true"]) {
         const browser = h.browser();
         await expectLogin(browser, await login(browser, choice), false, path);
@@ -342,7 +339,7 @@ describe("keep me signed in", () => {
   });
 
   for (const [path, login] of [[OPAQUE_FINISH, opaqueLogin], [PASSKEY_FINISH, passkeyLogin]] as const) {
-    test(`${path} never extends the 24-hour deadline with rememberMe enabled`, async () => {
+    test(`${path} never extends the idle deadline on a passive session read`, async () => {
       const browser = h.browser();
       const initial = await expectLogin(browser, await login(browser, true), true, path);
       const token = browser.token();
@@ -407,7 +404,9 @@ describe("keep me signed in", () => {
     expect(Math.abs(expiry(impersonated) - new Date(impersonated.createdAt).getTime() - 3_600_000)).toBeLessThan(1_000);
     const issued = response.headers.getSetCookie().find((line) => line.startsWith(`${TOKEN_COOKIE}=`) && !line.startsWith(`${TOKEN_COOKIE}=;`));
     expect(issued).toBeDefined();
-    expect(issued).not.toMatch(/; (?:Max-Age|Expires)=/i);
+    expect(issued).toMatch(/; Max-Age=(?:3599|3600)\b/i);
+    expect((await h.admin.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(204);
+    expect(await session(h.admin.token())).toEqual(impersonated);
     const refused = await h.admin.call(SESSION_APP_PATH, post({}));
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ code: "not_offered" });
@@ -424,7 +423,7 @@ describe("keep me signed in", () => {
       headers: MOBILE, ...post({ email, password: PASSWORD, rememberMe: true }),
     });
     expect(signedIn.status).toBe(200);
-    expect(mobileAge(signedIn)).toBeGreaterThan(86_390);
+    expect(mobileAge(signedIn)).toBeGreaterThan(14 * 86400 - 10);
     const initial = (await session(browser.token()))!;
     try {
       setSystemTime(new Date(expiry(initial) - 3_600_000));
@@ -432,8 +431,137 @@ describe("keep me signed in", () => {
         headers: MOBILE, ...post({ currentPassword: PASSWORD, newPassword: "Change-Account-Password-Only-12", revokeOtherSessions: true }),
       });
       expect(response.status).toBe(200);
-      expect(mobileAge(response)).toBe(3_600);
+      expect(mobileAge(response)).toBe(11 * 86400 + 3600);
       expect(expiry((await session(browser.token()))!)).toBe(expiry(initial));
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("real use slides the idle deadline hourly and stops at the original cap", async () => {
+    const browser = h.browser();
+    expect((await passkeyLogin(browser, false)).status).toBe(200);
+    const token = browser.token();
+    const initial = (await session(token))!;
+    const start = Date.parse(initial.createdAt);
+    const use = () => browser.call(SESSION_USE_PATH, { method: "POST" });
+    try {
+      setSystemTime(new Date(start + 2 * DAY_MS));
+      expect((await browser.call(SESSION_USE_PATH, { method: "POST", origin: "https://other.test" })).status).toBe(403);
+      await browser.call("/api/me/notifications");
+      await browser.call("/api/ciba/pending");
+      await browser.call(`/api${PAIRINGS}/current?standalone=1&touchPoints=5`);
+      expect(await session(token)).toEqual(initial);
+      expect((await use()).status).toBe(204);
+      const first = (await session(token))!;
+      expect(expiry(first)).toBe(start + 5 * DAY_MS);
+      setSystemTime(new Date(start + 2 * DAY_MS + 59 * 60_000));
+      expect((await use()).status).toBe(204);
+      expect(await session(token)).toEqual(first);
+      for (const days of [4, 6, 8, 10, 12, 13]) {
+        setSystemTime(new Date(start + days * DAY_MS));
+        expect((await use()).status).toBe(204);
+        expect(expiry((await session(token))!)).toBe(start + Math.min(days + 3, 14) * DAY_MS);
+      }
+      setSystemTime(new Date(start + 14 * DAY_MS + 1));
+      expect((await use()).status).toBe(401);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("the idle duration is capped and changing settings preserves earlier grants", async () => {
+    const initialBrowser = h.browser();
+    expect((await passkeyLogin(initialBrowser, false)).status).toBe(200);
+    const initial = (await session(initialBrowser.token()))!;
+    const max = "/api/admin/settings/session.max_days";
+    try {
+      expect((await h.admin.call(max, { method: "PUT", body: { value: "1" } })).status).toBe(200);
+      const shorter = h.browser();
+      const signed = await passkeyLogin(shorter, false);
+      expect(signed.status).toBe(200);
+      expect(mobileAge(signed)).toBeGreaterThan(86400 - 10);
+      const grant = (await session(shorter.token()))!;
+      const start = Date.parse(grant.createdAt);
+      expect(expiry(grant)).toBe(start + DAY_MS);
+      setSystemTime(new Date(start + 6 * 3_600_000));
+      expect((await shorter.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(204);
+      expect(expiry((await session(shorter.token()))!)).toBe(expiry(grant));
+      expect((await initialBrowser.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(204);
+      expect(expiry((await session(initialBrowser.token()))!)).toBe(Date.now() + 3 * DAY_MS);
+      expect(Date.parse(initial.createdAt)).toBeLessThan(Date.now());
+    } finally {
+      setSystemTime();
+      expect((await h.admin.call(max, { method: "DELETE" })).status).toBe(200);
+    }
+  });
+
+  test("the installed app slides to ninety days without a device trust", async () => {
+    const browser = h.browser();
+    expect((await passkeyLogin(browser, false)).status).toBe(200);
+    expect((await browser.call(SESSION_APP_PATH, post({}))).status).toBe(200);
+    const token = browser.token();
+    const initial = (await session(token))!;
+    const start = Date.parse(initial.createdAt);
+    try {
+      for (const days of [20, 40, 60, 80]) {
+        setSystemTime(new Date(start + days * DAY_MS));
+        expect((await browser.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(204);
+        expect(expiry((await session(token))!)).toBe(start + Math.min(days + 30, 90) * DAY_MS);
+      }
+      setSystemTime(new Date(start + 90 * DAY_MS + 1));
+      expect((await browser.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(401);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("an expired unanswered challenge stays blocking and activity leaves its deadline alone", async () => {
+    const browser = h.browser();
+    expect((await passkeyLogin(browser, false)).status).toBe(200);
+    const token = browser.token();
+    const initial = (await session(token))!;
+    await openStepUpChallenge({ env: h.env, userId, sessionToken: token, reasons: ["risk"], requestPath: PASSKEY_FINISH });
+    try {
+      setSystemTime(new Date(Date.parse(initial.createdAt) + DAY_MS));
+      const { cleanupStepUpChallenges, getStepUpChallenge } = await import("../../src/security/step-up");
+      await cleanupStepUpChallenges(h.env, new Date());
+      expect((await getStepUpChallenge(h.env, token, true)).state).toBe("expired");
+      expect((await browser.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(204);
+      expect(await session(token)).toEqual(initial);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("admin and delegated admin freshness uses the original sign-in through rotation", async () => {
+    const browser = h.browser();
+    const email = "admin-freshness@harden.test";
+    const { user } = await createAuth(h.env).api.createUser({ body: { email, name: "Test", role: "admin", password: PASSWORD } });
+    expect((await browser.call("/api/auth/sign-in/email", post({ email, password: PASSWORD }))).status).toBe(200);
+    const initial = (await session(browser.token()))!;
+    const start = Date.parse(initial.createdAt);
+    const areas = ["/api/admin/settings", "/api/auth/admin/list-users", "/api/security/trusted-devices/user/test"];
+    try {
+      setSystemTime(new Date(start + 12 * 3_600_000));
+      expect((await browser.call(areas[0]!)).status).toBe(200);
+      setSystemTime(new Date(start + 12 * 3_600_000 + 1));
+      expect((await browser.call(SESSION_USE_PATH, { method: "POST" })).status).toBe(204);
+      expect((await browser.call("/api/auth/change-password", post({ currentPassword: PASSWORD, newPassword: "Admin-Rotation-Password-12", revokeOtherSessions: true }))).status).toBe(200);
+      expect((await session(browser.token()))!.createdAt).toBe(initial.createdAt);
+      for (const path of areas) {
+        const response = await browser.call(path, { method: path.includes("trusted-devices") ? "DELETE" : "GET" });
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ error: expect.any(String), code: ADMIN_REAUTH_CODE });
+      }
+      const cookie = [...browser.jar].map(([key, value]) => `${key}=${value}`).join("; ");
+      const direct = await createAuth(h.env).handler(new Request(`${ORIGIN}/api/auth/admin/list-users`, { headers: { cookie } }));
+      expect(direct.status).toBe(403);
+      expect(await direct.json()).toMatchObject({ code: ADMIN_REAUTH_CODE });
+      await h.db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("auditor", user.id).run();
+      const delegated = await browser.call("/api/admin/audit-events");
+      expect(delegated.status).toBe(403);
+      expect(await delegated.json()).toMatchObject({ code: ADMIN_REAUTH_CODE });
     } finally {
       setSystemTime();
     }
@@ -456,17 +584,18 @@ describe("keep me signed in", () => {
     expect(issued.status).toBe(200);
     const start = (await session(browser.token()))!;
     expect(start.expiresAt).toBe(until);
+    const expectedExpiry = kind === "app" ? new Date(Date.parse(start.createdAt) + 30 * DAY_MS).toISOString() : until;
     if (kind === "app") {
       const extended = await browser.call(SESSION_APP_PATH, { headers, ...post({}) });
       expect(extended.status).toBe(200);
-      expect(await extended.json()).toEqual({ expiresAt: until });
+      expect(await extended.json()).toEqual({ expiresAt: expectedExpiry });
     }
     await grantEnrollGate(h.db);
     const enabled = await browser.call("/api/auth/two-factor/enable", post({ password: PASSWORD, method: "totp" }));
     expect(enabled.status).toBe(200);
     const { totpURI } = await enabled.json() as { totpURI: string };
     const beforeVerification = browser.token();
-    expect(await session(beforeVerification)).toMatchObject({ createdAt: start.createdAt, expiresAt: until });
+    expect(await session(beforeVerification)).toMatchObject({ createdAt: start.createdAt, expiresAt: expectedExpiry });
     const checkedAt = new Date().toISOString();
     await h.db.prepare(`INSERT INTO device_check_signals (id,user_id,session_token_hash,source,action,checked_at,verdict,visitor_digest)
       VALUES (?, ?, ?, 'fingerprint', 'login.password', ?, 'allow', ?)`)
@@ -475,8 +604,8 @@ describe("keep me signed in", () => {
     expect(verified.status).toBe(200);
     const token = browser.token();
     expect(token).not.toBe(beforeVerification);
-    expect(await session(token)).toMatchObject({ createdAt: start.createdAt, expiresAt: until });
-    expect(mobileAge(verified)).toBeGreaterThan(11 * 86400);
+    expect(await session(token)).toMatchObject({ createdAt: start.createdAt, expiresAt: expectedExpiry });
+    expect(mobileAge(verified)).toBeGreaterThan(13 * 86400);
     expect(await h.db.prepare("SELECT session_token_hash, checked_at, completed FROM device_check_signals WHERE id = ?").bind(checkId).first())
       .toEqual({ session_token_hash: await hashSessionToken(token), checked_at: checkedAt, completed: 1 });
     const changed = await browser.call("/api/auth/change-password", { headers, ...post({ currentPassword: PASSWORD, newPassword: "Trusted-Account-Password-Only-12", revokeOtherSessions: true }) });
@@ -485,8 +614,8 @@ describe("keep me signed in", () => {
       .toMatchObject({ revoked_at: expect.any(String) });
     const after = (await session(browser.token()))!;
     expect(after.createdAt).toBe(start.createdAt);
-    expect(Date.parse(after.expiresAt)).toBe(Date.parse(start.createdAt) + (kind === "app" ? 10 : 1) * DAY_MS);
-    if (kind === "app") expect(mobileAge(changed)).toBeGreaterThan(10 * 86400 - 10);
+    expect(Date.parse(after.expiresAt)).toBe(Date.parse(start.createdAt) + (kind === "app" ? 30 : 3) * DAY_MS);
+    if (kind === "app") expect(mobileAge(changed)).toBeGreaterThan(90 * 86400 - 10);
   });
 
   test("an untrusted desktop app keeps both persistent cookies and its original deadline through password and 2FA rotation", async () => {
@@ -505,7 +634,7 @@ describe("keep me signed in", () => {
       const changed = await browser.call("/api/auth/change-password", { headers, ...post({ currentPassword: PASSWORD, newPassword, revokeOtherSessions: true }) });
       expect(changed.status).toBe(200);
       expect(browser.token()).not.toBe(original);
-      expect(mobileAge(changed)).toBe(remaining);
+      expect(mobileAge(changed)).toBe(60 * 86400 + remaining);
       await grantEnrollGate(h.db);
       const enabled = await browser.call("/api/auth/two-factor/enable", { headers, ...post({ password: newPassword, method: "totp" }) });
       expect(enabled.status).toBe(200);
@@ -514,7 +643,7 @@ describe("keep me signed in", () => {
       const verified = await browser.call("/api/auth/two-factor/verify-totp", { headers, ...post({ code: await totpNow(new URL(totpURI).searchParams.get("secret")!) }) });
       expect(verified.status).toBe(200);
       expect(browser.token()).not.toBe(before);
-      expect(mobileAge(verified)).toBe(remaining);
+      expect(mobileAge(verified)).toBe(60 * 86400 + remaining);
       expect(await session(browser.token())).toMatchObject({ createdAt: initial.createdAt, expiresAt: initial.expiresAt });
       expect((await browser.call(SESSION_APP_PATH, { headers, ...post({}) })).status).toBe(409);
     } finally {
@@ -538,7 +667,7 @@ describe("keep me signed in", () => {
     try {
       setSystemTime(new Date(new Date(original.createdAt).getTime() + 120_000));
       verified = await browser.call(verifyPath, { headers: MOBILE, ...post({ code: await totpNow(secret) }) });
-      expect(mobileAge(verified)).toBe(86_280);
+      expect(mobileAge(verified)).toBe(14 * 86400 - 120);
     } finally {
       setSystemTime();
     }
@@ -554,7 +683,7 @@ describe("keep me signed in", () => {
     await forgetUsedCodes(h.db);
     expect((await browser.call(verifyPath, post({ code: await totpNow(secret), trustDevice: true }))).status).toBe(200);
     const short = (await session(browser.token()))!;
-    expect(expiry(short) - new Date(short.createdAt).getTime()).toBe(DAY_MS);
+    expect(expiry(short) - new Date(short.createdAt).getTime()).toBe(3 * DAY_MS);
     expect(browser.jar.has(MARKER_COOKIE)).toBe(true);
     expect(browser.jar.has("better-auth.trust_device")).toBe(true);
 

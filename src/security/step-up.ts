@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { isBlockingRisk, keptReasons } from "./blocking-reasons";
 import { insertAuditEvent } from "../audit/store";
+import { liveSessionAt } from "./session-policy";
 
 /**
  * Step-up challenge for risky interactive logins (authentik-style: bind the
@@ -246,15 +247,17 @@ export async function transferVerifiedStepUpChallenge(env: Env, userId: string, 
 }
 
 /**
- * Remove open challenges whose window has passed and satisfied rows past the
- * 24-hour authorization retention; wired into the daily cron.
+ * Remove lapsed unanswered challenges once their sessions can no longer be used.
+ * Satisfied rows have their own authorization retention.
  */
 export async function cleanupStepUpChallenges(env: Env, now: Date): Promise<void> {
   const expiredBefore = new Date(now.getTime()).toISOString();
   const staleSatisfied = new Date(now.getTime() - SATISFIED_RETENTION_MS).toISOString();
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM session_step_up_requirements WHERE satisfied_at IS NULL AND challenge_expires_at <= ?")
-      .bind(expiredBefore),
+    env.DB.prepare(`DELETE FROM session_step_up_requirements WHERE satisfied_at IS NULL AND challenge_expires_at <= ?1
+      AND NOT EXISTS (SELECT 1 FROM "session" s WHERE s.token = session_step_up_requirements.session_token
+        AND s.userId = session_step_up_requirements.user_id AND ${liveSessionAt})`)
+      .bind(expiredBefore, expiredBefore, now.getTime()),
     env.DB.prepare("DELETE FROM session_step_up_requirements WHERE satisfied_at IS NOT NULL AND satisfied_at < ?")
       .bind(staleSatisfied),
     env.DB.prepare("DELETE FROM step_up_passkey_challenges WHERE expires_at <= ?").bind(expiredBefore),

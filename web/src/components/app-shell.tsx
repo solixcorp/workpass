@@ -72,6 +72,7 @@ import { TopBarTitle } from '@/components/top-bar-title'
 import { ListGestures } from '@/components/list-gestures'
 import { SelectionKeys } from '@/components/selection-bar'
 import { WaitingRequest } from '@/features/approvals/waiting-request'
+import { AdminReauth } from '@/features/auth/admin-reauth'
 import { StepUpBanner } from '@/features/auth/step-up-banner'
 import { PairingWaiting } from '@/features/security/pairing/pairing-waiting'
 import { InstallBanner } from '@/features/install/install-banner'
@@ -396,6 +397,7 @@ export function AppShell() {
           </div>
         </header>
         <div ref={pageContent} className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 sm:px-6 lg:px-10">
+          <AdminReauth />
           <StepUpBanner />
           <WaitingRequest />
           <PairingWaiting />

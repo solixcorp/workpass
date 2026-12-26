@@ -107,6 +107,8 @@ import { reconcileGroupRules } from "./groups/rules-engine";
 import { edgeClientIp } from "./security/cidr";
 import { settleBrowserDevice } from "./security/browser-device";
 import { refuseUnidentifiedClient } from "./security/unidentified-client";
+import { createAuth } from "./auth/config";
+import { useSession } from "./security/session-lifetime";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -141,6 +143,24 @@ app.use("*", async (context, next) => {
 
 // Before any route reads the account: a sign-in starts only from a client that says what it is.
 app.use("*", refuseUnidentifiedClient);
+
+// A browser includes Sec-Fetch-User on a document navigation activated by the user.
+// Protocol requests from applications, callbacks and background renewal lack it.
+app.use("*", async (context, next) => {
+  const request = context.req.raw;
+  const path = context.req.path.replace(/\/+$/, "");
+  if (request.headers.get("sec-fetch-user") === "?1" && request.headers.get("sec-fetch-mode") === "navigate" &&
+      (/^\/(?:api\/auth\/oauth2|oauth2\/(?!v1\/)[^/]+)\/authorize$/.test(path) || path === "/saml/sso" ||
+        path.startsWith("/saml/login/") || path === "/wsfed/signin" || path.startsWith("/api/swa/launch/") ||
+        path.startsWith("/api/gateway/proxy/")) && request.headers.has("cookie")) {
+    const acting = await createAuth(context.env).api.getSession({ headers: request.headers });
+    if (acting) {
+      const refusal = await useSession(context.env, request, acting);
+      if (refusal) return refusal;
+    }
+  }
+  await next();
+});
 
 app.onError((error, context) => {
   reportRequestFailure(error);

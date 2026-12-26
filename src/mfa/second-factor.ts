@@ -22,6 +22,7 @@ import { writeMfaMethodProof } from "../access/app-opening-store";
 import { userHasHotpToken } from "./hotp";
 import { APP_MFA_METHODS } from "./app-methods";
 import { hasAdaptiveMfaExemption, hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
+import { liveSessionAt } from "../security/session-policy";
 
 /** Minimal structural view of a Better Auth getSession result. */
 export interface MfaCheckedSession {
@@ -207,8 +208,10 @@ export async function cleanupSessionMfaProofs(env: Env, now = new Date()): Promi
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_mfa_proofs'",
   ).first<{ name: string }>();
   if (!table) return;
-  await env.DB.prepare("DELETE FROM session_mfa_proofs WHERE verified_at < ?")
-    .bind(new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000).toISOString())
+  await env.DB.prepare(`DELETE FROM session_mfa_proofs WHERE verified_at < ?1 AND NOT EXISTS (
+    SELECT 1 FROM "session" s WHERE s.token = session_mfa_proofs.session_token
+    AND s.userId = session_mfa_proofs.user_id AND ${liveSessionAt})`)
+    .bind(new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000).toISOString(), now.toISOString(), now.getTime())
     .run();
 }
 

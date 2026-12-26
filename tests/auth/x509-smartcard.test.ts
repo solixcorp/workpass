@@ -48,14 +48,14 @@ describe('X.509 smart card', () => {
     const login = await call('/auth/x509/start?redirect=%2Fdashboard',{headers:await proxy(leafPem)}); expect(login.status).toBe(302); expect(login.headers.get('location')).toBe('/dashboard');
     const cookie = login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; '); const session = await call('/api/auth/get-session',{headers:{cookie}}); expect(((await session.json()) as any).user.email).toBe('alice@partner.com');
     const { session: current } = await (await call('/api/auth/get-session', { headers: { cookie } })).json() as { session: { createdAt: string; expiresAt: string } };
-    expect(Date.parse(current.expiresAt) - Date.parse(current.createdAt)).toBe(86_400_000);
-    expect(login.headers.getSetCookie().find(line => line.includes('session_token='))).not.toContain('Max-Age');
+    expect(Date.parse(current.expiresAt) - Date.parse(current.createdAt)).toBe(3 * 86_400_000);
+    expect(login.headers.getSetCookie().find(line => line.includes('session_token='))).toMatch(/Max-Age=1209(?:599|600)/);
   });
   test('a trusted browser gets a persistent smart-card session bounded by trust expiry', async () => {
     const cookie = adminCookie.split('; ').find(line => line.startsWith('workpass-browser='))!;
     const digest = await signedBrowserDigest(env, 'alice', new Request(origin, { headers: { cookie } }));
     const now = new Date();
-    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    const until = new Date(now.getTime() + 20 * 86_400_000).toISOString();
     await db.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
       VALUES ('card', 'alice', 'card', 'Browser', ?, ?, ?, ?, 0)`).bind(now.toISOString(), now.toISOString(), until, digest).run();
     try {
@@ -72,10 +72,10 @@ describe('X.509 smart card', () => {
         .bind(new Date(Date.now() + 3600_000).toISOString()).run();
       const ordinary = await call('/auth/x509/start', { headers: { ...await proxy(leafPem), cookie } });
       const token = ordinary.headers.getSetCookie().find(line => line.includes('session_token='))!;
-      expect(token).not.toContain('Max-Age');
+      expect(token).toMatch(/Max-Age=1209(?:599|600)/);
       const next = await call('/api/auth/get-session', { headers: { cookie: token.split(';')[0]! } });
       const latest = await next.json() as { session: { createdAt: string; expiresAt: string } };
-      expect(Date.parse(latest.session.expiresAt) - Date.parse(latest.session.createdAt)).toBe(86_400_000);
+      expect(Date.parse(latest.session.expiresAt) - Date.parse(latest.session.createdAt)).toBe(3 * 86_400_000);
     } finally {
       await db.prepare("DELETE FROM trusted_devices WHERE id = 'card'").run();
     }

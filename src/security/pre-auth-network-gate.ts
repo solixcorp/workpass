@@ -133,7 +133,7 @@ async function deviceStillTrusted(env: Env, userId: string, deviceId: string): P
 }
 
 export async function recordAdaptiveMfaExemption(env: Env, sessionToken: string, userId: string, held: HeldExemption,
-  ttlMs = 30 * 24 * 3600 * 1000): Promise<boolean> {
+  ttlMs = (held.reason === "trusted_device" ? 90 : 30) * 24 * 3600 * 1000): Promise<boolean> {
   if (!sessionToken || sessionToken.length > 512 || !userId) return false;
   try {
     const now = new Date();

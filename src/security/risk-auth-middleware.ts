@@ -593,8 +593,8 @@ export async function handleFingerprintRiskLogin(
   if (sessionToken && userId && (!signalError || signalError === "missing_event") &&
       (evaluatedRisk?.trustedDeviceId || await requestBrowserId(env, request))) {
     const issued = await (await auth.$context).internalAdapter.findSession(sessionToken);
-    if (issued && await applyLoginTrust(env, request, issued.session, evaluatedRisk ?? { reasons: [] })) {
-      authResponse = await persistLoginResponse(auth, request, authResponse, sessionToken);
+    if (issued && await applyLoginTrust(env, request, issued.session, evaluatedRisk ?? { reasons: [] }, undefined, !!pendingStepUpAnnotation)) {
+      authResponse = await persistLoginResponse(env, auth, request, authResponse, sessionToken);
     }
   }
   if (pendingStepUpAnnotation) {

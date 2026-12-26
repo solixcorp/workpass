@@ -6,6 +6,7 @@ import { hashSessionToken } from "../users/login-history";
 import { digestVisitorId } from "./fingerprint";
 import { consumeBudget } from "./rate-budget";
 import { revokeTrustedDevice, revokeTrustedDeviceByDigest } from "./trusted-device-store";
+import { liveSessionAt } from "./session-policy";
 
 /**
  * Session network/GeoIP binding — the session-side half of authentik's
@@ -280,7 +281,7 @@ export async function enforceSessionNetworkBinding(input: {
 
   // A certificate or an external IdP can use an existing trust without a
   // Fingerprint event at this sign-in. The lifetime link identifies it directly.
-  const trust = await env.DB.prepare('SELECT trustedDeviceId FROM "session" WHERE token = ? AND userId = ?')
+  const trust = await env.DB.prepare('SELECT coalesce(lifetimeTrustDeviceId, trustedDeviceId) AS trustedDeviceId FROM "session" WHERE token = ? AND userId = ?')
     .bind(sessionToken, userId).first<{ trustedDeviceId: string | null }>().catch(() => null);
   const linked = trust?.trustedDeviceId;
   let revokedId = linked && await revokeTrustedDevice(env, userId, linked).catch(() => false) ? linked : null;
@@ -411,8 +412,10 @@ async function evaluateSessionBinding(input: {
 /** Remove envelope rows for ended sessions and old bindings. */
 export async function cleanupSessionNetworkBindings(env: Env, now: Date): Promise<void> {
   const keepSince = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  await env.DB.prepare("DELETE FROM session_network_bindings WHERE bound_at < ?")
-    .bind(keepSince)
+  await env.DB.prepare(`DELETE FROM session_network_bindings WHERE bound_at < ?1 AND NOT EXISTS (
+    SELECT 1 FROM "session" s WHERE s.token = session_network_bindings.session_token
+    AND s.userId = session_network_bindings.user_id AND ${liveSessionAt})`)
+    .bind(keepSince, now.toISOString(), now.getTime())
     .run();
 }
 

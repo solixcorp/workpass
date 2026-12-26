@@ -739,11 +739,6 @@ export async function recordFingerprintObservation(input: {
       JSON.stringify(input.risk.reasons),
       JSON.stringify(fingerprintSignalSnapshot(input.event)),
     ),
-    ...(input.risk.trustedDeviceId && input.risk.action === "allow" && !input.risk.trustedDeviceRevoked
-      ? [input.env.DB.prepare(
-          "UPDATE trusted_devices SET last_seen_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
-        ).bind(now, input.risk.trustedDeviceId, input.userId)]
-      : []),
   ]);
 }
 

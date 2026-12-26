@@ -188,7 +188,7 @@ describe("Fingerprint Smart Signals", () => {
     expect(JSON.parse(audit!.event_context)).toEqual({ deviceId: "matching", reasons: ["tampering_detected"], origin: { kind: "system" } });
   });
 
-  test("Tier 2 suspends trusted-device benefits and preserves last seen until an allowed observation", async () => {
+  test("Tier 2 suspends trusted-device benefits and risk observations leave last use alone", async () => {
     const { db, testEnv } = await setup();
     await seedTrustedDevice(testEnv, "trusted", "user", "visitor");
     const { event } = await parse({ vpn: true });
@@ -205,7 +205,7 @@ describe("Fingerprint Smart Signals", () => {
     const cleanRisk = await evaluateFingerprintRisk({ env: testEnv, userId: "user", event: cleanEvent });
     expect(cleanRisk).toMatchObject({ action: "allow", networkTier: "tier1_clean", trustedDeviceId: "trusted" });
     await recordFingerprintObservation({ env: testEnv, userId: "user", event: cleanEvent, risk: cleanRisk });
-    expect((await device.first<{ last_seen_at: string }>())!.last_seen_at).not.toBe(lastSeenAt);
+    expect((await device.first<{ last_seen_at: string }>())!.last_seen_at).toBe(lastSeenAt);
   });
 });
 

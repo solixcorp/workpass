@@ -601,8 +601,19 @@ if (typeof document !== 'undefined') {
   })
 }
 
+/** Whether the screen showing now is one that needs a sign-in. */
+export const inSignedInScreen = () =>
+  router.state.matches.some((match) => match.routeId === authenticatedRoute.id || match.routeId === approvalRoute.id)
+
 // Restart the same authorization request with fresh page state and no held password.
 onSessionEnded((reason) => {
+  if (reason === 'ended') {
+    if (inSignedInScreen()) {
+      const { pathname, search, hash } = window.location
+      void startWorkpassLogin(`${pathname}${search}${hash}`)
+    }
+    return
+  }
   signInRefused(reason)
   const again = reason === 'challenge_terminated' || reason === 'too_many_misses'
   if (again && router.state.matches.some((match) => match.routeId === loginRoute.id)) {

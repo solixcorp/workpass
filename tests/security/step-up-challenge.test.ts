@@ -162,6 +162,7 @@ describe("challenge lifecycle", () => {
 
   test("cleanup removes expired open challenges and stale satisfied rows", async () => {
     const db = await setup();
+    db.exec('CREATE TABLE "session" (token TEXT, userId TEXT, expiresAt TEXT)');
     const env = envWith(db);
     await openStepUpChallenge({ env, sessionToken: "tok-old", userId: "u1", reasons: [], requestPath: "/p" });
     await openStepUpChallenge({ env, sessionToken: "tok-sat", userId: "u1", reasons: [], requestPath: "/p" });

@@ -33,6 +33,8 @@ import { ensureIpIntelSchema } from "../network/ip-intel-store";
 import { ensureAppActivitySchema } from "../applications/activity-schema";
 import { ensureOAuth1Tables } from "../oauth1/store";
 import { ensureDeviceCheckTables } from "../security/device-check-schema";
+import { installSessionLifetimeTriggers } from "./session-lifetime";
+import { DAY_MS, idleExpiry, sessionPolicy } from "../security/session-policy";
 
 // Only a concurrent migration adding the same column is safe to ignore.
 async function addColumns(env: Env, table: string, ...definitions: string[]): Promise<void> {
@@ -354,7 +356,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     )`,
   ).run();
   // Before the apps-page offer, every enrollment required a fresh second verification.
-  await addColumns(env, "trusted_devices", "mfa_verified INTEGER NOT NULL DEFAULT 1", "browser_digest TEXT");
+  await addColumns(env, "trusted_devices", "mfa_verified INTEGER NOT NULL DEFAULT 1", "browser_digest TEXT",
+    "idle_ms INTEGER", "absolute_expires_at TEXT");
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS trusted_devices_user_active_idx ON trusted_devices (user_id, revoked_at, expires_at)",
   ).run();
@@ -1393,10 +1396,12 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   }
   const sessionColumns = sessionTable && (await env.DB.prepare('PRAGMA table_info("session")').all<{ name: string }>()).results;
   if (sessionColumns && sessionColumns.some(column => column.name === "expiresAt")) {
-    await addColumns(env, '"session"', "trustedDeviceId TEXT", "untrustedExpiresAt TEXT", "appSession INTEGER");
+    await addColumns(env, '"session"', "trustedDeviceId TEXT", "untrustedExpiresAt TEXT", "appSession INTEGER",
+      "lastUsedAt TEXT", "idleMs INTEGER", "absoluteExpiresAt TEXT", "trustedIdleMs INTEGER", "trustedAbsoluteExpiresAt TEXT",
+      "lifetimeTrustDeviceId TEXT");
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS session_trust_idx ON "session" (trustedDeviceId) WHERE trustedDeviceId IS NOT NULL').run();
-    // All revokers (including account lifecycle triggers) change the same row. Restore the
-    // deadline for the sign-in without trust, including any extension by the installed app.
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS session_lifetime_trust_idx ON "session" (lifetimeTrustDeviceId) WHERE lifetimeTrustDeviceId IS NOT NULL').run();
+    // Preserve the fixed-lifetime behavior of existing sessions and the earlier Worker.
     const restore = `UPDATE "session" SET expiresAt = untrustedExpiresAt, trustedDeviceId = NULL
       WHERE trustedDeviceId = OLD.id AND userId = OLD.user_id;`;
     await env.DB.batch([
@@ -1413,15 +1418,19 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
           trustedDeviceId = CASE WHEN NEW.expires_at <= untrustedExpiresAt THEN NULL ELSE NEW.id END
           WHERE trustedDeviceId = OLD.id AND userId = OLD.user_id; END`),
     ]);
-    // A concurrent revocation or shortened trust still wins when a rotation or
-    // same-browser session replacement writes a deadline it read earlier.
     for (const [name, operation] of [["insert", "INSERT"], ["rotate", "UPDATE OF trustedDeviceId"]] as const) {
       await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS session_trust_${name} AFTER ${operation} ON "session"
         WHEN NEW.trustedDeviceId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trusted_devices
           WHERE id = NEW.trustedDeviceId AND user_id = NEW.userId AND revoked_at IS NULL AND expires_at >= NEW.expiresAt)
         BEGIN UPDATE "session" SET expiresAt = untrustedExpiresAt, trustedDeviceId = NULL WHERE id = NEW.id; END`).run();
     }
+    await installSessionLifetimeTriggers(env);
   }
+  // Existing grants keep their old cap. Existing session rows keep their fixed deadline.
+  const trustedIdleMs = sessionPolicy(env).trustedIdleDays * DAY_MS;
+  await env.DB.prepare(`UPDATE trusted_devices SET idle_ms = ?1, absolute_expires_at = expires_at,
+    expires_at = coalesce(${idleExpiry("last_seen_at", "?1", "expires_at")}, expires_at)
+    WHERE absolute_expires_at IS NULL`).bind(trustedIdleMs).run();
   // "I do not recognise this sign-in": a user's report to the administrators.
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS suspicious_reports (

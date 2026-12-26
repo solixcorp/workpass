@@ -52,7 +52,7 @@ export async function finishFederatedLogin(
   const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up']) : exemption && !exemption.exempt ? [await owedFactorReason(c.env, userId)] : null;
   if (reasons && (await (gate.action === 'step_up' ? riskSecondFactors : usableSecondFactors)(c.env, userId)).length === 0) return denied();
 
-  const login = await externalLogin(c.env, c.req.raw, userId, requestClientIp(c.req.raw), gate, federatedBrowser);
+  const login = await externalLogin(c.env, c.req.raw, userId, requestClientIp(c.req.raw), gate, federatedBrowser, !!reasons);
   if (!login) return new Response('Authentication failed', { status: 503, headers });
   const { session, cookies } = login;
   try {

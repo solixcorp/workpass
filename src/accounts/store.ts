@@ -7,6 +7,7 @@
  */
 
 import type { Env } from "../env";
+import { liveSessionAt } from "../security/session-policy";
 
 export const ACCOUNT_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
 export const DESCRIPTION_LIMIT = 512;
@@ -302,8 +303,10 @@ export async function cleanupAccountSessionContexts(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'account_session_contexts'",
   ).first<{ name: string }>();
   if (!table) return;
-  await env.DB.prepare("DELETE FROM account_session_contexts WHERE switched_at < ?")
-    .bind(new Date(now.getTime() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString())
+  await env.DB.prepare(`DELETE FROM account_session_contexts WHERE switched_at < ?1 AND NOT EXISTS (
+    SELECT 1 FROM "session" s WHERE s.token = account_session_contexts.session_token
+    AND s.userId = account_session_contexts.user_id AND ${liveSessionAt})`)
+    .bind(new Date(now.getTime() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString(), now.toISOString(), now.getTime())
     .run();
 }
 

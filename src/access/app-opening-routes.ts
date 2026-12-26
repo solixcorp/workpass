@@ -4,6 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { Env } from "../env";
 import { createAuth } from "../auth/config";
+import { sessionAbsoluteDeadline } from "../auth/login-session";
 import { unsealString } from "../crypto/sealed";
 import { reportRequestFailure } from "../audit/request-context";
 import { APPROVAL_DEVICE_REQUIRED } from "../mfa/app-methods";
@@ -344,7 +345,8 @@ export function appOpeningRoutes(dispatch: Redispatch) {
       if (opening.delivery === "gateway") {
         const slug = opening.subject.slice("gateway:".length);
         const path = `/api/gateway/proxy/${encodeURIComponent(slug)}`;
-        const maxAge = Math.max(0, Math.ceil((new Date(session.session.expiresAt).getTime() - Date.now()) / 1000));
+        const cap = await sessionAbsoluteDeadline(env, session.session.token);
+        const maxAge = Math.max(0, Math.floor((cap.getTime() - Date.now()) / 1000));
         return new Response(null, { status: 303, headers: { ...openingHeaders, Location: opening.destination,
           "Set-Cookie": `${GATEWAY_OPENING_COOKIE}=${id}; Path=${path}; Max-Age=${maxAge}; SameSite=Lax; HttpOnly${origin.startsWith("https:") ? "; Secure" : ""}`,
         } });

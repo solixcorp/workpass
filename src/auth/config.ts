@@ -26,7 +26,8 @@ import { STANDARD_SCOPES, WORKPASS_SCOPES } from "./workpass";
 import { OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
 import { auditRequestContext, noteAuditClient, noteAuditSession, reportRequestFailure } from "../audit/request-context";
 import { insertAuditEvent } from "../audit/store";
-import { isPlaintextLogin, isSessionRotation, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, shortSessionExpiry, type RotationDeadline } from "./login-session";
+import { isPlaintextLogin, isSessionRotation, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, type RotationDeadline } from "./login-session";
+import { sessionGrant } from "../security/session-policy";
 
 export type AuthInstance = ReturnType<typeof createAuth>;
 
@@ -89,8 +90,7 @@ export function createAuth(env: Env) {
       },
     },
     database: env.DB,
-    // A session has an absolute deadline. In particular, losing dont_remember must never
-    // opt a browser into Better Auth's seven-day sliding expiration.
+    // WorkPass updates expiry only on interactive use and never beyond the grant.
     session: {
       disableSessionRefresh: true,
       // A sign-in can last weeks. Better Auth's one-day freshness rule would then refuse adding a passkey even
@@ -98,8 +98,14 @@ export function createAuth(env: Env) {
       freshAge: 0,
       additionalFields: {
         trustedDeviceId: { type: "string", required: false, input: false, returned: false },
+        lifetimeTrustDeviceId: { type: "string", required: false, input: false, returned: false },
         untrustedExpiresAt: { type: "string", required: false, input: false, returned: false },
         appSession: { type: "boolean", required: false, input: false, returned: false },
+        lastUsedAt: { type: "string", required: false, input: false, returned: false },
+        idleMs: { type: "number", required: false, input: false, returned: false },
+        absoluteExpiresAt: { type: "string", required: false, input: false, returned: false },
+        trustedIdleMs: { type: "number", required: false, input: false, returned: false },
+        trustedAbsoluteExpiresAt: { type: "string", required: false, input: false, returned: false },
       },
     },
     // Plaintext password sign-in (/sign-in/email, /sign-in/username) fails
@@ -154,22 +160,20 @@ export function createAuth(env: Env) {
           before: async (session, context) => {
             const path = context?.path;
             if (path === PASSKEY_LOGIN_PATH || isPlaintextLogin(path)) {
-              return { data: { expiresAt: shortSessionExpiry(env, session.createdAt) } };
+              return { data: sessionGrant(env, session.createdAt) };
             }
             if (isSessionRotation(path) && context) {
               const prior = context.context.session?.session;
               if (prior?.userId === session.userId) {
                 const metadata = (context as { rotationDeadline?: RotationDeadline }).rotationDeadline;
-                const deadline = { createdAt: prior.createdAt, expiresAt: prior.expiresAt,
+                return { data: {
+                  ...(metadata?.userId === prior.userId ? { ...metadata, appSession: !!metadata.appSession } : {}),
+                  createdAt: prior.createdAt, expiresAt: prior.expiresAt,
                   ...(prior.impersonatedBy ? { impersonatedBy: prior.impersonatedBy } : {}),
-                  ...(metadata?.userId === prior.userId && metadata.appSession ? { appSession: true } : {}) };
-                if (metadata?.userId === prior.userId && metadata.trustedDeviceId && metadata.untrustedExpiresAt) {
-                  return { data: { ...deadline, trustedDeviceId: metadata.trustedDeviceId, untrustedExpiresAt: metadata.untrustedExpiresAt } };
-                }
-                return { data: deadline };
+                } };
               }
               // Completing a pending two-factor sign-in, without an earlier session.
-              return { data: { expiresAt: shortSessionExpiry(env, session.createdAt) } };
+              return { data: sessionGrant(env, session.createdAt) };
             }
           },
           after: async (session, context) => {            try {

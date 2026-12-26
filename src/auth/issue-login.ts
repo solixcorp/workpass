@@ -22,7 +22,8 @@ import { recordLogin } from "../users/login-history";
 import { linkDeviceCheck } from "../security/device-check-history";
 import { applyLoginTrust } from "../security/session-lifetime";
 import { createAuth } from "./config";
-import { opaqueLoginCookies, rememberLogin, shortSessionExpiry } from "./login-session";
+import { opaqueLoginCookies, rememberLogin } from "./login-session";
+import { sessionGrant } from "../security/session-policy";
 import type { OpaqueLoginDecision } from "./opaque-login";
 
 export interface ProvenLogin {
@@ -122,7 +123,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   const session = await auth.internalAdapter.createSession(userId, true, {
     ipAddress: ipOf(context),
     ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
-    createdAt, expiresAt: shortSessionExpiry(env, createdAt),
+    ...sessionGrant(env, createdAt),
   }, true);
   if (!session) return login.unavailable();
 
@@ -151,8 +152,8 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     ...(gate.visitorDigest ? { visitorDigest: gate.visitorDigest } : {}) }).catch(() => false);
   if (exempt) await recordAdaptiveMfaExemption(env, session.token, userId, exempt);
 
-  const trusted = await applyLoginTrust(env, context.req.raw, session, gate);
-  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, trusted);
+  await applyLoginTrust(env, context.req.raw, session, gate, undefined, !!stepUp);
+  const cookies = await opaqueLoginCookies(env, { ...auth, newSession: { session, user } }, context.req.raw.headers);
   noteAuditSession(user, session, true);
   await audit("success", { event_context: { rememberMe, ...(login.method === "password" ? {} : { method: login.method }), ...(login.authenticator ? { authenticator: true } : {}) } });
   // Before the sign-in is recorded: a risky one is not told a second time as a new device.

@@ -56,9 +56,10 @@ export interface Env extends Partial<WorkerBindings> {
   /** "off" hides and refuses passkey sign-in everywhere. */
   LOGIN_ALLOW_PASSKEY?: string;
   LOGIN_ALLOW_KEEP_SIGNED_IN?: string;
-  SESSION_LIFETIME_HOURS?: string;
+  SESSION_IDLE_DAYS?: string;
+  SESSION_MAX_DAYS?: string;
+  SESSION_TRUSTED_IDLE_DAYS?: string;
   SESSION_TRUSTED_DAYS?: string;
-  SESSION_APP_DAYS?: string;
   /** "on" lets people sign in with a code sent to them instead of the password; anything else does not. */
   LOGIN_ALLOW_EMAIL_CODE?: string;
   LOGIN_ALLOW_SMS_CODE?: string;

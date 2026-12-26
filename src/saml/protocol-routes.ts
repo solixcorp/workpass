@@ -44,6 +44,7 @@ import { buildEncryptedSamlResponseXml } from "./encryption";
 import { recordSamlSpSession } from "./idp-slo";
 import { loadSamlEncryptionSettings } from "./routes";
 import { issueSamlSessionIndex, matchesSamlSession, parseSamlLogoutRequest } from "./slo";
+import { sessionAbsoluteDeadline } from "../auth/login-session";
 import { buildSamlIdpMetadata } from "./metadata";
 import { samlAttributeRelease } from "../claims/protocol-claims";
 import { mappedSamlAttributes, nameFormatFor } from "./attribute-mapping";
@@ -304,7 +305,10 @@ async function authorizeAndIssueSamlResponse(options: {
     for (const { name, value } of hook?.addedSamlAttributes ?? []) {
       attributes.push({ name, value, nameFormat: nameFormatFor(name) });
     }
-    const sessionIndex = await issueSamlSessionIndex(context.env, provider, sessionId, nameId, new Date(session.session.expiresAt))
+    // A transient NameID must remain recognizable for logout while the browser's idle deadline moves.
+    const sloDeadline = provider.sloUrl && provider.nameIdFormat === "transient" && sessionToken
+      ? await sessionAbsoluteDeadline(context.env, sessionToken) : new Date(session.session.expiresAt);
+    const sessionIndex = await issueSamlSessionIndex(context.env, provider, sessionId, nameId, sloDeadline)
       ?? `id${crypto.randomUUID().replaceAll("-", "")}`;
     const params: SamlResponseParams = {
       requestId: request ? request.id : null,

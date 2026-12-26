@@ -56,7 +56,7 @@ async function setup(): Promise<TestD1> {
   await ensureApplicationTables(env);
   // revokeBoundSession deletes the better-auth session row; the minimal table
   // shape follows the pattern used by tests/oauth/extended-grants.test.ts.
-  await db.exec('CREATE TABLE IF NOT EXISTS "session" (id TEXT PRIMARY KEY, token TEXT, "userId" TEXT)');
+  await db.exec('CREATE TABLE IF NOT EXISTS "session" (id TEXT PRIMARY KEY, token TEXT, "userId" TEXT, "expiresAt" TEXT)');
   return db;
 }
 
@@ -364,7 +364,7 @@ describe("session binding enforcement", () => {
     expect(raw.city_digest).toBe(await digestVisitorId(env, "city:Seoul"));
   });
 
-  test("cleanup removes only old envelope rows", async () => {
+  test("cleanup removes old envelopes only once their sessions end", async () => {
     const db = await setup();
     const env = envWith(db);
     await bindSessionNetwork({
@@ -376,6 +376,11 @@ describe("session binding enforcement", () => {
     await db.prepare(`UPDATE session_network_bindings SET bound_at = ? WHERE session_token = 'tok-old'`)
       .bind(new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString())
       .run();
+    await db.prepare(`INSERT INTO "session" (id, token, userId, expiresAt) VALUES ('s', 'tok-old', 'u1', ?)`)
+      .bind(new Date(Date.now() + 10_000).toISOString()).run();
+    await cleanupSessionNetworkBindings(env, new Date());
+    expect(await db.prepare("SELECT session_token FROM session_network_bindings").first()).toEqual({ session_token: "tok-old" });
+    await db.prepare('DELETE FROM "session" WHERE id = ?').bind("s").run();
     await cleanupSessionNetworkBindings(env, new Date());
     const rows = await db.prepare(`SELECT COUNT(*) AS n FROM session_network_bindings`).bind().first<{ n: number }>();
     expect(rows?.n).toBe(0);

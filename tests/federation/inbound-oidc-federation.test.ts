@@ -85,12 +85,12 @@ describe('inbound OIDC federation', () => {
     const session = await call('/api/auth/get-session',{headers:{cookie:cookies}});
     const current = await session.json() as { user: { id: string; email: string }; session: { createdAt: string; expiresAt: string } };
     expect(current.user.email).toBe('new@partner.com');
-    expect(Date.parse(current.session.expiresAt) - Date.parse(current.session.createdAt)).toBe(86_400_000);
-    expect(res.headers.getSetCookie().find(line => line.includes('session_token='))).not.toContain('Max-Age');
+    expect(Date.parse(current.session.expiresAt) - Date.parse(current.session.createdAt)).toBe(3 * 86_400_000);
+    expect(res.headers.getSetCookie().find(line => line.includes('session_token='))).toMatch(/Max-Age=1209(?:599|600)/);
     const cookie = adminCookie.split('; ').find(line => line.startsWith('workpass-browser='))!;
     const digest = await signedBrowserDigest(env, current.user.id, new Request(origin, { headers: { cookie } }));
     const now = new Date();
-    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    const until = new Date(now.getTime() + 20 * 86_400_000).toISOString();
     await db.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
       VALUES ('oidc-browser', ?, 'oidc', 'Browser', ?, ?, ?, ?, 0)`).bind(current.user.id, now.toISOString(), now.toISOString(), until, digest).run();
     try {

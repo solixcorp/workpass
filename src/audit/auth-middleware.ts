@@ -25,6 +25,8 @@ import { appSessionSnapshot, logoutUserFromApps } from "../oauth/app-logout";
 import { revokeOAuth1UserTokens } from "../oauth1/store";
 import { enforceSessionGeoBinding } from "../security/session-geo-binding";
 import { administratorMfaAllowed } from "../security/authorization";
+import { administratorReauthRequired } from "../security/session-policy";
+import { hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 import { sessionChallengeBlocks, transferVerifiedStepUpChallenge } from "../security/step-up";
 import { consumeBudget, requestClientIp } from "../security/rate-budget";
 import { answersRiskByCode, sendRiskCode, verifyRiskCode } from "../security/risk-code";
@@ -188,6 +190,10 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     // Leaving an impersonated session only gives the administrator's own
     // session back; it runs as the impersonated user, whose proofs it lacks.
     const leaving = path === "/api/auth/admin/stop-impersonating" && impersonatorOf(actor) !== null;
+    if (!leaving && hasPrivilegedMfaRole(actor.user.role)) {
+      const stale = administratorReauthRequired(actor.session);
+      if (stale) return stale;
+    }
     if (!leaving && !await administratorMfaAllowed(env, actor)) {
       return Response.json({ error: "Additional verification is required" }, { status: 403 });
     }
@@ -482,7 +488,11 @@ export async function auditAuthRequest(request: Request, env: Env): Promise<Resp
     (targetUserId || actorUserId)
   ) {
     try {
-      await revokeTrustedDevices(env, targetUserId ?? actorUserId!);
+      const revoked = await revokeTrustedDevices(env, targetUserId ?? actorUserId!);
+      if (revoked && path === "/api/auth/change-password") {
+        const rotated = await findNewSessionFromResponse(env, response);
+        if (rotated) response = await persistLoginResponse(env, auth, request, response, rotated.token);
+      }
     } catch {
       // The primary mutation already succeeded. Leave the audit event started
       // for operator reconciliation rather than reporting a fully completed operation.
@@ -684,7 +694,7 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
     if (pendingKey && await requestBrowserId(env, request)) {
       const issued = await (await auth.$context).internalAdapter.findSession(token);
       if (issued && await applyLoginTrust(env, request, issued.session, { reasons: [] })) {
-        response = await persistLoginResponse(auth, request, response, token);
+        response = await persistLoginResponse(env, auth, request, response, token);
       }
     }
     noteAuditSession({ id: userId }, { token }, true);

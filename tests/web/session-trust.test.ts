@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ASKED_KEY, askedAlready, markAsked, trustProblem, trustSaid } from "../../web/src/features/portal/session-trust";
+import { ASKED_KEY, askedAlready, markAsked, trustProblem, trustRule, trustSaid } from "../../web/src/features/portal/session-trust";
 import { TOLD_KEY, tellSessionApp, toldAlready } from "../../web/src/features/install/session-app";
 import { ApiError, NetworkError } from "../../web/src/lib/api";
 import { SETTINGS_SECTIONS, sectionOf, settingText, stepChoices, type SettingEntry } from "../../web/src/lib/admin-settings";
@@ -29,7 +29,8 @@ describe("asking to trust this device", () => {
   });
 
   test("what is said on success and on each refusal", () => {
-    expect(trustSaid(30)).toBe("30일 동안 로그인이 유지돼요.");
+    expect(trustRule(30, 90)).toBe("30일 동안 쓰지 않거나 로그인한 지 90일이 지나면 다시 로그인해야 해요.");
+    expect(trustSaid(7, 14)).toBe("이 기기를 신뢰해요. 쓰는 동안은 로그인이 이어지고, 7일 동안 쓰지 않거나 로그인한 지 14일이 지나면 다시 로그인해야 해요.");
     const refused = (status: number, body: unknown) => trustProblem(new ApiError(status, "x", body));
     expect(refused(409, { code: "not_offered" })).toEqual({ text: "로그인한 지 시간이 지나서 지금은 신뢰할 수 없어요. 다시 로그인하면 물어볼게요.", final: true });
     expect(refused(403, { code: "device_risk" })).toEqual({ text: "VPN이나 프록시가 확인돼서 지금은 이 기기를 신뢰할 수 없어요.", final: true });
@@ -45,9 +46,11 @@ describe("the sign-in lengths in the settings", () => {
     options: [{ value: "7", label: "7일" }, { value: "14", label: "14일" }, { value: "30", label: "30일" }, { value: "90", label: "90일" }], ...over,
   });
 
-  test("both are in the login section", () => {
-    for (const key of ["session.lifetime_hours", "session.app_days", "session.trusted_days"]) expect(sectionOf(key)?.value).toBe("sign-in");
-    expect(SETTINGS_SECTIONS.find((section) => section.value === "sign-in")?.keys).toContain("session.trusted_days");
+  test("the four are in the login section, and the two old ones are gone", () => {
+    const keys = SETTINGS_SECTIONS.find((section) => section.value === "sign-in")?.keys ?? [];
+    for (const key of ["session.idle_days", "session.max_days", "session.trusted_idle_days", "session.trusted_days"]) expect(sectionOf(key)?.value).toBe("sign-in");
+    expect(keys.filter((key) => key.startsWith("session."))).toEqual(["session.idle_days", "session.max_days", "session.trusted_idle_days", "session.trusted_days"]);
+    for (const key of ["session.lifetime_hours", "session.app_days"]) expect(sectionOf(key)?.value).not.toBe("sign-in");
   });
 
   test("a whole number with choices reads by the server's names", () => {

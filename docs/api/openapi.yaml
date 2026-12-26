@@ -327,10 +327,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [offer, trusted, trustedDays, expiresAt]
+                required: [offer, trusted, trustedIdleDays, trustedDays, expiresAt]
                 properties:
                   offer: { type: boolean }
                   trusted: { type: boolean }
+                  trustedIdleDays: { type: integer, enum: [7, 14, 30] }
                   trustedDays: { type: integer, enum: [7, 14, 30, 90] }
                   expiresAt: { type: string, format: date-time }
         "401": { description: No valid IdP session. }
@@ -349,14 +350,15 @@ paths:
                 trust: { type: boolean, const: true }
       responses:
         "200":
-          description: Trusted browser. Persistent session cookies are issued for the returned deadline.
+          description: Trusted browser. The returned deadline assumes no further use. Persistent cookies last up to the absolute cap.
           content:
             application/json:
               schema:
                 type: object
-                required: [trusted, trustedDays, expiresAt]
+                required: [trusted, trustedIdleDays, trustedDays, expiresAt]
                 properties:
                   trusted: { type: boolean, const: true }
+                  trustedIdleDays: { type: integer, enum: [7, 14, 30] }
                   trustedDays: { type: integer, enum: [7, 14, 30, 90] }
                   expiresAt: { type: string, format: date-time }
         "400": { description: Invalid request body. }
@@ -367,7 +369,7 @@ paths:
     post:
       operationId: applyInstalledAppSessionLifetime
       summary: Apply the installed-app lifetime to the current sign-in
-      description: Requires the configured Origin, a sign-in within the last ten minutes, and completion of required factors. Impersonated sessions are ineligible. Session network and location rules apply. The installed-app deadline is calculated from sign-in time. The later of the installed-app deadline and the current deadline applies on eligible calls and retries.
+      description: Requires the configured Origin, a sign-in within the last ten minutes, and completion of required factors. Impersonated sessions are ineligible. Session network and location rules apply. The installed app uses the trusted idle and maximum durations, based on last use and original sign-in respectively. The latest applicable deadline wins.
       requestBody:
         required: true
         content:
@@ -377,7 +379,7 @@ paths:
               additionalProperties: false
       responses:
         "200":
-          description: Persistent session cookies are issued for the returned deadline.
+          description: The returned deadline assumes no further use. Persistent cookies last up to the absolute cap.
           content:
             application/json:
               schema:
@@ -389,6 +391,15 @@ paths:
         "401": { description: No valid session or the session was terminated by a network or location check. }
         "403": { description: Invalid Origin. }
         "409": { description: The session is ineligible (not_offered). }
+  /api/security/session-use:
+    post:
+      operationId: recordSessionUse
+      summary: Record user interaction in the signed-in app
+      description: Requires the configured Origin and the session cookie. Send on real user input. The server records activity at most hourly and preserves the absolute cap.
+      responses:
+        "204": { description: Active session. }
+        "401": { description: No valid session or the session was terminated by a network or location check. }
+        "403": { description: Invalid Origin. }
   /api/admin/audit-events/verify:
     get:
       operationId: verifyAuditLog

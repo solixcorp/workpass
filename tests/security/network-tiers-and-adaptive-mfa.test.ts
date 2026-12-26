@@ -1,11 +1,11 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { getOpaqueConfig, KE2, OpaqueClient, OpaqueID, RegistrationResponse, ScryptMemHardFn } from "@cloudflare/opaque-ts";
 import mod from "../../src/index";
 import type { Env } from "../../src/env";
 import { workpassClientId } from "../../src/auth/workpass";
 import { digestVisitorId } from "../../src/security/fingerprint";
 import { getStepUpChallenge } from "../../src/security/step-up";
-import { SESSION_APP_PATH } from "../../src/security/session-trust-contract";
+import { SESSION_APP_PATH, SESSION_USE_PATH } from "../../src/security/session-trust-contract";
 import { evaluateAdaptiveMfaExemption, hasAdaptiveMfaExemption, recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { generatePKCEPair } from "../oidc/oidc-crypto";
@@ -144,7 +144,7 @@ describe("network tiers at interactive authentication and issuance", () => {
     const row = await db.prepare("SELECT reason, created_at, expires_at FROM session_adaptive_mfa_exemptions WHERE session_token = ? AND user_id = ?")
       .bind(body.token, employeeId).first<{ reason: string; created_at: string; expires_at: string }>();
     expect(row?.reason).toBe(reason);
-    expect(Date.parse(row!.expires_at) - Date.parse(row!.created_at)).toBe(30 * 24 * 3600_000);
+    expect(Date.parse(row!.expires_at) - Date.parse(row!.created_at)).toBe((reason === "trusted_device" ? 90 : 30) * 86400_000);
     expect(await (await call("/api/security/step-up/challenge", { cookie, network })).json()).toEqual({ required: false, state: "none" });
     const issued = await openCheckedApp(cookie, network);
     expect(issued.status).toBe(302);
@@ -244,36 +244,36 @@ describe("network tiers at interactive authentication and issuance", () => {
     expect(await (await login(employee, net)).json()).toMatchObject({ stepUpChallenge: { required: true } });
     await trust("device-A");
     await assertBaselineOnly(net, "trusted_device");
-    expect((await device("device-A"))!.last_seen_at > priorSeen).toBeTrue();
+    expect((await device("device-A"))!.last_seen_at).toBe(priorSeen);
   });
 
   describe("trust after sign-in", () => {
     const path = "/api/security/session-trust";
     const network = { ip: isp };
     const consent = { trust: true };
-    const deadline = (token: string) => db.prepare('SELECT createdAt, expiresAt, trustedDeviceId FROM "session" WHERE token = ?')
+    const deadline = (token: string) => db.prepare('SELECT createdAt, expiresAt, lifetimeTrustDeviceId AS trustedDeviceId FROM "session" WHERE token = ?')
       .bind(token).first<{ createdAt: string; expiresAt: string; trustedDeviceId: string | null }>();
-    beforeEach(() => { env = { ...env, FINGERPRINT_BLOCK_SIGN_IN: "false", SESSION_LIFETIME_HOURS: "8", SESSION_TRUSTED_DAYS: "14" }; });
+    beforeEach(() => { env = { ...env, FINGERPRINT_BLOCK_SIGN_IN: "false", SESSION_IDLE_DAYS: "1", SESSION_MAX_DAYS: "7", SESSION_TRUSTED_DAYS: "14", SESSION_TRUSTED_IDLE_DAYS: "7" }; });
 
     test("one answer persists this session, never supplies an unverified factor, and revocation restores the original deadline", async () => {
       const signed = await login(unenrolled, network);
       const cookie = cookieOf(signed);
       const { token } = await signed.json() as { token: string };
       const first = (await deadline(token))!;
-      expect(Date.parse(first.expiresAt) - Date.parse(first.createdAt)).toBe(8 * 3600_000);
+      expect(Date.parse(first.expiresAt) - Date.parse(first.createdAt)).toBe(86400_000);
       expect(await (await call(path, { cookie, network })).json()).toMatchObject({ offer: true, trusted: false, trustedDays: 14 });
       expect((await call(path, { cookie, network, body: consent, headers: { origin: "https://other.test" } })).status).toBe(403);
       expect((await call(path, { cookie, network, body: { trust: false } })).status).toBe(400);
       const accepted = await call(path, { cookie, network, body: consent });
       expect(accepted.status).toBe(200);
       const granted = (await deadline(token))!;
-      expect(await accepted.json()).toEqual({ trusted: true, trustedDays: 14, expiresAt: granted.expiresAt });
+      expect(await accepted.json()).toEqual({ trusted: true, trustedDays: 14, trustedIdleDays: 7, expiresAt: granted.expiresAt });
       for (const name of ["session_token", "dont_remember"]) {
         expect(accepted.headers.getSetCookie().find(line => line.startsWith(`better-auth.${name}=`))).toMatch(/Max-Age=1209(599|600)/i);
       }
       expect(await (await call(path, { cookie, network })).json()).toMatchObject({ offer: false, trusted: true });
       expect((await call(path, { cookie, network, body: consent })).status).toBe(409);
-      expect(await db.prepare("SELECT mfa_verified, expires_at FROM trusted_devices").first()).toEqual({ mfa_verified: 0, expires_at: granted.expiresAt });
+      expect(await db.prepare("SELECT mfa_verified FROM trusted_devices").first()).toEqual({ mfa_verified: 0 });
       expect(await db.prepare("SELECT outcome FROM audit_events WHERE request_path = ? AND event_type = 'authentication.trusted_device.enroll'")
         .bind(path).first()).toEqual({ outcome: "success" });
       expect(await db.prepare("SELECT title FROM user_notifications WHERE user_id = ? AND kind = 'security_account'")
@@ -283,14 +283,15 @@ describe("network tiers at interactive authentication and issuance", () => {
       expect(await hasAdaptiveMfaExemption(env, token, unenrolledId, at(network))).toBeFalse();
       const next = await login(unenrolled, network);
       const nextToken = (await next.json() as { token: string }).token;
-      expect((await deadline(nextToken))!.expiresAt).toBe(granted.expiresAt);
+      const deviceExpiry = await db.prepare("SELECT expires_at FROM trusted_devices").first<string>("expires_at");
+      expect((await deadline(nextToken))!.expiresAt).toBe(deviceExpiry!);
       expect(next.headers.getSetCookie().find(line => line.includes("session_token="))).toContain("Max-Age=");
       await h.passwordProof(token, unenrolledId);
       const revoked = await call(`/api/security/trusted-devices/${granted.trustedDeviceId}`, { cookie, network, body: {} }, "DELETE");
       expect(await revoked.json()).toEqual({ status: true, revoked: 1 });
       expect(await deadline(token)).toEqual(first);
       const restored = (await deadline(nextToken))!;
-      expect(Date.parse(restored.expiresAt) - Date.parse(restored.createdAt)).toBe(8 * 3600_000);
+      expect(Date.parse(restored.expiresAt) - Date.parse(restored.createdAt)).toBe(86400_000);
     });
 
     test("only this sign-in from the same address and browser, after all challenges, may grant trust", async () => {
@@ -309,23 +310,22 @@ describe("network tiers at interactive authentication and issuance", () => {
       expect(await db.prepare("SELECT mfa_verified FROM trusted_devices").first()).toEqual({ mfa_verified: 1 });
       const before = (await deadline(token))!;
       await db.prepare("UPDATE trusted_devices SET expires_at = '2000-01-01'").run();
-      expect(Date.parse((await deadline(token))!.expiresAt)).toBeLessThan(Date.parse(before.expiresAt));
+      expect(await deadline(token)).toEqual({ ...before, trustedDeviceId: null });
     });
 
-    test("trust enrolled after the app grant extends the same session and revocation restores the app deadline", async () => {
+    test("trust enrolled after the app grant preserves the app deadline on revocation", async () => {
       const signed = await login(unenrolled, network);
       const cookie = cookieOf(signed);
       const { token } = await signed.json() as { token: string };
       const initial = (await deadline(token))!;
-      const appExpiry = new Date(Date.parse(initial.createdAt) + 10 * 86400_000).toISOString();
+      const appExpiry = new Date(Date.parse(initial.createdAt) + 7 * 86400_000).toISOString();
       const app = await call(SESSION_APP_PATH, { cookie, network, body: {} });
       expect(app.status).toBe(200);
       expect(await app.json()).toEqual({ expiresAt: appExpiry });
       const accepted = await call(path, { cookie, network, body: consent });
       expect(accepted.status).toBe(200);
       const trusted = (await deadline(token))!;
-      expect(await accepted.json()).toEqual({ trusted: true, trustedDays: 14, expiresAt: trusted.expiresAt });
-      expect(Date.parse(trusted.expiresAt)).toBeGreaterThan(Date.parse(appExpiry));
+      expect(await accepted.json()).toEqual({ trusted: true, trustedDays: 14, trustedIdleDays: 7, expiresAt: appExpiry });
 
       await h.passwordProof(token, unenrolledId);
       const revoked = await call(`/api/security/trusted-devices/${trusted.trustedDeviceId}`, { cookie, network, body: {} }, "DELETE");
@@ -333,7 +333,7 @@ describe("network tiers at interactive authentication and issuance", () => {
       expect(await deadline(token)).toEqual({ ...initial, expiresAt: appExpiry });
     });
 
-    test("the app uses a longer existing trust and supplies the fallback if that trust expires early", async () => {
+    test("the app outlasts an earlier trust record and supplies the fallback if trust expires early", async () => {
       const first = await login(unenrolled, network);
       expect((await call(path, { cookie: cookieOf(first), network, body: consent })).status).toBe(200);
       const signed = await login(unenrolled, network);
@@ -341,20 +341,21 @@ describe("network tiers at interactive authentication and issuance", () => {
       const { token } = await signed.json() as { token: string };
       const trusted = (await deadline(token))!;
       expect(trusted.trustedDeviceId).toBeString();
-      const appExpiry = new Date(Date.parse(trusted.createdAt) + 10 * 86400_000).toISOString();
-      expect(Date.parse(trusted.expiresAt)).toBeGreaterThan(Date.parse(appExpiry));
+      const appExpiry = new Date(Date.parse(trusted.createdAt) + 7 * 86400_000).toISOString();
+      expect(Date.parse(trusted.expiresAt)).toBeLessThan(Date.parse(appExpiry));
       const app = await call(SESSION_APP_PATH, { cookie, network, body: {} });
       expect(app.status).toBe(200);
-      expect(await app.json()).toEqual({ expiresAt: trusted.expiresAt });
-      expect(await deadline(token)).toEqual(trusted);
+      expect(await app.json()).toEqual({ expiresAt: appExpiry });
+      expect(await deadline(token)).toEqual({ ...trusted, expiresAt: appExpiry });
 
       await db.prepare("UPDATE trusted_devices SET expires_at = '2000-01-01' WHERE id = ?").bind(trusted.trustedDeviceId).run();
       expect(await deadline(token)).toEqual({ ...trusted, expiresAt: appExpiry, trustedDeviceId: null });
       expect(await (await call("/api/auth/get-session", { cookie, network })).json()).toMatchObject({ session: { expiresAt: appExpiry } });
     });
 
-    test.each([true, false])("a longer configured app period wins whether the app grant comes first (%s)", async appFirst => {
-      env.SESSION_APP_DAYS = "30";
+    test.each([true, false])("the enhanced pair applies whether the app grant comes first (%s)", async appFirst => {
+      env.SESSION_TRUSTED_DAYS = "90";
+      env.SESSION_TRUSTED_IDLE_DAYS = "30";
       const signed = await login(unenrolled, network);
       const cookie = cookieOf(signed);
       const { token } = await signed.json() as { token: string };
@@ -367,9 +368,66 @@ describe("network tiers at interactive authentication and issuance", () => {
       const second = await (appFirst ? trust() : app());
       expect(second.status).toBe(200);
       expect(await second.json()).toMatchObject({ expiresAt });
-      expect(await deadline(token)).toEqual({ ...initial, expiresAt });
+      expect(await deadline(token)).toEqual({ ...initial, expiresAt, trustedDeviceId: expect.any(String) });
       await db.prepare("DELETE FROM trusted_devices WHERE user_id = ?").bind(unenrolledId).run();
       expect(await deadline(token)).toEqual({ ...initial, expiresAt });
+    });
+
+    test("verified trust and its adaptive exemption slide with use and stop at the grant cap", async () => {
+      env = { ...env, SESSION_TRUSTED_DAYS: "90", SESSION_TRUSTED_IDLE_DAYS: "30" };
+      const signed = await login(employee, network);
+      const firstCookie = cookieOf(signed);
+      expect((await call("/api/auth/two-factor/verify-totp", { cookie: firstCookie, network, body: { code: await totpNow(employeeSecret) } })).status).toBe(200);
+      expect((await call(path, { cookie: firstCookie, network, body: consent })).status).toBe(200);
+      const next = await login(employee, network);
+      const cookie = cookieOf(next);
+      const { token, stepUpChallenge } = await next.json() as { token: string; stepUpChallenge?: unknown };
+      expect(stepUpChallenge).toBeUndefined();
+      const readTrust = () => db.prepare("SELECT created_at, last_seen_at, expires_at, absolute_expires_at FROM trusted_devices WHERE user_id = ?")
+        .bind(employeeId).first<{ created_at: string; last_seen_at: string; expires_at: string; absolute_expires_at: string }>();
+      const grant = (await readTrust())!;
+      const initial = (await deadline(token))!;
+      const day = 86400_000;
+      const start = Date.parse(grant.created_at);
+      const use = () => call(SESSION_USE_PATH, { cookie, network }, "POST");
+      try {
+        for (const days of [20, 40, 60, 80]) {
+          const useTime = new Date(start + days * day);
+          setSystemTime(useTime);
+          expect((await use()).status).toBe(204);
+          const active = (await readTrust())!;
+          expect(active.last_seen_at).toBe(useTime.toISOString());
+          expect(active.absolute_expires_at).toBe(grant.absolute_expires_at);
+          expect(Date.parse(active.expires_at)).toBe(start + Math.min(days + 30, 90) * day);
+          expect((await deadline(token))!.expiresAt).toBe(active.expires_at);
+          expect(await hasAdaptiveMfaExemption(env, token, employeeId, at(network))).toBeTrue();
+        }
+        expect((await deadline(token))!.createdAt).toBe(initial.createdAt);
+        setSystemTime(new Date(start + 90 * day + 1000));
+        expect(await hasAdaptiveMfaExemption(env, token, employeeId, at(network))).toBeFalse();
+        expect((await use()).status).toBe(401);
+      } finally {
+        setSystemTime();
+      }
+    });
+
+    test("revocation recomputes ordinary idle expiry from last use and ends the session if it has passed", async () => {
+      const signed = await login(unenrolled, network);
+      const cookie = cookieOf(signed);
+      const { token } = await signed.json() as { token: string };
+      expect((await call(path, { cookie, network, body: consent })).status).toBe(200);
+      const initial = (await deadline(token))!;
+      const usedAt = Date.parse(initial.createdAt) + 2 * 86400_000;
+      try {
+        setSystemTime(new Date(usedAt));
+        expect((await call(SESSION_USE_PATH, { cookie, network }, "POST")).status).toBe(204);
+        setSystemTime(new Date(usedAt + 2 * 86400_000));
+        await db.prepare("UPDATE trusted_devices SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), initial.trustedDeviceId).run();
+        expect(await deadline(token)).toMatchObject({ expiresAt: new Date(usedAt + 86400_000).toISOString(), trustedDeviceId: null });
+        expect((await call(SESSION_USE_PATH, { cookie, network }, "POST")).status).toBe(401);
+      } finally {
+        setSystemTime();
+      }
     });
 
     test("session network enforcement also applies to the app grant", async () => {
@@ -390,11 +448,11 @@ describe("network tiers at interactive authentication and issuance", () => {
       expect((await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(adminSecret) } })).status).toBe(200);
       const accepted = await call(path, { cookie, network, body: consent });
       expect(accepted.status).toBe(200);
-      const { expiresAt } = await accepted.json() as { expiresAt: string };
+      const expiry = await db.prepare("SELECT expires_at FROM trusted_devices").first<string>("expires_at");
       const next = await login(admin, network);
       const body = await next.json() as { token: string };
       expect(body).toMatchObject({ stepUpChallenge: { required: true } });
-      expect((await deadline(body.token))!.expiresAt).toBe(expiresAt);
+      expect((await deadline(body.token))!.expiresAt).toBe(expiry!);
       expect(await db.prepare("SELECT 1 FROM session_adaptive_mfa_exemptions WHERE session_token = ?").bind(body.token).first()).toBeNull();
     });
 

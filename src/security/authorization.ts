@@ -18,6 +18,7 @@ import { userIsActive } from "./issuance-guard";
 import { enforceAuthenticatedSessionGeoBinding } from "./session-geo-binding";
 import { canAccessAdminSurface, enforceDelegatedTargetGuard, parseAdminRoles } from "./delegated-rbac";
 import { noteAuditAdministrator, noteAuditSession } from "../audit/request-context";
+import { administratorReauthRequired } from "./session-policy";
 
 export function requireSameOrigin(context: Context<{ Bindings: Env }>): Response | null {
   if (context.req.header("origin") !== new URL(context.env.AUTH_BASE_URL).origin) {
@@ -76,6 +77,8 @@ async function requireAdminRole(context: Context<{ Bindings: Env }>, superOnly: 
   if (!roles.includes("admin") && (superOnly || !roles.some((value) => ["auditor", "helpdesk", "app_admin"].includes(value)))) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
+  const stale = administratorReauthRequired(session.session);
+  if (stale) return stale;
   if (!await administratorMfaAllowed(context.env, session)) {
     return Response.json({ error: "Additional verification is required" }, { status: 403 });
   }

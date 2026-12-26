@@ -26,7 +26,7 @@ async function passkeySession(userId: string): Promise<Browser> {
   const auth = await createAuth(h.env).$context;
   const session = await auth.internalAdapter.createSession(userId, false, {});
   const user = await auth.internalAdapter.findUserById(userId);
-  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } } as never, new Headers(), false);
+  const cookies = await opaqueLoginCookies(h.env, { ...auth, newSession: { session, user } } as never, new Headers());
   const browser = h.browser();
   for (const cookie of cookies.getSetCookie()) {
     const pair = cookie.split(";")[0]!; const i = pair.indexOf("=");

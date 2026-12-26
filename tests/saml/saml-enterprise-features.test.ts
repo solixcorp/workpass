@@ -1,8 +1,9 @@
-import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { DOMParser } from "@xmldom/xmldom";
 import { SignedXml } from "xml-crypto";
 import { ORIGIN, startApp } from "../oidc/oidc-harness";
 import { ASSERTION_NS, DS_NS, base64, createIdp, type Idp } from "./signature-verifier";
+import { SESSION_USE_PATH } from "../../src/security/session-trust-contract";
 
 const ENTITY = "urn:corp:service";
 const ACS = "https://sp.example.test/acs";
@@ -192,8 +193,16 @@ test("Redirect and POST select a registered ACS and issue persistent and transie
   const name = await transient();
   expect(await transient()).not.toBe(name);
   expect((await post(message("LogoutRequest", `${name}x`).xml)).status).toBe(400);
-  await verified(await post(message("LogoutRequest", name).xml), SLO);
-  expect((await app.call("/api/applications")).status).toBe(401);
+  const original = Date.now();
+  try {
+    setSystemTime(new Date(original + 2 * 86_400_000));
+    expect((await app.call(SESSION_USE_PATH, undefined, { Origin: ORIGIN }, "POST")).status).toBe(204);
+    setSystemTime(new Date(original + 4 * 86_400_000));
+    await verified(await post(message("LogoutRequest", name).xml), SLO);
+    expect((await app.call("/api/applications")).status).toBe(401);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("signed Redirect logout checks session, destination, freshness, signature and replay before revocation", async () => {

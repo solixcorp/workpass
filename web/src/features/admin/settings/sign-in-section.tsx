@@ -2,8 +2,12 @@ import { Link } from '@tanstack/react-router'
 import { SettingCard, SettingRow, SettingSection } from '@/components/setting-row'
 import { Button } from '@/components/ui/button'
 import type { SettingEntry } from '@/lib/admin-settings'
+import { ADMIN_REAUTH_HOURS } from '../../../../../src/security/session-trust-contract'
 import { OnOffSetting, ValueSetting } from './setting-controls'
 import { useDeliveryState } from './use-settings'
+
+/** In the order they read: an ordinary browser's, then a trusted device's and the installed app's. */
+const SESSION_KEYS = ['session.idle_days', 'session.max_days', 'session.trusted_idle_days', 'session.trusted_days']
 
 const CODES = {
   'login.allow_email_code': { channel: 'email', name: '이메일 코드 로그인', blocked: '메일을 보낼 수 없어서 로그인 화면에 나타나지 않아요.', first: '먼저 메일을 보낼 수 있어야 해요.', setUp: '메일 발송 설정' },
@@ -14,7 +18,7 @@ export function SignInSection({ settings }: { settings: ReadonlyMap<string, Sett
   const delivery = useDeliveryState()
   const passkey = settings.get('login.allow_passkey')
   const keep = settings.get('login.allow_keep_signed_in')
-  const lengths = ['session.lifetime_hours', 'session.app_days', 'session.trusted_days'].flatMap((key) => settings.get(key) ?? [])
+  const lengths = SESSION_KEYS.flatMap((key) => settings.get(key) ?? [])
   return (
     <>
       <SettingSection title="로그인 방법" description="로그인 화면에서 고를 수 있는 방법이에요.">
@@ -69,7 +73,7 @@ export function SignInSection({ settings }: { settings: ReadonlyMap<string, Sett
         </SettingCard>
       </SettingSection>
       {lengths.length ? (
-        <SettingSection title="로그인 기간" description="이 기간이 지나면 다시 로그인해야 해요. 설치한 앱이나 신뢰한 기기는 더 오래 유지돼요.">
+        <SettingSection title="로그인 기간" description={`쓰는 동안은 로그인이 이어져요. 안 쓴 기간이 길어지거나 로그인한 지 오래되면 다시 로그인해야 해요. 신뢰한 기기와 설치한 앱에는 신뢰한 기기의 두 기간이 적용돼요. 관리자 화면은 로그인한 지 ${ADMIN_REAUTH_HOURS}시간이 지나면 항상 다시 로그인해야 해요.`}>
           <SettingCard>
             {lengths.map((entry) => (
               <ValueSetting key={entry.key} entry={entry} />

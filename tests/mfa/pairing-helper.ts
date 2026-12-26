@@ -14,7 +14,7 @@ export async function pairingTestSession(env: Env, userId: string) {
   const context = await createAuth(env).$context;
   const session = await context.internalAdapter.createSession(userId, false, {});
   const user = await context.internalAdapter.findUserById(userId);
-  const headers = await opaqueLoginCookies({ ...context, newSession: { session, user } } as never, new Headers(), false);
+  const headers = await opaqueLoginCookies(env, { ...context, newSession: { session, user } } as never, new Headers());
   return { token: session.token, cookie: headers.getSetCookie().map((value) => value.split(";")[0]).join("; ") };
 }
 

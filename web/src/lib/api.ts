@@ -1,3 +1,5 @@
+import { ADMIN_REAUTH_TEXT, isAdminReauth, noticeAdminReauth } from './admin-reauth'
+
 export class ApiError extends Error {
   readonly status: number
   readonly body: unknown
@@ -45,7 +47,7 @@ function retryAfterOf(headers: Headers): number | null {
 
 /** The server's words when it ends a session itself (src/security/session-geo-binding.ts). Any address can answer so. */
 const SESSION_MOVED = 'Session was terminated because the network or location changed'
-type SessionEnd = 'moved' | 'challenge_terminated' | 'too_many_misses'
+type SessionEnd = 'moved' | 'challenge_terminated' | 'too_many_misses' | 'ended'
 let whenEnded: (reason: SessionEnd) => void = () => undefined
 
 /** What to do about it. The router sets this: it knows the page and the way to the sign-in. */
@@ -53,14 +55,21 @@ export function onSessionEnded(run: (reason: SessionEnd) => void): void {
   whenEnded = run
 }
 
+/** The server answered that this sign-in is over. */
+export function sessionEnded(): void {
+  whenEnded('ended')
+}
+
 /** Every refused answer passes here, also of requests that do not use `apiFetch`. The server says it only once. */
 export function noticeRefusal(status: number, body: unknown): void {
+  noticeAdminReauth(status, body)
   if (status === 401 && (body as { error?: unknown } | null)?.error === SESSION_MOVED) whenEnded('moved')
   if (status === 429 && (body as { code?: unknown } | null)?.code === 'challenge_terminated') whenEnded('challenge_terminated')
   if (status === 401 && (body as { code?: unknown } | null)?.code === 'too_many_misses') whenEnded('too_many_misses')
 }
 
 function errorMessage(body: unknown, status: number): string {
+  if (isAdminReauth(status, body)) return ADMIN_REAUTH_TEXT
   if (body && typeof body === 'object') {
     const { error, message, errorSummary } = body as {
       error?: unknown

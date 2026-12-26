@@ -744,8 +744,8 @@ test("gateway navigation resumes at its own path and uses the checked opening fo
   try {
     expect((await app.call(page, undefined, DOC)).status).toBe(200);
     const active = app.sqlite.query("SELECT state, expires_at FROM app_openings WHERE id = ?").get(id);
-    const expiry = app.sqlite.query('SELECT expiresAt FROM "session" WHERE token = ?').get(sessionToken(app)) as { expiresAt: string };
-    expect(active).toEqual({ state: "gateway_active", expires_at: Date.parse(expiry.expiresAt) });
+    const expiry = app.sqlite.query('SELECT expiresAt, absoluteExpiresAt FROM "session" WHERE token = ?').get(sessionToken(app)) as { expiresAt: string; absoluteExpiresAt: string };
+    expect(active).toEqual({ state: "gateway_active", expires_at: Date.parse(expiry.absoluteExpiresAt) });
     expect(Date.parse(expiry.expiresAt) - Date.now()).toBeGreaterThan(5 * 60_000);
     expect((await app.call("/api/gateway/proxy/checked/style.css", undefined, AJAX)).status).toBe(200);
     expect((await app.call("/api/gateway/proxy/checked/next", undefined, { ...DOC, "Sec-Fetch-Site": "same-origin" })).status).toBe(200);
