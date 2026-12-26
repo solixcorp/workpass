@@ -353,6 +353,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
       UNIQUE (user_id, visitor_digest)
     )`,
   ).run();
+  // Before the apps-page offer, every enrollment required a fresh second verification.
+  await addColumns(env, "trusted_devices", "mfa_verified INTEGER NOT NULL DEFAULT 1", "browser_digest TEXT");
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS trusted_devices_user_active_idx ON trusted_devices (user_id, revoked_at, expires_at)",
   ).run();
@@ -1388,6 +1390,37 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
   if (sessionTable) {
     await addColumns(env, '"session"', "browserDigest TEXT");
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS session_browser_idx ON "session" ("userId", "browserDigest")').run();
+  }
+  const sessionColumns = sessionTable && (await env.DB.prepare('PRAGMA table_info("session")').all<{ name: string }>()).results;
+  if (sessionColumns && sessionColumns.some(column => column.name === "expiresAt")) {
+    await addColumns(env, '"session"', "trustedDeviceId TEXT", "untrustedExpiresAt TEXT");
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS session_trust_idx ON "session" (trustedDeviceId) WHERE trustedDeviceId IS NOT NULL').run();
+    // All revokers (including account lifecycle triggers) change the same row. Restore the
+    // deadline saved at sign-in, never a fresh interval from the day of revocation.
+    const restore = `UPDATE "session" SET expiresAt = untrustedExpiresAt, trustedDeviceId = NULL
+      WHERE trustedDeviceId = OLD.id AND userId = OLD.user_id;`;
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS session_trust_delete AFTER DELETE ON trusted_devices
+        BEGIN ${restore} END`),
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS session_trust_revoke AFTER UPDATE OF revoked_at, expires_at, id ON trusted_devices
+        WHEN NEW.revoked_at IS NOT NULL OR NEW.expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          OR (NEW.id <> OLD.id AND (OLD.revoked_at IS NOT NULL OR OLD.expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')))
+        BEGIN ${restore} END`),
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS session_trust_cap AFTER UPDATE OF expires_at, id ON trusted_devices
+        WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NULL
+          AND min(OLD.expires_at, NEW.expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        BEGIN UPDATE "session" SET expiresAt = max(untrustedExpiresAt, min(expiresAt, NEW.expires_at)),
+          trustedDeviceId = CASE WHEN NEW.expires_at <= untrustedExpiresAt THEN NULL ELSE NEW.id END
+          WHERE trustedDeviceId = OLD.id AND userId = OLD.user_id; END`),
+    ]);
+    // A concurrent revocation or shortened trust still wins when a rotation or
+    // same-browser session replacement writes a deadline it read earlier.
+    for (const [name, operation] of [["insert", "INSERT"], ["rotate", "UPDATE OF trustedDeviceId"]] as const) {
+      await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS session_trust_${name} AFTER ${operation} ON "session"
+        WHEN NEW.trustedDeviceId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trusted_devices
+          WHERE id = NEW.trustedDeviceId AND user_id = NEW.userId AND revoked_at IS NULL AND expires_at >= NEW.expiresAt)
+        BEGIN UPDATE "session" SET expiresAt = untrustedExpiresAt, trustedDeviceId = NULL WHERE id = NEW.id; END`).run();
+    }
   }
   // "I do not recognise this sign-in": a user's report to the administrators.
   await env.DB.prepare(

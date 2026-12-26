@@ -2,6 +2,7 @@ import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import worker from '../../src/index';
 import { createAuth } from '../../src/auth/config';
+import { signedBrowserDigest } from '../../src/security/browser-device';
 import { ensureFederationSchema } from '../../src/federation/schema';
 import { federationAdminRoutes } from '../../src/federation/admin-routes';
 import { federationProtocolRoutes } from '../../src/federation/protocol-routes';
@@ -24,14 +25,14 @@ const b64 = (data: Uint8Array) => btoa(Array.from(data,x=>String.fromCharCode(x)
 const json64 = (value: unknown) => b64(new TextEncoder().encode(JSON.stringify(value)));
 async function call(path:string, init:RequestInit = {}) { return app.fetch(new Request(origin+path,init),env); }
 async function admin(path:string, method = 'GET', body?: unknown) { return call('/api/admin/identity-providers'+path,{ method, headers:{ cookie:adminCookie, origin, 'content-type':'application/json' }, ...(body === undefined ? {} : {body:JSON.stringify(body)}) }); }
-async function flow(claims:Record<string,unknown> = {}, changeCookie = false) {
+async function flow(claims:Record<string,unknown> = {}, changeCookie = false, browserCookie = '') {
   const start = await call('/auth/federation/test-idp/start?redirect=%2Fdashboard');
   expect(start.status).toBe(302);
   const auth = new URL(start.headers.get('location')!);
   tokenClaims = { sub:'new-sub',email:'new@partner.com',email_verified:true,name:'New Person',...claims, nonce: claims.nonce ?? auth.searchParams.get('nonce') };
   const cookie = start.headers.get('set-cookie')!.split(';')[0]!;
   const value = changeCookie ? cookie.slice(0,-1) + (cookie.endsWith('A') ? 'B' : 'A') : cookie;
-  return call(`/auth/federation/test-idp/callback?code=abc&state=${encodeURIComponent(auth.searchParams.get('state')!)}`,{headers:{cookie:value}});
+  return call(`/auth/federation/test-idp/callback?code=abc&state=${encodeURIComponent(auth.searchParams.get('state')!)}`,{headers:{cookie: [value, browserCookie].filter(Boolean).join('; ')}});
 }
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
@@ -82,7 +83,26 @@ describe('inbound OIDC federation', () => {
     const res = await flow(); expect(res.status).toBe(302); expect(res.headers.get('location')).toBe(origin+'/dashboard');
     const cookies = res.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
     const session = await call('/api/auth/get-session',{headers:{cookie:cookies}});
-    expect((await session.json() as any).user.email).toBe('new@partner.com');
+    const current = await session.json() as { user: { id: string; email: string }; session: { createdAt: string; expiresAt: string } };
+    expect(current.user.email).toBe('new@partner.com');
+    expect(Date.parse(current.session.expiresAt) - Date.parse(current.session.createdAt)).toBe(86_400_000);
+    expect(res.headers.getSetCookie().find(line => line.includes('session_token='))).not.toContain('Max-Age');
+    const cookie = adminCookie.split('; ').find(line => line.startsWith('workpass-browser='))!;
+    const digest = await signedBrowserDigest(env, current.user.id, new Request(origin, { headers: { cookie } }));
+    const now = new Date();
+    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    await db.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
+      VALUES ('oidc-browser', ?, 'oidc', 'Browser', ?, ?, ?, ?, 0)`).bind(current.user.id, now.toISOString(), now.toISOString(), until, digest).run();
+    try {
+      const trusted = await flow({}, false, cookie);
+      const issued = trusted.headers.getSetCookie().filter(line => line.startsWith('better-auth.'));
+      expect(issued).toHaveLength(2);
+      for (const header of issued) expect(Math.abs(Number(/Max-Age=(\d+)/i.exec(header)?.[1]) * 1000 - (Date.parse(until) - Date.now()))).toBeLessThan(1500);
+      const active = await call('/api/auth/get-session', { headers: { cookie: issued.map(line => line.split(';')[0]).join('; ') } });
+      expect(await active.json()).toMatchObject({ session: { expiresAt: until } });
+    } finally {
+      await db.prepare("DELETE FROM trusted_devices WHERE id = 'oidc-browser'").run();
+    }
   });
   test('rejects administrator auto-link, unverified email, invalid nonce and cookie, and unauthorized domains', async () => {
     expect((await flow({sub:'admin-sub',email:'admin@partner.com'})).headers.get('location')).toBe('/login?error=denied');

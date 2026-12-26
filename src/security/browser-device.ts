@@ -7,7 +7,7 @@
  *
  * It says which sign-ins are one device on the device pages, and which earlier
  * session a new sign-in of the same browser and account replaces. It never
- * authenticates anybody, never counts as trust or as a second factor, and is
+ * authenticates anybody, never stands in for a second factor, and is
  * never logged or sent back except in its own cookie. A malformed or forged
  * value is replaced. An impersonated session is never given one.
  */
@@ -63,10 +63,14 @@ export async function browserDigest(env: Env, userId: string, browserId: string)
 
 /** The account-scoped digest, after the caller authenticates the account and verifies this browser's cookie. */
 export async function signedBrowserDigest(env: Env, userId: string, request: Request): Promise<string | null> {
+  const id = await requestBrowserId(env, request);
+  return id ? browserDigest(env, userId, id) : null;
+}
+
+export async function requestBrowserId(env: Env, request: Request): Promise<string | null> {
   const name = browserCookieName(env);
   const cookie = request.headers.get("cookie");
-  const id = cookie ? await readBrowserId(env, parse(cookie, name)[name]) : null;
-  return id ? browserDigest(env, userId, id) : null;
+  return cookie ? readBrowserId(env, parse(cookie, name)[name]) : null;
 }
 
 /** What a page gets to tell one device from another: neither the cookie nor the stored digest. */
@@ -163,6 +167,9 @@ async function attribute(c: Context<{ Bindings: Env }>, token: string, deferred:
     'UPDATE "session" SET "browserDigest" = ? WHERE token = ? AND "browserDigest" IS NULL AND "impersonatedBy" IS NULL',
   ).bind(digest, token).run();
   if (!marked.meta.changes) return;
+  await env.DB.prepare(`UPDATE trusted_devices SET browser_digest = ? WHERE user_id = ? AND browser_digest IS NULL
+    AND revoked_at IS NULL AND id = (SELECT trustedDeviceId FROM "session" WHERE token = ?)`)
+    .bind(digest, session.userId, token).run();
   await env.DB.prepare("UPDATE login_history SET browser_digest = ? WHERE user_id = ? AND session_token_hash = ? AND browser_digest IS NULL")
     .bind(digest, session.userId, await hashSessionToken(token)).run().catch(() => undefined);
   c.header("Set-Cookie", cookieLine(env, browserCookieName(env), await cookieValue(env, id), MAX_AGE_SECONDS), { append: true });
@@ -170,7 +177,7 @@ async function attribute(c: Context<{ Bindings: Env }>, token: string, deferred:
 }
 
 /** A second factor the sign-in still owes: an open or lapsed challenge, or one the account requires that no challenge asks for yet. */
-async function owesFactor(env: Env, userId: string, token: string, request: Request | null): Promise<boolean> {
+export async function owesFactor(env: Env, userId: string, token: string, request: Request | null): Promise<boolean> {
   if (await sessionChallengeBlocks(env, token)) return true;
   const { loginRequiresSecondFactor } = await import("../mfa/policy");
   if (!await loginRequiresSecondFactor(env, userId)) return false;

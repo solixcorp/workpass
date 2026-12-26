@@ -316,6 +316,53 @@ paths:
           description: Authenticated user is not permitted to create users.
         "404":
           description: Public signup route remains unavailable.
+  /api/security/session-trust:
+    get:
+      operationId: getSessionTrust
+      summary: Check whether to ask the current user to trust this browser
+      responses:
+        "200":
+          description: The current session's deadline and eligibility for the trust offer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offer, trusted, trustedDays, expiresAt]
+                properties:
+                  offer: { type: boolean }
+                  trusted: { type: boolean }
+                  trustedDays: { type: integer, enum: [7, 14, 30, 90] }
+                  expiresAt: { type: string, format: date-time }
+        "401": { description: No valid IdP session. }
+    post:
+      operationId: acceptSessionTrust
+      summary: Trust this browser and extend the current session
+      description: Requires the configured Origin and a fresh, complete sign-in with a clean device check from the same address and browser.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [trust]
+              properties:
+                trust: { type: boolean, const: true }
+      responses:
+        "200":
+          description: Trusted browser. Persistent session cookies are issued for the returned deadline.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trusted, trustedDays, expiresAt]
+                properties:
+                  trusted: { type: boolean, const: true }
+                  trustedDays: { type: integer, enum: [7, 14, 30, 90] }
+                  expiresAt: { type: string, format: date-time }
+        "400": { description: Invalid request body. }
+        "401": { description: No valid IdP session. }
+        "403": { description: Invalid Origin or the device check indicates risk (device_risk). }
+        "409": { description: Trust is no longer offered (not_offered). }
   /api/admin/audit-events/verify:
     get:
       operationId: verifyAuditLog
@@ -1063,7 +1110,7 @@ components:
     RememberMe:
       type: boolean
       default: false
-      description: Optional account-memory choice. The sign-in screen can remember the email or login name in this browser. All choices use the same fixed 24-hour server expiry, with browser-session cookies on computers and persistent cookies for the remaining time on phones and tablets.
+      description: Optional account-memory choice. The sign-in screen can remember the email or login name in this browser. Session expiry follows the login settings and device trust.
     AuditEvent:
       type: object
       required:

@@ -129,7 +129,7 @@ export async function evaluateAdaptiveMfaExemption(env: Env, input: AdaptiveMfaC
 
 async function deviceStillTrusted(env: Env, userId: string, deviceId: string): Promise<boolean> {
   return await env.DB.prepare(`SELECT id FROM trusted_devices WHERE id = ? AND user_id = ?
-    AND revoked_at IS NULL AND expires_at > ? LIMIT 1`).bind(deviceId, userId, new Date().toISOString()).first() !== null;
+    AND mfa_verified = 1 AND revoked_at IS NULL AND expires_at > ? LIMIT 1`).bind(deviceId, userId, new Date().toISOString()).first() !== null;
 }
 
 export async function recordAdaptiveMfaExemption(env: Env, sessionToken: string, userId: string, held: HeldExemption,

@@ -4,7 +4,6 @@ import { satisfyPendingStepUpChallenges } from "../../src/security/step-up";
 import { keptSessionCheck, KEPT_FOR_MS } from "../../src/security/device-check-history";
 import { fallbackState, setManualFallback, usageCycle } from "../../src/security/device-check-usage";
 import { fromWire, opaqueSignIn, toWire, type OpaqueSignInResult } from "../../web/src/lib/opaque";
-import { mayOfferTrust } from "../../web/src/lib/trust-browser";
 import type { DeviceProof } from "../../web/src/lib/fingerprint";
 import { harness, ORIGIN } from "./hardening-harness";
 
@@ -200,7 +199,7 @@ describe("the month's allowance used up", () => {
   test("nothing in the fallback can be trusted or stand for a verified device", async () => {
     expect((await signIn("plain@fallback.test", { browser_id: OPEN_B })).status).toBe("ok");
     expect(await keptSessionCheck(h.env, { sessionToken: browser.token(), userId: users.plain!, request: new Request(ORIGIN, { headers: { "User-Agent": CHROME } }) })).toBeNull();
-    expect(mayOfferTrust({ reasons: ["untrusted_device"], fingerprint: { publicKey: "public", region: "us", endpoint: "https://fp.test", fallback: true }, passwordHeld: true, administrator: false })).toBeFalse();
+    expect(await (await browser.call("/api/security/session-trust", { headers: { "User-Agent": CHROME } })).json()).toMatchObject({ offer: false });
   });
 
   test("an administrator's switch counts for the rest of the month only, and a new month ends both", async () => {

@@ -11,7 +11,9 @@ import { revokeTrustedDevices } from "../security/trusted-device-store";
 import { enforceOidcPolicy } from "../access/oidc-gate";
 import { recordOAuthGrant } from "../security/app-grants";
 import { recordLogin } from "../users/login-history";
-import { linkDeviceCheck } from "../security/device-check-history";
+import { linkDeviceCheck, transferSessionDeviceCheck } from "../security/device-check-history";
+import { applyLoginTrust, persistLoginResponse } from "../security/session-lifetime";
+import { requestBrowserId } from "../security/browser-device";
 import { notifySecurity } from "../users/notifications";
 import { factorAdded, factorRemoved } from "../users/security-notices";
 import { mayEnrollFactor, recordSessionMfaProof } from "../mfa/second-factor";
@@ -565,7 +567,7 @@ async function auditTwoFactorVerification(request: Request, env: Env, auth: Auth
         actorUserId: userId, eventContext: { method: factor, reused: true },
       };
     }
-    const result = await performTwoFactorVerification(request, env, auth);
+    const result = await performTwoFactorVerification(request, env, auth, pendingKey);
     // A code that did not count stays free: typed too early, it may be the right one in a moment.
     if (once && !result.response.ok && !result.userId) await releaseTotp(env, once);
     if (result.response.ok) await check.success();
@@ -589,7 +591,7 @@ async function auditTwoFactorVerification(request: Request, env: Env, auth: Auth
   }, { method: factor, ...(impersonatedBy ? { impersonatedBy } : {}) });
 }
 
-async function performTwoFactorVerification(request: Request, env: Env, auth: AuthInstance): Promise<{ response: Response; userId?: string; method?: string; factorChanged?: boolean }> {
+async function performTwoFactorVerification(request: Request, env: Env, auth: AuthInstance, pendingKey?: string): Promise<{ response: Response; userId?: string; method?: string; factorChanged?: boolean }> {
   const verifyPath = new URL(request.url).pathname.replace(/\/+$/, "");
   // A signed-in person's right code is also what confirms a new factor.
   const enrolling = verifyPath === "/api/auth/two-factor/verify-totp" ? "app" : verifyPath === "/api/auth/two-factor/verify-otp" ? "codes" : null;
@@ -672,12 +674,19 @@ async function performTwoFactorVerification(request: Request, env: Env, auth: Au
     await recordAcceptedTotp(env, userId, code);
   }
   if (rotated && previousToken) {
+    await transferSessionDeviceCheck(env, userId, previousToken, token).catch(() => undefined);
     await env.DB.prepare("UPDATE app_openings SET session_token = ? WHERE session_token = ? AND user_id = ? AND expires_at > ?")
       .bind(token, previousToken, userId, Date.now()).run().catch((error: unknown) => {
         if (!(error instanceof Error) || !/no such table: app_openings\b/i.test(error.message)) throw error;
       });
   }
   if (issuedSession && !priorSession) {
+    if (pendingKey && await requestBrowserId(env, request)) {
+      const issued = await (await auth.$context).internalAdapter.findSession(token);
+      if (issued && await applyLoginTrust(env, request, issued.session, { reasons: [] })) {
+        response = await persistLoginResponse(auth, request, response, token);
+      }
+    }
     noteAuditSession({ id: userId }, { token }, true);
     await recordLogin(env, request, userId, "password", token);
   }

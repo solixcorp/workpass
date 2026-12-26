@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useLayoutEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -10,6 +10,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { ApiError, apiFetch } from '@/lib/api'
 import { koreanText } from '@/lib/governance'
 import { sessionQuery, stepUpQuery } from '@/lib/queries'
+import { setProfileAsking } from './profile-asking'
 import { answered, type MissingField } from '@/lib/registration'
 
 const profileKey = ['me', 'progressive-profile'] as const
@@ -31,7 +32,7 @@ export function ProgressiveProfileBannerOrDialog() {
   const { data: session } = useQuery(sessionQuery)
   const stepUp = useQuery(stepUpQuery)
   const secure = stepUp.data?.required === false
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: profileKey,
     queryFn: () => apiFetch<{ missingFields: MissingField[] }>(profilePath),
     enabled: Boolean(session) && secure,
@@ -50,9 +51,15 @@ export function ProgressiveProfileBannerOrDialog() {
     }
   }
 
-  if (!session || !secure || fields.length === 0) return null
   // A required question comes back even when the optional ones were put off.
-  if (later === mark) return null
+  const open = Boolean(session) && secure && fields.length > 0 && later !== mark
+  const asking = open || (Boolean(session) && (stepUp.isPending || isLoading))
+  useLayoutEffect(() => {
+    setProfileAsking(asking)
+    return () => setProfileAsking(false)
+  }, [asking])
+
+  if (!session || !open) return null
   return <ProfileDialog fields={fields} onLater={() => putOff()} onSaved={(rest) => putOff(laterMark(session.user.id, rest))} />
 }
 

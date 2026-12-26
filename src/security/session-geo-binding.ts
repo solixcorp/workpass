@@ -5,7 +5,7 @@ import { insertAuditEvent } from "../audit/store";
 import { hashSessionToken } from "../users/login-history";
 import { digestVisitorId } from "./fingerprint";
 import { consumeBudget } from "./rate-budget";
-import { revokeTrustedDeviceByDigest } from "./trusted-device-store";
+import { revokeTrustedDevice, revokeTrustedDeviceByDigest } from "./trusted-device-store";
 
 /**
  * Session network/GeoIP binding — the session-side half of authentik's
@@ -278,6 +278,36 @@ export async function enforceSessionNetworkBinding(input: {
   }
   if (verdict.action === "observe" || !sessionToken || !userId) return null;
 
+  // A certificate or an external IdP can use an existing trust without a
+  // Fingerprint event at this sign-in. The lifetime link identifies it directly.
+  const trust = await env.DB.prepare('SELECT trustedDeviceId FROM "session" WHERE token = ? AND userId = ?')
+    .bind(sessionToken, userId).first<{ trustedDeviceId: string | null }>().catch(() => null);
+  const linked = trust?.trustedDeviceId;
+  let revokedId = linked && await revokeTrustedDevice(env, userId, linked).catch(() => false) ? linked : null;
+  if (!revokedId) {
+    const visitorDigest = await bindingVisitorDigest(env, sessionToken, userId);
+    if (visitorDigest) revokedId = await revokeTrustedDeviceByDigest(env, userId, visitorDigest).catch(() => null);
+  }
+  if (revokedId) {
+    await insertAuditEvent(env, {
+      id: crypto.randomUUID(),
+      actor_user_id: userId,
+      target_user_id: userId,
+      event_type: "authentication.trusted_device.session_binding_revoke",
+      outcome: "success",
+      request_path: input.path,
+      event_context: { deviceId: revokedId, reason: verdict.reason },
+    }).catch(() => {});
+  }
+
+  await revokeBoundSession(env, sessionToken, userId);
+  return Response.json(
+    { error: "Session was terminated because the network or location changed" },
+    { status: 401 },
+  );
+}
+
+async function bindingVisitorDigest(env: Env, sessionToken: string, userId: string): Promise<string | null> {
   let visitorDigest: string | null = null;
   try {
     const row = await env.DB.prepare(
@@ -300,26 +330,7 @@ export async function enforceSessionNetworkBinding(input: {
       // Session termination also applies when the login history is unavailable.
     }
   }
-  if (visitorDigest) {
-    const revokedId = await revokeTrustedDeviceByDigest(env, userId, visitorDigest).catch(() => null);
-    if (revokedId) {
-      await insertAuditEvent(env, {
-        id: crypto.randomUUID(),
-        actor_user_id: userId,
-        target_user_id: userId,
-        event_type: "authentication.trusted_device.session_binding_revoke",
-        outcome: "success",
-        request_path: input.path,
-        event_context: { deviceId: revokedId, reason: verdict.reason },
-      }).catch(() => {});
-    }
-  }
-
-  await revokeBoundSession(env, sessionToken, userId);
-  return Response.json(
-    { error: "Session was terminated because the network or location changed" },
-    { status: 401 },
-  );
+  return visitorDigest;
 }
 
 /** Atomically revoke a session and its token-bound application state. */

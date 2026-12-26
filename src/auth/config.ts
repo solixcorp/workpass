@@ -26,7 +26,7 @@ import { STANDARD_SCOPES, WORKPASS_SCOPES } from "./workpass";
 import { OTP_CHANNEL_HEADER } from "../mfa/otp-destination";
 import { auditRequestContext, noteAuditClient, noteAuditSession, reportRequestFailure } from "../audit/request-context";
 import { insertAuditEvent } from "../audit/store";
-import { isPlaintextLogin, isSessionRotation, isShortSession, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, shortSessionExpiry } from "./login-session";
+import { isPlaintextLogin, isSessionRotation, loginSessionPlugin, PASSKEY_CHALLENGE_COOKIE, PASSKEY_LOGIN_PATH, shortSessionExpiry, type RotationDeadline } from "./login-session";
 
 export type AuthInstance = ReturnType<typeof createAuth>;
 
@@ -89,6 +89,18 @@ export function createAuth(env: Env) {
       },
     },
     database: env.DB,
+    // A session has an absolute deadline. In particular, losing dont_remember must never
+    // opt a browser into Better Auth's seven-day sliding expiration.
+    session: {
+      disableSessionRefresh: true,
+      // A sign-in can last weeks. Better Auth's one-day freshness rule would then refuse adding a passkey even
+      // after the password and second factor were just proved, which is this app's own gate (mayEnrollFactor).
+      freshAge: 0,
+      additionalFields: {
+        trustedDeviceId: { type: "string", required: false, input: false, returned: false },
+        untrustedExpiresAt: { type: "string", required: false, input: false, returned: false },
+      },
+    },
     // Plaintext password sign-in (/sign-in/email, /sign-in/username) fails
     // CLOSED: OPAQUE (/api/opaque/auth/*, RFC 9807) is the only password
     // login path, and the wire must carry zero password material. The routes
@@ -102,6 +114,9 @@ export function createAuth(env: Env) {
       "/is-username-available",
       "/admin/update-user",
       "/change-email",
+      // Only freshness guarded these two, and nothing here uses them: one hands out every session's token.
+      "/list-sessions",
+      "/unlink-account",
       "/verify-email",
       "/send-verification-email",
       "/oauth2/create-client",
@@ -138,17 +153,21 @@ export function createAuth(env: Env) {
           before: async (session, context) => {
             const path = context?.path;
             if (path === PASSKEY_LOGIN_PATH || isPlaintextLogin(path)) {
-              return { data: { expiresAt: shortSessionExpiry(session.createdAt) } };
+              return { data: { expiresAt: shortSessionExpiry(env, session.createdAt) } };
             }
             if (isSessionRotation(path) && context) {
               const prior = context.context.session?.session;
-              if (prior?.userId === session.userId && isShortSession(prior)) {
-                return { data: { createdAt: prior.createdAt, expiresAt: prior.expiresAt } };
+              if (prior?.userId === session.userId) {
+                const metadata = (context as { rotationDeadline?: RotationDeadline }).rotationDeadline;
+                const deadline = { createdAt: prior.createdAt, expiresAt: prior.expiresAt,
+                  ...(prior.impersonatedBy ? { impersonatedBy: prior.impersonatedBy } : {}) };
+                if (metadata?.userId === prior.userId && metadata.trustedDeviceId && metadata.untrustedExpiresAt) {
+                  return { data: { ...deadline, trustedDeviceId: metadata.trustedDeviceId, untrustedExpiresAt: metadata.untrustedExpiresAt } };
+                }
+                return { data: deadline };
               }
-              const { dontRememberToken } = context.context.authCookies;
-              if (!prior && await context.getSignedCookie(dontRememberToken.name, context.context.secret)) {
-                return { data: { expiresAt: shortSessionExpiry(session.createdAt) } };
-              }
+              // Completing a pending two-factor sign-in, without an earlier session.
+              return { data: { expiresAt: shortSessionExpiry(env, session.createdAt) } };
             }
           },
           after: async (session, context) => {            try {
@@ -173,14 +192,6 @@ export function createAuth(env: Env) {
                 name: error instanceof Error ? error.name : "UnknownError",
               });
             }
-          },
-        },
-        update: {
-          before: async (update, context) => {
-            const current = context?.context.session?.session;
-            // get-session skips refresh with the signed dont_remember cookie.
-            // Reject the refresh if only the short session token was restored.
-            if (update.expiresAt && current && isShortSession(current)) return false;
           },
         },
       },
@@ -310,7 +321,7 @@ export function createAuth(env: Env) {
         allowPasswordless: true,
         otpOptions: authOtpOptions(env),
       }),
-      loginSessionPlugin(),
+      loginSessionPlugin(env),
       oauthProvider({
         // /sign-in verifies the signed query, then hands the browser to the SPA
         // sign-in screen (web/src/features/auth/login-page.tsx).

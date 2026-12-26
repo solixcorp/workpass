@@ -5,8 +5,7 @@ import type { Env } from "../../src/env";
 import { workpassClientId } from "../../src/auth/workpass";
 import { digestVisitorId } from "../../src/security/fingerprint";
 import { getStepUpChallenge } from "../../src/security/step-up";
-import { hasAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
-import { mayOfferTrust } from "../../web/src/lib/trust-browser";
+import { evaluateAdaptiveMfaExemption, hasAdaptiveMfaExemption, recordAdaptiveMfaExemption } from "../../src/security/pre-auth-network-gate";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { generatePKCEPair } from "../oidc/oidc-crypto";
 import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow as codeNow } from "./hardening-harness";
@@ -40,12 +39,12 @@ describe("network tiers at interactive authentication and issuance", () => {
   const totpNow = async (secret: string) => { await forgetUsedCodes(h.db); return codeNow(secret); };
   const { db } = h;
   let env: Env = h.env;
-  let employeeId: string, employeeSecret: string, adminSecret: string;
+  let employeeId: string, unenrolledId: string, employeeSecret: string, adminSecret: string;
   const originalFetch = globalThis.fetch;
   const events = new Map<string, unknown>();
 
-  function call(path: string, { body, cookie = "", network, headers }: { body?: unknown; cookie?: string; network?: Network; headers?: Record<string, string> } = {}) {
-    const req = new Request(ORIGIN + path, { method: body === undefined ? "GET" : "POST",
+  function call(path: string, { body, cookie = "", network, headers }: { body?: unknown; cookie?: string; network?: Network; headers?: Record<string, string> } = {}, method = body === undefined ? "GET" : "POST") {
+    const req = new Request(ORIGIN + path, { method,
       headers: { origin: ORIGIN, "Content-Type": "application/json", cookie,
         ...headers, ...(network && { "cf-connecting-ip": network.ip }) },
       body: body === undefined ? undefined : JSON.stringify(body) });
@@ -173,7 +172,7 @@ describe("network tiers at interactive authentication and issuance", () => {
     const adminCookie = [...h.admin.jar].map(([k, v]) => `${k}=${v}`).join("; ");
     await register("/api/opaque/register", adminCookie);
     employeeId = await activate(employee);
-    await activate(unenrolled);
+    unenrolledId = await activate(unenrolled);
     employeeSecret = await enrollTotp(cookieOf(await login(employee, { ip: isp })));
     adminSecret = await enrollTotp(adminCookie);
     const now = new Date().toISOString();
@@ -247,12 +246,113 @@ describe("network tiers at interactive authentication and issuance", () => {
     expect((await device("device-A"))!.last_seen_at > priorSeen).toBeTrue();
   });
 
+  describe("trust after sign-in", () => {
+    const path = "/api/security/session-trust";
+    const network = { ip: isp };
+    const consent = { trust: true };
+    const deadline = (token: string) => db.prepare('SELECT createdAt, expiresAt, trustedDeviceId FROM "session" WHERE token = ?')
+      .bind(token).first<{ createdAt: string; expiresAt: string; trustedDeviceId: string | null }>();
+    beforeEach(() => { env = { ...env, FINGERPRINT_BLOCK_SIGN_IN: "false", SESSION_LIFETIME_HOURS: "8", SESSION_TRUSTED_DAYS: "14" }; });
+
+    test("one answer persists this session, never supplies an unverified factor, and revocation restores the original deadline", async () => {
+      const signed = await login(unenrolled, network);
+      const cookie = cookieOf(signed);
+      const { token } = await signed.json() as { token: string };
+      const first = (await deadline(token))!;
+      expect(Date.parse(first.expiresAt) - Date.parse(first.createdAt)).toBe(8 * 3600_000);
+      expect(await (await call(path, { cookie, network })).json()).toMatchObject({ offer: true, trusted: false, trustedDays: 14 });
+      expect((await call(path, { cookie, network, body: consent, headers: { origin: "https://other.test" } })).status).toBe(403);
+      expect((await call(path, { cookie, network, body: { trust: false } })).status).toBe(400);
+      const accepted = await call(path, { cookie, network, body: consent });
+      expect(accepted.status).toBe(200);
+      const granted = (await deadline(token))!;
+      expect(await accepted.json()).toEqual({ trusted: true, trustedDays: 14, expiresAt: granted.expiresAt });
+      for (const name of ["session_token", "dont_remember"]) {
+        expect(accepted.headers.getSetCookie().find(line => line.startsWith(`better-auth.${name}=`))).toMatch(/Max-Age=1209(599|600)/i);
+      }
+      expect(await (await call(path, { cookie, network })).json()).toMatchObject({ offer: false, trusted: true });
+      expect((await call(path, { cookie, network, body: consent })).status).toBe(409);
+      expect(await db.prepare("SELECT mfa_verified, expires_at FROM trusted_devices").first()).toEqual({ mfa_verified: 0, expires_at: granted.expiresAt });
+      expect(await db.prepare("SELECT outcome FROM audit_events WHERE request_path = ? AND event_type = 'authentication.trusted_device.enroll'")
+        .bind(path).first()).toEqual({ outcome: "success" });
+      expect(await db.prepare("SELECT title FROM user_notifications WHERE user_id = ? AND kind = 'security_account'")
+        .bind(unenrolledId).first()).toEqual({ title: "신뢰 기기가 등록되었습니다" });
+      expect(await evaluateAdaptiveMfaExemption(env, { userId: unenrolledId, request: at(network), trustedDeviceId: granted.trustedDeviceId })).toMatchObject({ exempt: false });
+      await recordAdaptiveMfaExemption(env, token, unenrolledId, { reason: "trusted_device", sourceId: granted.trustedDeviceId });
+      expect(await hasAdaptiveMfaExemption(env, token, unenrolledId, at(network))).toBeFalse();
+      const next = await login(unenrolled, network);
+      const nextToken = (await next.json() as { token: string }).token;
+      expect((await deadline(nextToken))!.expiresAt).toBe(granted.expiresAt);
+      expect(next.headers.getSetCookie().find(line => line.includes("session_token="))).toContain("Max-Age=");
+      await h.passwordProof(token, unenrolledId);
+      const revoked = await call(`/api/security/trusted-devices/${granted.trustedDeviceId}`, { cookie, network, body: {} }, "DELETE");
+      expect(await revoked.json()).toEqual({ status: true, revoked: 1 });
+      expect(await deadline(token)).toEqual(first);
+      const restored = (await deadline(nextToken))!;
+      expect(Date.parse(restored.expiresAt) - Date.parse(restored.createdAt)).toBe(8 * 3600_000);
+    });
+
+    test("only this sign-in from the same address and browser, after all challenges, may grant trust", async () => {
+      const signed = await login(employee, network);
+      const cookie = cookieOf(signed);
+      const { token } = await signed.json() as { token: string };
+      const post = () => call(path, { cookie, network, body: consent });
+      expect((await post()).status).toBe(409);
+      const verified = await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(employeeSecret) } });
+      expect(verified.status).toBe(200);
+      expect((await call(path, { cookie, network: { ip: office }, body: consent })).status).toBe(409);
+      expect((await call(path, { cookie, network, body: consent, headers: { "user-agent": "other" } })).status).toBe(409);
+      expect((await post()).status).toBe(200);
+      expect(await db.prepare("SELECT mfa_verified FROM trusted_devices").first()).toEqual({ mfa_verified: 1 });
+      const before = (await deadline(token))!;
+      await db.prepare("UPDATE trusted_devices SET expires_at = '2000-01-01'").run();
+      expect(Date.parse((await deadline(token))!.expiresAt)).toBeLessThan(Date.parse(before.expiresAt));
+    });
+
+    test("a trusted administrator gets the long deadline and still owes the second factor", async () => {
+      const signed = await login(admin, network);
+      const cookie = cookieOf(signed);
+      expect((await call(path, { cookie, network, body: consent })).status).toBe(409);
+      expect((await call("/api/auth/two-factor/verify-totp", { cookie, network, body: { code: await totpNow(adminSecret) } })).status).toBe(200);
+      const accepted = await call(path, { cookie, network, body: consent });
+      expect(accepted.status).toBe(200);
+      const { expiresAt } = await accepted.json() as { expiresAt: string };
+      const next = await login(admin, network);
+      const body = await next.json() as { token: string };
+      expect(body).toMatchObject({ stepUpChallenge: { required: true } });
+      expect((await deadline(body.token))!.expiresAt).toBe(expiresAt);
+      expect(await db.prepare("SELECT 1 FROM session_adaptive_mfa_exemptions WHERE session_token = ?").bind(body.token).first()).toBeNull();
+    });
+
+    test("the offer does not survive new risk, impersonation, an old sign-in or an old device check", async () => {
+      const signed = await login(unenrolled, network);
+      const cookie = cookieOf(signed);
+      const { token } = await signed.json() as { token: string };
+      const post = () => call(path, { cookie, network, body: consent });
+      expect(await (await call(path, { cookie, network })).json()).toMatchObject({ offer: true });
+      await db.prepare(`UPDATE device_check_signals SET reasons = '["vpn_detected"]'`).run();
+      expect((await post()).status).toBe(403);
+      await db.prepare("UPDATE device_check_signals SET reasons = '[]', verdict = 'deny'").run();
+      expect((await post()).status).toBe(403);
+      await db.prepare("UPDATE device_check_signals SET verdict = 'allow'").run();
+      await db.prepare('UPDATE "session" SET impersonatedBy = ? WHERE token = ?').bind(employeeId, token).run();
+      expect((await post()).status).toBe(409);
+      const old = new Date(Date.now() - 610_000).toISOString();
+      await db.prepare('UPDATE "session" SET createdAt = ?, impersonatedBy = NULL WHERE token = ?').bind(old, token).run();
+      expect((await post()).status).toBe(409);
+      await db.prepare('UPDATE "session" SET createdAt = ? WHERE token = ?').bind(new Date().toISOString(), token).run();
+      await db.prepare("UPDATE device_check_signals SET checked_at = ?").bind(old).run();
+      expect((await post()).status).toBe(409);
+      expect(await db.prepare("SELECT id FROM trusted_devices").first()).toBeNull();
+    });
+  });
+
   describe("why the second factor is asked for, where the device check only watches", () => {
     beforeEach(() => { env.FINGERPRINT_BLOCK_SIGN_IN = "false"; });
     const asked = async (network: Network) => {
       const signed = await login(employee, network);
       expect(signed.status).toBe(200);
-      const body = await signed.json() as { token: string; stepUpChallenge: { trustable: boolean; ui: { description: string } } };
+      const body = await signed.json() as { token: string; stepUpChallenge: { ui: { description: string } } };
       const { stepUpChallenge } = body;
       const { reasons } = await getStepUpChallenge(env, body.token, true);
       // The same again for the page that is opened later.
@@ -261,11 +361,11 @@ describe("network tiers at interactive authentication and issuance", () => {
       for (const response of [body, pending]) {
         const wire = JSON.stringify(response);
         expect(wire).not.toContain('"reasons"');
+        expect(wire).not.toContain('"trustable"');
         for (const reason of reasons) expect(wire).not.toContain(reason);
       }
       return { ...stepUpChallenge, reasons };
     };
-    const offered = (trustable: boolean) => mayOfferTrust({ trustable, fingerprint: { endpoint: "https://fp.test" } as never, passwordHeld: true, administrator: false });
 
     test.each([
       ["nothing", {}, []],
@@ -274,12 +374,10 @@ describe("network tiers at interactive authentication and issuance", () => {
       ["a proxy", { proxy: true }, ["proxy_detected"]],
     ] as Array<[string, Record<string, unknown>, string[]]>)("with %s", async (_, signals, found) => {
       const plain = await asked({ ip: isp, visitor: "first" });
-      const { reasons, trustable, ui } = await asked({ ip: isp, visitor: "first", signals });
+      const { reasons, ui } = await asked({ ip: isp, visitor: "first", signals });
       expect(reasons).toEqual([plain.reasons[0]!, ...found]);
       expect(ui.description).toBe(plain.ui.description);
       expect(ui.description).not.toContain("새로운 기기");
-      expect(trustable).toBe(found.length === 0);
-      expect(offered(trustable)).toBe(found.length === 0);
     });
     test("a factor of one's own is called that, a requirement is called that", async () => {
       const own = await asked({ ip: isp });
@@ -302,15 +400,13 @@ describe("network tiers at interactive authentication and issuance", () => {
       try { await required(); } finally { await db.prepare('UPDATE "user" SET role = ? WHERE id = ?').bind("user", employeeId).run(); }
     });
     test("with more findings than are kept, the one that words the screen stays", async () => {
-      const { reasons, ui, trustable } = await asked({ ip: isp, signals: { vpn: true, proxy: true, tampering: true, virtual_machine: true, high_activity_device: true, privacy_settings: true, rare_device: true } });
+      const { reasons, ui } = await asked({ ip: isp, signals: { vpn: true, proxy: true, tampering: true, virtual_machine: true, high_activity_device: true, privacy_settings: true, rare_device: true } });
       expect(reasons).toHaveLength(5);
       expect(ui.description).not.toContain("새로운 기기");
-      expect(offered(trustable)).toBeFalse();
     });
     test("without an event nothing is known of the device, and nothing is offered", async () => {
-      const { reasons, trustable } = await asked({ ip: isp, signals: { event_id: "another" } });
+      const { reasons } = await asked({ ip: isp, signals: { event_id: "another" } });
       expect(reasons.slice(1)).toEqual(["invalid_event"]);
-      expect(offered(trustable)).toBeFalse();
     });
   });
 
@@ -437,7 +533,7 @@ describe("network tiers at interactive authentication and issuance", () => {
     const signed = await login(employee, { ip: isp, ...options });
     expect(signed.status).toBe(200);
     const body = await signed.json() as { token: string };
-    expect(body).toMatchObject({ stepUpChallenge: { required: true, trustable: false } });
+    expect(body).toMatchObject({ stepUpChallenge: { required: true } });
     expect(JSON.stringify(body)).not.toContain(reason);
     expect((await getStepUpChallenge(env, body.token, true)).reasons).toContain(reason);
     expect(await device("device-A")).toEqual({ revoked_at: null, last_seen_at: priorSeen });
@@ -620,12 +716,17 @@ describe("network tiers at interactive authentication and issuance", () => {
     });
   });
 
-  test("enforced country and ASN drift revokes the session and its linked trusted device", async () => {
+  test.each([true, false])("enforced country and ASN drift revokes the linked device with Fingerprint history (%s)", async (withHistory) => {
     env = { ...env, SESSION_BINDING_MODE: "enforce", SESSION_BINDING_GEOIP: "country", SESSION_BINDING_NETWORK: "asn" };
     await trust("device-A");
     await trust("device-B");
     const signed = await login(employee, { ip: isp, country: "KR", asn: 4766 });
     expect(signed.status).toBe(200);
+    if (!withHistory) {
+      const { token } = await signed.clone().json() as { token: string };
+      await db.prepare("UPDATE session_network_bindings SET visitor_digest = NULL WHERE session_token = ?").bind(token).run();
+      await db.prepare("UPDATE login_history SET visitor_digest = NULL WHERE user_id = ?").bind(employeeId).run();
+    }
     const response = await call("/api/auth/get-session", { cookie: cookieOf(signed), network: { ip: isp, country: "US", asn: 15169 } });
     expect(response.status).toBe(401);
     expect(await db.prepare('SELECT 1 FROM "session" LIMIT 1').first()).toBeNull();

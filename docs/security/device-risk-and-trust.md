@@ -76,18 +76,13 @@ Suggested evaluation windows (starting points for shadow-mode measurement, not f
 
 ## Trusted-device lifecycle
 
-A trusted-device record is scoped to one immutable internal user ID and a server-side keyed digest of the verified Fingerprint visitor identifier. It contains only created/last-seen/expiry/revocation timestamps and a short human-readable label. Do not store the raw event payload or use a visitor identifier as a global user key.
+A trusted-device record is scoped to one account and a keyed digest of the verified Fingerprint visitor ID. It also records timestamps, a label, eligibility for MFA exemption, and, when available, a digest of the signed browser cookie. The server uses the browser cookie to choose a session lifetime after primary authentication. MFA exemption still requires the verified provider match, the original risk and network checks, and a trust record backed by a second factor. Administrators still have to complete their required second factor.
 
-Current initial lifecycle:
-
-1. Enroll only from an authenticated session after current-password confirmation and a fresh, unused Fingerprint event. This is a temporary bootstrap policy until an independent step-up or account-owner confirmation flow is available. Do not trust a device automatically on its first successful login.
-2. Require a verified, sufficiently reliable event at enrollment and on later use. If the visitor ID is unavailable or confidence is insufficient, treat the device as unknown; do not fall back to an IP-only match.
-3. Apply trust only to the same account, and only as one factor in the low-risk policy. A match never bypasses password/passkey authentication, account status checks, rate limits, or high-risk rules.
-4. Use an initial maximum lifetime of 30 days, with no indefinite renewal. Re-approval is required after expiry. Tune the period only after balancing security and user friction.
-5. The authenticated API lets users list/revoke devices and lets an administrator revoke devices for one user. Revocation takes effect on the next risk decision. Device-list UI remains out of scope.
-6. Trust is revoked on password reset, administrator password change, account suspension/removal, and strong compromise signals. Account recovery and other credential-change paths still need to be connected.
-
-The initial implementation should avoid a hard device-count limit until operational needs are known, but must support bulk revocation and detect unusual device churn. A later policy may set a per-account limit based on observed use.
+- The apps page asks for consent for up to ten minutes after a sign-in that owes no second factor. The offer needs that session's own verified Fingerprint check, the same address and browser, and a verdict without device risk. Impersonation and the open-source fallback cannot offer trust. Acceptance persists only the current session and sends the existing trusted-device notification.
+- `session.lifetime_hours` sets the untrusted sign-in deadline (8, 24, 72, or 168 hours, default 24). `session.trusted_days` sets the trusted period (7, 14, 30, or 90 days, default 30). Trusted desktop and mobile cookies are persistent. Untrusted desktop cookies last for the browser session and untrusted mobile cookies last until the server deadline. Use and rotation preserve the deadline. A later sign-in never extends the device's trust record. If the trust expires sooner than the ordinary deadline, the sign-in uses the ordinary deadline.
+- Trust granted without a verified second factor can extend the session only. Existing trust records and trust granted through the security page's password and second-verification flow retain their adaptive MFA eligibility. Trust never bypasses primary authentication, account checks or adverse device-risk rules.
+- Revoking or deleting a trust immediately restores each dependent session's original untrusted deadline or ends the session if that deadline has passed. The server caps the trusted deadline at trust expiry from issuance. The same rule applies to security-page removal, account recovery, sign-out links, lockdown, network binding and automatic risk revocation.
+- A self-service password change over OPAQUE ends the account's other sessions and keeps its trust records and the acting session's deadline. Password resets, administrator password changes and the development plaintext change revoke all device trust for the account.
 
 ## IP/device velocity and session response
 

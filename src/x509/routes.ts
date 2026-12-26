@@ -8,7 +8,7 @@ import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { loginRequiresSecondFactor } from '../mfa/policy';
 import { evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption } from '../security/pre-auth-network-gate';
 import { requestClientIp, consumeBudget } from '../security/rate-budget';
-import { createAuth } from '../auth/config';
+import { externalLogin } from '../security/session-lifetime';
 import { safePath } from '../auth/workpass-routes';
 import { refusedByNetwork } from '../federation/protocol-routes';
 import { isBrowserNavigation } from '../pages/sign-in';
@@ -88,8 +88,9 @@ async function authenticate(c: Context<{Bindings:Env}>) {
     if (!gate.allowed || gate.action !== 'allow') return fail();
     const exemption = await loginRequiresSecondFactor(c.env, userId) ? await evaluateAdaptiveMfaExemption(c.env, { userId, ...mfaContext }) : null;
     if ((exemption && !exemption.exempt) || !(await locationGate(c.env,{request:c.req.raw,userId,path:c.req.path})).allowed) return fail();
-    const auth = await (createAuth(c.env) as unknown as { $context:Promise<{secret:string;authCookies:{sessionToken:{name:string}};internalAdapter:{createSession:(id:string,remember:boolean,device:Record<string,string>)=>Promise<{token:string}|null>}}> }).$context;
-    const session = await auth.internalAdapter.createSession(userId,false,{ipAddress:requestClientIp(c.req.raw),userAgent:(c.req.header('user-agent') ?? '').slice(0,512)}); if (!session) return fail(503);
+    const login = await externalLogin(c.env, c.req.raw, userId, requestClientIp(c.req.raw), gate);
+    if (!login) return fail(503);
+    const { session, cookies } = login;
     try {
       await bindSessionNetwork({env:c.env,sessionToken:session.token,userId,request:c.req.raw});
       if (exemption?.exempt) await recordAdaptiveMfaExemption(c.env, session.token, userId, exemption);
@@ -103,8 +104,7 @@ async function authenticate(c: Context<{Bindings:Env}>) {
       const [saved] = await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: userId, target_user_id: userId,
         event_type: 'authentication.x509.login', outcome: 'success', request_path: c.req.path }, [stmt], { sql: "changes() = 1" });
       if (!saved?.meta.changes) throw new Error("Certificate account changed during sign-in");
-      const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(auth.secret),{name:'HMAC',hash:'SHA-256'},false,['sign']); const sig = new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(session.token)));
-      const signed = encodeURIComponent(`${session.token}.${btoa(Array.from(sig,x=>String.fromCharCode(x)).join(''))}`); c.header('Set-Cookie',`${auth.authCookies.sessionToken.name}=${signed}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${auth.authCookies.sessionToken.name.startsWith('__Secure-') ? '; Secure' : ''}`);
+      for (const cookie of cookies.getSetCookie()) c.header('Set-Cookie', cookie, { append: true });
       const redirectTo = safePath(c.req.query('redirect')); return c.req.method === 'POST' ? c.json({redirectTo}) : c.redirect(redirectTo,302);
     } catch (e) { await c.env.DB.prepare('DELETE FROM "session" WHERE token=?').bind(session.token).run().catch(()=>{}); throw e; }
   } catch { return fail(); }

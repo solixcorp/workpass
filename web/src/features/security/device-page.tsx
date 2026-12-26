@@ -246,7 +246,7 @@ function TrustButton({ group, trusted }: { group: SessionGroup; trusted: boolean
   const trust = useMutation({
     mutationFn: (sessionId: string) => apiFetch('/api/security/trusted-devices/from-session', { method: 'POST', body: JSON.stringify({ sessionId }) }),
     onSuccess: async () => {
-      toast.success('이 기기를 신뢰한 기기로 등록했어요. 30일 동안 유지돼요.')
+      toast.success('이 기기를 신뢰한 기기로 등록했어요. 로그인이 더 오래 유지돼요.')
       await Promise.all([queryClient.invalidateQueries({ queryKey: devicesQuery.queryKey }), queryClient.invalidateQueries({ queryKey: trustedDevicesQuery.queryKey })])
     },
     onError: (cause: unknown) => toast.error(cause instanceof Error && /[가-힣]/.test(cause.message) ? cause.message : '신뢰한 기기로 등록하지 못했어요.'),

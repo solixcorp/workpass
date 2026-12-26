@@ -194,7 +194,7 @@ export class DebugServer {
     this.enrolled = this.owes = false
     this.afterDone = false
     const user = { email: this.account }
-    return this.after === 'second' ? { user, stepUpChallenge: { required: true, methods: [], expiresAt: null, trustable: false, ui: second } } : { user }
+    return this.after === 'second' ? { user, stepUpChallenge: { required: true, methods: [], expiresAt: null, ui: second } } : { user }
   }
 
   private one(op: Op, path: string, body: Record<string, unknown>): Response {

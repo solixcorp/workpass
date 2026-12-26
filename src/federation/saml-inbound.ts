@@ -10,6 +10,7 @@ import { requireAdministrator } from '../security/authorization';
 import { hasPrivilegedMfaRole } from '../security/pre-auth-network-gate';
 import { consumeBudget, requestClientIp } from '../security/rate-budget';
 import { finishFederatedLogin, lookupRefused, refusedByNetwork } from './protocol-routes';
+import { requestBrowserId } from '../security/browser-device';
 
 const PROTOCOL = 'urn:oasis:names:tc:SAML:2.0:protocol';
 const ASSERTION = 'urn:oasis:names:tc:SAML:2.0:assertion';
@@ -255,7 +256,7 @@ const unbase64url = (value: string) => unbase64(value.replace(/-/g, '+').replace
 const flowKey = (env: Env) => crypto.subtle.importKey('raw', encoder.encode(env.AUTH_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 const flowMessage = (payload: string) => encoder.encode(`workpass:saml-fed:cookie:v1:${payload}`);
 const requestIdPattern = /^_[a-f0-9]{64}$/;
-interface Flow { p: string; id: string; r: string; exp: number }
+interface Flow { p: string; id: string; r: string; exp: number; browser?: string }
 
 function flowCookie(env: Env, value: string, age: number) {
   const secure = new URL(env.AUTH_BASE_URL).protocol === 'https:';
@@ -279,7 +280,8 @@ async function readFlow(env: Env, slug: string, cookie: string, now: number): Pr
   if (base64url(bytes) !== signature || !await crypto.subtle.verify('HMAC', await flowKey(env), bytes, flowMessage(payload))) invalid();
   const flow = JSON.parse(decoder.decode(unbase64url(payload))) as Flow;
   if (!flow || flow.p !== slug || typeof flow.id !== 'string' || !requestIdPattern.test(flow.id) ||
-      typeof flow.r !== 'string' || typeof flow.exp !== 'number' || !Number.isFinite(flow.exp) || flow.exp <= now) invalid();
+      typeof flow.r !== 'string' || typeof flow.exp !== 'number' || !Number.isFinite(flow.exp) || flow.exp <= now ||
+      (flow.browser !== undefined && (typeof flow.browser !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(flow.browser)))) invalid();
   return flow;
 }
 
@@ -317,7 +319,10 @@ inboundSamlProtocolRoutes.get(`${PATH}/:slug/start`, async c => {
     const url = ssoEndpoint(provider.sso_url);
     const now = new Date();
     const id = `_${Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('')}`;
-    const flow: Flow = { p: provider.slug, id, r: safePath(c.req.query('redirect')), exp: now.getTime() + FLOW_AGE * 1000 };
+    // The regular browser cookie is SameSite=Lax. Carry the verified id in the
+    // short-lived, signed flow cookie so it survives the IdP's cross-site POST.
+    const browser = await requestBrowserId(c.env, c.req.raw);
+    const flow: Flow = { p: provider.slug, id, r: safePath(c.req.query('redirect')), exp: now.getTime() + FLOW_AGE * 1000, ...(browser ? { browser } : {}) };
     const { spEntityId, spAcsUrl } = endpoints(c.env, provider.slug);
     const xml = `<saml2p:AuthnRequest xmlns:saml2p="${PROTOCOL}" ID="${id}" Version="2.0" IssueInstant="${now.toISOString()}"` +
       ` Destination="${escapeSamlAttribute(url.toString())}" AssertionConsumerServiceURL="${escapeSamlAttribute(spAcsUrl)}" ProtocolBinding="${POST}">` +
@@ -670,7 +675,7 @@ inboundSamlProtocolRoutes.post(`${PATH}/:slug/acs`, async c => {
     }
     return await finishFederatedLogin(c, userId, flow.r, headers, () =>
       c.env.DB.prepare('UPDATE federated_saml_identities SET last_used_at = ? WHERE provider_id = ? AND name_id = ?')
-        .bind(new Date().toISOString(), provider.id, identity.nameId).run());
+        .bind(new Date().toISOString(), provider.id, identity.nameId).run(), flow.browser);
   } catch {
     return fail(400);
   }

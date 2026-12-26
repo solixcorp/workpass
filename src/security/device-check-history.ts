@@ -170,6 +170,14 @@ export async function markSessionCheckCompleted(env: Env, sessionToken: string):
   }
 }
 
+/** Verified MFA replaced this session's token. The original sign-in check keeps its request binding and age. */
+export async function transferSessionDeviceCheck(env: Env, userId: string, previous: string, current: string): Promise<void> {
+  const [from, to] = await Promise.all([hashSessionToken(previous), hashSessionToken(current)]);
+  await env.DB.prepare(`UPDATE device_check_signals SET session_token_hash = ?, completed = 1
+    WHERE user_id = ? AND session_token_hash = ? AND action LIKE 'login.%' AND checked_at > ?`)
+    .bind(to, userId, from, new Date(Date.now() - KEPT_FOR_MS).toISOString()).run();
+}
+
 /** Whether this account already completed a sign-in from the browser behind this open-source id. */
 export async function knownOpenBrowser(env: Env, userId: string, openDigest: string): Promise<boolean> {
   const row = await env.DB.prepare(

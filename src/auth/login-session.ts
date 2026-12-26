@@ -3,10 +3,20 @@ import { expireCookie, setSessionCookie, splitSetCookieHeader } from "better-aut
 import type { AuthContext, BetterAuthOptions } from "better-auth";
 import type { Env } from "../env";
 import { deviceDetails } from "../users/device";
+import { hasPrivilegedMfaRole } from "../security/pre-auth-network-gate";
 
 export const PASSKEY_LOGIN_PATH = "/passkey/verify-authentication";
 export const PASSKEY_CHALLENGE_COOKIE = "better-auth-passkey";
-const SHORT_SESSION_MS = 24 * 60 * 60 * 1_000;
+const HOUR_MS = 3_600_000;
+
+export function trustedSessionDays(env: Env): number {
+  const days = Number(env.SESSION_TRUSTED_DAYS);
+  return [7, 14, 30, 90].includes(days) ? days : 30;
+}
+
+export function trustedSessionExpiry(env: Env, granted: Date): Date {
+  return new Date(granted.getTime() + trustedSessionDays(env) * 24 * HOUR_MS);
+}
 
 export function keepSignedInAllowed(env: Env): boolean {
   return env.LOGIN_ALLOW_KEEP_SIGNED_IN !== "off";
@@ -17,14 +27,9 @@ export function rememberLogin(env: Env, value: unknown): boolean {
   return value === true && keepSignedInAllowed(env);
 }
 
-export function shortSessionExpiry(createdAt: Date): Date {
-  return new Date(createdAt.getTime() + SHORT_SESSION_MS);
-}
-
-// The deadline is also identifiable in D1 if a client loses the companion
-// cookie. Session rotations preserve this pair of timestamps.
-export function isShortSession(session: { createdAt: Date; expiresAt: Date }): boolean {
-  return session.expiresAt.getTime() === shortSessionExpiry(session.createdAt).getTime();
+export function shortSessionExpiry(env: Env, createdAt: Date): Date {
+  const hours = Number(env.SESSION_LIFETIME_HOURS);
+  return new Date(createdAt.getTime() + ([8, 24, 72, 168].includes(hours) ? hours : 24) * HOUR_MS);
 }
 
 export function isPlaintextLogin(path: string | undefined): boolean {
@@ -35,9 +40,11 @@ export function isSessionRotation(path: string | undefined): boolean {
   return path === "/change-password" || path?.startsWith("/two-factor/") === true;
 }
 
-export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: AuthContext<Options>, headers: Headers) {
+export type RotationDeadline = { userId: string; trustedDeviceId: string | null; untrustedExpiresAt: string | null };
+
+export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: AuthContext<Options>, headers: Headers, trusted = false) {
   const writeCookies = createAuthMiddleware(async (ctx) => {
-    await writeLoginSessionCookies(ctx);
+    await writeLoginSessionCookies(ctx, trusted);
     return ctx.responseHeaders;
   });
   const input = { context, headers };
@@ -46,7 +53,7 @@ export function opaqueLoginCookies<Options extends BetterAuthOptions>(context: A
 
 type CookieContext = Parameters<typeof setSessionCookie>[0] & { context: { responseHeaders?: Headers } };
 
-async function writeLoginSessionCookies(ctx: CookieContext) {
+async function writeLoginSessionCookies(ctx: CookieContext, trusted: boolean) {
   if (!ctx.context.newSession) return;
 
   // Replace Better Auth's default session headers while retaining other cookies, including device trust.
@@ -65,37 +72,69 @@ async function writeLoginSessionCookies(ctx: CookieContext) {
 
   const issued = ctx.context.newSession;
   const agent = ctx.headers?.get("user-agent") ?? ctx.request?.headers.get("user-agent");
-  if (deviceDetails(agent).kind !== "computer") {
+  if (trusted || deviceDetails(agent).kind !== "computer") {
     // iOS can discard session cookies when it evicts Safari. Rotation keeps the original deadline.
     const maxAge = Math.max(0, Math.floor((issued.session.expiresAt.getTime() - Date.now()) / 1_000));
     const { authCookies } = ctx.context;
     const marker = authCookies.dontRememberToken;
-    const mobile = { ...ctx, context: { ...ctx.context, authCookies: {
+    const persistent = { ...ctx, context: { ...ctx.context, authCookies: {
       ...authCookies, dontRememberToken: { ...marker, attributes: { ...marker.attributes, maxAge } },
     } } };
-    await setSessionCookie(mobile, issued, true, { maxAge });
+    await setSessionCookie(persistent, issued, true, { maxAge });
     return;
   }
   await setSessionCookie(ctx, issued, true);
 }
 
-export function loginSessionPlugin() {
+export function loginSessionPlugin(env: Env) {
   return {
     id: "workpass-login-session",
     hooks: {
       before: [{
+        matcher: (ctx: { path?: string }) => isSessionRotation(ctx.path),
+        handler: createAuthMiddleware(async (ctx) => {
+          // change-password deletes the old row before creating its replacement.
+          const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
+          if (!token) return;
+          const prior = await env.DB.prepare('SELECT userId, trustedDeviceId, untrustedExpiresAt FROM "session" WHERE token = ?')
+            .bind(token).first<RotationDeadline>();
+          if (prior) return { context: { rotationDeadline: prior } };
+        }),
+      }, {
         matcher: (ctx: { path?: string }) => isPlaintextLogin(ctx.path),
         handler: createAuthMiddleware(async (ctx) => {
           if (!ctx.body || typeof ctx.body !== "object" || Array.isArray(ctx.body)) return;
-          return { context: { body: { ...ctx.body, rememberMe: false } } };
+          const body = { ...ctx.body, rememberMe: false };
+          const marker = ctx.context.createAuthCookie("trust_device").name;
+          const headers = ctx.headers ?? ctx.request?.headers;
+          const presented = headers?.get("cookie")?.split(";").map(value => value.trim());
+          if (!presented?.some(value => value.startsWith(`${marker}=`))) return { context: { body } };
+          const field = ctx.path === "/sign-in/email" ? "email" : "username";
+          const name = (ctx.body as Record<string, unknown>)[field];
+          if (typeof name !== "string") return { context: { body } };
+          const account = await env.DB.prepare(`SELECT role FROM "user" WHERE lower(${field}) = lower(?) LIMIT 1`)
+            .bind(name).first<{ role: string | null }>();
+          if (!hasPrivilegedMfaRole(account?.role)) return { context: { body } };
+          // Better Auth also has a legacy MFA-skip cookie on the development
+          // password route. Administrators still have to answer the factor.
+          return { context: { body, headers: new Headers({ cookie: presented.filter(value => !value.startsWith(`${marker}=`)).join("; ") }) } };
         }),
       }],
       after: [{
-        matcher: (ctx: { path?: string }) => ctx.path === PASSKEY_LOGIN_PATH || isSessionRotation(ctx.path) || isPlaintextLogin(ctx.path),
+        matcher: (ctx: { path?: string }) => ctx.path === PASSKEY_LOGIN_PATH || ctx.path === "/admin/stop-impersonating" || isSessionRotation(ctx.path) || isPlaintextLogin(ctx.path),
         handler: createAuthMiddleware(async (ctx) => {
           const issued = ctx.context.newSession?.session;
-          // A trusted-device continuation also needs the signed marker that prevents refresh.
-          if (issued && isShortSession(issued)) await writeLoginSessionCookies(ctx);
+          if (!issued) return;
+          const trust = (issued as { trustedDeviceId?: string }).trustedDeviceId;
+          if (trust) {
+            const current = await env.DB.prepare('SELECT trustedDeviceId, expiresAt FROM "session" WHERE token = ?')
+              .bind(issued.token).first<{ trustedDeviceId: string | null; expiresAt: string }>();
+            if (!current) return;
+            issued.expiresAt = new Date(current.expiresAt);
+            await writeLoginSessionCookies(ctx, !!current.trustedDeviceId);
+            return;
+          }
+          await writeLoginSessionCookies(ctx, false);
         }),
       }, {
         matcher: (ctx: { path?: string }) => ctx.path === "/sign-out",

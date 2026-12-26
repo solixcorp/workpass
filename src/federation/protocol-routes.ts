@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import type { Env } from '../env';
 import { assertOutboundHttpsUrl } from '../delivery/outbound';
-import { createAuth } from '../auth/config';
+import { externalLogin } from '../security/session-lifetime';
 import { safePath } from '../auth/workpass-routes';
 import { evaluateOpaqueLoginGate } from '../auth/opaque-login';
 import { locationGate } from '../security/location-gate';
@@ -35,7 +35,7 @@ export async function refusedByNetwork(c: Context<{ Bindings: Env }>, start: boo
 
 export async function finishFederatedLogin(
   c: Context<{ Bindings: Env }>, userId: string, redirect: string, headers: Headers,
-  markUsed: () => Promise<unknown>,
+  markUsed: () => Promise<unknown>, federatedBrowser?: string,
 ): Promise<Response> {
   const denied = () => {
     headers.set('Location', '/login?error=denied');
@@ -52,11 +52,9 @@ export async function finishFederatedLogin(
   const reasons = gate.action === 'step_up' ? (gate.reasons ?? ['risk_step_up']) : exemption && !exemption.exempt ? [await owedFactorReason(c.env, userId)] : null;
   if (reasons && (await (gate.action === 'step_up' ? riskSecondFactors : usableSecondFactors)(c.env, userId)).length === 0) return denied();
 
-  const auth = await createAuth(c.env).$context;
-  const session = await auth.internalAdapter.createSession(userId, false, {
-    ipAddress: requestClientIp(c.req.raw), userAgent: (c.req.header('user-agent') ?? '').slice(0, 512),
-  });
-  if (!session) return new Response('Authentication failed', { status: 503, headers });
+  const login = await externalLogin(c.env, c.req.raw, userId, requestClientIp(c.req.raw), gate, federatedBrowser);
+  if (!login) return new Response('Authentication failed', { status: 503, headers });
+  const { session, cookies } = login;
   try {
     if (reasons && !await openStepUpChallenge({
       env: c.env, sessionToken: session.token, userId, reasons, requestPath: c.req.path,
@@ -71,12 +69,8 @@ export async function finishFederatedLogin(
     });
     if (reasons) await audit('authentication.federation.step_up_required');
     await audit('authentication.federation.login');
-    const signing = await crypto.subtle.importKey('raw', enc.encode(auth.secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', signing, enc.encode(session.token)));
-    const signed = encodeURIComponent(`${session.token}.${btoa(String.fromCharCode(...sig))}`);
-    const cookie = auth.authCookies.sessionToken.name;
     headers.set('Location', `${new URL(c.env.AUTH_BASE_URL).origin}${safePath(redirect)}`);
-    headers.append('Set-Cookie', `${cookie}=${signed}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${cookie.startsWith('__Secure-') ? '; Secure' : ''}`);
+    for (const cookie of cookies.getSetCookie()) headers.append('Set-Cookie', cookie);
     return new Response(null, { status: 302, headers });
   } catch (error) {
     await c.env.DB.prepare('DELETE FROM "session" WHERE token = ?').bind(session.token).run().catch(() => {});

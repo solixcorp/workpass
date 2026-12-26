@@ -83,11 +83,9 @@ type Props = {
   shared?: [AttemptState, Attempts]
   alreadyDone?: (signal: AbortSignal) => Promise<boolean>
   appOpening?: string
-  /** Under the main button, at the list and at every method, so that it moves nothing. */
-  choice?: ReactNode
 }
 
-function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice, appOpening }: Props) {
+function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, appOpening }: Props) {
   const own = useAttempts()
   const openingHeaders = appOpening ? { 'X-WorkPass-App-Opening': appOpening } : undefined
   const [state, attempts] = shared ?? own
@@ -241,7 +239,6 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice, app
             ]}
           />
         </div>
-        {usable.length > 0 ? choice : null}
         {status}
         {cancel}
       </>
@@ -271,7 +268,6 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice, app
           // The server has recorded the proof by now, so only what follows it is left to do.
           onApproved={() => verify(name, method, async () => undefined)}
         />
-        {choice}
         {another ? <div className="flex flex-col items-center">{another}</div> : null}
         {status}
         {cancel}
@@ -379,7 +375,6 @@ function MethodForm({ ui, onVerified, onCancel, shared, alreadyDone, choice, app
         <Field>
           <ActionButton state={state} attempts={attempts} name={name} label={asking ? method.send!.label : ui.submit.label} type="submit" size="lg" className="w-full" empty={!ready} />
         </Field>
-        {choice}
         <div className="flex flex-col items-center gap-0.5">
           {sent ? (
             <Button

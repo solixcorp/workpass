@@ -16,10 +16,11 @@ import { locationGate, notifyLocationDenied } from "../security/location-gate";
 import { deviceRiskReasons, evaluateAdaptiveMfaExemption, hasPrivilegedMfaRole, recordAdaptiveMfaExemption, type HeldExemption } from "../security/pre-auth-network-gate";
 import { alertRiskyLogin, type RiskyLogin } from "../security/risky-login-alert";
 import { bindSessionNetwork } from "../security/session-geo-binding";
-import { getStepUpChallenge, isTrustableChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
+import { getStepUpChallenge, openStepUpChallenge, riskSecondFactors, usableSecondFactors } from "../security/step-up";
 import { stepUpUiFor } from "../security/step-up-ui";
 import { recordLogin } from "../users/login-history";
 import { linkDeviceCheck } from "../security/device-check-history";
+import { applyLoginTrust } from "../security/session-lifetime";
 import { createAuth } from "./config";
 import { opaqueLoginCookies, rememberLogin, shortSessionExpiry } from "./login-session";
 import type { OpaqueLoginDecision } from "./opaque-login";
@@ -79,8 +80,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   }
 
   const risky = gate.action === "step_up";
-  // Why the factor is owed comes first, it words the screen. What the device check found stands beside
-  // it also where it blocks nothing: the screen offers to trust the browser only when there is nothing.
+  // The reason the factor is owed comes first and determines the wording of the screen.
   const askedBecause = async () => [await owedFactorReason(env, userId), ...deviceRiskReasons(gate.reasons)];
   let owed: { reasons: string[]; methods: string[] } | null = null;
   let exempt: HeldExemption | null = null;
@@ -122,7 +122,7 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
   const session = await auth.internalAdapter.createSession(userId, true, {
     ipAddress: ipOf(context),
     ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
-    createdAt, expiresAt: shortSessionExpiry(createdAt),
+    createdAt, expiresAt: shortSessionExpiry(env, createdAt),
   }, true);
   if (!session) return login.unavailable();
 
@@ -151,7 +151,8 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
     ...(gate.visitorDigest ? { visitorDigest: gate.visitorDigest } : {}) }).catch(() => false);
   if (exempt) await recordAdaptiveMfaExemption(env, session.token, userId, exempt);
 
-  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers);
+  const trusted = await applyLoginTrust(env, context.req.raw, session, gate);
+  const cookies = await opaqueLoginCookies({ ...auth, newSession: { session, user } }, context.req.raw.headers, trusted);
   noteAuditSession(user, session, true);
   await audit("success", { event_context: { rememberMe, ...(login.method === "password" ? {} : { method: login.method }), ...(login.authenticator ? { authenticator: true } : {}) } });
   // Before the sign-in is recorded: a risky one is not told a second time as a new device.
@@ -168,7 +169,6 @@ export async function issueLogin(context: Context<{ Bindings: Env }>, login: Pro
       required: true,
       methods: annotation.methods,
       expiresAt: annotation.expiresAt,
-      trustable: isTrustableChallenge(annotation.reasons),
       ui: await stepUpUiFor(env, userId, annotation.methods, annotation.reasons, {
         phoneHintForSession: login.method === "password" ? session.token : undefined,
       }),

@@ -18,7 +18,7 @@ const env = {
   FINGERPRINT_SERVER_API_KEY: "test",
   GEOIP_CHECK_IMPOSSIBLE_TRAVEL: "false",
   DB: { prepare: () => ({ bind: () => ({
-    first: async () => ({ id: "trusted" }),
+    first: async () => ({ id: "trusted", mfa_verified: 1 }),
     all: async () => ({ results: [] }),
     run: async () => ({ meta: { changes: 0 } }),
   }) }) },

@@ -5,18 +5,21 @@ import { describeDevice } from "../users/device";
 import { deviceLabel } from "../users/device-model";
 import { auditStandaloneOperation } from "../audit/store";
 import { revokeTrustedDevices } from "./trusted-device-store";
+import { enforceAuthenticatedSessionGeoBinding } from "./session-geo-binding";
 import { requireAdministrator, requireSameOrigin } from "./authorization";
 import { getStepUpChallenge, sessionChallengeBlocks } from "./step-up";
 import { hashSessionToken } from "../users/login-history";
-import { deviceRef } from "./browser-device";
+import { deviceRef, owesFactor, signedBrowserDigest } from "./browser-device";
+import { opaqueLoginCookies, trustedSessionDays, trustedSessionExpiry } from "../auth/login-session";
+import type { SessionTrust, SessionTrustAccepted } from "./session-trust-contract";
 import { showsDeviceRisk } from "./pre-auth-network-gate";
-import { keptSessionCheck } from "./device-check-history";
+import { keptSessionCheck, KEPT_FOR_MS } from "./device-check-history";
 import { deviceTrustReasons, latestObservations } from "./device-trust";
 import { notifySecurity } from "../users/notifications";
 import { byAdmin, trustedDeviceAdded, trustedDevicesRemoved } from "../users/security-notices";
 import { networksOfAddresses, type NetworkOwner } from "../users/network-owner";
 import { WORKPASS_SLUG } from "../auth/workpass";
-import { ENROLL_GATE_TTL_MS, enrollGateState, mayEnrollFactor } from "../mfa/second-factor";
+import { ENROLL_GATE_TTL_MS, enrollGateState, getSessionMfaProof, mayEnrollFactor } from "../mfa/second-factor";
 import {
   consumeFingerprintLookupBudget,
   digestVisitorId,
@@ -26,6 +29,85 @@ import {
 } from "./fingerprint";
 
 export const trustedDeviceRoutes = new Hono<{ Bindings: Env }>();
+
+trustedDeviceRoutes.on(["GET", "POST"], "/session-trust", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const accept = c.req.method === "POST";
+  if (accept) {
+    const failure = requireSameOrigin(c);
+    if (failure) return failure;
+    const body = await c.req.json<{ trust?: unknown }>().catch(() => null);
+    if (body?.trust !== true) return c.json({ error: "Invalid request" }, 400);
+  }
+  const { env } = c;
+  const auth = createAuth(env);
+  const acting = await auth.api.getSession({ headers: c.req.raw.headers });
+  if (!acting) return c.json({ error: "Unauthorized" }, 401);
+  const { session, user } = acting;
+  const policy = { trustedDays: trustedSessionDays(env), expiresAt: session.expiresAt.toISOString() };
+  const unavailable = (trusted = false) => accept ? c.json({ code: "not_offered" }, 409)
+    : c.json({ offer: false, trusted, ...policy } satisfies SessionTrust);
+  if (session.impersonatedBy) return unavailable();
+  const geoViolation = await enforceAuthenticatedSessionGeoBinding(env, c.req.raw, acting);
+  if (geoViolation) return geoViolation;
+  const current = await env.DB.prepare('SELECT trustedDeviceId, browserDigest FROM "session" WHERE token = ? AND userId = ? AND impersonatedBy IS NULL')
+    .bind(session.token, user.id).first<{ trustedDeviceId: string | null; browserDigest: string | null }>();
+  if (!current) return unavailable();
+  if (current.trustedDeviceId) return unavailable(true);
+  if (Date.now() - session.createdAt.getTime() >= KEPT_FOR_MS || fingerprintMode(env) === "disabled" ||
+      await owesFactor(env, user.id, session.token, c.req.raw)) return unavailable();
+  const kept = await keptSessionCheck(env, { sessionToken: session.token, userId: user.id, request: c.req.raw });
+  if (!kept) return unavailable();
+  if (kept.verdict === "deny" || showsDeviceRisk(kept.reasons)) return accept ? c.json({ code: "device_risk" }, 403) : unavailable();
+  const browser = await signedBrowserDigest(env, user.id, c.req.raw);
+  if (!browser || current.browserDigest !== browser) return unavailable();
+  const existing = await env.DB.prepare(`SELECT id FROM trusted_devices WHERE user_id = ? AND (visitor_digest = ? OR browser_digest = ?)
+    AND revoked_at IS NULL AND expires_at > ?`).bind(user.id, kept.visitorDigest, browser, new Date().toISOString()).first();
+  if (existing) return unavailable();
+  if (!accept) return c.json({ offer: true, trusted: false, ...policy } satisfies SessionTrust);
+
+  return auditStandaloneOperation(env, "authentication.trusted_device.enroll", "/api/security/session-trust", async () => {
+    const proof = await getSessionMfaProof(env, session.token, true);
+    // Passkey sign-in itself writes a proof for application policies. It is a first factor here.
+    const mfaVerified = (proof?.userId === user.id && proof.methods.some(method => method !== "passkey")) ||
+      (await getStepUpChallenge(env, session.token, true)).satisfiedMethod === "risk_code";
+    const now = new Date();
+    const createdAt = now.toISOString();
+    const freshAfter = new Date(now.getTime() - KEPT_FOR_MS).toISOString();
+    const expiresAt = trustedSessionExpiry(env, now);
+    const id = crypto.randomUUID();
+    const label = deviceLabel(session.userAgent, null).slice(0, 80);
+    // D1 batches are atomic. A concurrent acceptance cannot replace an active record,
+    // and a sign-out or a new challenge between the read and the write wins.
+    const [device, extended] = await env.DB.batch([
+      env.DB.prepare(`INSERT INTO trusted_devices
+        (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, mfa_verified, browser_digest)
+        SELECT ?, userId, ?, ?, ?, ?, ?, NULL, ?, ? FROM "session"
+        WHERE token = ? AND userId = ? AND impersonatedBy IS NULL AND trustedDeviceId IS NULL
+          AND browserDigest = ? AND expiresAt > ? AND createdAt > ?
+          AND NOT EXISTS (SELECT 1 FROM session_step_up_requirements WHERE session_token = ? AND satisfied_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM trusted_devices WHERE user_id = ? AND browser_digest = ? AND revoked_at IS NULL AND expires_at > ?)
+          AND EXISTS (SELECT 1 FROM device_check_signals WHERE id = ? AND checked_at > ? AND verdict = ? AND json(reasons) = ?)
+        ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
+          id = excluded.id, label = excluded.label, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at,
+          expires_at = excluded.expires_at, revoked_at = NULL, mfa_verified = excluded.mfa_verified, browser_digest = excluded.browser_digest
+        WHERE revoked_at IS NOT NULL OR expires_at <= excluded.created_at`)
+        .bind(id, kept.visitorDigest, label, createdAt, createdAt, expiresAt.toISOString(), Number(mfaVerified), browser,
+          session.token, user.id, browser, createdAt, freshAfter, session.token,
+          user.id, browser, createdAt, kept.id, freshAfter, kept.verdict, JSON.stringify(kept.reasons)),
+      env.DB.prepare(`UPDATE "session" SET trustedDeviceId = ?, untrustedExpiresAt = expiresAt, expiresAt = ?
+        WHERE token = ? AND userId = ? AND EXISTS (SELECT 1 FROM trusted_devices WHERE id = ? AND user_id = ?)`)
+        .bind(id, expiresAt.toISOString(), session.token, user.id, id, user.id),
+    ]);
+    if (!device.meta.changes || !extended.meta.changes) return { response: Response.json({ code: "not_offered" }, { status: 409 }), actorUserId: user.id };
+    const authContext = await auth.$context;
+    const cookies = await opaqueLoginCookies({ ...authContext, newSession: { session: { ...session, expiresAt }, user } }, c.req.raw.headers, true);
+    const response = Response.json({ trusted: true, ...policy, expiresAt: expiresAt.toISOString() } satisfies SessionTrustAccepted);
+    for (const cookie of cookies.getSetCookie()) response.headers.append("Set-Cookie", cookie);
+    await notifySecurity(env, user.id, trustedDeviceAdded(label));
+    return { response, actorUserId: user.id, targetUserId: user.id, eventContext: { fromSignIn: true, mfaVerified } };
+  });
+});
 
 interface ActiveSession {
   id: string;
@@ -348,6 +430,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
     return context.json({ error: "추가 인증이 필요해요.", code: "verification_required" }, 403);
   }
   const label = (requestedLabel ?? "Trusted device").trim().slice(0, 80) || "Trusted device";
+  const browser = await signedBrowserDigest(context.env, session.user.id, context.req.raw);
 
   return auditStandaloneOperation(
     context.env,
@@ -383,16 +466,17 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
         }
         const now = new Date();
         const createdAt = now.toISOString();
-        const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const expiresAt = trustedSessionExpiry(context.env, now).toISOString();
         const deviceId = crypto.randomUUID();
         await context.env.DB.prepare(
           `INSERT INTO trusted_devices
-             (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+             (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
            ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
              id = excluded.id, label = excluded.label, created_at = excluded.created_at,
-             last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL`,
-        ).bind(deviceId, session.user.id, kept.visitorDigest, label, createdAt, createdAt, expiresAt).run();
+             last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL,
+             mfa_verified = 1, browser_digest = excluded.browser_digest`,
+        ).bind(deviceId, session.user.id, kept.visitorDigest, label, createdAt, createdAt, expiresAt, browser).run();
         await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
         return {
           response: Response.json({ device: { id: deviceId, label, createdAt, expiresAt } }, { status: 201 }),
@@ -446,7 +530,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
       const visitorDigest = await digestVisitorId(context.env, event.visitorId);
       const now = new Date();
       const createdAt = now.toISOString();
-      const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const expiresAt = trustedSessionExpiry(context.env, now).toISOString();
       const deviceId = crypto.randomUUID();
       const claimToken = crypto.randomUUID();
       const consumedAt = createdAt;
@@ -470,8 +554,8 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
            WHERE event_id = ? AND user_id = ? AND claim_token = ? AND consumed_at IS NULL`,
         ).bind(consumedAt, event.eventId, session.user.id, claimToken),
         context.env.DB.prepare(`INSERT INTO trusted_devices
-          (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, NULL
+          (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest)
+         SELECT ?, ?, ?, ?, ?, ?, ?, NULL, ?
          WHERE EXISTS (
            SELECT 1 FROM fingerprint_event_claims
            WHERE event_id = ? AND user_id = ? AND claim_token = ? AND consumed_at = ?
@@ -482,7 +566,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
            created_at = excluded.created_at,
            last_seen_at = excluded.last_seen_at,
            expires_at = excluded.expires_at,
-           revoked_at = NULL`).bind(
+           revoked_at = NULL, mfa_verified = 1, browser_digest = excluded.browser_digest`).bind(
           deviceId,
           session.user.id,
           visitorDigest,
@@ -490,6 +574,7 @@ trustedDeviceRoutes.post("/trusted-devices", async (context) => {
           createdAt,
           createdAt,
           expiresAt,
+          browser,
           event.eventId,
           session.user.id,
           claimToken,
@@ -566,16 +651,17 @@ trustedDeviceRoutes.post("/trusted-devices/from-session", async (context) => {
     async () => {
       const now = new Date();
       const createdAt = now.toISOString();
-      const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const expiresAt = trustedSessionExpiry(context.env, now).toISOString();
       const deviceId = crypto.randomUUID();
       await context.env.DB.prepare(
         `INSERT INTO trusted_devices
-           (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+           (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, revoked_at, browser_digest)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON CONFLICT(user_id, visitor_digest) DO UPDATE SET
            id = excluded.id, label = excluded.label, created_at = excluded.created_at,
-           last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL`,
-      ).bind(deviceId, session.user.id, linked.visitor_digest, label, createdAt, createdAt, expiresAt).run();
+           last_seen_at = excluded.last_seen_at, expires_at = excluded.expires_at, revoked_at = NULL,
+           mfa_verified = 1, browser_digest = excluded.browser_digest`,
+      ).bind(deviceId, session.user.id, linked.visitor_digest, label, createdAt, createdAt, expiresAt, target.browserDigest).run();
       await notifySecurity(context.env, session.user.id, trustedDeviceAdded(label));
       return {
         response: Response.json({ device: { id: deviceId, label, createdAt, expiresAt } }, { status: 201 }),

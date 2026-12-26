@@ -158,6 +158,10 @@ describe("second-factor enrollment gate", () => {
 
     const done = await enrollment();
     expect(done.verification.required).toBe(false);
+    // A trusted device stays signed in for weeks: the age of the sign-in does not stand in the way of a proof just given.
+    await db.prepare('UPDATE "session" SET "createdAt" = ?').bind(new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()).run();
+    expect((await call("/api/auth/passkey/generate-register-options")).status).toBe(200);
+    for (const closed of ["/api/auth/list-sessions", "/api/auth/unlink-account"]) expect((await call(closed)).status).toBe(404);
     const enabled = await enable();
     expect(enabled.status).toBe(200);
     expect(await enabled.json()).toMatchObject({ method: "totp" });

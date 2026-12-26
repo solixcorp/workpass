@@ -14,7 +14,6 @@ import { recordReputationOutcome } from "../policies/reputation";
 import { sentByAnotherSite, sentByOwnPage } from "./request-origin";
 import {
   getStepUpChallenge,
-  isTrustableChallenge,
   openStepUpChallenge,
   stepUpChallengeTtlSeconds,
   riskSecondFactors,
@@ -33,6 +32,8 @@ import {
 } from "./fingerprint";
 import { evaluateFallbackRisk, openIdDigest, readOpenId } from "./device-check-fallback";
 import { recordDeviceCheck } from "./device-check-history";
+import { applyLoginTrust, persistLoginResponse } from "./session-lifetime";
+import { requestBrowserId } from "./browser-device";
 import { fallbackState } from "./device-check-usage";
 
 const PASSKEY_LOGIN_PATH = "/api/auth/passkey/verify-authentication";
@@ -62,7 +63,7 @@ type StepUpGate =
   | { action: "challenge"; methods: string[] }
   | { action: "deny"; methods: string[] };
 
-type LoginChallenge = { methods: string[]; expiresAt: string | null; trustable: boolean };
+type LoginChallenge = { methods: string[]; expiresAt: string | null };
 
 interface ActingSession {
   user: { id: string };
@@ -136,7 +137,7 @@ async function annotateStepUpChallenge(
   userId: string,
   sessionToken: string | null,
   response: Response,
-  { methods, expiresAt, trustable }: LoginChallenge,
+  { methods, expiresAt }: LoginChallenge,
 ): Promise<Response> {
   try {
     const body = await response.clone().json();
@@ -147,7 +148,7 @@ async function annotateStepUpChallenge(
     return new Response(
       JSON.stringify({
         ...(body as Record<string, unknown>),
-        stepUpChallenge: { required: true, methods, expiresAt, trustable, ui: await stepUpUiFor(env, userId, methods, [], {
+        stepUpChallenge: { required: true, methods, expiresAt, ui: await stepUpUiFor(env, userId, methods, [], {
           phoneHintForSession: response.ok ? sessionToken ?? undefined : undefined,
         }) },
       }),
@@ -534,7 +535,7 @@ export async function handleFingerprintRiskLogin(
             return Response.json({ error: "Step-up verification is unavailable" }, { status: 503 });
           }
           const challenge = await getStepUpChallenge(env, sessionToken);
-          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt, trustable: isTrustableChallenge(challenge.reasons) };
+          pendingStepUpAnnotation = { methods, expiresAt: challenge.expiresAt };
         }
       }
       if (verifiedEvent) {
@@ -588,6 +589,13 @@ export async function handleFingerprintRiskLogin(
       outcome: pendingStepUpAnnotation ? "waiting" : "signed_in", riskDetected: evaluatedRisk.action === "step_up" || evaluatedRisk.action === "deny",
       visitorDigest: evaluatedRisk.visitorDigest, proof: path === PASSKEY_LOGIN_PATH ? "passkey" : "password" });
     onDevice?.({ visitorDigest: evaluatedRisk.visitorDigest, told, deviceCheckId, owesFactor: pendingStepUpAnnotation !== null });
+  }
+  if (sessionToken && userId && (!signalError || signalError === "missing_event") &&
+      (evaluatedRisk?.trustedDeviceId || await requestBrowserId(env, request))) {
+    const issued = await (await auth.$context).internalAdapter.findSession(sessionToken);
+    if (issued && await applyLoginTrust(env, request, issued.session, evaluatedRisk ?? { reasons: [] })) {
+      authResponse = await persistLoginResponse(auth, request, authResponse, sessionToken);
+    }
   }
   if (pendingStepUpAnnotation) {
     return annotateStepUpChallenge(env, userId!, sessionToken, authResponse, pendingStepUpAnnotation);

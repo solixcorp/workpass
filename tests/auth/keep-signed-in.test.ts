@@ -6,6 +6,8 @@ import { createAuth } from "../../src/auth/config";
 import { opaqueServer } from "../../src/auth/opaque";
 import { storeCredentialRecord } from "../../src/auth/opaque-routes";
 import { openStepUpChallenge } from "../../src/security/step-up";
+import { signedBrowserDigest } from "../../src/security/browser-device";
+import { hashSessionToken } from "../../src/users/login-history";
 import { grantEnrollGate } from "../mfa/enroll-gate-helper";
 import { forgetUsedCodes, harness, ORIGIN, PASSWORD, totpNow } from "../security/hardening-harness";
 
@@ -179,6 +181,35 @@ describe("keep me signed in", () => {
     expect(tablet.jar.get(MARKER_COOKIE)).toMatch(/^true\./);
   });
 
+  test("trusted passkey sign-in on iOS and desktop uses the same fixed server and cookie deadline", async () => {
+    const browser = h.browser();
+    const first = await passkeyLogin(browser, false);
+    const cookie = first.headers.getSetCookie().find(line => line.startsWith("workpass-browser="))!.split(";")[0]!;
+    const digest = await signedBrowserDigest(h.env, userId, new Request(ORIGIN, { headers: { cookie } }));
+    expect(digest).toBeString();
+    const until = new Date(Date.now() + 10 * DAY_MS).toISOString();
+    await h.db.prepare(`INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, browser_digest, mfa_verified)
+      VALUES ('trusted-passkey', ?, 'trusted-passkey', 'Browser', 'x', 'x', ?, ?, 0)`).bind(userId, until, digest).run();
+    try {
+      for (const headers of [{ "User-Agent": PC_UA }, MOBILE]) {
+        const issued = await passkeyLogin(browser, false, headers);
+        expect(issued.status).toBe(200);
+        const current = (await session(browser.token()))!;
+        expect(current.expiresAt).toBe(until);
+        expect(Math.abs(mobileAge(issued) * 1000 - (Date.parse(until) - Date.now()))).toBeLessThan(1500);
+        browser.jar.delete(MARKER_COOKIE);
+        const active = await browser.call("/api/auth/get-session", { headers });
+        expect(await active.json()).toMatchObject({ session: { expiresAt: until } });
+        expect(active.headers.getSetCookie()).toEqual([]);
+      }
+      setSystemTime(new Date(Date.parse(until) + 1));
+      expect(await (await browser.call("/api/auth/get-session")).json()).toBeNull();
+    } finally {
+      setSystemTime();
+      await h.db.prepare("DELETE FROM trusted_devices WHERE id = 'trusted-passkey'").run();
+    }
+  });
+
   for (const [path, login] of [[OPAQUE_FINISH, opaqueLogin], [PASSKEY_FINISH, passkeyLogin]] as const) {
     test(`${path} uses session cookies for both choices and clears them on sign-out`, async () => {
       const browser = h.browser();
@@ -244,7 +275,9 @@ describe("keep me signed in", () => {
         expect(await session(token)).toEqual(initial);
 
         // Replaying only the session token cannot opt it into sliding expiry.
-        expect((await tokenOnly.call("/api/auth/get-session")).status).toBe(401);
+        const restored = await tokenOnly.call("/api/auth/get-session");
+        expect(restored.status).toBe(200);
+        expect(restored.headers.getSetCookie()).toEqual([]);
         expect(await session(token)).toEqual(initial);
 
         setSystemTime(new Date(expiry(initial) + 1_000));
@@ -319,7 +352,48 @@ describe("keep me signed in", () => {
     }
   });
 
-  test("development password login preserves the short session through MFA rotation and trusted-device continuation", async () => {
+  test("a trusted session keeps its deadline through 2FA rotation; a password change that revokes trust restores the ordinary one", async () => {
+    const browser = h.browser();
+    const email = "trusted-rotation@harden.test";
+    const { user } = await createAuth(h.env).api.createUser({ body: { email, name: "Test", role: "user", password: PASSWORD } });
+    const signedIn = await browser.call("/api/auth/sign-in/email", post({ email, password: PASSWORD }));
+    const cookie = signedIn.headers.getSetCookie().find(line => line.startsWith("workpass-browser="))!.split(";")[0]!;
+    const digest = await signedBrowserDigest(h.env, user.id, new Request(ORIGIN, { headers: { cookie } }));
+    const until = new Date(Date.now() + 12 * DAY_MS).toISOString();
+    await h.db.prepare(`INSERT INTO trusted_devices (id, user_id, visitor_digest, label, created_at, last_seen_at, expires_at, browser_digest)
+      VALUES ('trusted-rotation', ?, 'trusted-rotation', 'Browser', 'x', 'x', ?, ?)`).bind(user.id, until, digest).run();
+    const issued = await browser.call("/api/auth/sign-in/email", post({ email, password: PASSWORD }));
+    expect(issued.status).toBe(200);
+    const start = (await session(browser.token()))!;
+    expect(start.expiresAt).toBe(until);
+    await grantEnrollGate(h.db);
+    const enabled = await browser.call("/api/auth/two-factor/enable", post({ password: PASSWORD, method: "totp" }));
+    expect(enabled.status).toBe(200);
+    const { totpURI } = await enabled.json() as { totpURI: string };
+    const beforeVerification = browser.token();
+    expect(await session(beforeVerification)).toMatchObject({ createdAt: start.createdAt, expiresAt: until });
+    const checkedAt = new Date().toISOString();
+    await h.db.prepare(`INSERT INTO device_check_signals (id,user_id,session_token_hash,source,action,checked_at,verdict,visitor_digest)
+      VALUES ('rotation-check', ?, ?, 'fingerprint', 'login.password', ?, 'allow', 'trusted-rotation')`)
+      .bind(user.id, await hashSessionToken(beforeVerification), checkedAt).run();
+    const verified = await browser.call("/api/auth/two-factor/verify-totp", post({ code: await totpNow(new URL(totpURI).searchParams.get("secret")!) }));
+    expect(verified.status).toBe(200);
+    const token = browser.token();
+    expect(token).not.toBe(beforeVerification);
+    expect(await session(token)).toMatchObject({ createdAt: start.createdAt, expiresAt: until });
+    expect(mobileAge(verified)).toBeGreaterThan(11 * 86400);
+    expect(await h.db.prepare("SELECT session_token_hash, checked_at, completed FROM device_check_signals WHERE id = 'rotation-check'").first())
+      .toEqual({ session_token_hash: await hashSessionToken(token), checked_at: checkedAt, completed: 1 });
+    const changed = await browser.call("/api/auth/change-password", post({ currentPassword: PASSWORD, newPassword: "Trusted-Account-Password-Only-12", revokeOtherSessions: true }));
+    expect(changed.status).toBe(200);
+    expect(await h.db.prepare("SELECT revoked_at FROM trusted_devices WHERE id = 'trusted-rotation'").first<{ revoked_at: string | null }>())
+      .toMatchObject({ revoked_at: expect.any(String) });
+    const after = (await session(browser.token()))!;
+    expect(after.createdAt).toBe(start.createdAt);
+    expect(Date.parse(after.expiresAt)).toBe(Date.parse(start.createdAt) + DAY_MS);
+  });
+
+  test("development password login preserves the short session through MFA rotation and always asks an administrator", async () => {
     const emailPath = "/api/auth/sign-in/email";
     const browser = h.browser();
     const signedIn = await browser.call(emailPath, post({ email: "rememberadmin@harden.test", password: PASSWORD, rememberMe: "true" }));
@@ -357,6 +431,7 @@ describe("keep me signed in", () => {
 
     await browser.call("/api/auth/sign-out", post({}));
     const remembered = await signIn(true);
-    await expectLogin(browser, remembered, true, "/api/auth/sign-in/username");
+    expect(await remembered.json()).toMatchObject({ twoFactorRedirect: true });
+    expect(browser.jar.has(TOKEN_COOKIE)).toBe(false);
   });
 });

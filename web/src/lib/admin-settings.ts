@@ -20,7 +20,7 @@ export type SettingEntry = {
 
 export const SETTINGS_SECTIONS = [
   { value: 'general', label: '일반', keys: ['organization.name', 'profile.self_edit_name', 'profile.self_edit_phone_number', 'profile.self_edit_telegram_username', 'profile.self_edit_picture', 'profile.self_edit_email', 'profile.self_edit_username'] },
-  { value: 'sign-in', label: '로그인', keys: ['login.allow_passkey', 'login.allow_email_code', 'login.allow_sms_code', 'login.allow_keep_signed_in'] },
+  { value: 'sign-in', label: '로그인', keys: ['login.allow_passkey', 'login.allow_email_code', 'login.allow_sms_code', 'login.allow_keep_signed_in', 'session.lifetime_hours', 'session.trusted_days'] },
   { value: 'mfa', label: '2차 인증', keys: ['mfa.require', 'mfa.allow_totp', 'mfa.allow_otp', 'mfa.allow_hotp', 'mfa.allow_duo', 'mfa.push_colour_check', 'mfa.exempt_corporate_network', 'mfa.exempt_trusted_device'] },
   { value: 'password', label: '비밀번호', keys: [] },
   { value: 'accounts', label: '계정 만들기', keys: [] },
@@ -115,7 +115,8 @@ export function stepChoices(entry: SettingEntry): Array<{ value: string; label: 
   if (steps.some((option) => option.value === entry.value)) return steps
   const same = steps.find((option) => Number(option.value) === Number(entry.value))
   if (same) return steps.map((option) => (option === same ? { ...option, value: entry.value } : option))
-  return [...steps, { value: entry.value, label: settingText(entry) }].sort((a, b) => Number(b.value) - Number(a.value))
+  const ascending = steps.length > 1 && Number(steps[0]!.value) < Number(steps[steps.length - 1]!.value)
+  return [...steps, { value: entry.value, label: settingText(entry) }].sort((a, b) => (ascending ? 1 : -1) * (Number(a.value) - Number(b.value)))
 }
 
 /** A setting's value as a person reads it. */
@@ -126,6 +127,10 @@ export function settingText(entry: SettingEntry, value = entry.value): string {
     return entry.options?.find((option) => option.value === value)?.label ?? value
   }
   if (entry.type === 'int' && (entry.unit === '초' || entry.unit === '분')) return durationText(value, entry.unit)
+  if (entry.type === 'int' && entry.options?.length) {
+    const named = entry.options.find((option) => Number(option.value) === Number(value))
+    if (named) return named.label
+  }
   if (entry.type === 'number' && entry.min === 0 && entry.max === 1) {
     const named = entry.options?.find((option) => Number(option.value) === Number(value))
     return named ? named.label : `${entry.options ? '직접 정한 값 ' : ''}${shareToPercent(value)}%`

@@ -6,11 +6,11 @@ export async function revokeTrustedDevices(
 ): Promise<number> {
   const result = await env.DB.prepare(
     `UPDATE trusted_devices SET revoked_at = ?
-     WHERE user_id = ? AND revoked_at IS NULL`,
+     WHERE user_id = ? AND revoked_at IS NULL RETURNING id`,
   )
     .bind(new Date().toISOString(), userId)
-    .run();
-  return result.meta.changes;
+    .all();
+  return result.results.length;
 }
 
 export async function revokeTrustedDevice(
@@ -20,11 +20,11 @@ export async function revokeTrustedDevice(
 ): Promise<boolean> {
   const result = await env.DB.prepare(
     `UPDATE trusted_devices SET revoked_at = ?
-     WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+     WHERE id = ? AND user_id = ? AND revoked_at IS NULL RETURNING id`,
   )
     .bind(new Date().toISOString(), deviceId, userId)
-    .run();
-  return result.meta.changes === 1;
+    .first();
+  return result !== null;
 }
 
 export async function revokeTrustedDeviceByDigest(

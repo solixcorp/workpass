@@ -6,6 +6,7 @@ import { parseSamlXml } from '../../src/saml/sp-metadata-parser';
 import { cleanupInboundSamlRequests, ensureInboundSamlFederationSchema, inboundSamlAdminRoutes, inboundSamlProtocolRoutes } from '../../src/federation/saml-inbound';
 import { recordSessionMfaProof } from '../../src/mfa/second-factor';
 import { getStepUpChallenge } from '../../src/security/step-up';
+import { browserCookieName, signedBrowserDigest } from '../../src/security/browser-device';
 import type { Env } from '../../src/env';
 import { ORIGIN, startApp } from '../oidc/oidc-harness';
 import { ASSERTION_NS, IDP_ENTITY_ID, SSO_URL, base64, createIdp, type Idp } from '../saml/signature-verifier';
@@ -40,8 +41,8 @@ beforeAll(async () => {
 
 afterAll(() => app?.sqlite.close());
 
-async function samlFlow(redirect = '/dashboard') {
-  const start = await callSaml(`${samlPath}/start?${new URLSearchParams({ redirect })}`);
+async function samlFlow(redirect = '/dashboard', browserCookie = '') {
+  const start = await callSaml(`${samlPath}/start?${new URLSearchParams({ redirect })}`, { headers: { cookie: browserCookie } });
   expect(start.status).toBe(302);
   expect(start.headers.get('set-cookie')).toContain('HttpOnly');
   const location = new URL(start.headers.get('location')!);
@@ -116,6 +117,30 @@ describe('inbound SAML federation', () => {
     expect(success.headers.get('location')).toBe(`${ORIGIN}/dashboard`);
     const session = await app.call('/api/auth/get-session', undefined, { Cookie: cookiePairs(success) });
     expect(await session.json()).toMatchObject({ user: { email: 'signed-in@partner.test' } });
+  });
+
+  test('trusted lifetime survives the IdP POST without the regular browser cookie', async () => {
+    const name = browserCookieName(app.env);
+    const cookie = `${name}=${app.jar.get(name)}`;
+    const email = 'signed-in@partner.test';
+    const { id } = app.sqlite.query<{ id: string }, [string]>('SELECT id FROM "user" WHERE email = ?').get(email)!;
+    const digest = await signedBrowserDigest(app.env, id, new Request(ORIGIN, { headers: { cookie } }));
+    expect(digest).toBeString();
+    const now = new Date();
+    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    await app.env.DB.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
+      VALUES ('saml-browser', ?, 'saml', 'Browser', ?, ?, ?, ?, 0)`).bind(id, now.toISOString(), now.toISOString(), until, digest).run();
+    try {
+      const flow = await samlFlow('/dashboard', cookie);
+      const xml = await samlResponse(flow.id, email, [{ name: 'email', value: email }]);
+      const response = await submitSaml(xml, flow.cookie);
+      expect(response.status).toBe(302);
+      expect(response.headers.getSetCookie().find(line => line.includes('session_token='))).toContain('Max-Age=');
+      const session = await app.call('/api/auth/get-session', undefined, { Cookie: cookiePairs(response) });
+      expect(await session.json()).toMatchObject({ session: { expiresAt: until } });
+    } finally {
+      await app.env.DB.prepare("DELETE FROM trusted_devices WHERE id = 'saml-browser'").run();
+    }
   });
 
   test('rejects changed signed data, malformed XML and responses containing more than one Assertion', async () => {

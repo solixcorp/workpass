@@ -18,6 +18,7 @@ import { appMfaChallenge, usableSecondFactors } from "../../src/security/step-up
 import { stepUpUiFor } from "../../src/security/step-up-ui";
 import { generatePKCEPair } from "../oidc/oidc-crypto";
 import { signIn } from "../security/opaque-client";
+import { signedBrowserDigest } from "../../src/security/browser-device";
 
 const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)));
 const h = harness({ MFA_OTP_EMAIL_WEBHOOK_URL: "https://otp.test/mail", MFA_SMS_WEBHOOK_URL: "https://otp.test/sms", OPAQUE_MASTER_KEY: key });
@@ -153,6 +154,29 @@ describe("signing in with a code", () => {
       expect(await signedIn(phone)).toBeNull();
     } finally {
       setSystemTime();
+    }
+  });
+
+  test("a later email code sign-in on a trusted browser gets the existing trusted deadline", async () => {
+    const browser = h.browser();
+    const first = await askCode(browser, PLAIN);
+    expect((await enter(browser, first, sent.at(-1)!.otp!)).status).toBe(200);
+    const cookie = `workpass-browser=${browser.jar.get("workpass-browser")}`;
+    const digest = await signedBrowserDigest(env, plainId, new Request(ORIGIN, { headers: { cookie } }));
+    expect(digest).toBeString();
+    const now = new Date();
+    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    await h.db.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
+      VALUES ('code-browser', ?, 'code', 'Browser', ?, ?, ?, ?, 0)`).bind(plainId, now.toISOString(), now.toISOString(), until, digest).run();
+    try {
+      const second = await askCode(browser, PLAIN);
+      const issued = await enter(browser, second, sent.at(-1)!.otp!);
+      expect(issued.status).toBe(200);
+      const sessionCookie = issued.headers.getSetCookie().find(line => line.startsWith('better-auth.session_token='));
+      expect(Math.abs(Number(/Max-Age=(\d+)/i.exec(sessionCookie ?? '')?.[1]) * 1000 - (Date.parse(until) - Date.now()))).toBeLessThan(1500);
+      expect(await (await browser.call("/api/auth/get-session")).json()).toMatchObject({ session: { expiresAt: until } });
+    } finally {
+      await h.db.prepare("DELETE FROM trusted_devices WHERE id = 'code-browser'").run();
     }
   });
 

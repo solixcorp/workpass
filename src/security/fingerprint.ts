@@ -541,16 +541,16 @@ export async function evaluateFingerprintRisk(input: {
   }
 
   const trustedDevice = await input.env.DB.prepare(
-    `SELECT id FROM trusted_devices
+    `SELECT id, mfa_verified FROM trusted_devices
      WHERE user_id = ? AND visitor_digest = ? AND revoked_at IS NULL AND expires_at > ?
      LIMIT 1`,
   )
     .bind(input.userId, visitorDigest, now.toISOString())
-    .first<{ id: string }>();
+    .first<{ id: string; mfa_verified: number }>();
 
   if (input.event.confidence !== null && input.event.confidence < minimumConfidence) {
     reasons.push("low_identification_confidence");
-  } else if (!trustedDevice || input.event.confidence === null) {
+  } else if (!trustedDevice?.mfa_verified || input.event.confidence === null) {
     // Without a score the provider does not say it is this device: like one not seen before.
     reasons.push("untrusted_device");
   }

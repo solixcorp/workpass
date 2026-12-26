@@ -228,6 +228,24 @@ describe("admin settings", () => {
     expect(body.settings.find((s: any) => s.key === "step_up.challenge_ttl_seconds")).toMatchObject({ value: "900", source: "default" });
   });
 
+  test.each([
+    ["session.lifetime_hours", "SESSION_LIFETIME_HOURS", "24", ["8", "24", "72", "168"], "신뢰하지 않은 기기의 로그인 기간"],
+    ["session.trusted_days", "SESSION_TRUSTED_DAYS", "30", ["7", "14", "30", "90"], "신뢰한 기기의 로그인 기간"],
+  ] as const)("lets administrators choose the configured durations for %s", async (key, variable, defaultValue, options, label) => {
+    const body = await (await call("/api/admin/settings")).json() as any;
+    const setting = body.settings.find((item: any) => item.key === key);
+    expect(setting).toMatchObject({ group: "login", label, value: defaultValue, source: "default" });
+    expect(setting.options.map((option: any) => option.value)).toEqual([...options]);
+    const path = `/api/admin/settings/${key}`;
+    expect((await call(path, { method: "PUT", body: { value: "999" } })).status).toBe(400);
+    try {
+      expect((await call(path, { method: "PUT", body: { value: options[0] } })).status).toBe(200);
+      expect((await applySettings(env))[variable]).toBe(options[0]);
+    } finally {
+      expect((await call(path, { method: "DELETE" })).status).toBe(200);
+    }
+  });
+
   test("rejects unknown keys and out-of-range values", async () => {
     expect((await call("/api/admin/settings/AUTH_SECRET", { method: "PUT", body: { value: "x" } })).status).toBe(404);
     expect((await call("/api/admin/settings/step_up.challenge_ttl_seconds", { method: "PUT", body: { value: 5 } })).status).toBe(400);

@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { RequestAppDialog } from '@/features/me/request-app-dialog'
 import { applicationsQuery, type PortalApplication } from '@/lib/queries'
+import { TrustThisDevice } from './trust-device-dialog'
 import { findApplications, groupApplications, monogram, SEARCH_FROM } from './launcher'
 
 /** Three tiles on a phone, then as many 128px ones as fit (seven on a desktop). A tile's icon and name stand in its
@@ -251,6 +252,7 @@ export function PortalHomePage() {
         ) : null}
       </header>
       <RequestAppDialog open={requesting} onOpenChange={setRequesting} />
+      <TrustThisDevice />
 
       {isPending ? (
         <LoadingChapter />

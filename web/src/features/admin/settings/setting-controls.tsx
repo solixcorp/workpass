@@ -115,7 +115,7 @@ export function ValueSetting({ entry, onDraft }: { entry: SettingEntry; onDraft?
     return entry.options?.length === 2 && entry.options.some((option) => option.value === 'on') ? <OnOffSetting entry={entry} /> : <EnumSetting entry={entry} />
   }
   if (entry.type === 'int' && (entry.unit === '초' || entry.unit === '분')) return <DurationSetting entry={entry} unit={entry.unit} />
-  if (entry.type === 'number' && entry.options?.length) return <EnumSetting entry={entry} />
+  if ((entry.type === 'number' || entry.type === 'int') && entry.options?.length) return <EnumSetting entry={entry} />
   return <TypedSetting entry={entry} onDraft={onDraft} />
 }
 
@@ -129,7 +129,7 @@ function EnumSetting({ entry }: { entry: SettingEntry }) {
         mark={mark(entry)}
         description={entry.description}
         value={setting.value}
-        options={entry.type === 'number' ? stepChoices(entry) : (entry.options ?? [])}
+        options={entry.type !== 'enum' ? stepChoices(entry) : (entry.options ?? [])}
         saving={setting.saving}
         error={setting.error}
         onChange={(value) => setting.change(value, `${entry.label}: ${settingText(entry, value)}`)}

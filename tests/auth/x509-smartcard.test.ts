@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import worker from '../../src/index';
 import { createAuth } from '../../src/auth/config';
+import { signedBrowserDigest } from '../../src/security/browser-device';
 import { x509AdminRoutes, x509AuthRoutes } from '../../src/x509/routes';
 import { verifyClientCertificateAgainstAnchor } from '../../src/x509/verify';
 import { tlv, oid, asciiBytes, sha256RsaAlgorithm, derToPem, toUtcTime } from '../../src/saml/x509-certificate';
@@ -46,6 +47,38 @@ describe('X.509 smart card', () => {
     const res = await call('/api/admin/x509-trust-anchors',{method:'POST',headers:{cookie:adminCookie,origin,'content-type':'application/json'},body:JSON.stringify({name:'Test CA',certificatePem:caPem,allowedEmailDomains:['partner.com'],revokedSerials:[],enabled:true})}); expect(res.status).toBe(201); anchorId = ((await res.json()) as any).anchor.id;
     const login = await call('/auth/x509/start?redirect=%2Fdashboard',{headers:await proxy(leafPem)}); expect(login.status).toBe(302); expect(login.headers.get('location')).toBe('/dashboard');
     const cookie = login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; '); const session = await call('/api/auth/get-session',{headers:{cookie}}); expect(((await session.json()) as any).user.email).toBe('alice@partner.com');
+    const { session: current } = await (await call('/api/auth/get-session', { headers: { cookie } })).json() as { session: { createdAt: string; expiresAt: string } };
+    expect(Date.parse(current.expiresAt) - Date.parse(current.createdAt)).toBe(86_400_000);
+    expect(login.headers.getSetCookie().find(line => line.includes('session_token='))).not.toContain('Max-Age');
+  });
+  test('a trusted browser gets a persistent smart-card session bounded by trust expiry', async () => {
+    const cookie = adminCookie.split('; ').find(line => line.startsWith('workpass-browser='))!;
+    const digest = await signedBrowserDigest(env, 'alice', new Request(origin, { headers: { cookie } }));
+    const now = new Date();
+    const until = new Date(now.getTime() + 10 * 86_400_000).toISOString();
+    await db.prepare(`INSERT INTO trusted_devices (id,user_id,visitor_digest,label,created_at,last_seen_at,expires_at,browser_digest,mfa_verified)
+      VALUES ('card', 'alice', 'card', 'Browser', ?, ?, ?, ?, 0)`).bind(now.toISOString(), now.toISOString(), until, digest).run();
+    try {
+      const response = await call('/auth/x509/start', { headers: { ...await proxy(leafPem), cookie } });
+      expect(response.status).toBe(302);
+      const issued = response.headers.getSetCookie();
+      const ages = issued.map(line => Number(/Max-Age=(\d+)/i.exec(line)?.[1]));
+      expect(ages).toHaveLength(2);
+      expect(ages[0]).toBe(ages[1]);
+      expect(Math.abs(ages[0]! * 1000 - (Date.parse(until) - Date.now()))).toBeLessThan(1500);
+      const active = await call('/api/auth/get-session', { headers: { cookie: issued.map(line => line.split(';')[0]).join('; ') } });
+      expect(await active.json()).toMatchObject({ session: { expiresAt: until } });
+      await db.prepare("UPDATE trusted_devices SET expires_at = ? WHERE id = 'card'")
+        .bind(new Date(Date.now() + 3600_000).toISOString()).run();
+      const ordinary = await call('/auth/x509/start', { headers: { ...await proxy(leafPem), cookie } });
+      const token = ordinary.headers.getSetCookie().find(line => line.includes('session_token='))!;
+      expect(token).not.toContain('Max-Age');
+      const next = await call('/api/auth/get-session', { headers: { cookie: token.split(';')[0]! } });
+      const latest = await next.json() as { session: { createdAt: string; expiresAt: string } };
+      expect(Date.parse(latest.session.expiresAt) - Date.parse(latest.session.createdAt)).toBe(86_400_000);
+    } finally {
+      await db.prepare("DELETE FROM trusted_devices WHERE id = 'card'").run();
+    }
   });
   test('a card seen for the first time never opens a delegated administrator account', async () => {
     const start = async () => (await call('/auth/x509/start',{headers:await proxy(leafPem)})).status;

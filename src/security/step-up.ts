@@ -42,12 +42,6 @@ export interface StepUpChallenge {
   satisfiedMethod: string | null;
 }
 
-const TRUSTABLE_REASONS = new Set(["mfa_required", "mfa_enrolled", "untrusted_device"]);
-
-export function isTrustableChallenge(reasons: readonly string[]): boolean {
-  return reasons.length > 0 && reasons.every((reason) => TRUSTABLE_REASONS.has(reason));
-}
-
 export function stepUpChallengeTtlSeconds(env: Env): number {
   const raw = env.STEP_UP_CHALLENGE_TTL_SECONDS;
   if (raw === undefined || raw.trim() === "") return 900;

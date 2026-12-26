@@ -34,7 +34,6 @@ export function normalizeIdentifier(identifier: string): string {
 export type StepUpRequirement = {
   required: true
   methods: string[]
-  trustable: boolean
   expiresAt: string | null
   ui: StepUpUi
 }
