@@ -11,7 +11,7 @@ import { apiFetch } from '@/lib/api'
 import { thisBrowser } from '@/lib/approval-place'
 import { pairingApi } from '@/lib/pairing/api'
 import { isTerminal } from '@/lib/pairing/state'
-import { sessionQuery } from '@/lib/queries'
+import { sessionQuery, stepUpQuery } from '@/lib/queries'
 import { SESSION_TRUST_PATH, type SessionTrust, type SessionTrustAccepted } from '../../../../src/security/session-trust-contract'
 import { askedAlready, markAsked, trustProblem, trustSaid } from './session-trust'
 
@@ -27,10 +27,13 @@ export function TrustThisDevice() {
   const [problem, setProblem] = useState<ReturnType<typeof trustProblem> | null>(null)
   const settled = !sessionId || answered === sessionId || askedAlready(sessionId)
 
+  const { data: stepUp } = useQuery({ ...stepUpQuery, enabled: !settled })
+  const proved = stepUp?.required === false
   const { data: trust } = useQuery({
     queryKey: ['security', 'session-trust', sessionId],
     queryFn: ({ signal }) => apiFetch<SessionTrust>(SESSION_TRUST_PATH, { signal, cache: 'no-store' }),
-    enabled: !settled,
+    // Asked only once nothing is left to prove: the answer is kept, so an early "no offer" would stay.
+    enabled: !settled && proved,
     retry: false,
     staleTime: Infinity,
   })
