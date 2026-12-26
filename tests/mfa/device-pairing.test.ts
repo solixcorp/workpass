@@ -4,10 +4,13 @@ import type { Env } from "../../src/env";
 import worker from "../../src/index";
 import type { PairingClaim, PairingPlayback, PairingStart, PairingStatus, Round } from "../../src/mfa/pairing-contract";
 import { cleanupPushPairings } from "../../src/mfa/push-schema";
+import { generateVapidKeys } from "../../src/mfa/web-push";
+import { clearSetting, saveSetting } from "../../src/settings/store";
 import { hashSessionToken } from "../../src/users/login-history";
 import { createTestD1 } from "../test-d1";
 import { PHONE_UA } from "../oauth/ciba-device";
 import { APP_DETAILS, PAIRINGS, PC_UA, pairingTestSession, readSignature } from "./pairing-helper";
+import { browserSubscription } from "./push-helpers";
 
 const ORIGIN = "https://workpass.example.test";
 const { db, sqlite } = createTestD1();
@@ -48,7 +51,9 @@ async function start() {
   expect(response.headers.get("Cache-Control")).toContain("no-store");
   expect(response.status).toBe(201);
   const opened = await response.json() as PairingStart;
-  expect(opened).toEqual({ status: expect.objectContaining({ state: "waiting_phone", phone: null }) });
+  expect(opened.status).toMatchObject({ state: "waiting_phone", phone: null });
+  if (opened.status.mode === "qr") expect(opened.qr).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  else expect(opened).toEqual({ status: expect.objectContaining({ mode: "colour" }) });
   return { ...opened, id: opened.status.id, path: `${PAIRINGS}/${opened.status.id}` };
 }
 
@@ -97,13 +102,129 @@ beforeAll(async () => {
   jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  delete env.MFA_PUSH_COLOUR_CHECK;
+  delete env.WEB_PUSH_VAPID_PUBLIC_KEY;
+  delete env.WEB_PUSH_VAPID_PRIVATE_KEY;
+  await clearSetting(env, "mfa.push_colour_check");
   for (const table of ["mfa_push_pairings", "mfa_push_devices", "mfa_enroll_gates"]) sqlite.query(`DELETE FROM ${table}`).run();
   sqlite.query("DELETE FROM fingerprint_lookup_limits WHERE budget_key LIKE 'push_pairing:%'").run();
   grantStart("pc");
 });
 
+describe("QR approval device registration", () => {
+  test("only the freshly authorized starting session can recover the QR, and changing the setting only affects new starts", async () => {
+    const { id, path, qr, status } = await start();
+    expect(status.mode).toBe("qr");
+    await saveSetting(env, "mfa.push_colour_check", "on", userId);
+    expect(await answer(call("pc", PAIRINGS, {}))).toEqual({ status: { ...status, now: expect.any(Number) }, qr });
+    grantStart("sibling");
+    await refused(call("sibling", PAIRINGS, {}, PC_UA), 409, "live_pairing");
+    await refused(call("sibling", path, undefined, PC_UA), 403, "wrong_session");
+    await refused(claim(path, "other", PHONE_UA, { qr }), 403, "wrong_account");
+    await refused(claim(path, "pc", PHONE_UA, { qr }), 403, "wrong_session");
+    for (const request of [current(), call("pc", path)]) {
+      expect(await answer(request)).toEqual({ ...status, now: expect.any(Number) });
+    }
+    sqlite.query("DELETE FROM mfa_enroll_gates").run();
+    await refused(call("pc", PAIRINGS, {}), 403, "mfa_required");
+    expect(await answer(claim(path, "app", PHONE_UA, { qr }))).toMatchObject({ status: { mode: "qr", state: "verified" } });
+    await answer(call("pc", `${path}/cancel`, {}));
+    grantStart("pc");
+    const next = await start();
+    expect(next.status.mode).toBe("colour");
+    await clearSetting(env, "mfa.push_colour_check");
+    expect(await answer(call("pc", PAIRINGS, {}))).toEqual({ status: { ...next.status, now: expect.any(Number) } });
+    await refused(claim(next.path, "app", ANDROID, { standalone: false, qr }), 403, "standalone_required");
+    expect(await answer(claim(next.path))).toMatchObject({ status: { mode: "colour", state: "position" } });
+    expect(id).not.toBe(next.id);
+  });
+
+  test("missing and incorrect QR values spend the claim budget and audit only the failure", async () => {
+    const { path, qr } = await start();
+    const wrong = `${qr![0] === "A" ? "B" : "A"}${qr!.slice(1)}`;
+    const failures = auditCount("invalid_qr").n;
+    await refused(claim(path), 403, "invalid_qr");
+    for (let i = 1; i < 20; i++) await refused(claim(path, "app", PHONE_UA, { qr: wrong }), 403, "invalid_qr");
+    await refused(claim(path, "app", PHONE_UA, { qr }), 429, "limit");
+    expect(auditCount("invalid_qr").n).toBe(failures + 20);
+    expect(await answer(call("pc", path))).toMatchObject({ state: "waiting_phone", phone: null });
+    const audit = sqlite.query("SELECT * FROM audit_events WHERE event_type LIKE 'mfa.push.pairing.%'").all();
+    expect(audit).toContainEqual(expect.objectContaining({ event_type: "mfa.push.pairing.invalid_qr", outcome: "failure" }));
+    const stored = JSON.stringify([audit, sqlite.query("SELECT * FROM mfa_push_pairings").all()]);
+    expect(stored).not.toContain(wrong);
+    expect(stored).not.toContain(qr!);
+  });
+
+  test("one claim verifies and binds the session and key for two minutes without optical rounds", async () => {
+    const { path, id, qr } = await start();
+    const result = await answer<PairingClaim>(claim(path, "app", PHONE_UA, { qr }));
+    expect(result).toEqual({ status: expect.objectContaining({ mode: "qr", state: "verified", roundExpiresAt: null }), notifications: null });
+    expect(result.status.expiresAt - result.status.now).toBeCloseTo(120_000, -3);
+    await refused(claim(path, "sibling", PHONE_UA, { qr }), 403, "wrong_session");
+    await refused(claim(path), 403, "invalid_qr");
+    const otherKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    const publicKeyJwk = await crypto.subtle.exportKey("jwk", otherKey.publicKey);
+    await refused(claim(path, "app", PHONE_UA, { qr, publicKeyJwk }), 403, "wrong_device");
+    await refused(call("app", DEVICES, { ...deviceBody(id), publicKeyJwk }), 403, "wrong_device");
+    const repeat = await answer<PairingClaim>(claim(path, "app", PHONE_UA, { qr }));
+    expect(repeat.status.expiresAt).toBe(result.status.expiresAt);
+    for (const action of ["ready", "read", "retry"]) await refused(call("app", `${path}/${action}`, ONE), 409, "out_of_order");
+    await refused(call("pc", `${path}/play`, ONE), 409, "out_of_order");
+    await refused(call("app", DEVICES, { ...deviceBody(id), standalone: false }), 403, "standalone_required");
+    await answer(call("app", DEVICES, deviceBody(id)), 201);
+    await refused(claim(path, "app", PHONE_UA, { qr }), 409, "reused");
+    await refused(call("app", DEVICES, deviceBody(id)), 409, "reused");
+    const next = await start();
+    await refused(claim(next.path, "app", PHONE_UA, { qr }), 403, "invalid_qr");
+  });
+
+  test("two simultaneous QR claims from separate sessions can enroll only the winner", async () => {
+    const { path, id, qr } = await start();
+    const responses = await Promise.all([claim(path, "app", PHONE_UA, { qr }), claim(path, "sibling", PHONE_UA, { qr })]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 403]);
+    const winner = responses[0]!.ok ? "app" : "sibling";
+    const loser = winner === "app" ? "sibling" : "app";
+    await refused(call(loser, DEVICES, deviceBody(id)), 403, "wrong_session");
+    await answer(call(winner, DEVICES, deviceBody(id)), 201);
+  });
+
+  test("Android can enroll from its browser with notifications, iOS and iPadOS require installation", async () => {
+    const keys = await generateVapidKeys();
+    env.WEB_PUSH_VAPID_PUBLIC_KEY = keys.publicKey;
+    env.WEB_PUSH_VAPID_PRIVATE_KEY = keys.privateKey;
+    const { path, id, qr } = await start();
+    const browser = { qr, standalone: false };
+    for (const agent of [PHONE_UA, IPAD]) await refused(claim(path, "app", agent, browser), 403, "standalone_required");
+    const result = await answer<PairingClaim>(claim(path, "app", ANDROID, browser));
+    expect(result.notifications).toEqual({ publicKey: keys.publicKey });
+    expect(await answer(call("app", `${PAIRINGS}/current?standalone=0&touchPoints=5`, undefined, ANDROID)))
+      .toEqual({ ...result.status, now: expect.any(Number) });
+    const body = { ...deviceBody(id), standalone: false };
+    await refused(call("app", DEVICES, body, ANDROID), 400, "notifications_required");
+    const { endpoint, p256dh, auth } = await browserSubscription();
+    const enrolled = await answer(call("app", DEVICES, { ...body, subscription: { endpoint, keys: { p256dh, auth } } }, ANDROID), 201);
+    expect(enrolled).toMatchObject({ device: { id, os: "android", standalone: false, push: true } });
+  });
+
+  test("cancelled and expired codes and an expired finish window cannot enroll", async () => {
+    const cancelled = await start();
+    await answer(call("pc", `${cancelled.path}/cancel`, {}));
+    await refused(claim(cancelled.path, "app", PHONE_UA, { qr: cancelled.qr }), 409, "cancelled");
+    const expired = await start();
+    sqlite.query("UPDATE mfa_push_pairings SET expires_at = ? WHERE id = ?").run(Date.now() - 1, expired.id);
+    await refused(claim(expired.path, "app", PHONE_UA, { qr: expired.qr }), 410, "expired");
+    const { path, id, qr } = await start();
+    await answer(claim(path, "app", PHONE_UA, { qr }));
+    sqlite.query("UPDATE mfa_push_pairings SET finish_expires_at = ? WHERE id = ?").run(Date.now() - 1, id);
+    await refused(claim(path, "app", PHONE_UA, { qr }), 410, "expired");
+    await refused(call("app", DEVICES, deviceBody(id)), 410, "expired");
+  });
+});
+
 describe("multi-device approval device registration", () => {
+  beforeEach(() => { env.MFA_PUSH_COLOUR_CHECK = "on"; });
+
   // Chromium names its platform on every computer; Safari and Firefox send no such header.
   test.each([
     ["Chrome on a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36", '"macOS"'],

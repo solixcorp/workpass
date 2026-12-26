@@ -195,6 +195,19 @@ export const SETTINGS: SettingDefinition[] = [
     ],
   },
   {
+    key: "mfa.push_colour_check",
+    envName: "MFA_PUSH_COLOUR_CHECK",
+    group: "mfa",
+    type: "enum",
+    label: "색상 인증 (베타)",
+    description: "승인 기기를 등록할 때 휴대폰 카메라로 컴퓨터 화면의 색을 읽어 확인해요. 끄면 QR 코드만 스캔하면 돼요.",
+    default: "off",
+    options: [
+      { value: "on", label: "켜짐" },
+      { value: "off", label: "꺼짐" },
+    ],
+  },
+  {
     key: "mfa.exempt_corporate_network",
     envName: "MFA_EXEMPT_CORPORATE_NETWORK",
     group: "mfa",

@@ -66,6 +66,7 @@ export function phoneFailure(reason: Failure): Said {
     case 'not_found': case 'expired': return ENDED.expired.phone
     case 'cancelled': return ENDED.cancelled.phone
     case 'attempts_exhausted': return ENDED.failed.phone
+    case 'invalid_qr': return { title: '이 QR 코드는 맞지 않아요', text: '컴퓨터 화면에 지금 보이는 QR 코드를 스캔하세요. 안 보이면 컴퓨터에서 다시 시작하세요.' }
     case 'pairing_required': return { title: '등록이 끝나지 않았어요', text: AGAIN }
     case 'notifications_required': return { title: '알림을 허용해야 등록돼요', text: '승인 요청은 알림으로 와요. 아래 버튼을 다시 누르고 알림을 허용하세요.' }
     case 'device_limit': return { title: '승인 기기가 10대 있어요', text: '컴퓨터에서 쓰지 않는 기기를 먼저 해제한 뒤 다시 시작하세요.' }
@@ -74,6 +75,13 @@ export function phoneFailure(reason: Failure): Said {
     default: return { title: '잠시 문제가 생겼어요', text: '잠시 뒤 다시 시도하세요. 계속 안 되면 컴퓨터에서 새로 시작하세요.' }
   }
 }
+
+/** What a scan that is not the one wanted says; the phone goes on scanning. */
+export const SCANNED = {
+  foreign: 'WorkPass 등록용 QR 코드가 아니에요. 컴퓨터 화면의 QR 코드를 비춰 주세요.',
+  stale: '지난 등록의 QR 코드예요. 컴퓨터 화면에 지금 보이는 코드를 비춰 주세요.',
+  invalid: '이 QR 코드는 맞지 않아요. 컴퓨터 화면에 지금 보이는 코드를 비춰 주세요.',
+} as const
 
 /** The camera on the phone: why it is not reading, and what to do. */
 export function cameraText(reason: CameraFailure, ios: boolean): Said {
@@ -91,6 +99,12 @@ export function cameraText(reason: CameraFailure, ios: boolean): Said {
     case 'changed': return { title: '카메라가 바뀌었어요', text: '처음부터 다시 맞춰요. 카메라를 다시 켜세요.' }
     default: return { title: '카메라가 멈췄어요', text: '화면을 켜 둔 채로 카메라를 다시 켜세요.' }
   }
+}
+
+/** The camera when it is to scan a QR code: what differs from reading colours. */
+export function qrCameraText(reason: CameraFailure, ios: boolean): Said {
+  if (reason === 'no_camera') return { title: '카메라를 찾지 못했어요', text: '이 휴대폰에서는 QR 코드를 스캔할 수 없어요. 카메라가 있는 휴대폰이나 태블릿에서 등록하세요.' }
+  return cameraText(reason, ios)
 }
 
 /** "14분" while a pairing is open: minutes left, rounded up, from the server's clock. */

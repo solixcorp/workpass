@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { insertAuditEvent } from "../audit/store";
 import type { Env } from "../env";
+import { hmacSha256 } from "../hooks/inline-hooks";
 import { requireSameOrigin } from "../security/authorization";
 import { consumeBudgets, requestClientIp } from "../security/rate-budget";
 import { deviceDetails } from "../users/device";
@@ -13,11 +14,11 @@ import {
   type PairingClaim, type PairingPhone, type PairingPlayback, type PairingRetryReason, type PairingStart, type ScreenSize,
 } from "./pairing-contract";
 import {
-  changePairing, findPairing, LIVE, PAIRING_COLUMNS, PAIRING_DUE,
+  changePairing, findPairing, LIVE, mayPairHere, PAIRING_COLUMNS, PAIRING_DUE,
   pairingError, roundOf, samePhone, sameRound, sameSecret, statusOf, terminalError, type PairingRow,
 } from "./pairing-store";
 import { authenticatePush, pushBody, touchPoints, type PushContext } from "./push-session";
-import { publicKey, validDeviceSignature } from "./push-store";
+import { base64url, publicKey, validDeviceSignature } from "./push-store";
 import { mayEnrollFactor } from "./second-factor";
 import { vapidKeys } from "./web-push";
 
@@ -53,6 +54,16 @@ function audit(c: PushContext, userId: string, action: string, statements: D1Pre
   }, statements, { sql: "changes() = 1" });
 }
 
+// Only the starting session can resume and redraw the same QR. D1 holds the public id and mode.
+async function qrFor(env: Env, id: string) {
+  return base64url(new Uint8Array(await hmacSha256(env.AUTH_SECRET, `workpass:push-pairing-qr:v1:${id}`)));
+}
+
+async function startReply(env: Env, row: PairingRow): Promise<PairingStart> {
+  const status = statusOf(row);
+  return row.mode === "qr" ? { status, qr: await qrFor(env, row.id) } : { status };
+}
+
 function phoneOn(c: PushContext, touch: unknown) {
   const details = deviceDetails(c.req.header("user-agent"), { touchPoints: touchPoints(touch) });
   return usable(details.kind) && details.os && !pretending(c.req.raw.headers) ? details : null;
@@ -86,49 +97,59 @@ pushPairingRoutes.post(path, async (c) => {
   if (details.kind !== "computer" || !details.os) return pairingError("computer_only", 403);
   const limited = await budget(c, "start", auth.userId, 8, 90, 15 * 60_000); if (limited) return limited;
   if (!await mayEnrollFactor(c.env, auth.session)) return pairingError("mfa_required", 403);
+  const mode = c.env.MFA_PUSH_COLOUR_CHECK === "on" ? "colour" : "qr";
   const now = Date.now(), id = crypto.randomUUID();
   const [, inserted] = await audit(c, auth.userId, "start", [
     c.env.DB.prepare(`UPDATE mfa_push_pairings SET state = 'expired', code = NULL
       WHERE user_id = ? AND ${PAIRING_DUE}`).bind(auth.userId, now, now),
-    c.env.DB.prepare(`INSERT INTO mfa_push_pairings (id, user_id, pc_hash, state, expires_at)
-      SELECT ?, ?, ?, 'waiting_phone', ? WHERE NOT EXISTS (SELECT 1 FROM mfa_push_pairings WHERE user_id = ? AND state IN (${LIVE}))`)
-      .bind(id, auth.userId, auth.hash, now + PAIRING_TTL_MS, auth.userId),
+    c.env.DB.prepare(`INSERT INTO mfa_push_pairings (id, user_id, pc_hash, mode, state, expires_at)
+      SELECT ?, ?, ?, ?, 'waiting_phone', ? WHERE NOT EXISTS (SELECT 1 FROM mfa_push_pairings WHERE user_id = ? AND state IN (${LIVE}))`)
+      .bind(id, auth.userId, auth.hash, mode, now + PAIRING_TTL_MS, auth.userId),
   ]);
   if (inserted?.meta.changes !== 1) {
     const mine = await c.env.DB.prepare(`SELECT ${PAIRING_COLUMNS} FROM mfa_push_pairings WHERE user_id = ? AND pc_hash = ? AND state IN (${LIVE})`)
       .bind(auth.userId, auth.hash).first<PairingRow>();
-    return mine ? c.json({ status: statusOf(mine) } satisfies PairingStart) : pairingError("live_pairing", 409);
+    return mine ? c.json(await startReply(c.env, mine)) : pairingError("live_pairing", 409);
   }
-  const status = statusOf((await findPairing(c.env, id))!);
-  return c.json({ status } satisfies PairingStart, 201);
+  return c.json(await startReply(c.env, (await findPairing(c.env, id))!), 201);
 });
 
 pushPairingRoutes.get(`${path}/current`, async (c) => {
   const auth = await gate(c); if (auth instanceof Response) return auth;
-  if (c.req.query("standalone") !== "1") return pairingError("standalone_required", 403);
+  const standalone = c.req.query("standalone") === "1";
   const phone = phoneOn(c, Number(c.req.query("touchPoints")));
+  if (!standalone && (c.req.query("standalone") !== "0" || phone?.os !== "android")) return pairingError("standalone_required", 403);
   if (!phone) return pairingError("phone_only", 403);
   const now = Date.now();
   const row = await c.env.DB.prepare(`SELECT ${PAIRING_COLUMNS} FROM mfa_push_pairings WHERE user_id = ? AND pc_hash <> ?
     AND expires_at > ? AND (finish_expires_at IS NULL OR finish_expires_at > ?)
-    AND state IN (${LIVE}, 'complete')
+    AND state IN (${LIVE}, 'complete') AND (? = 1 OR mode = 'qr')
     AND (state = 'waiting_phone' OR (app_hash = ? AND phone_kind = ? AND phone_os = ?))
     ORDER BY CASE state WHEN 'complete' THEN 2 WHEN 'waiting_phone' THEN 1 ELSE 0 END, expires_at DESC LIMIT 1`)
-    .bind(auth.userId, auth.hash, now, now, auth.hash, phone.kind, phone.os).first<PairingRow>();
+    .bind(auth.userId, auth.hash, now, now, standalone ? 1 : 0, auth.hash, phone.kind, phone.os).first<PairingRow>();
   return c.json(row ? statusOf(row) : null);
 });
 
 pushPairingRoutes.post(`${path}/:id/claim`, async (c) => {
   const auth = await gate(c); if (auth instanceof Response) return auth;
   const input = await pushBody(c);
-  if (input?.standalone !== true) return pairingError("standalone_required", 403);
+  if (!input) return pairingError("standalone_required", 403);
   const phone = phoneOn(c, input.touchPoints);
   if (!phone) return pairingError("phone_only", 403);
   let row = await read(c, auth.userId); if (row instanceof Response) return row;
+  if (!mayPairHere(row.mode, phone, input.standalone)) return pairingError("standalone_required", 403);
   if (row.pc_hash === auth.hash || (row.app_hash && row.app_hash !== auth.hash)) return pairingError("wrong_session", 403);
   const terminal = terminalError(row); if (terminal) return terminal;
   if (row.app_hash && !samePhone(row, phone)) return pairingError("wrong_device", 403);
   const limited = await budget(c, "claim", auth.userId, 20, 150, 15 * 60_000); if (limited) return limited;
+  if (row.mode === "qr" && (typeof input.qr !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(input.qr)
+    || !sameSecret(await qrFor(c.env, row.id), input.qr))) {
+    await insertAuditEvent(c.env, {
+      id: crypto.randomUUID(), actor_user_id: auth.userId, target_user_id: auth.userId,
+      event_type: "mfa.push.pairing.invalid_qr", outcome: "failure", request_path: `/api${path}`,
+    });
+    return pairingError("invalid_qr", 403);
+  }
   const screen = screenOf(input.screen);
   const key = await publicKey(input.publicKeyJwk);
   if (!screen || !key) return pairingError("invalid_request", 400);
@@ -142,9 +163,11 @@ pushPairingRoutes.post(`${path}/:id/claim`, async (c) => {
         touch: touchPoints(input.touchPoints), screen: [screen.width, screen.height, screen.pixelRatio],
       }),
     };
-    await audit(c, auth.userId, "claim", [changePairing(c.env, row, Date.now(),
-      "state = 'position', phone_kind = ?, phone_os = ?, app_hash = ?, app_jwk = ?, app_thumbprint = ?, phone_json = ?",
-      [phone.kind, phone.os, auth.hash, JSON.stringify(key.jwk), key.thumbprint, JSON.stringify(phoneInfo)])]);
+    const now = Date.now(), isQr = row.mode === "qr";
+    await audit(c, auth.userId, "claim", [changePairing(c.env, row, now,
+      "state = ?, finish_expires_at = ?, phone_kind = ?, phone_os = ?, app_hash = ?, app_jwk = ?, app_thumbprint = ?, phone_json = ?",
+      [isQr ? "verified" : "position", isQr ? now + PAIRING_FINISH_MS : null,
+        phone.kind, phone.os, auth.hash, JSON.stringify(key.jwk), key.thumbprint, JSON.stringify(phoneInfo)])]);
     const current = await findPairing(c.env, row.id);
     if (!current) return pairingError("not_found", 404);
     if (current.app_hash && current.app_hash !== auth.hash) return pairingError("wrong_session", 403);
@@ -171,6 +194,7 @@ async function roundGate(c: PushContext, side: "pc" | "app" | "retry") {
   const app = row.app_hash === auth.hash;
   if (!(side === "retry" ? pc || app : side === "pc" ? pc : app)) return pairingError("wrong_session", 403);
   const terminal = terminalError(row); if (terminal) return terminal;
+  if (row.mode !== "colour") return pairingError("out_of_order", 409);
   const input = await pushBody(c);
   const round = roundOf(input);
   if (!round) return pairingError("invalid_request", 400);

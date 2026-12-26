@@ -8,7 +8,7 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Spinner } from '@/components/ui/spinner'
 import { sessionQuery } from '@/lib/queries'
 import { PHONE_PATH } from '@/features/install/phone-page'
-import { PAIRING_ATTEMPTS, type PairingStatus, type Round } from '@/lib/pairing/api'
+import { PAIRING_ATTEMPTS, pairingQrUrl, type PairingStatus, type Round } from '@/lib/pairing/api'
 import { useDisplay } from '@/lib/pairing/display'
 import { outlineFor, outlinePlacement, type PairingOutline } from '@/lib/pairing/outline'
 import type { PcPhase } from '@/lib/pairing/state'
@@ -19,8 +19,8 @@ import { useWakeLock } from './wake-lock'
 
 // ── The window: waiting for the app ───────────────────────────────────────────────────────────────
 
-export function Popup({ status, ended, problem, busy, onCancel, onAgain, onClose }: {
-  status: PairingStatus | null; ended: Ended | null; problem: Problem | null
+export function Popup({ status, qr, ended, problem, busy, onCancel, onAgain, onClose }: {
+  status: PairingStatus | null; qr: string | null; ended: Ended | null; problem: Problem | null
   busy: 'starting' | 'cancelling' | null
   onCancel(): void; onAgain(): void; onClose(): void
 }) {
@@ -76,6 +76,10 @@ export function Popup({ status, ended, problem, busy, onCancel, onAgain, onClose
     )
   }
 
+  if (status.mode === 'qr') {
+    return <QrWindow status={status} qr={qr} account={account} remaining={remaining} busy={busy} onCancel={onCancel} onAgain={onAgain} />
+  }
+
   return (
     <DialogContent className="gap-0 sm:max-w-md">
       <div className="flex flex-col items-center gap-5 pt-6 pb-8 text-center break-keep">
@@ -99,6 +103,54 @@ export function Popup({ status, ended, problem, busy, onCancel, onAgain, onClose
       </div>
       <DialogFooter className="items-center justify-between">
         <span className="text-[13px] text-ink-3">{remaining !== null ? `${remaining}분 안에 마치세요` : null}</span>
+        <Button variant="outline" disabled={busy !== null} onClick={onCancel}>
+          {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}등록 취소
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  )
+}
+
+/**
+ * A pairing in QR mode: the code to scan, and once the phone has taken it, what is left for the person to do on the phone.
+ * The code is white with its own margin in either colour scheme: a scanner needs dark on light.
+ */
+function QrWindow({ status, qr, account, remaining, busy, onCancel, onAgain }: {
+  status: PairingStatus; qr: string | null; account: string | undefined; remaining: number | null
+  busy: 'starting' | 'cancelling' | null; onCancel(): void; onAgain(): void
+}) {
+  const taken = status.state !== 'waiting_phone'
+  return (
+    <DialogContent className="gap-0 sm:max-w-md">
+      <div className="flex flex-col items-center gap-5 pt-2 pb-6 text-center break-keep">
+        <div className="flex flex-col gap-2">
+          <DialogTitle className="text-xl leading-[1.35] text-balance">{taken ? '휴대폰에서 알림을 허용해 주세요' : '휴대폰으로 QR 코드를 스캔하세요'}</DialogTitle>
+          <DialogDescription className="text-[15px] leading-[1.6] text-pretty">
+            {taken ? '휴대폰 화면의 안내에 따라 알림을 허용하고 등록을 마치세요. 마치면 이 창이 저절로 바뀌어요.'
+              : account ? <><span className="font-medium wrap-anywhere text-ink">{account}</span> 계정으로 로그인한 휴대폰이어야 해요.</> : '이 컴퓨터와 같은 계정으로 로그인한 휴대폰이어야 해요.'}
+          </DialogDescription>
+        </div>
+        {taken ? <p role="status" className="flex items-center gap-2 text-[13px] text-ink-3"><Spinner className="size-3.5" />휴대폰에서 등록을 마치기를 기다리고 있어요</p> : qr ? (
+          <>
+            <div className="rounded-lg border bg-white p-5">
+              <QRCodeSVG value={pairingQrUrl(window.location.origin, status.id, qr)} size={232} level="M" marginSize={0} bgColor="#ffffff" fgColor="#000000" role="img" aria-label="승인 기기 등록용 QR 코드" />
+            </div>
+            <ul className="flex flex-col gap-2 text-left text-[13px] leading-[1.55] text-pretty text-ink-2">
+              <li>WorkPass 앱을 열고 ‘QR 코드 스캔’을 누른 뒤 이 코드를 비추세요.</li>
+              <li>안드로이드 휴대폰은 카메라로 바로 스캔해도 돼요.</li>
+              <li>앱이 없다면 휴대폰 카메라로 스캔하세요. 설치 방법이 나와요.</li>
+            </ul>
+            <p role="status" className="flex items-center gap-2 text-[13px] text-ink-3"><Spinner className="size-3.5" />스캔하기를 기다리고 있어요</p>
+          </>
+        ) : (
+          <>
+            <p className="text-[15px] leading-[1.6] text-pretty text-ink-2">QR 코드를 불러오지 못했어요. 새로 시작하면 다시 보여 드려요.</p>
+            <Button disabled={busy !== null} onClick={onAgain}>새로 시작</Button>
+          </>
+        )}
+      </div>
+      <DialogFooter className="items-center justify-between">
+        <span className="text-[13px] text-ink-3">{remaining !== null ? `${taken ? Math.min(2, remaining) : remaining}분 안에 마치세요` : null}</span>
         <Button variant="outline" disabled={busy !== null} onClick={onCancel}>
           {busy === 'cancelling' ? <Spinner data-icon="inline-start" /> : null}등록 취소
         </Button>

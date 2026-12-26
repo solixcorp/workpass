@@ -5,9 +5,9 @@ import { preparePairingKey, signPairingRead } from '@/lib/push-device'
 import type { PairingClaim, PairingFailure, PairingPlayback, PairingRetry, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
 import { screenSize } from './outline'
 
-export { PAIRING_ATTEMPTS } from '../../../../src/mfa/pairing-contract'
+export { PAIRING_ATTEMPTS, pairingQrUrl, readPairingQr } from '../../../../src/mfa/pairing-contract'
 
-export type { PairingClaim, PairingFailure, PairingPhone, PairingPlayback, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
+export type { PairingClaim, PairingFailure, PairingMode, PairingPhone, PairingPlayback, PairingStart, PairingStatus, Round } from '../../../../src/mfa/pairing-contract'
 
 export const PAIRING_POLL_MS = 1_250
 const PATH = '/api/mfa/push/pairings'
@@ -28,9 +28,10 @@ export const pairingApi = {
     const query = new URLSearchParams({ standalone: '1', touchPoints: String(here.touchPoints) })
     return apiFetch<PairingStatus | null>(`${PATH}/current?${query}`, { signal, cache: 'no-store' })
   },
-  claim: async (id: string, signal?: AbortSignal) => {
+  /** `qr` is what the computer's QR code held, for a pairing in QR mode. */
+  claim: async (id: string, signal?: AbortSignal, qr?: string) => {
     const [publicKeyJwk, hint] = await Promise.all([preparePairingKey(id), readDevice().catch(() => null)])
-    return post<PairingClaim>(`${idPath(id)}/claim`, { ...device(), publicKeyJwk, screen: screenSize(), model: hint?.model }, signal)
+    return post<PairingClaim>(`${idPath(id)}/claim`, { ...device(), publicKeyJwk, screen: screenSize(), model: hint?.model, ...(qr ? { qr } : {}) }, signal)
   },
   ready: (id: string, round: Round, signal?: AbortSignal) => post<PairingStatus>(`${idPath(id)}/ready`, roundValues(round), signal),
   play: (id: string, round: Round, signal?: AbortSignal) => post<PairingPlayback>(`${idPath(id)}/play`, roundValues(round), signal),

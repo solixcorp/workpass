@@ -39,6 +39,7 @@ const UA = {
 const vapid = await generateVapidKeys();
 const { db, sqlite } = createTestD1();
 const env = {
+  MFA_PUSH_COLOUR_CHECK: "on",
   DB: db, AUTH_SECRET: "deliver-test-secret-0123456789abcdef-0123456789", AUTH_BASE_URL: ORIGIN,
   ENABLE_MIGRATIONS: "true", MIGRATION_TOKEN: "deliver-migration-token-0123456789abcdef-012345",
   ENABLE_ADMIN_BOOTSTRAP: "true", ADMIN_BOOTSTRAP_TOKEN: "deliver-bootstrap-token-0123456789abcdef-01234",

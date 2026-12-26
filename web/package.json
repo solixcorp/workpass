@@ -22,6 +22,7 @@
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
     "input-otp": "1.5.0",
+    "jsqr": "1.4.0",
     "lucide-react": "1.70.0",
     "noon-ui": "workspace:*",
     "qrcode.react": "4.2.0",

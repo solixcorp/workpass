@@ -46,6 +46,7 @@ export interface Env extends Partial<WorkerBindings> {
   MFA_ALLOW_OTP?: string;
   MFA_ALLOW_HOTP?: string;
   MFA_ALLOW_DUO?: string;
+  MFA_PUSH_COLOUR_CHECK?: string;
   /** Adaptive MFA exemptions for regular users on Tier 0 corporate networks / Tier 1 trusted devices ("on" default, "off" disables). */
   MFA_EXEMPT_CORPORATE_NETWORK?: string;
   MFA_EXEMPT_TRUSTED_DEVICE?: string;

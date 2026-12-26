@@ -22,7 +22,7 @@ import { endOlderRequests, wasReplaced } from "./one-request";
 import { hashSessionToken } from "../users/login-history";
 import { authenticatePush as authenticate, pushBody as body, touchPoints, type PushContext as Ctx } from "./push-session";
 import { pushPairingRoutes } from "./pairing-routes";
-import { findPairing, pairingError, samePhone, terminalError } from "./pairing-store";
+import { findPairing, mayPairHere, pairingError, samePhone, terminalError } from "./pairing-store";
 
 export const pushMfaRoutes = new Hono<{ Bindings: Env }>();
 pushMfaRoutes.route("/", pushPairingRoutes);
@@ -111,7 +111,7 @@ pushMfaRoutes.post("/mfa/push/devices", async (c) => {
   if (pairing.app_hash !== sessionHash) return pairingError("wrong_session", 403);
   const terminal = terminalError(pairing); if (terminal) return terminal;
   if (pairing.state !== "verified") return pairingError("pairing_required", 403);
-  if (input?.standalone !== true) return pairingError("standalone_required", 403);
+  if (!input || !mayPairHere(pairing.mode, details, input.standalone)) return pairingError("standalone_required", 403);
   const label = typeof input.label === "string" ? input.label.trim() : "";
   const key = await publicKey(input.publicKeyJwk);
   if (!label || label.length > 64 || !key) return pairingError("invalid_device", 400);
@@ -119,7 +119,7 @@ pushMfaRoutes.post("/mfa/push/devices", async (c) => {
   const told = await vapidKeys(c.env) ? await subscriptionOf(input?.subscription) : undefined;
   if (told === null) return pairingError("notifications_required", 400);
   // Added to an iPhone's home screen, WorkPass keeps storage apart from Safari's: a key there is that app's alone.
-  const standalone = 1;
+  const standalone = input.standalone ? 1 : 0;
   const id = pairing.id, now = Date.now(), createdAt = new Date(now).toISOString();
   try {
     const results = await insertAuditEvent(c.env, { id: crypto.randomUUID(), actor_user_id: auth.userId, target_user_id: auth.userId, event_type: "mfa.push.device.enroll", outcome: "success", request_path: "/api/mfa/push/devices", event_context: { approvalDeviceId: id } }, [

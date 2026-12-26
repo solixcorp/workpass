@@ -161,7 +161,7 @@ describe("optical pairing", () => {
   });
 
   test("the two state machines tolerate a stale poll and require a second live read", () => {
-    const start: PairingStatus = { id: "test", state: "waiting_phone", expiresAt: 1000, now: 0, attempt: 1, round: 1, roundExpiresAt: null, phone: null, reason: null };
+    const start: PairingStatus = { id: "test", mode: "colour", state: "waiting_phone", expiresAt: 1000, now: 0, attempt: 1, round: 1, roundExpiresAt: null, phone: null, reason: null };
     const pc = reducePcPairing(initialPcPairing, { type: "started", value: { status: start } });
     expect(pcPhase(pc)).toBe("open_app");
     const ready = { ...start, state: "ready", now: 80 } as const;

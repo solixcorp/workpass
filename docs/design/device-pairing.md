@@ -1,6 +1,6 @@
 # Approval device pairing
 
-Start in WorkPass **보안 → 승인 기기 → 내 기기 등록하기** on a signed-in computer. The computer and the installed phone or tablet app both participate. Existing registered devices can keep approving and can repair notifications with their existing signing key. Reinstalling or clearing the key requires a fresh pairing from the computer.
+Start in WorkPass **보안 → 승인 기기 → 내 기기 등록하기** on a signed-in computer. By default, scan the computer's QR code with the phone or tablet to verify the pairing. Administrators can enable **색상 인증 (베타)** (`mfa.push_colour_check`, or `MFA_PUSH_COLOUR_CHECK=on`) for new pairings to use two live colour reads. A pairing keeps the mode it started with. Existing registered devices can keep approving and can repair notifications with their existing signing key. Reinstalling or clearing the key requires a fresh pairing from the computer.
 
 ## Endpoints
 
@@ -8,9 +8,9 @@ Pairing paths below are relative to `/api/mfa/push/pairings`. Use the existing W
 
 | Method and path | Caller | Body or query | Success |
 | --- | --- | --- | --- |
-| `POST /` | Computer with fresh password and second check | `{ touchPoints }` | `201 { status }` for a new pairing or `200 { status }` to resume a live pairing from this computer session. Both use the start budget. |
-| `GET /current` | Signed-in standalone phone or tablet app | `?standalone=1&touchPoints=…` | `200 PairingStatus \| null`. Prefers a live pairing claimed by this app session, then the account's `waiting_phone` pairing from another session, then a recent `complete` from this app session. Waiting pairings can be found by any supported phone or tablet. Claimed and completed pairings also match the recorded kind and OS. |
-| `POST /:id/claim` | Standalone app on the same account, after a tap | `{ standalone: true, touchPoints, publicKeyJwk, screen: { width, height, pixelRatio }, model? }` | `200 { status, notifications: { publicKey } \| null }`. The first app to claim from `waiting_phone` enters `position` and binds its session, key, kind, OS and screen. The same app session and key can repeat claim while live to reload notification configuration. |
+| `POST /` | Computer with fresh password and second check | `{ touchPoints }` | `201 { status, qr? }` for a new pairing or `200 { status, qr? }` to resume a live pairing from this computer session. Both use the start budget. QR mode returns the same 43-character base64url `qr` on start and resume. |
+| `GET /current` | Signed-in phone or tablet | `?standalone=1&touchPoints=…`. Android browser can use `standalone=0` to find QR pairings. | `200 PairingStatus \| null`. Prefers a live pairing claimed by this session, then the account's `waiting_phone` pairing from another session, then a recent `complete` from this session. Claimed and completed pairings also match the recorded kind and OS. |
+| `POST /:id/claim` | Phone or tablet on the same account | `{ standalone, touchPoints, publicKeyJwk, screen: { width, height, pixelRatio }, model?, qr? }`. QR mode requires `qr`. | `200 { status, notifications: { publicKey } \| null }`. The first successful claim binds the session, key, kind, OS and screen. QR mode enters `verified` immediately. Colour mode enters `position`. The same session and key can repeat claim while live to reload notification configuration. In QR mode the repeat requires the same `qr` and keeps the original deadline. |
 | `GET /:id` | Starting computer or claimed app session | — | `200 PairingStatus`. Poll every 1.25 seconds while active. |
 | `POST /:id/ready` | Claimed app after camera alignment, round 1 only | `{ attempt, round }` | `200 PairingStatus` in `ready`. Same-round repeat is safe while it remains ready. |
 | `POST /:id/play` | Starting computer session only | `{ attempt, round }` | `200 { attempt, round, code, now, roundExpiresAt }`. The PC renders this single-use reply. A lost reply spends the round when the deadline passes. |
@@ -18,9 +18,11 @@ Pairing paths below are relative to `/api/mfa/push/pairings`. Use the existing W
 | `POST /:id/retry` | Claimed app or starting computer session | `{ attempt, round, reason?: "moved" \| "unreadable" }` | `200 PairingStatus`. Either side can report `moved` during `ready` or `reading`. Only the app can report `unreadable` or omit `reason` after the deadline. Older clients can still send `unreadable: true`. |
 | `POST /:id/cancel` | Starting computer or claimed app session | `{}` | `200 PairingStatus` in `cancelled`. |
 
-`POST /api/mfa/push/devices` takes `{ pairingId, label, publicKeyJwk, standalone: true, touchPoints, subscription? }` from the claimed app. The pairing must be `verified`, unexpired, for the same account and session, and for the key that signed both rounds. D1 stores the device and consumes the pairing in one transaction. The existing phone/tablet checks, ten-device limit, and required Web Push subscription when the server advertises one apply. It returns `201 { device }`. `device.id` equals the pairing ID. If the registration response is lost, poll `GET /:id` for `complete` before retrying or showing an error. The local key was persisted before the POST.
+`ready`, `play`, `read` and `retry` are available in colour mode only. They return `409 out_of_order` for an authorized caller on a live QR pairing.
 
-`PairingStatus` is `{ id, state, attempt, round, now, expiresAt, roundExpiresAt, phone, reason }`. Times are Unix milliseconds. `roundExpiresAt` is `null` outside an issued round. `phone` is `null` until claim, then contains `{ kind, os, model, width, height, pixelRatio }`. The server normalizes the dimensions to portrait. `reason` is `null` or `wrong_colours`, `round_expired`, `unreadable`, or `moved`. Only `play` returns an optical code. For countdowns, anchor `expiresAt - now` or `roundExpiresAt - now` to `performance.now()` at receipt. The server enforces all deadlines.
+`POST /api/mfa/push/devices` takes `{ pairingId, label, publicKeyJwk, standalone, touchPoints, subscription? }` from the session that claimed the pairing. Claim and enrollment both require `standalone: true` on iOS and iPadOS and in colour mode on any OS. QR mode also accepts `standalone: false` on Android. The pairing must be `verified`, unexpired and bound to the same account, session and key. D1 stores the device and consumes the pairing in one transaction. The phone/tablet checks, ten-device limit and required Web Push subscription when the server advertises one apply. It returns `201 { device }`. `device.id` equals the pairing ID. If the registration response is lost, poll `GET /:id` for `complete` before retrying or showing an error. Persist the local key before the POST.
+
+`PairingStatus` is `{ id, mode, state, attempt, round, now, expiresAt, roundExpiresAt, phone, reason }`. `mode` is `qr` or `colour`. Times are Unix milliseconds. `roundExpiresAt` is `null` outside an issued round. `phone` is `null` until claim, then contains `{ kind, os, model, width, height, pixelRatio }`. The server normalizes the dimensions to portrait. `reason` is `null` or `wrong_colours`, `round_expired`, `unreadable`, or `moved`. Only `play` returns an optical code. For countdowns, anchor `expiresAt - now` or `roundExpiresAt - now` to `performance.now()` at receipt. The server enforces all deadlines.
 
 ### Reasons
 
@@ -28,11 +30,12 @@ Pairing paths below are relative to `/api/mfa/push/pairings`. Use the existing W
 | --- | --- | --- |
 | `401` | `unauthorized` | Sign in with the WorkPass account used on the PC. Treat a geo-binding refusal using the existing session handling. |
 | `400` | `invalid_request`, `invalid_device` | Correct the input and retry. |
-| `400` | `notifications_required` | Ask for notifications from a tap in the installed app and retry within the finish window. |
+| `400` | `notifications_required` | Ask for notifications from a tap on the phone or tablet and retry within the finish window. |
 | `403` | `mfa_required` | Run the existing PC enrollment reverification and start again. |
 | `403` | `computer_only`, `phone_only`, `standalone_required` | Continue on the indicated device or open WorkPass from its Home Screen icon. |
 | `403` | `wrong_account`, `wrong_session`, `wrong_device`, `invalid_signature`, `invalid_origin` | Recover the original session or device as appropriate. For a discarded or mismatched key, cancel on the PC and start over. |
-| `403` | `pairing_required` | Start the computer flow or finish both optical rounds before enrollment. |
+| `403` | `invalid_qr` | Scan the code displayed by the starting computer. |
+| `403` | `pairing_required` | Complete QR or colour verification before enrollment. |
 | `404` / `410` | `not_found` / `expired` | Start a new pairing. |
 | `409` | `live_pairing` | Another computer session has an active pairing. Resume it from that session or wait for it to expire. |
 | `409` | `out_of_order` | Poll and proceed only from the new state. |
@@ -41,9 +44,13 @@ Pairing paths below are relative to `/api/mfa/push/pairings`. Use the existing W
 | `429` | `limit` | Respect `Retry-After`. |
 | `503` | `unavailable` | Recover server state with one poll before retrying a mutation. |
 
-Pairing lasts 15 minutes from PC start. Each issued round lasts up to 25 seconds. There are eight attempts, each consisting of two rounds. A missed or wrong round spends the attempt and returns to `position` and round 1. After the eighth failure the state is terminal `failed`. The verified registration window is two minutes, capped by the pairing expiration. Start, claim and read budgets use the existing D1 rate-budget counters. Expired and cancelled status can be observed briefly before scheduled cleanup.
+Pairing lasts 15 minutes from PC start. The verified registration window is two minutes, capped by the pairing expiration. Start, claim and read budgets use the existing D1 rate-budget counters. Expired and cancelled status can be observed briefly before scheduled cleanup. Each issued colour round lasts up to 25 seconds. There are eight colour attempts, each consisting of two rounds. A missed or wrong round spends the attempt and returns to `position` and round 1. After the eighth failure the state is terminal `failed`.
 
-## Screen progression
+## QR registration
+
+Render the QR as `pairingQrUrl(location.origin, status.id, qr)` (`/phone#pair=<id>.<qr>`). The fragment stays out of the HTTP request for `/phone`. On Android the browser can open the scanned link, sign in to the same account and claim. On iOS and iPadOS the installed WorkPass app must scan the computer's QR because the system camera opens a browser with separate storage. After claim, ask for notifications from a tap when the server returns a VAPID key, then enroll with the key bound at claim.
+
+## Colour registration
 
 | Server state | Computer | Phone |
 | --- | --- | --- |
@@ -56,9 +63,9 @@ Pairing lasts 15 minutes from PC start. Each issued round lasts up to 25 seconds
 | `complete` | Close or show success and refresh the approval-device list. | Show registration success and stop polling. Invalidate the `['push']` queries. |
 | `cancelled`, `failed`, `expired` | Stop playback, let the final hold settle, and show the matching reason with a new-start action. | Stop the camera and polling. Show the failure reason and ask the person to restart on the computer. |
 
-### Why the QR code carries no secret
+### Installation link and discovery
 
-On iPhone, scanning a QR opens a browser window that can have separate cookies from Safari and the installed app. A link cannot launch the installed web app. The QR points to `/phone`, a public page with installation help and no sign-in. It carries no pairing ID or credential that could leak through a forwarded link, browser history or request logs. People who already have WorkPass installed can open it directly. The app finds the pairing through its own signed-in session.
+The colour flow's installation QR links to the public `/phone` help page. People who already have WorkPass installed can open it directly. The app finds the pairing through its own signed-in session.
 
 For phone and tablet user agents, 24-hour sign-ins give both signed session cookies (token and `dont_remember`) a `Max-Age` of the whole seconds left until the original server deadline. This lets Safari restore the pair after background eviction. The signed marker disables refresh. The 24-hour deadline, idle timeout, revocation and any earlier administrative cutoff apply on the server. On computers, 24-hour sessions use browser-session cookies. The separate `__Host-workpass-browser` cookie already persists for 400 days and groups sign-ins for device history. It cannot authenticate or satisfy a challenge.
 
@@ -104,8 +111,9 @@ One round takes 12.95 seconds before browser scheduling delays. Five fields cali
 
 ## Security and verification
 
-- D1 stores hashes of the two session tokens. The first eligible app session on the account can claim the pairing. The claim binds its session hash and P-256 public key in one write. The app's private key signs the pairing ID, attempt, round and decoded code. D1 binds enrollment to that session and key. Standalone, kind, OS and size are browser declarations.
-- A stolen session on the same account can now discover and claim a waiting pairing without access to the QR. Claiming first blocks the intended app and reveals pairing progress. The starting PC session can cancel and start again. Enrollment still requires both live optical codes and signatures from the claimed key.
+- D1 stores hashes of the two session tokens. Successful claim binds the phone session hash and P-256 public key in one write. Enrollment consumes the pairing and binds the device to that key. Standalone, kind, OS and size are browser declarations.
+- For QR mode, the server derives `qr` as HMAC-SHA-256 of the pairing ID with a dedicated domain label and the server secret. Only the starting computer receives it from the API. Discovery returns status only. The claim checks the value in constant time, and a missing or wrong value spends the claim budget and produces a failure audit event. D1 and the audit log never store the QR value. A QR shared with another signed-in session on the same account can be claimed by that session if it arrives first.
+- For colour mode, a session on the same account can discover and claim a waiting pairing. Claiming first blocks the intended app and reveals pairing progress. The starting PC session can cancel and start again. Enrollment requires both live optical codes and signatures over the pairing ID, attempt, round and decoded code from the claimed key.
 - Only the PC session that started the pairing can obtain the one-time playback reply. The server issues round 2 after verifying round 1. Each code has 21 fresh random bits and a three-bit attempt/round tag, for 42 unpredictable bits over the two rounds. The tag wraps after four attempts. Every play draws fresh randomness and the signed message includes the full attempt and round. A retry clears both rounds. With one signed answer per issued round, the chance of guessing both codes in at most eight attempts is bounded by 8 / 2⁴² per pairing. The 15-minute deadline and request budgets still apply. The server compares fixed-length values with the Worker’s constant-time primitive. The phone receives only the outcome. Terminal outcomes and pairing milestones are audited without session tokens or optical codes.
 - In normal use the phone reads both codes from the PC display live. A live video relay can carry the optical code. Someone with the password, the required second check, and a PC and phone of their own can enroll. A compromised authenticated browser or OS can alter what its own app sees or sends. The alignment check is for placement, with the server’s two live optical rounds supplying the verification.
 - **Recorded data.** `tests/web/colour-trace.json` contains only relative milliseconds and RGB, with 76 display settings and 1,101 camera samples. The original decoder never calibrated. An offline five-colour replay detects edges from the camera alone, recovers the single original code and matches 30/30 product, 30/30 stronger and 16/16 slower fields. The latter two parts are comparison sequences. This recording contains no round of the new format and no negative trial.

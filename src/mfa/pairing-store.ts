@@ -1,11 +1,11 @@
 import type { Env } from "../env";
 import type { DeviceDetails } from "../users/device";
-import { PAIRING_ATTEMPTS, pairingId, type PairingFailure, type PairingPhone, type PairingRetryReason, type PairingState, type PairingStatus, type Round } from "./pairing-contract";
+import { PAIRING_ATTEMPTS, pairingId, type PairingFailure, type PairingMode, type PairingPhone, type PairingRetryReason, type PairingState, type PairingStatus, type Round } from "./pairing-contract";
 
 const LIVE_STATES: readonly PairingState[] = ["waiting_phone", "position", "ready", "reading", "verified"];
 export const LIVE = LIVE_STATES.map((state) => `'${state}'`).join(", ");
 export const PAIRING_COLUMNS = `id, user_id, pc_hash, app_hash, phone_kind, phone_os, phone_json, app_jwk, app_thumbprint,
-  state, expires_at, round_expires_at, finish_expires_at, attempt, round, code, reason`;
+  mode, state, expires_at, round_expires_at, finish_expires_at, attempt, round, code, reason`;
 
 // A row left in a retired state can still block the old unique index.
 export const PAIRING_DUE = `state NOT IN ('expired', 'cancelled', 'failed', 'complete')
@@ -21,6 +21,7 @@ export interface PairingRow {
   phone_json: string | null;
   app_jwk: string | null;
   app_thumbprint: string | null;
+  mode: PairingMode;
   state: PairingState;
   expires_at: number;
   round_expires_at: number | null;
@@ -45,7 +46,7 @@ export function statusOf(row: PairingRow, now = Date.now()): PairingStatus {
   const finished = row.state === "complete" || row.state === "cancelled" || row.state === "failed";
   const state = finished || (now < expiresAt && LIVE_STATES.includes(row.state)) ? row.state : "expired";
   return {
-    id: row.id, state, now, expiresAt,
+    id: row.id, mode: row.mode, state, now, expiresAt,
     attempt: row.attempt, round: row.round, roundExpiresAt: row.round_expires_at,
     phone: row.phone_json ? JSON.parse(row.phone_json) as PairingPhone : null, reason: row.reason,
   };
@@ -62,6 +63,10 @@ export function terminalError(row: PairingRow): Response | null {
 }
 
 export const samePhone = (row: PairingRow, details: DeviceDetails) => row.phone_kind === details.kind && row.phone_os === details.os;
+
+export function mayPairHere(mode: PairingMode, details: DeviceDetails, standalone: unknown): boolean {
+  return standalone === true || (standalone === false && mode === "qr" && details.os === "android");
+}
 
 export function roundOf(input: Record<string, unknown> | null): Round | null {
   const { attempt, round } = input ?? {};

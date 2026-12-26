@@ -144,7 +144,7 @@ describe("keep me signed in", () => {
     await h.passwordProof(pc.token(), userId);
     const opened = await pc.call(`/api${PAIRINGS}`, { ...post({}), headers: { "User-Agent": PC_UA } });
     expect(opened.status).toBe(201);
-    const { status } = await opened.json() as PairingStart;
+    const { status, qr } = await opened.json() as PairingStart;
     const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
     const publicKeyJwk = await crypto.subtle.exportKey("jwk", key.publicKey);
     try {
@@ -160,9 +160,9 @@ describe("keep me signed in", () => {
       const current = (browser: Browser) => browser.call(`/api${PAIRINGS}/current?standalone=1&touchPoints=5`, { headers: MOBILE });
       expect(await (await current(h.admin)).json()).toBeNull();
       expect(await (await current(reopened)).json()).toMatchObject({ state: "waiting_phone", id: status.id });
-      const claimed = await reopened.call(`/api${PAIRINGS}/${status.id}/claim`, { headers: MOBILE, ...post({ ...APP_DETAILS, publicKeyJwk }) });
+      const claimed = await reopened.call(`/api${PAIRINGS}/${status.id}/claim`, { headers: MOBILE, ...post({ ...APP_DETAILS, publicKeyJwk, qr }) });
       expect(claimed.status).toBe(200);
-      expect(await claimed.json()).toMatchObject({ status: { state: "position", id: status.id } });
+      expect(await claimed.json()).toMatchObject({ status: { state: "verified", id: status.id } });
       expect(await session(reopened.token())).toEqual(before);
     } finally {
       setSystemTime();

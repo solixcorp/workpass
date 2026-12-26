@@ -16,6 +16,7 @@ const ORIGIN = "https://auth.example.com";
 const PASSWORD = "PushTest-7d9Kpw9zL2";
 const { db, sqlite } = createTestD1();
 const env = {
+  MFA_PUSH_COLOUR_CHECK: "on",
   DB: db,
   AUTH_SECRET: "push-test-secret-0123456789abcdef-0123456789",
   AUTH_BASE_URL: ORIGIN,

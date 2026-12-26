@@ -39,8 +39,20 @@ export function MfaSection({ settings }: { settings: ReadonlyMap<string, Setting
           ))}
         </div>
       </SettingSection>
+      <PushPairing entry={settings.get('mfa.push_colour_check')} />
       <Exemptions settings={settings} />
     </>
+  )
+}
+
+function PushPairing({ entry }: { entry?: SettingEntry }) {
+  if (!entry) return null
+  return (
+    <SettingSection title="승인 기기 등록">
+      <SettingCard>
+        <OnOffSetting entry={entry} />
+      </SettingCard>
+    </SettingSection>
   )
 }
 

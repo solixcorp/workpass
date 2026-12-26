@@ -22,6 +22,8 @@ export function usePcPairing() {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState<'starting' | 'cancelling' | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
+  /** In QR mode, what the code on this screen holds. Only the computer that started the pairing is given it. */
+  const [qr, setQr] = useState<string | null>(null)
   /** Set when the server's answer ended the pairing without a status to show it by. */
   const [endedBy, setEndedBy] = useState<Ended | null>(null)
   const status = pairing.status
@@ -58,6 +60,7 @@ export function usePcPairing() {
     setSent(null)
     setField({ colour: ALIGNMENT, fadeMs: 0 })
     setProblem(null)
+    setQr(null)
     setEndedBy(null)
     setCleared(null)
     dispatch({ type: 'reset' })
@@ -68,7 +71,9 @@ export function usePcPairing() {
     setOpen(true)
     setBusy('starting')
     try {
-      dispatch({ type: 'started', value: await pairingApi.start() })
+      const started = await pairingApi.start()
+      setQr(started.qr ?? null)
+      dispatch({ type: 'started', value: started })
     } catch (error) {
       setProblem({ reason: pairingFailure(error) })
     } finally {
@@ -194,9 +199,11 @@ export function usePcPairing() {
 
   // Once the stage is up it stays for the end, so that the result shows where the phone was.
   const [staged, setStaged] = useState(false)
-  if (STAGE.includes(phase) && !staged) setStaged(true)
+  // Only reading colours has a stage; a pairing in QR mode stays in the window.
+  const colour = status?.mode === 'colour'
+  if (STAGE.includes(phase) && colour && !staged) setStaged(true)
   if (!status && staged) setStaged(false)
-  const onStage = staged && status?.phone != null
+  const onStage = staged && colour && status?.phone != null
 
   const close = useCallback(() => {
     if (ended || problem || !status) { fresh(); setOpen(false); return }
@@ -217,7 +224,7 @@ export function usePcPairing() {
           />
         ) : (
           <Popup
-            status={status} ended={ended} problem={problem} busy={busy}
+            status={status} qr={qr} ended={ended} problem={problem} busy={busy}
             onCancel={() => void cancel()} onAgain={() => void reverify.ask(() => void begin())}
             onClose={close}
           />

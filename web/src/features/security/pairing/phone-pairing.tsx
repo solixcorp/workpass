@@ -20,6 +20,7 @@ import { DeviceModelField } from './device-model-field'
 import { ENDED, phoneFailure, type Failure } from './messages'
 import { light, UNLIT } from './lit'
 import { PhoneStage, type Aim } from './phone-stage'
+import { QrStage, type QrAnswer } from './phone-qr'
 import { dismissPairing, pairingDismissed, setPairingShowing } from './showing'
 import { useWakeLock } from './wake-lock'
 
@@ -56,8 +57,11 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   const [problem, setProblem] = useState<Failure | null>(null)
   const [endedBy, setEndedBy] = useState<Ended | null>(null)
   const [offline, setOffline] = useState(false)
+  /** This page has had the notification settings back from a claim. A QR pairing found already taken has not. */
+  const [loaded, setLoaded] = useState(false)
   const status = state.status
-  const phase: PhonePhase = endedBy ?? phonePhase(state)
+  const shown: PhonePhase = endedBy ?? phonePhase(state)
+  const phase: PhonePhase = shown === 'finish' && status?.mode === 'qr' && !loaded ? 'scan_qr' : shown
   const statusRef = useRef(status)
   useEffect(() => { statusRef.current = status }, [status])
 
@@ -120,7 +124,25 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
       return false
     }
   }, [lost])
-  const mine = status && !isTerminal(status) && status.state !== 'waiting_phone' && !problem ? status.id : null
+  // A pairing in QR mode is taken only by scanning: the value in its code goes with the claim.
+  const claimQr = useCallback(async (id: string, qr: string): Promise<QrAnswer> => {
+    dispatch({ type: 'claiming' })
+    try {
+      const value = await pairingApi.claim(id, undefined, qr)
+      setOffline(false)
+      setLoaded(true)
+      dispatch({ type: 'claimed', value })
+      return 'ok'
+    } catch (error) {
+      dispatch({ type: 'claim_failed' })
+      const reason = lost(error)
+      if (reason === 'invalid_qr') return 'invalid'
+      if (reason === 'offline') return 'retry'
+      setProblem(reason)
+      return 'retry'
+    }
+  }, [lost])
+  const mine = status && status.mode === 'colour' && !isTerminal(status) && status.state !== 'waiting_phone' && !problem ? status.id : null
   useEffect(() => { if (mine) queueMicrotask(() => void claim(mine)) }, [mine, claim])
 
   // ── Following the server ───────────────────────────────────────────────────────────────────────
@@ -277,7 +299,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   const accepted = status ? (status.state === 'verified' ? 2 : status.round === 2 ? 1 : 0) : 0
   useEffect(() => { if (accepted) navigator.vibrate?.(25) }, [accepted])
 
-  useWakeLock(CAMERA_PHASES.includes(phase) || phase === 'finish')
+  useWakeLock(CAMERA_PHASES.includes(phase) || phase === 'scan_qr' || phase === 'finish')
   const visible = phase !== 'idle' || problem !== null
   useEffect(() => {
     setPairingShowing(visible)
@@ -306,6 +328,14 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
       <Step title={said.title} text={said.text}>
         <Button size="lg" className="w-full" onClick={close}>확인</Button>
       </Step>
+    )
+  } else if (phase === 'scan_qr') {
+    const again = status!.state !== 'waiting_phone'
+    body = (
+      <QrStage
+        key={status!.id} id={status!.id} again={again} ios={ios} offline={offline} cancelling={cancel.isPending}
+        onScanned={(qr) => claimQr(status!.id, qr)} onCancel={() => { if (again) cancel.mutate(); else close() }}
+      />
     )
   } else if (CAMERA_PHASES.includes(phase)) {
     body = (
@@ -344,7 +374,7 @@ function PairingRun({ children, onClose }: { children: ReactNode; onClose(): voi
   )
 }
 
-function Step({ title, text, done, children }: { title: string; text: ReactNode; done?: boolean; children?: ReactNode }) {
+export function Step({ title, text, done, children }: { title: string; text: ReactNode; done?: boolean; children?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
   // Each new step is said once, from its heading; nothing else on the page speaks.
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [title])
@@ -362,7 +392,7 @@ function Step({ title, text, done, children }: { title: string; text: ReactNode;
   )
 }
 
-function FinishStep({ status, notifications, onDone }: {
+export function FinishStep({ status, notifications, onDone }: {
   status: PairingStatus; notifications: { publicKey: string } | null; onDone(value: PairingStatus): void
 }) {
   const device = useDeviceModel()

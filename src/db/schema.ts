@@ -1521,6 +1521,8 @@ export async function ensureApplicationTables(env: Env): Promise<void> {
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS mfa_push_pairings_expires ON mfa_push_pairings(expires_at)`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS mfa_push_pairings_owner ON mfa_push_pairings(user_id, expires_at)`),
   ]);
+  // Existing pairings started with the optical protocol. New starts always choose their mode explicitly.
+  await addColumns(env, "mfa_push_pairings", "mode TEXT NOT NULL DEFAULT 'colour' CHECK (mode IN ('qr', 'colour'))");
   await addColumns(env, "mfa_push_challenges", "app_opening_id TEXT", "deliveries TEXT");
   // How an approval device is told (src/mfa/approval-delivery.ts). push_endpoint is from the first version of the
   // table; the subscription's keys and the kind of device come with it. All nullable: older code leaves them unset.

@@ -2,7 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { ApiError, apiFetch } from '@/lib/api'
 import type { Delivery, DeviceKind, Via } from '@/lib/deliveries'
 import type { DeviceBrowser, DeviceOs } from '../../../src/users/device'
-import { isStandalone } from '@/lib/approval-place'
+import { isStandalone, thisBrowser } from '@/lib/approval-place'
 import { pairingId, pairingReadMessage, type Round } from '../../../src/mfa/pairing-contract'
 
 /**
@@ -170,12 +170,15 @@ export const pushRequestsQuery = queryOptions({
   refetchOnWindowFocus: true,
 })
 
+/** The installed app, or an Android browser: the one place besides the app where a QR pairing may be finished (src/mfa/pairing-routes.ts). */
+const mayPair = () => isStandalone() || thisBrowser().os === 'android'
+
 type PreparedPairingKey = { privateKey: CryptoKey; publicKeyJwk: JsonWebKey; createdAt: number }
 const pendingKey = (id: string) => run('readonly', (store) => store.get(PAIRING_PREFIX + id) as IDBRequest<PreparedPairingKey | undefined>)
 
 /** Create and persist the key before claiming any pairing. Every caller for a pairing gets the same key. */
 export async function preparePairingKey(id: string): Promise<JsonWebKey> {
-  if (!pairingId.test(id) || !isStandalone()) throw new Error('Open the pairing in the installed app')
+  if (!pairingId.test(id) || !mayPair()) throw new Error('Open the pairing in the installed app')
   const existing = await pendingKey(id)
   if (existing) return existing.publicKeyJwk
   const pair = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
@@ -219,14 +222,14 @@ export async function enrollThisBrowser(
   id?: string,
 ): Promise<PushDevice> {
   if (!id || !pairingId.test(id)) throw new ApiError(403, 'Start device pairing from a computer', { reason: 'pairing_required' })
-  if (!isStandalone()) throw new ApiError(403, 'Open the installed app', { reason: 'standalone_required' })
+  if (!mayPair()) throw new ApiError(403, 'Open the installed app', { reason: 'standalone_required' })
   const prepared = await pendingKey(id)
   if (!prepared) throw new MissingKey('No key for this pairing')
   await browserKeys.put(id, prepared.privateKey)
   try {
     const { device } = await apiFetch<{ device: PushDevice }>('/api/mfa/push/devices', {
       method: 'POST', body: JSON.stringify({ pairingId: id, label, publicKeyJwk: prepared.publicKeyJwk,
-        touchPoints: navigator.maxTouchPoints ?? 0, standalone: true, ...(subscription ? { subscription } : {}) }),
+        touchPoints: navigator.maxTouchPoints ?? 0, standalone: isStandalone(), ...(subscription ? { subscription } : {}) }),
     })
     await forgetPairingKey(id).catch(() => undefined)
     return device

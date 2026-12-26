@@ -21,7 +21,7 @@ export type SettingEntry = {
 export const SETTINGS_SECTIONS = [
   { value: 'general', label: '일반', keys: ['organization.name', 'profile.self_edit_name', 'profile.self_edit_phone_number', 'profile.self_edit_telegram_username', 'profile.self_edit_picture', 'profile.self_edit_email', 'profile.self_edit_username'] },
   { value: 'sign-in', label: '로그인', keys: ['login.allow_passkey', 'login.allow_email_code', 'login.allow_sms_code', 'login.allow_keep_signed_in'] },
-  { value: 'mfa', label: '2차 인증', keys: ['mfa.require', 'mfa.allow_totp', 'mfa.allow_otp', 'mfa.allow_hotp', 'mfa.allow_duo', 'mfa.exempt_corporate_network', 'mfa.exempt_trusted_device'] },
+  { value: 'mfa', label: '2차 인증', keys: ['mfa.require', 'mfa.allow_totp', 'mfa.allow_otp', 'mfa.allow_hotp', 'mfa.allow_duo', 'mfa.push_colour_check', 'mfa.exempt_corporate_network', 'mfa.exempt_trusted_device'] },
   { value: 'password', label: '비밀번호', keys: [] },
   { value: 'accounts', label: '계정 만들기', keys: [] },
   { value: 'advanced', label: '고급', keys: ['login.block_unidentified_client', 'fingerprint.min_confidence', 'fingerprint.max_event_age_seconds', 'fingerprint.monthly_limit', 'fingerprint.billing_day', 'network.ip_lookup', 'step_up.challenge_ttl_seconds', 'activation.token_ttl_minutes'] },

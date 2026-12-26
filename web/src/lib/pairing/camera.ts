@@ -89,7 +89,11 @@ export type CameraOptions = {
   /** A muted inline video element may be supplied for an optional preview. */
   video?: HTMLVideoElement
   signal?: AbortSignal
-  sample(sample: CameraSample): void
+  sample?(sample: CameraSample): void
+  /** Scanning a QR code instead of reading colours: each new picture goes here whole, and nothing is sampled. */
+  frame?(video: HTMLVideoElement, at: number): void
+  /** The picture to ask for; the colour reading needs only a small one. */
+  size?: { width: number; height: number }
   stopped?(reason: CameraFailure): void
   diagnostics?(info: { stage: 'open' | 'applied' | 'rejected' | 'unsupported'; track: MediaStreamTrack; requested?: MediaTrackConstraints }): void
 }
@@ -114,7 +118,7 @@ export async function lockWhiteBalance(track: MediaStreamTrack, report?: CameraO
 }
 
 /** Call from a tap in the installed app. A new track always starts a new camera run. */
-export async function startCamera({ facing = 'environment', video = document.createElement('video'), signal, sample, stopped, diagnostics }: CameraOptions): Promise<CameraResult> {
+export async function startCamera({ facing = 'environment', video = document.createElement('video'), signal, sample, frame: scan, size: wanted = { width: 320, height: 240 }, stopped, diagnostics }: CameraOptions): Promise<CameraResult> {
   const media = navigator.mediaDevices
   if (!media?.getUserMedia) return { ok: false, reason: 'unsupported' }
   if (signal?.aborted) return { ok: false, reason: 'aborted' }
@@ -158,7 +162,7 @@ export async function startCamera({ facing = 'environment', video = document.cre
   const acquire = (deviceId?: string) => media.getUserMedia({
     audio: false,
     video: { ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { exact: facing } }),
-      width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 24, max: 30 } },
+      width: { ideal: wanted.width }, height: { ideal: wanted.height }, frameRate: { ideal: 24, max: 30 } },
   })
 
   try {
@@ -221,6 +225,11 @@ export async function startCamera({ facing = 'environment', video = document.cre
         if (dimensions && dimensions !== size) { stop('changed'); return }
         dimensions = size
         lastTime = video.currentTime
+        if (scan) {
+          try { scan(video, at) } catch { stop('interrupted'); return }
+          schedule()
+          return
+        }
         const width = video.videoWidth * 0.45, height = video.videoHeight * 0.45
         try {
           context.drawImage(video, (video.videoWidth - width) / 2, (video.videoHeight - height) / 2, width, height, 0, 0, 16, 16)
@@ -231,7 +240,7 @@ export async function startCamera({ facing = 'environment', video = document.cre
             triedLock = true
             void lockWhiteBalance(selected, diagnostics)
           }
-          sample(reading)
+          sample?.(reading)
         } catch { stop('interrupted'); return }
       }
       schedule()

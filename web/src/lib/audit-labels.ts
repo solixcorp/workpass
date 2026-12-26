@@ -313,6 +313,7 @@ const EXACT: Record<string, string> = {
   'mfa.passkey.step_up': '패스키로 추가 인증',
   'mfa.push.device.enroll': '승인 기기 등록',
   'mfa.push.device.revoke': '승인 기기 해제',
+  'mfa.push.pairing.invalid_qr': '승인 기기 등록: 맞지 않는 QR 코드',
   'mfa.hotp.enroll_verified': '보안 토큰 등록 확인',
   'mfa.totp.verify': '인증 앱 코드 확인',
   'mfa.otp.verify': '이메일·문자 코드 확인',

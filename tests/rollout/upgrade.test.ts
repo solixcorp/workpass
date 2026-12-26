@@ -248,6 +248,20 @@ async function checkData(app: ReturnType<typeof database>, before: ReturnType<ty
   return after;
 }
 
+test("an existing optical pairing survives the mode migration and repeated migrations", async () => {
+  const { sqlite, migrate } = database();
+  expect((await migrate()).status).toBe(200);
+  sqlite.exec(`ALTER TABLE mfa_push_pairings DROP COLUMN mode;
+    INSERT INTO mfa_push_pairings (id, user_id, pc_hash, state, expires_at)
+    VALUES ('old', 'user', 'session', 'waiting_phone', 9999999999999)`);
+  expect((await migrate()).status).toBe(200);
+  expect(sqlite.query("SELECT mode, state FROM mfa_push_pairings").get()).toEqual({ mode: "colour", state: "waiting_phone" });
+  sqlite.exec("UPDATE mfa_push_pairings SET mode = 'qr'");
+  expect((await migrate()).status).toBe(200);
+  expect(sqlite.query("SELECT mode FROM mfa_push_pairings").get()).toEqual({ mode: "qr" });
+  sqlite.close();
+});
+
 test("the production schema upgrades in place, even after a failed column addition", async () => {
   const fresh = database();
   expect((await fresh.migrate()).status).toBe(200);

@@ -111,7 +111,7 @@ export function PhoneStage({ video, phase, status, camera, aim, ios, facing, ope
   )
 }
 
-function Quiet(props: ComponentProps<'button'>) {
+export function Quiet(props: ComponentProps<'button'>) {
   return <button type="button" {...props} className="h-11 rounded-full px-5 text-[14px] text-white/50 outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-50" />
 }
 

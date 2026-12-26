@@ -66,7 +66,7 @@ export type PhoneEvent =
   | { type: 'camera'; value: PhonePairing['camera'] }
   | { type: 'decode'; round: Round; value: DecodeProgress }
 
-export type PhonePhase = 'idle' | 'enable_camera' | 'align' | 'await_colours'
+export type PhonePhase = 'idle' | 'scan_qr' | 'enable_camera' | 'align' | 'await_colours'
   | 'calibrate' | 'read_colours' | 'finish' | 'complete' | 'cancelled' | 'failed' | 'expired'
 const SEEKING: DecodeProgress = { phase: 'seeking' }
 
@@ -101,6 +101,7 @@ export function phonePhase({ status, claiming, camera, decode }: PhonePairing): 
   if (!status) return 'idle'
   if (isTerminal(status)) return status.state as 'complete' | 'cancelled' | 'failed' | 'expired'
   if (status.state === 'verified') return 'finish'
+  if (status.mode === 'qr' && status.state === 'waiting_phone') return 'scan_qr'
   if (status.state === 'waiting_phone' || claiming || camera !== 'on') return 'enable_camera'
   if (status.state === 'position') return 'align'
   if (status.state === 'ready') return 'await_colours'
