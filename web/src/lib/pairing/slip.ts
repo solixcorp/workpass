@@ -18,12 +18,14 @@ export function createSlipDetector() {
     last = at
     const [r, g, b] = rgb
     const brightness = (r + g + b) / 3
-    // Automatic white balance can clip a whole channel. Only a near-primary is conclusive.
-    const [low, middle, high] = [r, g, b].sort((a, b) => a - b) as [number, number, number]
-    const far = high - middle > 145 && middle < 85 && low < 50
+    // Every field is a strong colour, whatever the white balance does to it, and none is red. A room, a desk or a
+    // keyboard is close to grey.
+    const high = Math.max(r, g, b), low = Math.min(r, g, b)
+    const grey = high > 0 && (high - low) / high < 0.2
+    const red = r - Math.max(g, b) > 145
     // Follow gradual exposure drift. Freeze the reference across a sudden change.
     const jump = baseline > 0 && (brightness < baseline * 0.36 || brightness > Math.max(baseline * 2.4, baseline + 105))
-    if (brightness < 16 || far || jump) {
+    if (brightness < 16 || grey || red || jump) {
       since ??= at
       return at - since >= 700
     }

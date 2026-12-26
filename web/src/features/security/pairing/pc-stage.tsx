@@ -126,6 +126,8 @@ function useMinutesLeft(status: PairingStatus | null): number | null {
 /** Room kept around the phone: above it, and to the right of it for the handle and the lens line. */
 const EDGE = 24
 const SIDE_GAP = 48
+/** The phone is drawn this much over its real size, so that one held a little off still has colour under its lens. */
+const ROOM = 1.15
 const PANEL = { wide: 340, compact: 236 }
 const LENS_LINE = 136
 
@@ -168,7 +170,8 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
   const [held, setHeld] = useState(display.pxPerMm)
   const live = dragged ?? display.pxPerMm
   if (!frozen && held !== live) setHeld(live)
-  const outline = outlineFor(status.phone, frozen ? held : live)
+  // Matched by hand at the real size, or the phone could not be laid over it.
+  const outline = outlineFor(status.phone, frozen ? held * ROOM : sizing ? live : live * ROOM)
   if (frozen && sizing) setSizing(false)
 
   const windowSize = useWindowSize()
@@ -266,7 +269,7 @@ export function Stage({ status, phase, ended, settled, field, sent, busy, onRetr
               <div className="flex flex-1 items-end">{tools}</div>
             </div>
           )}
-          {/* The phone at its real size. Its top, with the lens, is always in view; only its bottom may run off. */}
+          {/* The phone, a little over its real size. Its top, with the lens, is always in view; only its bottom may run off. */}
           <div className="relative shrink-0" style={{ marginTop: phoneTop, width: outline.widthPx }}>
             {showField ? (
               <PhoneSilhouette outline={outline} colour={field.colour} fadeMs={field.fadeMs} covered={aligned}>
